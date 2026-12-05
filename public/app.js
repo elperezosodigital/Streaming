@@ -77,9 +77,13 @@ async function load() {
   render();
   // Mientras el servidor lee etiquetas de las canciones, refrescamos cada pocos segundos.
   const t = lib.tagStatus;
+  const o = lib.onlineStatus;
   if (t && t.running) {
     $('#status').textContent = `Leyendo información de archivos: ${t.done} de ${t.total}…`;
     setTimeout(load, 4000);
+  } else if (o && o.running && route().view !== 'bibliotecas') {
+    $('#status').textContent = `Descargando datos de internet: ${o.done} de ${o.total}…`;
+    setTimeout(load, 5000);
   }
 }
 
@@ -159,7 +163,7 @@ function renderMovies(main, q) {
     grid.append(activate(el('div', { class: 'card', title: it.plot || it.title },
       thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge }),
       el('div', { class: 'card-title' }, it.title),
-      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration)].filter(Boolean).join(' · '))),
+      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), it.rating ? `★ ${it.rating}` : ''].filter(Boolean).join(' · '))),
     () => playItem(it, movies)));
   }
   main.append(grid);
@@ -195,10 +199,12 @@ function renderShow(main, showId) {
   let season = state.seasonByShow[showId] ?? (nextUp ? nextUp.season : seasons.find((n) => n > 0) ?? seasons[0]);
 
   main.append(el('a', { class: 'back', href: '#/series' }, '← Series'));
+  if (show.backdrop) main.append(el('div', { class: 'backdrop', style: `background-image:url('${show.backdrop}')` }));
   const head = el('div', { class: 'show-head' }, thumb(`/art/${show.id}`, show.name),
     el('div', {},
       el('h2', {}, show.name),
-      el('div', { class: 'card-sub' }, [show.year, `${seasons.length} temporadas`, `${eps.length} episodios`].filter(Boolean).join(' · ')),
+      el('div', { class: 'card-sub' }, [show.year, `${seasons.length} temporadas`, `${eps.length} episodios`,
+        show.rating ? `★ ${show.rating}` : '', (show.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')),
       show.plot ? el('p', {}, show.plot) : null,
       nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
         `${state.progress[nextUp.id] && !state.progress[nextUp.id].finished ? 'Continuar' : 'Ver'} ${epCode(nextUp)}`) : null));
@@ -429,10 +435,11 @@ async function renderLibraries(main) {
         'y selecciona las carpetas de tus discos. Puedes poner varias carpetas (por ejemplo, de varios SSD) en una misma biblioteca.')));
   }
 
-  const scanning = data.status.scanning || (data.tagStatus && data.tagStatus.running);
+  const scanning = data.status.scanning || (data.tagStatus && data.tagStatus.running) || data.metadata.status.running;
   const statusText = data.status.scanning
     ? `Escaneando ${data.status.library || ''}…`
-    : data.tagStatus && data.tagStatus.running ? `Leyendo información de archivos: ${data.tagStatus.done} de ${data.tagStatus.total}…` : '';
+    : data.tagStatus && data.tagStatus.running ? `Leyendo información de archivos: ${data.tagStatus.done} de ${data.tagStatus.total}…`
+    : data.metadata.status.running ? `Descargando datos de internet: ${data.metadata.status.done} de ${data.metadata.status.total}…` : '';
   main.append(el('div', { class: 'toolbar' },
     el('button', { class: 'primary', onclick: () => main.append(libraryForm()) }, '+ Agregar biblioteca'),
     data.libraries.length ? el('button', { onclick: () => startScan(null) }, 'Escanear todas') : null,
@@ -448,10 +455,12 @@ async function renderLibraries(main) {
       el('ul', { class: 'paths' }, ...lib.paths.map((x) => el('li', {}, x))),
       el('div', { class: 'actions' },
         el('button', { onclick: () => startScan(lib.id) }, 'Escanear'),
+        el('button', { title: 'Volver a descargar pósters y datos de internet', onclick: () => refreshMetadata(lib.id, true) }, 'Actualizar datos'),
         el('button', { onclick: () => main.append(libraryForm(lib)) }, 'Editar'),
         el('button', { onclick: () => removeLibrary(lib) }, 'Eliminar'))));
   }
   main.append(grid);
+  renderMetadataSettings(main, data.metadata);
   const optimizing = renderOptimize(main);
 
   // Mientras escanea o convierte, refrescamos la pantalla para ver el avance.
@@ -460,6 +469,47 @@ async function renderLibraries(main) {
 }
 
 // ----- Versiones livianas (1080p preparadas por adelantado) -----
+// ----- Metadatos de internet -----
+async function refreshMetadata(libraryId, force) {
+  await fetch('/api/metadata/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ libraryId, force }) });
+  setTimeout(load, 500);
+}
+
+function renderMetadataSettings(main, md) {
+  main.append(el('h2', { class: 'row-title' }, 'Datos de internet'));
+  const key = el('input', { type: 'password', autocomplete: 'off',
+    placeholder: md.tmdbConfigured ? 'Clave guardada ✓ (escribe otra para cambiarla)' : 'Pega aquí tu clave de TMDB' });
+  const lang = el('select', {}, ...[['es-MX', 'Español (Latinoamérica)'], ['es-ES', 'Español (España)'], ['en-US', 'Inglés']]
+    .map(([v, l]) => el('option', { value: v, selected: md.language === v }, l)));
+  const music = el('input', { type: 'checkbox', checked: md.musicMetadata });
+  const msg = el('p', { class: 'card-sub' }, md.status.error ? `⚠ ${md.status.error}` : '');
+  const form = el('form', { class: 'form' },
+    el('p', { class: 'card-sub' },
+      'Como en Jellyfin, TicoVibes puede bajar de internet los pósters, fondos, sinopsis, géneros y nombres de episodios. ',
+      'Lo que ya tengas en tus carpetas (poster.jpg, .nfo) se respeta.'),
+    el('label', {}, 'Clave de TMDB, para películas y series (gratis)'), key,
+    el('p', { class: 'card-sub' }, 'Cómo obtenerla: crea una cuenta en ',
+      el('a', { href: 'https://www.themoviedb.org/signup', target: '_blank', rel: 'noopener' }, 'themoviedb.org'),
+      ', entra a ', el('a', { href: 'https://www.themoviedb.org/settings/api', target: '_blank', rel: 'noopener' }, 'Ajustes → API'),
+      ', pide una clave para uso personal y copia la "Clave de API" o el "Token de acceso de lectura". Pégala solo aquí.'),
+    el('label', {}, 'Idioma de los datos'), lang,
+    el('label', { class: 'check' }, music, ' Bajar portadas de álbumes de MusicBrainz (no necesita clave)'),
+    msg,
+    el('div', { class: 'toolbar' },
+      el('button', { class: 'primary', type: 'submit' }, 'Guardar y descargar'),
+      el('button', { type: 'button', onclick: () => refreshMetadata(null, true) }, 'Volver a descargar todo')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { language: lang.value, musicMetadata: music.checked };
+    if (key.value.trim()) body.tmdbKey = key.value.trim();
+    await fetch('/api/metadata', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    key.value = '';
+    refreshMetadata(null, false);
+  });
+  main.append(form);
+}
+
 const optChecked = new Set(); // se conserva al refrescar la pantalla cada pocos segundos
 function renderOptimize(main) {
   if (!state.ffmpeg) return false;
@@ -729,7 +779,7 @@ async function playItem(it, queue) {
   }
   $('#now-title').textContent = it.showId ? `${it.showName} · ${epCode(it)} · ${it.title}` : it.title;
   $('#now-sub').textContent = isVideo
-    ? [it.year, fmtDuration(it.duration), resolutionLabel(it)].filter(Boolean).join(' · ')
+    ? [it.year, fmtDuration(it.duration), resolutionLabel(it), (it.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')
     : [it.artist, it.album].filter(Boolean).join(' · ') || it.folder;
   $('#now-plot').textContent = it.plot || '';
   $('#now-plot').hidden = !it.plot;

@@ -13,6 +13,10 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
   Usa `poster.jpg`/`folder.jpg`; si no hay, saca una miniatura del video. Ignora trailers y extras.
 - **Series**: temporadas y episodios (`Season 01`, `Temporada 1`, `S01E02`, `1x02`, `Specials`),
   con `tvshow.nfo` y pósters de serie y temporada. Pasa solo al siguiente episodio.
+- **Datos de internet** (como Jellyfin): pósters, fondos, sinopsis, géneros, calificación y nombres
+  de episodios desde [TMDB](https://www.themoviedb.org) (clave gratuita), y portadas de álbumes desde
+  MusicBrainz + Cover Art Archive (sin clave). Se descargan una vez a `data/online/`. Lo que ya está
+  en tus carpetas (`poster.jpg`, `.nfo`, `cover.jpg`) tiene prioridad.
 - **Continuar viendo**: recuerda el minuto donde quedaste, en el servidor, así que puedes
   empezar en la tele y seguir en el celular.
 - **Subtítulos**: `.srt` y `.vtt` junto al video (`Pelicula.es.srt`), también los `.srt` viejos en latin1.
@@ -39,6 +43,7 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
  Música/    ─┘             progreso   (guardado en data/)                     style.css
                         transcode.js  ffmpeg: calidades, GPU, HDR y miniaturas
                         optimize.js   cola de versiones livianas 1080p
+                        online.js     datos de internet (TMDB, MusicBrainz)
                         server.js     API + streaming con Range
 ```
 
@@ -53,6 +58,8 @@ va en la carpeta `data/`. Tus archivos nunca se modifican.
 4. La primera vez Windows preguntará por el Firewall: permite el acceso en **redes privadas**
    para poder entrar desde el celular o la tele.
 5. Abre `http://localhost:8080`, entra a ⚙ *Bibliotecas* y agrega tus carpetas.
+6. Opcional: en ⚙ *Bibliotecas → Datos de internet* pega tu clave de TMDB. Se obtiene gratis creando
+   una cuenta en themoviedb.org y entrando a *Ajustes → API* (uso personal).
 
 Desde otro dispositivo de la misma red usa la IP de la computadora, por ejemplo `http://192.168.1.50:8080`.
 

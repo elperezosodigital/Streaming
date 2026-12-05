@@ -11,6 +11,7 @@ const { JsonStore } = require('./store');
 const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES } = require('./transcode');
 const { Meta } = require('./meta');
 const { Optimizer } = require('./optimize');
+const { Online } = require('./online');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -50,9 +51,15 @@ if (!libStore.get('list')) {
 }
 const library = new Library({ libraries: libStore.get('list') });
 const optimizer = new Optimizer(config);
+const online = new Online(config);
 optimizer.library = library;
+// Después de cada escaneo: etiquetas de los archivos, luego metadatos de internet, luego la cola de versiones livianas.
 library.onScanned = (lib) => {
-  meta.enrich(lib).catch((err) => console.error('[etiquetas]', err)).finally(() => optimizer.next());
+  meta.enrich(lib)
+    .catch((err) => console.error('[etiquetas]', err))
+    .then(() => { online.apply(lib); return online.fetchAll(lib); })
+    .catch((err) => console.error('[internet]', err))
+    .finally(() => optimizer.next());
 };
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
@@ -227,7 +234,7 @@ async function handle(req, res) {
 
   if (p === '/api/library' && req.method === 'GET') {
     return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
-      optimized: optimizer.all(),
+      optimized: optimizer.all(), onlineStatus: online.status,
       tagStatus: meta.status, libraryCount: library.libraries.length });
   }
   if (p === '/api/rescan' && req.method === 'POST') {
@@ -236,7 +243,8 @@ async function handle(req, res) {
 
   // ----- Bibliotecas (pantalla de administración) -----
   if (p === '/api/libraries' && req.method === 'GET') {
-    return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status, types: TYPE_LABELS });
+    return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status,
+      metadata: { ...online.publicSettings(), status: online.status }, types: TYPE_LABELS });
   }
   if (p === '/api/libraries' && req.method === 'POST') {
     const body = await readBody(req);
@@ -266,6 +274,23 @@ async function handle(req, res) {
       saveLibraries(list.filter((l) => l.id !== lib.id));
       return sendJSON(res, 200, { ok: true });
     }
+  }
+
+  // ----- Metadatos de internet (TMDB y MusicBrainz) -----
+  if (p === '/api/metadata' && req.method === 'GET') {
+    return sendJSON(res, 200, { ...online.publicSettings(), status: online.status });
+  }
+  if (p === '/api/metadata' && req.method === 'PUT') {
+    const body = await readBody(req);
+    online.saveSettings(body);
+    return sendJSON(res, 200, online.publicSettings());
+  }
+  if (p === '/api/metadata/refresh' && req.method === 'POST') {
+    const body = await readBody(req);
+    if (online.status.running) return sendJSON(res, 409, { error: 'Ya se están descargando metadatos' });
+    online.fetchAll(library, { libraryId: body.libraryId || null, force: !!body.force })
+      .catch((err) => console.error('[internet]', err));
+    return sendJSON(res, 202, { started: true });
   }
 
   // ----- Versiones livianas preparadas por adelantado -----
@@ -313,10 +338,12 @@ async function handle(req, res) {
     const target = library.get(m[1]);
     if (!target) return sendJSON(res, 404, { error: 'No existe' });
     let file = null;
-    if (target.seasonImages) {
+    if (url.searchParams.get('type') === 'backdrop') {
+      file = target.backdropFile || null;
+    } else if (target.seasonImages) {
       const season = url.searchParams.get('season');
-      if (season != null) file = target.seasonImages[Number(season)] || null;
-      if (!file) file = target.imageFile;
+      if (season != null) file = target.seasonImages[Number(season)] || (target.onlineSeasonImages || {})[Number(season)] || null;
+      if (!file) file = target.imageFile || target.onlineImage || null;
       if (!file) {
         // Sin póster: usamos la imagen del primer episodio.
         const first = [...library.items.values()]
@@ -325,7 +352,8 @@ async function handle(req, res) {
         if (first) file = await meta.art(first);
       }
     } else {
-      file = await meta.art(target);
+      // Primero lo local (poster.jpg, cover.jpg), luego lo descargado de internet, luego una miniatura.
+      file = target.imageFile || target.onlineImage || await meta.art(target);
       if (!file && target.kind === 'audio') {
         // Esta canción no trae carátula: probamos con otra del mismo álbum.
         const key = meta.artKey(target);
@@ -418,6 +446,7 @@ function shutdown() {
   meta.tags.saveNow();
   meta.progress.saveNow();
   optimizer.jobs.saveNow();
+  online.store.saveNow();
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
