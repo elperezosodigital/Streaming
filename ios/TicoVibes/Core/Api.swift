@@ -109,9 +109,10 @@ struct Api {
 
     func subtitleURL(_ id: String, index: Int) -> URL { url("/api/subs/\(id)/\(index)") }
 
-    /// Música: el archivo tal cual si el iPhone lo entiende; si no (ogg, opus), HLS en AAC.
+    /// Música: el archivo tal cual si el iPhone lo entiende (incluido Dolby Atmos en E-AC-3, que suena
+    /// como Audio espacial). Si no (TrueHD en mka, ogg, opus), la copia AAC estéreo del servidor.
     func audioURL(_ item: MediaItem) -> URL {
-        item.playsDirectly ? url("/stream/\(item.id)") : url("/hls/\(item.id)/audio/index.m3u8")
+        item.playsDirectly ? url("/stream/\(item.id)") : url("/stream/\(item.id)", [URLQueryItem(name: "stereo", value: "1")])
     }
 
     /// Video: "Original" va directo si es mp4/mov (el iPhone lee HEVC y HDR); si no, o si se pide

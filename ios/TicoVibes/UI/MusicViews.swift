@@ -5,12 +5,13 @@ import SwiftUI
 // mini reproductor abajo y pantalla grande de "Reproduciendo".
 
 enum MusicList: String, Hashable, CaseIterable {
-    case artists = "Artistas", albums = "Álbumes", songs = "Canciones"
+    case artists = "Artistas", albums = "Álbumes", songs = "Canciones", atmos = "Dolby Atmos"
     var icon: String {
         switch self {
         case .artists: return "music.mic"
         case .albums: return "square.stack"
         case .songs: return "music.note"
+        case .atmos: return "dot.radiowaves.left.and.right"
         }
     }
 }
@@ -26,7 +27,7 @@ struct MusicHomeView: View {
                     Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
                         .foregroundStyle(pal.muted).padding()
                 } else {
-                    ForEach(MusicList.allCases, id: \.self) { list in
+                    ForEach(MusicList.allCases.filter { $0 != .atmos || !lib.atmosAlbums.isEmpty }, id: \.self) { list in
                         NavigationLink(value: list) {
                             HStack(spacing: 14) {
                                 Image(systemName: list.icon).font(.title3).foregroundStyle(pal.accent).frame(width: 30)
@@ -62,6 +63,7 @@ struct MusicHomeView: View {
             case .artists: ArtistsView()
             case .albums: ScrollView { AlbumGrid(albums: lib.albums).padding(.top) }.navigationTitle("Álbumes").ticoScreen()
             case .songs: SongsView()
+            case .atmos: ScrollView { AlbumGrid(albums: lib.atmosAlbums).padding(.top) }.navigationTitle("Dolby Atmos").ticoScreen()
             }
         }
     }
@@ -80,7 +82,10 @@ struct AlbumGrid: View {
                             .aspectRatio(1, contentMode: .fit)
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         Text(a.title).font(.subheadline).foregroundStyle(pal.fg).lineLimit(1)
-                        Text(a.artist).font(.subheadline).foregroundStyle(pal.muted).lineLimit(1)
+                        HStack(spacing: 5) {
+                            if a.isAtmos { AtmosBadge(compact: true) }
+                            Text(a.artist).font(.subheadline).foregroundStyle(pal.muted).lineLimit(1)
+                        }
                     }
                 }
                 .buttonStyle(.plain)
@@ -186,6 +191,7 @@ struct SongRow: View {
                 if showArt { Text(song.songArtist).font(.caption).foregroundStyle(pal.muted).lineLimit(1) }
             }
             Spacer()
+            if song.isAtmos { AtmosBadge(compact: true) }
             if let d = song.duration, d > 0 { Text(formatTime(d)).font(.caption.monospacedDigit()).foregroundStyle(pal.muted) }
         }
         .contentShape(Rectangle())
@@ -212,6 +218,7 @@ struct AlbumView: View {
                 Text([album.year.map(String.init), "\(album.tracks.count) canciones", durationText(album.totalSeconds)]
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(pal.muted)
+                if album.isAtmos { AtmosBadge().padding(.top, 2) }
                 HStack(spacing: 14) {
                     Button { AudioPlayer.shared.play(album.tracks) } label: { Label("Reproducir", systemImage: "play.fill") }
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
@@ -307,6 +314,7 @@ struct NowPlayingView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title).font(.title3.weight(.bold)).lineLimit(1)
                         Text(song.songArtist).font(.title3).foregroundStyle(pal.fg.opacity(0.7)).lineLimit(1)
+                        if song.isAtmos { AtmosBadge().padding(.top, 4) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

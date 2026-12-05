@@ -115,3 +115,20 @@ func durationText(_ seconds: Double) -> String? {
     let m = Int(seconds / 60)
     return m >= 60 ? "\(m / 60) h \(m % 60) min" : "\(m) min"
 }
+
+/// Sello "Dolby Atmos" (rectangular, como en Apple Music).
+struct AtmosBadge: View {
+    var compact = false
+    var body: some View {
+        let pal = AppModel.shared.palette
+        HStack(spacing: 3) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+            if !compact { Text("Dolby Atmos") }
+        }
+        .font(.system(size: compact ? 9 : 11, weight: .bold))
+        .foregroundStyle(pal.muted)
+        .padding(.horizontal, 5).padding(.vertical, 2)
+        .overlay(RoundedRectangle(cornerRadius: 3).stroke(pal.muted, lineWidth: 1))
+        .accessibilityLabel("Dolby Atmos")
+    }
+}

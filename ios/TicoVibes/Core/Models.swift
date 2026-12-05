@@ -29,10 +29,15 @@ struct MediaItem: Codable, Identifiable, Hashable {
     let width: Int?
     let height: Int?
     let hdr: Bool?
+    /// Códec de audio según ffprobe (aac, alac, eac3, truehd…), canales y si es Dolby Atmos.
+    let audioCodec: String?
+    let channels: Int?
+    let atmos: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
-             season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr
+             season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
+             audioCodec, channels, atmos
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -66,6 +71,9 @@ struct MediaItem: Codable, Identifiable, Hashable {
         width = c.int(.width)
         height = c.int(.height)
         hdr = c.lenient(.hdr)
+        audioCodec = c.lenient(.audioCodec)
+        channels = c.int(.channels)
+        atmos = c.lenient(.atmos)
     }
 
     var isVideo: Bool { kind == "video" }
@@ -83,9 +91,18 @@ struct MediaItem: Codable, Identifiable, Hashable {
     /// Lo que AVPlayer reproduce tal cual (sin convertir en el servidor).
     var playsDirectly: Bool {
         let e = (ext ?? "").lowercased()
-        if isAudio { return ["mp3", "m4a", "aac", "flac", "wav", "aif", "aiff", "alac"].contains(e) }
+        if isAudio {
+            // E-AC-3 (Dolby Atmos) en m4a/mp4 sí: el iPhone lo da como Audio espacial.
+            // TrueHD, Opus y Vorbis no, ni los contenedores mka/mkv/ec3/ogg.
+            let containerOk = ["mp3", "m4a", "mp4", "aac", "flac", "wav", "aif", "aiff", "alac", "caf"].contains(e)
+            let codec = (audioCodec ?? "").lowercased()
+            let codecOk = codec.isEmpty || ["aac", "alac", "mp3", "flac", "eac3", "ac3"].contains(codec) || codec.hasPrefix("pcm")
+            return containerOk && codecOk
+        }
         return ["mp4", "m4v", "mov"].contains(e)
     }
+
+    var isAtmos: Bool { atmos == true }
 
     var episodeLabel: String {
         guard let s = season, let e = episode else { return title }
@@ -172,6 +189,7 @@ struct Album: Identifiable, Hashable {
     let tracks: [MediaItem]
     var cover: MediaItem { tracks[0] }
     var totalSeconds: Double { tracks.reduce(0) { $0 + $1.seconds } }
+    var isAtmos: Bool { tracks.contains { $0.isAtmos } }
 }
 
 /// La biblioteca ya agrupada para las pantallas.
@@ -185,6 +203,7 @@ struct Library {
     let artists: [String]
     let recentMovies: [MediaItem]
     let recentAlbums: [Album]
+    let atmosAlbums: [Album]
     private let byId: [String: MediaItem]
 
     static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false))
@@ -216,6 +235,7 @@ struct Library {
             }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         artists = Array(Set(music.map { $0.artistName })).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        atmosAlbums = albums.filter { $0.isAtmos }
         recentAlbums = Array(albums.sorted { ($0.tracks.map { $0.mtime ?? 0 }.max() ?? 0) > ($1.tracks.map { $0.mtime ?? 0 }.max() ?? 0) }.prefix(12))
     }
 

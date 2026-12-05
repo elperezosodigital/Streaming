@@ -173,6 +173,8 @@ final class AudioPlayer {
         try? AVAudioSession.sharedInstance().setActive(true)
         let api = AppModel.shared.api
         let playerItem = AVPlayerItem(url: api.audioURL(item))
+        // Deja que iOS dé el Dolby Atmos (multicanal) como Audio espacial con AirPods, HomePod o Apple TV.
+        playerItem.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem,
                                                              queue: .main) { [weak self] _ in
