@@ -1,0 +1,163 @@
+// Etiquetas, carátulas, subtítulos y progreso de reproducción.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { JsonStore } = require('./store');
+const { probe, extractImage } = require('./transcode');
+
+class Meta {
+  constructor({ dataDir }) {
+    this.dataDir = dataDir;
+    this.artDir = path.join(dataDir, 'art');
+    fs.mkdirSync(this.artDir, { recursive: true });
+    this.tags = new JsonStore(path.join(dataDir, 'metadata.json'));
+    this.progress = new JsonStore(path.join(dataDir, 'progress.json'));
+    this.ffmpeg = false;
+    this.noArt = new Set();
+    this.artJobs = new Map();
+    this.status = { running: false, done: 0, total: 0 };
+  }
+
+  // ---------- Etiquetas ----------
+  apply(item, info) {
+    if (info.duration) item.duration = Math.round(info.duration);
+    item.hasEmbeddedArt = !!info.hasEmbeddedArt;
+    if (item.kind !== 'audio' || !info.tags) return;
+    const t = info.tags;
+    if (t.title) item.title = t.title;
+    item.artist = t.artist || null;
+    item.albumArtist = t.albumArtist || null;
+    item.album = t.album || null;
+    item.track = t.track;
+    item.disc = t.disc;
+    item.year = t.year;
+  }
+
+  // Lee etiquetas en segundo plano. Lo que ya se leyó antes sale del caché al instante.
+  async enrich(library) {
+    const pending = [];
+    for (const item of library.items.values()) {
+      const cached = this.tags.get(item.id);
+      if (cached && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
+      else pending.push(item);
+    }
+    if (!this.ffmpeg || !pending.length) return;
+    this.status = { running: true, done: 0, total: pending.length };
+    const started = Date.now();
+    await Promise.all(pending.map(async (item) => {
+      const info = await probe(item.file);
+      this.status.done++;
+      if (!info) return;
+      const { duration, hasEmbeddedArt, tags } = info;
+      this.tags.set(item.id, { size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags });
+      this.apply(item, info);
+    }));
+    this.status.running = false;
+    this.tags.saveNow();
+    console.log(`[etiquetas] ${pending.length} archivos leídos en ${Math.round((Date.now() - started) / 1000)} s`);
+  }
+
+  // ---------- Carátulas y miniaturas ----------
+  // Las canciones de un mismo álbum comparten carátula.
+  artKey(item) {
+    if (item.kind !== 'audio') return item.id;
+    const key = `${path.dirname(item.file)}|${item.album || ''}`;
+    return crypto.createHash('sha1').update(key).digest('hex').slice(0, 16);
+  }
+
+  // Devuelve la ruta de una imagen para el elemento, o null si no hay.
+  async art(item) {
+    if (item.imageFile) return item.imageFile;
+    if (!this.ffmpeg) return null;
+    const key = this.artKey(item);
+    const out = path.join(this.artDir, `${key}.jpg`);
+    if (fs.existsSync(out)) return out;
+    if (this.noArt.has(key)) return null;
+    if (item.kind === 'audio' && item.hasEmbeddedArt === false) return null;
+
+    if (!this.artJobs.has(key)) {
+      const job = (async () => {
+        const opts = item.kind === 'video'
+          ? { seekSeconds: item.duration ? Math.min(Math.round(item.duration * 0.15), 300) : 10, width: 480 }
+          : { width: 400 };
+        let ok = await extractImage(item.file, out, opts);
+        // Videos muy cortos: el segundo elegido puede no existir; probamos con el primero.
+        if ((!ok || !fs.existsSync(out)) && item.kind === 'video') ok = await extractImage(item.file, out, { seekSeconds: 0 });
+        if (!ok || !fs.existsSync(out)) { this.noArt.add(key); return null; }
+        return out;
+      })().finally(() => this.artJobs.delete(key));
+      this.artJobs.set(key, job);
+    }
+    return this.artJobs.get(key);
+  }
+
+  // ---------- Subtítulos ----------
+  // Convierte .srt a WebVTT (lo que entiende el navegador). offset: segundos a restar,
+  // para videos convertidos que empezaron a mitad.
+  subtitle(item, index, offset = 0) {
+    const file = item.subFiles[index];
+    if (!file) return null;
+    const buf = fs.readFileSync(file);
+    let text;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    } catch {
+      text = new TextDecoder('windows-1252').decode(buf); // típico en .srt en español
+    }
+    return toVtt(text, offset);
+  }
+
+  // ---------- Progreso ----------
+  saveProgress(id, t, duration) {
+    if (!(t > 0)) return;
+    const finished = duration > 0 && t > duration - Math.max(30, duration * 0.05);
+    if (finished) this.progress.set(id, { t: 0, duration, finished: true, updatedAt: Date.now() });
+    else this.progress.set(id, { t: Math.round(t), duration: duration || null, updatedAt: Date.now() });
+  }
+}
+
+function parseTime(s) {
+  const m = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/.exec(s);
+  if (!m) return null;
+  return (Number(m[1] || 0) * 3600) + Number(m[2]) * 60 + Number(m[3]) + Number(m[4].padEnd(3, '0')) / 1000;
+}
+
+function fmtTime(sec) {
+  sec = Math.max(0, sec);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  const ms = Math.round((sec - Math.floor(sec)) * 1000);
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  return `${p(h)}:${p(m)}:${p(s)}.${p(Math.min(ms, 999), 3)}`;
+}
+
+function toVtt(text, offset = 0) {
+  const lines = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
+  const out = ['WEBVTT', ''];
+  let skipCue = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (i === 0 && line.startsWith('WEBVTT')) continue;
+    const m = /^\s*(\S+)\s+-->\s+(\S+)(.*)$/.exec(line);
+    if (m) {
+      const a = parseTime(m[1]);
+      const b = parseTime(m[2]);
+      if (a == null || b == null) { out.push(line); continue; }
+      skipCue = b - offset <= 0;
+      if (skipCue) {
+        if (/^\d+$/.test(out[out.length - 1] || '')) out.pop(); // número de la línea saltada
+        continue;
+      }
+      out.push(`${fmtTime(a - offset)} --> ${fmtTime(b - offset)}${m[3].replace(/X1:.*$/, '')}`);
+      continue;
+    }
+    if (skipCue) { if (line.trim() === '') skipCue = false; continue; }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+module.exports = { Meta, toVtt };

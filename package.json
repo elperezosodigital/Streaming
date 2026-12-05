@@ -1,7 +1,7 @@
 {
-  "name": "mi-streaming",
-  "version": "0.1.0",
-  "description": "Servidor propio para hacer streaming de mi biblioteca de videos y música",
+  "name": "ticovibes",
+  "version": "0.2.0",
+  "description": "TicoVibes: servidor propio de streaming para películas, series y música",
   "private": true,
   "main": "src/server.js",
   "scripts": {

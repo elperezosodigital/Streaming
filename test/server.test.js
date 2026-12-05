@@ -1,4 +1,5 @@
-// Pruebas de extremo a extremo: arranca el servidor con una biblioteca de prueba.
+// Pruebas de extremo a extremo: arranca el servidor con una biblioteca de prueba
+// ordenada como en Jellyfin. No necesita ffmpeg (los archivos son falsos).
 'use strict';
 
 const { test, before, after } = require('node:test');
@@ -13,22 +14,36 @@ const base = `http://127.0.0.1:${PORT}`;
 let server;
 let root;
 
+function put(rel, content = 'x') {
+  const file = path.join(root, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
 before(async () => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'streaming-test-'));
-  fs.mkdirSync(path.join(root, 'Videos', 'Peliculas'), { recursive: true });
-  fs.mkdirSync(path.join(root, 'Musica', 'Artista', 'Album'), { recursive: true });
-  // Archivos falsos: el contenido no importa para listar y servir por rangos.
-  fs.writeFileSync(path.join(root, 'Videos', 'Peliculas', 'Mi_pelicula.mp4'), Buffer.alloc(1000, 1));
-  fs.writeFileSync(path.join(root, 'Videos', 'notas.txt'), 'no es video');
-  fs.writeFileSync(path.join(root, 'Videos', '.oculto.mp4'), 'x');
-  fs.writeFileSync(path.join(root, 'Musica', 'Artista', 'Album', '01 Cancion.mp3'), Buffer.from('0123456789'));
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'ticovibes-test-'));
+  put('Peliculas/Matrix (1999)/Matrix (1999).mp4', Buffer.alloc(1000, 1));
+  put('Peliculas/Matrix (1999)/Matrix (1999)-trailer.mp4');
+  put('Peliculas/Matrix (1999)/extras/Making of.mp4');
+  put('Peliculas/Matrix (1999)/poster.jpg', 'JPG');
+  put('Peliculas/Matrix (1999)/Matrix (1999).es.srt', '1\r\n00:00:01,000 --> 00:00:02,500\r\nHola se\xf1or\r\n');
+  put('Peliculas/Matrix (1999)/movie.nfo', '<movie><title>The Matrix</title><year>1999</year><plot>Neo &amp; Trinity.</plot></movie>');
+  put('Peliculas/notas.txt', 'no es video');
+  put('Peliculas/.oculto.mp4');
+  put('Series/Lost (2004)/tvshow.nfo', '<tvshow><title>Lost</title><plot>Una isla.</plot></tvshow>');
+  put('Series/Lost (2004)/Season 01/Lost S01E01 Piloto.mkv');
+  put('Series/Lost (2004)/Season 01/Lost S01E02.mkv');
+  put('Series/Lost (2004)/Season 02/Lost - 2x01 - Hombre de ciencia.mp4');
+  put('Musica/Artista/Album/01 Cancion.mp3', '0123456789');
+  put('Musica/Artista/Album/cover.jpg', 'JPG');
 
   server = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', CONFIG: '/nonexistent',
-      VIDEO_DIRS: path.join(root, 'Videos'), MUSIC_DIRS: path.join(root, 'Musica'), PASSWORD: '' },
+    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', CONFIG: '/nonexistent', PASSWORD: '',
+      DATA_DIR: path.join(root, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe',
+      MOVIE_DIRS: path.join(root, 'Peliculas'), SHOW_DIRS: path.join(root, 'Series'), MUSIC_DIRS: path.join(root, 'Musica') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('Listo')) resolve(); }));
+  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
 });
 
 after(() => {
@@ -39,14 +54,29 @@ after(() => {
 async function library() {
   return (await fetch(`${base}/api/library`)).json();
 }
+const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-test('lista solo videos y música, sin rutas del disco', async () => {
+test('películas: nombre del .nfo, sin extras ni trailers, con subtítulos', async () => {
+  const movies = (await library()).items.filter((i) => i.category === 'movie');
+  assert.strictEqual(movies.length, 1);
+  assert.strictEqual(movies[0].title, 'The Matrix');
+  assert.strictEqual(movies[0].year, 1999);
+  assert.strictEqual(movies[0].plot, 'Neo & Trinity.');
+  assert.deepStrictEqual(movies[0].subtitles, [{ lang: 'es', label: 'Español' }]);
+});
+
+test('series: temporadas y episodios', async () => {
   const data = await library();
-  const titles = data.items.map((i) => i.title).sort();
-  assert.deepStrictEqual(titles, ['01 Cancion', 'Mi pelicula']);
-  const song = data.items.find((i) => i.kind === 'audio');
-  assert.strictEqual(song.folder, 'Artista / Album');
-  assert.ok(!JSON.stringify(data).includes(root), 'no debe exponer rutas');
+  assert.strictEqual(data.shows.length, 1);
+  assert.strictEqual(data.shows[0].name, 'Lost');
+  const eps = data.items.filter((i) => i.category === 'show')
+    .map((i) => `${i.season}x${i.episode} ${i.title}`).sort();
+  assert.deepStrictEqual(eps, ['1x1 Piloto', '1x2 Episodio 2', '2x1 Hombre de ciencia']);
+});
+
+test('no expone rutas del disco', async () => {
+  const text = JSON.stringify(await library());
+  assert.ok(!text.includes(root), 'no debe exponer rutas');
 });
 
 test('sirve el archivo completo y por rangos', async () => {
@@ -67,19 +97,67 @@ test('sirve el archivo completo y por rangos', async () => {
   assert.strictEqual(bad.status, 416);
 });
 
+test('carátulas: póster de la película y cover.jpg del álbum', async () => {
+  const data = await library();
+  for (const it of data.items.filter((i) => i.category !== 'show')) {
+    const r = await fetch(`${base}/art/${it.id}`);
+    assert.strictEqual(r.status, 200, it.title);
+    assert.strictEqual(await r.text(), 'JPG');
+  }
+});
+
+test('subtítulos .srt en latin1 se convierten a WebVTT', async () => {
+  const movie = (await library()).items.find((i) => i.category === 'movie');
+  const vtt = await (await fetch(`${base}/api/subs/${movie.id}/0`)).text();
+  assert.match(vtt, /^WEBVTT/);
+  assert.match(vtt, /00:00:01\.000 --> 00:00:02\.500/);
+  assert.match(vtt, /Hola señor/);
+});
+
+test('guarda el minuto donde quedaste', async () => {
+  const movie = (await library()).items.find((i) => i.category === 'movie');
+  await fetch(`${base}/api/progress/${movie.id}`, json('POST', { t: 125.4, duration: 8000 }));
+  const progress = await (await fetch(`${base}/api/progress`)).json();
+  assert.strictEqual(progress[movie.id].t, 125);
+  await fetch(`${base}/api/progress/${movie.id}`, json('POST', { t: 7990, duration: 8000 }));
+  const after2 = await (await fetch(`${base}/api/progress`)).json();
+  assert.strictEqual(after2[movie.id].finished, true);
+});
+
 test('no sirve archivos fuera de la biblioteca', async () => {
   assert.strictEqual((await fetch(`${base}/stream/0000000000000000`)).status, 404);
   assert.strictEqual((await fetch(`${base}/..%2F..%2Fetc%2Fpasswd`)).status, 404);
 });
 
-test('re-escanea y encuentra archivos nuevos', async () => {
-  fs.writeFileSync(path.join(root, 'Musica', 'nueva.flac'), 'x');
-  const r = await fetch(`${base}/api/rescan`, { method: 'POST' });
-  assert.strictEqual((await r.json()).total, 3);
+test('bibliotecas: crear, escanear y eliminar desde la API', async () => {
+  put('Otra/Up (2009).mp4');
+  let r = await fetch(`${base}/api/libraries`, json('POST', { name: 'Disco 2', type: 'movies', paths: ['/no/existe'] }));
+  assert.strictEqual(r.status, 400);
+
+  r = await fetch(`${base}/api/libraries`, json('POST', { name: 'Disco 2', type: 'movies', paths: [path.join(root, 'Otra')] }));
+  assert.strictEqual(r.status, 201);
+  const lib = await r.json();
+  await fetch(`${base}/api/libraries/${lib.id}/scan`, { method: 'POST' });
+  let titles = (await library()).items.map((i) => i.title);
+  assert.ok(titles.includes('Up'));
+
+  const list = await (await fetch(`${base}/api/libraries`)).json();
+  assert.strictEqual(list.libraries.length, 4);
+
+  await fetch(`${base}/api/libraries/${lib.id}`, { method: 'DELETE' });
+  titles = (await library()).items.map((i) => i.title);
+  assert.ok(!titles.includes('Up'));
+  assert.ok(titles.includes('The Matrix'), 'las otras bibliotecas se conservan');
+});
+
+test('explorador de carpetas', async () => {
+  const data = await (await fetch(`${base}/api/fs?path=${encodeURIComponent(root)}`)).json();
+  const names = data.dirs.map((d) => d.name);
+  assert.ok(names.includes('Peliculas') && names.includes('Series'));
 });
 
 test('sirve el reproductor web', async () => {
   const r = await fetch(`${base}/`);
   assert.strictEqual(r.status, 200);
-  assert.match(await r.text(), /Mi Streaming/);
+  assert.match(await r.text(), /TicoVibes/);
 });
