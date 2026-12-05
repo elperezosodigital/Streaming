@@ -30,6 +30,9 @@ data class MediaItem(
     val album: String? = null,
     val durationSec: Long = 0,
     val subtitles: List<Subtitle> = emptyList(),
+    val genres: List<String> = emptyList(),
+    val rating: Double? = null,
+    val backdrop: String? = null,
 ) {
     val isVideo get() = kind == "video"
     val isAudio get() = kind == "audio"
@@ -95,6 +98,9 @@ data class MediaItem(
                         Subtitle(i, so.optStringOrNull("lang"), so.optString("label", "Subtítulo ${i + 1}"))
                     }
                 } ?: emptyList(),
+                genres = o.genres(),
+                rating = o.optDouble("rating").takeIf { !it.isNaN() && it > 0 },
+                backdrop = o.optStringOrNull("backdrop"),
             )
         }
     }
@@ -103,7 +109,16 @@ data class MediaItem(
 data class Subtitle(val index: Int, val lang: String?, val label: String)
 
 /** Datos de una serie (lista "shows" del servidor). */
-data class Show(val id: String, val name: String, val year: Int?, val plot: String?, val episodes: List<MediaItem>)
+data class Show(
+    val id: String,
+    val name: String,
+    val year: Int?,
+    val plot: String?,
+    val episodes: List<MediaItem>,
+    val genres: List<String> = emptyList(),
+    val rating: Double? = null,
+    val backdrop: String? = null,
+)
 
 data class Library(
     val scannedAt: String?,
@@ -128,6 +143,9 @@ data class Library(
                     year = info?.optIntOrNull("year"),
                     plot = info?.optStringOrNull("plot"),
                     episodes = eps.sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }, { it.title })),
+                    genres = info?.genres() ?: emptyList(),
+                    rating = info?.optDouble("rating")?.takeIf { !it.isNaN() && it > 0 },
+                    backdrop = info?.optStringOrNull("backdrop"),
                 )
             }
             .sortedBy { it.second.name.lowercase() }
@@ -158,6 +176,9 @@ data class Library(
 
 internal fun JSONObject.optStringOrNull(key: String): String? =
     if (has(key) && !isNull(key)) optString(key).ifBlank { null } else null
+
+internal fun JSONObject.genres(): List<String> =
+    optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
 
 internal fun JSONObject.optIntOrNull(key: String): Int? =
     if (has(key) && !isNull(key)) optInt(key) else null

@@ -45,6 +45,8 @@ class Api(serverUrl: String, private val password: String) {
 
     fun posterUrl(item: MediaItem): String? = item.poster?.let { if (it.startsWith("http")) it else baseUrl + it }
 
+    fun absolute(path: String?): String? = path?.let { if (it.startsWith("http")) it else baseUrl + it }
+
     /** Póster de una serie (el servidor usa el del primer episodio si no hay). */
     fun showPosterUrl(showId: String): String = "$baseUrl/art/$showId"
 

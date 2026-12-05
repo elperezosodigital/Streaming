@@ -308,12 +308,15 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
     val pos = remember(item.id, refreshTick) { prefs.position(item.id) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(item.id) { if (isTv) runCatching { focus.requestFocus() } }
+    Backdrop(api.absolute(item.backdrop), api)
     BoxWithConstraints(Modifier.fillMaxSize().padding(20.dp)) {
         val wide = maxWidth > 600.dp
         val info: @Composable ColumnScope.() -> Unit = {
             Text(item.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text(listOfNotNull(item.year?.toString(), item.ext.uppercase(), formatSize(item.size)).joinToString("  ·  "), color = CR.Texto2)
+            Text(listOfNotNull(item.year?.toString(), item.rating?.let { "★ %.1f".format(it) },
+                item.durationSec.takeIf { it > 0 }?.let { "${it / 60} min" }, item.ext.uppercase(), formatSize(item.size)).joinToString("  ·  "), color = CR.Texto2)
+            if (item.genres.isNotEmpty()) Text(item.genres.joinToString(", "), color = CR.Dorado, style = MaterialTheme.typography.bodyMedium)
             Text(item.folder, color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             item.overview?.let { Spacer(Modifier.height(12.dp)); Text(it) }
             Spacer(Modifier.height(22.dp))
@@ -355,10 +358,12 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
     val focus = remember { FocusRequester() }
     LaunchedEffect(name) { if (isTv) runCatching { focus.requestFocus() } }
 
+    Backdrop(api.absolute(show.backdrop), api)
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
             Text(name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-            Text(listOfNotNull(show.year?.toString(), "${episodes.size} episodios").joinToString("  ·  "), color = CR.Texto2)
+            Text(listOfNotNull(show.year?.toString(), show.rating?.let { "★ %.1f".format(it) }, "${episodes.size} episodios").joinToString("  ·  "), color = CR.Texto2)
+            if (show.genres.isNotEmpty()) Text(show.genres.joinToString(", "), color = CR.Dorado)
             show.plot?.let { Spacer(Modifier.height(8.dp)); Text(it, maxLines = 4) }
             Spacer(Modifier.height(14.dp))
             val label = next.episodeLabel()?.let { "Ver $it" } ?: "Reproducir"
@@ -379,5 +384,21 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
                 nav.play(episodes, episodes.indexOf(ep), true)
             }
         }
+    }
+}
+
+/** Imagen de fondo (TMDB) atenuada hacia el azul de la noche, detrás del detalle. */
+@Composable
+fun Backdrop(url: String?, api: Api) {
+    if (url == null) return
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val req = remember(url) {
+        coil.request.ImageRequest.Builder(ctx).data(url).crossfade(true).apply { api.headers.forEach { (k, v) -> addHeader(k, v) } }.build()
+    }
+    Box(Modifier.fillMaxSize()) {
+        coil.compose.AsyncImage(req, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.7f))
+        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+            0f to CR.AzulNoche.copy(alpha = 0.55f), 0.55f to CR.AzulNoche.copy(alpha = 0.9f), 0.7f to CR.AzulNoche)))
     }
 }
