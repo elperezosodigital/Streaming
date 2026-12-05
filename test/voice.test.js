@@ -53,9 +53,13 @@ before(async () => {
   assert.strictEqual(r.status, 200);
 });
 
-after(() => {
-  server.kill();
-  fs.rmSync(root, { recursive: true, force: true });
+after(async () => {
+  if (server.exitCode === null) {
+    const exited = new Promise((r) => server.once('exit', r));
+    server.kill();
+    await exited;
+  }
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 // ---------- Búsqueda (sin servidor) ----------
