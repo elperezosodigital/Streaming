@@ -10,6 +10,7 @@ const { Library, TYPE_LABELS } = require('./library');
 const { JsonStore } = require('./store');
 const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo } = require('./transcode');
 const { Meta } = require('./meta');
+const { createVoice } = require('./voice');
 const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
 const { Users } = require('./users');
@@ -29,6 +30,13 @@ function loadConfig() {
     showDirs: list(process.env.SHOW_DIRS) || cfg.showDirs || [],
     musicDirs: list(process.env.MUSIC_DIRS) || cfg.musicDirs || [],
     password: process.env.PASSWORD || cfg.password || '',
+    // Voz (Siri/Alexa): token secreto, puerto aparte que solo atiende voz (para Tailscale Funnel)
+    // y dirección pública con la que se arman los enlaces firmados.
+    voiceToken: process.env.VOICE_TOKEN || cfg.voiceToken || '',
+    voicePort: Number(process.env.VOICE_PORT || cfg.voicePort || 0),
+    publicUrl: process.env.PUBLIC_URL || cfg.publicUrl || '',
+    // Perfil cuyo "Continuar viendo" usa la voz cuando el reproductor no dice quién es (por defecto, el administrador).
+    voiceUser: process.env.VOICE_USER || cfg.voiceUser || '',
     // Tarjeta gráfica para convertir: "auto", "none", "h264_nvenc", "h264_qsv" o "h264_amf".
     hwaccel: process.env.HWACCEL || cfg.hwaccel || 'auto',
     // Aquí se guardan miniaturas, etiquetas leídas y el minuto donde quedaste.
@@ -318,6 +326,8 @@ function streamFile(item, req, res) {
 // ---------- Rutas ----------
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
+  // La voz usa su propio token y los enlaces firmados no llevan contraseña.
+  if (await voice.route(req, res, url)) return;
   const p = url.pathname;
   if (await handlePublic(req, res, url)) return;
   const user = currentUser(req, url);
@@ -367,6 +377,9 @@ async function handle(req, res) {
     try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); return sendJSON(res, 200, { ok: true }); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
+
+  // Reproductores (web, Fire TV, Android) escuchan aquí las órdenes de Siri y Alexa.
+  if (p === '/api/remote/events' && req.method === 'GET') return voice.events(req, res, url, user);
 
   if (p === '/api/library' && req.method === 'GET') {
     return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
@@ -529,38 +542,64 @@ async function handle(req, res) {
   if (m) {
     const item = library.items.get(m[1]);
     if (!item) return sendJSON(res, 404, { error: 'No existe' });
-    // ?q=1080|720|480 pide una versión más liviana, convertida al vuelo.
-    // ?direct=1 manda el archivo original con Range aunque sea mkv/avi (apps con reproductor
-    // propio, como ExoPlayer en Android/Fire TV, lo leen sin convertir).
-    if (url.searchParams.get('direct')) return streamFile(item, req, res);
-    // ?stereo=1 (solo música): copia AAC estéreo para navegadores que no reproducen Dolby Atmos/E-AC-3/TrueHD.
-    // Las apps y Safari piden el archivo normal, que va tal cual (con su Atmos intacto).
-    if (url.searchParams.get('stereo') && item.kind === 'audio') {
-      if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
-      const out = path.join(config.dataDir, 'stereo', `${item.id}.m4a`);
-      let fresh = false;
-      try { fresh = fs.statSync(out).mtimeMs >= item.mtime; } catch {}
-      if (!fresh) {
-        try { await makeStereo(item.file, out); } catch (e) { return sendJSON(res, 500, { error: `No se pudo convertir: ${e.message}` }); }
-      }
-      return streamFile({ file: out, size: fs.statSync(out).size, mime: 'audio/mp4' }, req, res);
-    }
-    // ?v=liviana usa la versión 1080p preparada por adelantado (MP4 normal, se adelanta sin convertir).
-    if (url.searchParams.get('v') === 'liviana') {
-      const file = optimizer.ready(item.id);
-      if (!file) return sendJSON(res, 404, { error: 'La versión liviana no está lista' });
-      return streamFile({ file, size: fs.statSync(file).size, mime: 'video/mp4' }, req, res);
-    }
-    const q = url.searchParams.get('q');
-    const quality = item.kind === 'video' && QUALITIES[q] ? q : 'original';
-    if (item.needsTranscode || quality !== 'original') {
-      if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
-      const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
-      return streamTranscoded(item, t, req, res, quality);
-    }
-    return streamFile(item, req, res);
+    return streamItem(item, req, res, url);
   }
 
+  sendJSON(res, 404, { error: 'No encontrado' });
+}
+
+async function streamItem(item, req, res, url) {
+  // ?q=1080|720|480 pide una versión más liviana, convertida al vuelo.
+  // ?direct=1 manda el archivo original con Range aunque sea mkv/avi (apps con reproductor
+  // propio, como ExoPlayer en Android/Fire TV, lo leen sin convertir).
+  if (url.searchParams.get('direct')) return streamFile(item, req, res);
+  // ?stereo=1 (solo música): copia AAC estéreo para navegadores que no reproducen Dolby Atmos/E-AC-3/TrueHD.
+  // Las apps y Safari piden el archivo normal, que va tal cual (con su Atmos intacto).
+  if (url.searchParams.get('stereo') && item.kind === 'audio') {
+    if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
+    const out = path.join(config.dataDir, 'stereo', `${item.id}.m4a`);
+    let fresh = false;
+    try { fresh = fs.statSync(out).mtimeMs >= item.mtime; } catch {}
+    if (!fresh) {
+      try { await makeStereo(item.file, out); } catch (e) { return sendJSON(res, 500, { error: `No se pudo convertir: ${e.message}` }); }
+    }
+    return streamFile({ file: out, size: fs.statSync(out).size, mime: 'audio/mp4' }, req, res);
+  }
+  // ?v=liviana usa la versión 1080p preparada por adelantado (MP4 normal, se adelanta sin convertir).
+  if (url.searchParams.get('v') === 'liviana') {
+    const file = optimizer.ready(item.id);
+    if (!file) return sendJSON(res, 404, { error: 'La versión liviana no está lista' });
+    return streamFile({ file, size: fs.statSync(file).size, mime: 'video/mp4' }, req, res);
+  }
+  const q = url.searchParams.get('q');
+  const quality = item.kind === 'video' && QUALITIES[q] ? q : 'original';
+  if (item.needsTranscode || quality !== 'original') {
+    if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
+    const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
+    return streamTranscoded(item, t, req, res, quality);
+  }
+  return streamFile(item, req, res);
+}
+
+const voice = createVoice({
+  library,
+  token: config.voiceToken,
+  secret: config.voiceToken ? crypto.createHash('sha256').update('firma:' + config.voiceToken).digest('hex') : '',
+  publicUrl: config.publicUrl,
+  streamItem,
+  progressOf: (id, userId) => (userId ? meta.progressFor(userId)[id] : null),
+  defaultUser: () => {
+    const list = users.list();
+    const want = config.voiceUser.toLowerCase();
+    const u = (want && list.find((x) => x.name.toLowerCase() === want || x.id === config.voiceUser)) || list.find((x) => x.admin);
+    return u ? u.id : null;
+  },
+});
+
+// Puerto solo-voz: es lo único que se publica a internet (Tailscale Funnel) para Alexa.
+async function handleVoiceOnly(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  if (await voice.route(req, res, url)) return;
   sendJSON(res, 404, { error: 'No encontrado' });
 }
 
@@ -586,6 +625,18 @@ async function main() {
   }).listen(config.port, config.host, () => {
     console.log(`TicoVibes listo: abre http://localhost:${config.port} en tu navegador`);
   });
+
+  if (config.voicePort) {
+    http.createServer((req, res) => {
+      handleVoiceOnly(req, res).catch((err) => {
+        console.error(err);
+        if (!res.headersSent) sendJSON(res, 500, { error: 'Error interno' });
+        else res.end();
+      });
+    }).listen(config.voicePort, '127.0.0.1', () => {
+      console.log(`Voz (Siri/Alexa) en http://127.0.0.1:${config.voicePort} ${config.voiceToken ? '' : '(falta voiceToken: apagada)'}`);
+    });
+  }
 }
 
 function shutdown() {

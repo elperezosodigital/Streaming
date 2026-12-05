@@ -1,0 +1,8 @@
+{
+  "name": "ticovibes-alexa",
+  "version": "1.0.0",
+  "description": "Skill de Alexa para controlar TicoVibes",
+  "main": "index.js",
+  "private": true,
+  "engines": { "node": ">=18" }
+}

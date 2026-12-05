@@ -1,0 +1,203 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "tico vibes",
+      "intents": [
+        {
+          "name": "PonerIntent",
+          "slots": [
+            {
+              "name": "consulta",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "pon {consulta}",
+            "ponme {consulta}",
+            "ponga {consulta}",
+            "que ponga {consulta}",
+            "reproduce {consulta}",
+            "reproduzca {consulta}",
+            "quiero ver {consulta}",
+            "pon la película {consulta}",
+            "pon la serie {consulta}",
+            "busca {consulta}",
+            "poner {consulta}",
+            "ver {consulta}",
+            "que reproduzca {consulta}"
+          ]
+        },
+        {
+          "name": "PausarIntent",
+          "slots": [
+            {
+              "name": "dispositivo",
+              "type": "DISPOSITIVO"
+            }
+          ],
+          "samples": [
+            "pausa",
+            "pausa la tele",
+            "pausa en {dispositivo}",
+            "pausa la {dispositivo}",
+            "pausa el {dispositivo}",
+            "que pause",
+            "que pause la {dispositivo}"
+          ]
+        },
+        {
+          "name": "SeguirIntent",
+          "slots": [
+            {
+              "name": "dispositivo",
+              "type": "DISPOSITIVO"
+            }
+          ],
+          "samples": [
+            "sigue",
+            "continúa",
+            "reanuda",
+            "sigue en {dispositivo}",
+            "continúa en la {dispositivo}",
+            "que siga",
+            "que continúe"
+          ]
+        },
+        {
+          "name": "SiguienteIntent",
+          "slots": [
+            {
+              "name": "dispositivo",
+              "type": "DISPOSITIVO"
+            }
+          ],
+          "samples": [
+            "siguiente",
+            "siguiente capítulo",
+            "el siguiente",
+            "pon el siguiente capítulo",
+            "siguiente en {dispositivo}",
+            "que ponga el siguiente"
+          ]
+        },
+        {
+          "name": "DetenerIntent",
+          "slots": [
+            {
+              "name": "dispositivo",
+              "type": "DISPOSITIVO"
+            }
+          ],
+          "samples": [
+            "detén la película",
+            "detén el video",
+            "quita la película",
+            "apaga el video",
+            "detén {dispositivo}",
+            "quita el video de la {dispositivo}"
+          ]
+        },
+        {
+          "name": "DispositivosIntent",
+          "slots": [],
+          "samples": [
+            "qué pantallas están conectadas",
+            "qué dispositivos hay",
+            "dónde puedo ver",
+            "qué reproductores están abiertos"
+          ]
+        },
+        {
+          "name": "AMAZON.PauseIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ResumeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NextIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.PreviousIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        }
+      ],
+      "types": [
+        {
+          "name": "DISPOSITIVO",
+          "values": [
+            {
+              "name": {
+                "value": "Sala",
+                "synonyms": [
+                  "la sala",
+                  "tele de la sala"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "Cuarto",
+                "synonyms": [
+                  "el cuarto",
+                  "habitación",
+                  "recámara"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "Fire TV",
+                "synonyms": [
+                  "fire",
+                  "la tele",
+                  "televisor"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "Mac",
+                "synonyms": [
+                  "la mac",
+                  "computadora"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "iPad",
+                "synonyms": [
+                  "tablet",
+                  "tableta"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
