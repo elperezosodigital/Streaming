@@ -14,7 +14,7 @@ struct ConnectView: View {
                     .clipShape(Circle())
                     .padding(.top, 50)
                 Text("TicoVibes").font(.largeTitle.weight(.bold)).foregroundStyle(pal.fg)
-                Text("Escribe la dirección de tu servidor. En la casa sirve la IP de la PC (por ejemplo 192.168.1.10); fuera de la casa, la dirección de Tailscale.")
+                Text("Escribe la dirección de tu servidor. En la casa sirve la IP de la PC (por ejemplo 192.168.1.10). Fuera de la casa, tu dominio (por ejemplo ticovibes.hernanshic.com) o la dirección de Tailscale.")
                     .font(.callout).foregroundStyle(pal.muted).multilineTextAlignment(.center)
                 TextField("192.168.1.10 o https://pc.tu-red.ts.net", text: $text)
                     .textInputAutocapitalization(.never)

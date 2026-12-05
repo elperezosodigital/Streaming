@@ -41,11 +41,25 @@ struct Api {
         var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
         while s.hasSuffix("/") { s.removeLast() }
         guard !s.isEmpty else { return nil }
-        if !s.hasPrefix("http://") && !s.hasPrefix("https://") { s = "http://" + s }
-        guard var c = URLComponents(string: s), c.host != nil else { return nil }
-        // Sin puerto y por http: el de TicoVibes. Por https (Tailscale) se deja el 443.
+        let lower = s.lowercased()
+        let hadScheme = lower.hasPrefix("http://") || lower.hasPrefix("https://")
+        if !hadScheme { s = "http://" + s }
+        guard var c = URLComponents(string: s), let host = c.host, !host.isEmpty else { return nil }
+        if !hadScheme && c.port == nil && !isHomeHost(host) {
+            // Un dominio de internet (ej. ticovibes.hernanshic.com, por Cloudflare): https sin puerto.
+            c.scheme = "https"
+        }
+        // Sin puerto y por http: el de TicoVibes. Por https se deja el 443.
         if c.port == nil && c.scheme == "http" { c.port = 8080 }
         return c.url
+    }
+
+    /// IP, localhost, nombre sin punto, .local o Tailscale (.ts.net): se habla por http al puerto 8080.
+    static func isHomeHost(_ host: String) -> Bool {
+        let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if h == "localhost" || !h.contains(".") || h.contains(":") { return true }
+        if h.hasSuffix(".local") || h.hasSuffix(".lan") || h.hasSuffix(".home") || h.hasSuffix(".ts.net") { return true }
+        return h.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
     }
 
     /// Lo que contesta /api/setup: las otras direcciones que anuncia el servidor.
