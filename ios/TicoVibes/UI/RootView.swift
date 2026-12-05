@@ -41,6 +41,10 @@ struct MainTabs: View {
                     NavigationStack { SongsView().mediaDestinations() }.withMiniPlayer()
                 }
                 .defaultVisibility(.hidden, for: .tabBar)
+                Tab("Pedidos", systemImage: "text.badge.plus", value: 15) {
+                    NavigationStack { RequestsView() }.withMiniPlayer()
+                }
+                .defaultVisibility(.hidden, for: .tabBar)
                 Tab("Descargas", systemImage: "arrow.down.circle", value: 14) {
                     NavigationStack { DownloadsView() }.withMiniPlayer()
                 }

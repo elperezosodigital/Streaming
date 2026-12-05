@@ -168,6 +168,23 @@ struct LibraryResponse: Codable {
     let items: [MediaItem]
     let shows: [ShowInfo]?
     let ffmpeg: Bool?
+    let requestsPending: Int?
+}
+
+/// Pedido de música ("¿me agregas este álbum?").
+struct MusicRequest: Codable, Identifiable, Hashable {
+    let id: String
+    let userId: String?
+    let userName: String?
+    let kind: String          // album | cancion | artista
+    let artist: String
+    let title: String?
+    let note: String?
+    let status: String        // pendiente | agregado | rechazado
+    let adminNote: String?
+    let createdAt: Double?
+
+    var kindLabel: String { kind == "album" ? "Álbum" : kind == "cancion" ? "Canción" : "Artista" }
 }
 
 struct Show: Identifiable, Hashable {
@@ -206,13 +223,15 @@ struct Library {
     let recentMovies: [MediaItem]
     let recentAlbums: [Album]
     let atmosAlbums: [Album]
+    let requestsPending: Int
     private let byId: [String: MediaItem]
 
-    static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false))
+    static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil))
 
     init(response r: LibraryResponse) {
         items = r.items
         ffmpeg = r.ffmpeg ?? false
+        requestsPending = r.requestsPending ?? 0
         byId = Dictionary(r.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let videos = r.items.filter { $0.isVideo }
         movies = videos.filter { !$0.isEpisode }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }

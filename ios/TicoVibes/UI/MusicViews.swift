@@ -26,6 +26,8 @@ struct MusicHomeView: View {
                 if lib.music.isEmpty {
                     Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
                         .foregroundStyle(pal.muted).padding()
+                    NavigationLink { RequestsView() } label: { Label("Pedir música", systemImage: "text.badge.plus") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false)).padding(.horizontal)
                 } else {
                     ForEach(MusicList.allCases.filter { $0 != .atmos || !lib.atmosAlbums.isEmpty }, id: \.self) { list in
                         NavigationLink(value: list) {
@@ -48,6 +50,24 @@ struct MusicHomeView: View {
                     } label: { Label("Aleatorio: toda la música", systemImage: "shuffle") }
                     .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     .padding()
+
+                    NavigationLink { RequestsView() } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(pal.accent).frame(width: 30)
+                            Text("Pedidos").font(.title3).foregroundStyle(pal.fg)
+                            Spacer()
+                            if lib.requestsPending > 0 {
+                                Text("\(lib.requestsPending)").font(.caption.weight(.bold)).foregroundStyle(pal.onAccent)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(pal.accent, in: RoundedRectangle(cornerRadius: 4))
+                            }
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal)
 
                     Text("Agregado recientemente").font(.title2.weight(.bold)).foregroundStyle(pal.fg)
                         .padding(.horizontal).padding(.top, 8)

@@ -100,6 +100,28 @@ struct Api {
         }
     }
 
+    // MARK: Pedidos de música
+
+    func requests() async throws -> [MusicRequest] { try await get("/api/requests") }
+
+    func createRequest(kind: String, artist: String, title: String?, note: String?) async throws -> MusicRequest {
+        var body: [String: Any] = ["kind": kind, "artist": artist]
+        if let title, !title.isEmpty { body["title"] = title }
+        if let note, !note.isEmpty { body["note"] = note }
+        return try await send("/api/requests", method: "POST", body: body)
+    }
+
+    func updateRequest(_ id: String, status: String, adminNote: String?) async throws -> MusicRequest {
+        var body: [String: Any] = ["status": status]
+        if let adminNote { body["adminNote"] = adminNote }
+        return try await send("/api/requests/\(id)", method: "PUT", body: body)
+    }
+
+    func deleteRequest(_ id: String) async throws {
+        struct Ok: Codable {}
+        let _: Ok = try await send("/api/requests/\(id)", method: "DELETE", body: [:])
+    }
+
     // MARK: Descargas
 
     struct DownloadStatus: Codable {
