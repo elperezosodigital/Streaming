@@ -55,6 +55,7 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
 
         BoxWithConstraints(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             val wide = maxWidth > maxHeight
+            val artBig = minOf(if (wide) maxHeight * 0.85f else maxWidth * 0.85f, 420.dp)
             val art: @Composable (Dp) -> Unit = { size ->
                 Poster(title, id?.let { "${api.baseUrl}/art/$it" }, api,
                     Modifier.size(size).clip(RoundedCornerShape(10.dp)), Icons.Filled.MusicNote)
@@ -95,11 +96,11 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                 }
             }
             if (wide) Row(verticalAlignment = Alignment.CenterVertically) {
-                art(minOf(maxHeight * 0.85f, 420.dp))
+                art(artBig)
                 Spacer(Modifier.width(40.dp))
                 Box(Modifier.weight(1f)) { controls() }
             } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                art(minOf(maxWidth * 0.85f, 420.dp))
+                art(artBig)
                 Spacer(Modifier.height(28.dp))
                 controls()
             }
