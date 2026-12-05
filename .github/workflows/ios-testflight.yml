@@ -28,8 +28,36 @@ jobs:
           KEY: ${{ secrets.APPSTORE_KEY }}
         run: |
           mkdir -p "$RUNNER_TEMP/keys"
-          printf '%s\n' "$KEY" > "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8"
-          echo "KEY_PATH=$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8" >> "$GITHUB_ENV"
+          OUT="$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8"
+          # Acepta la clave pegada de cualquier forma: el .p8 completo, solo el texto del medio,
+          # todo en una línea, con comillas o en base64. La rearma como PEM válido.
+          OUT="$OUT" python3 - <<'PY'
+          import base64, os, re, sys
+          raw = os.environ.get("KEY", "")
+          txt = raw.replace("\r", "").strip().strip('"').strip("'").replace("\\n", "\n").strip()
+          if "BEGIN" not in txt:
+              try:
+                  dec = base64.b64decode(re.sub(r"\s+", "", txt), validate=True)
+                  if b"BEGIN" in dec:
+                      txt = dec.decode("utf-8", "ignore").replace("\r", "").strip()
+              except Exception:
+                  pass
+          body = re.sub(r"-----(BEGIN|END)[A-Z ]*-----", "", txt)
+          body = re.sub(r"[^A-Za-z0-9+/=]", "", body)
+          if len(body) < 100:
+              print("::error::El secreto APPSTORE_KEY está vacío o incompleto (tiene %d caracteres útiles). "
+                    "Abrí el archivo AuthKey_XXXX.p8 con TextEdit y pegá TODO su contenido en el secreto." % len(body))
+              sys.exit(1)
+          lines = [body[i:i+64] for i in range(0, len(body), 64)]
+          pem = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(lines) + "\n-----END PRIVATE KEY-----\n"
+          open(os.environ["OUT"], "w").write(pem)
+          PY
+          if ! openssl pkey -in "$OUT" -noout 2>/dev/null; then
+            echo "::error::El secreto APPSTORE_KEY no es una clave .p8 válida. Bajala de nuevo en App Store Connect (Users and Access → Integrations) y pegá todo el archivo, incluidas las líneas BEGIN y END."
+            exit 1
+          fi
+          echo "Clave lista y válida."
+          echo "KEY_PATH=$OUT" >> "$GITHUB_ENV"
       - name: Archivar (firma automática con la clave)
         working-directory: ios
         run: |
