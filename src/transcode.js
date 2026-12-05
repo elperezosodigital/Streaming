@@ -2,6 +2,8 @@
 'use strict';
 
 const { spawn, execFile } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
@@ -34,12 +36,16 @@ function firstNumber(v) {
 }
 
 // Duración, códecs y etiquetas (artista, álbum, pista...). En caché por archivo.
+function isAtmos(stream) {
+  return !!(stream && /atmos/i.test(stream.profile || '') && ['eac3', 'truehd'].includes(stream.codec_name));
+}
+
 function probe(file) {
   if (probeCache.has(file)) return Promise.resolve(probeCache.get(file));
   return limit(() => new Promise((resolve) => {
     execFile(FFPROBE, [
       '-v', 'error',
-      '-show_entries', 'format=duration:format_tags:stream=codec_type,codec_name,width,height,color_transfer,pix_fmt:stream_tags',
+      '-show_entries', 'format=duration:format_tags:stream=codec_type,codec_name,profile,channels,width,height,color_transfer,pix_fmt:stream_tags',
       '-of', 'json', file,
     ], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       if (err) return resolve(null);
@@ -62,6 +68,11 @@ function probe(file) {
           // HDR10 / HLG: al convertir hay que pasarlo a colores normales (SDR) o se ve lavado.
           hdr: video ? ['smpte2084', 'arib-std-b67'].includes(video.color_transfer) : false,
           audio: audio ? audio.codec_name : null,
+          audioProfile: audio && audio.profile && audio.profile !== 'unknown' ? audio.profile : null,
+          channels: audio ? audio.channels || null : null,
+          // Dolby Atmos: ffprobe (6.1 o más nuevo) lo dice en el perfil del audio:
+          // "Dolby Digital Plus + Dolby Atmos" (E-AC-3 JOC, m4a/mp4) o "Dolby TrueHD + Dolby Atmos" (mkv).
+          atmos: isAtmos(audio),
           hasEmbeddedArt: streams.some((s) => s.codec_type === 'video' && ['mjpeg', 'png'].includes(s.codec_name)),
           tags: {
             title: tags.title || null,
@@ -192,4 +203,25 @@ async function streamTranscoded(item, startSeconds, req, res, quality = 'origina
   ff.on('close', () => res.end());
 }
 
-module.exports = { hasFfmpeg, probe, extractImage, streamTranscoded, detectCapabilities, buildArgs, caps, QUALITIES };
+// Copia en estéreo (AAC) de una canción en Dolby Atmos / E-AC-3 / TrueHD, para navegadores que no
+// decodifican ese audio (Chrome, Firefox). Se hace una vez y se guarda; así se puede adelantar normal.
+const stereoJobs = new Map();
+function makeStereo(file, out) {
+  if (stereoJobs.has(out)) return stereoJobs.get(out);
+  const tmp = `${out}.${process.pid}.tmp.m4a`;
+  const job = new Promise((resolve, reject) => {
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    const ff = spawn(FFMPEG, ['-v', 'error', '-y', '-i', file, '-map', '0:a:0', '-vn', '-c:a', 'aac', '-b:a', '256k', '-ac', '2',
+      '-movflags', '+faststart', tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    ff.stderr.on('data', (d) => { err += d; });
+    ff.on('error', reject);
+    ff.on('close', (code) => {
+      if (code === 0) { fs.renameSync(tmp, out); resolve(out); } else { fs.rmSync(tmp, { force: true }); reject(new Error(err.trim() || `ffmpeg ${code}`)); }
+    });
+  }).finally(() => stereoJobs.delete(out));
+  stereoJobs.set(out, job);
+  return job;
+}
+
+module.exports = { hasFfmpeg, probe, isAtmos, makeStereo, extractImage, streamTranscoded, detectCapabilities, buildArgs, caps, QUALITIES };
