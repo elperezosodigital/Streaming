@@ -135,6 +135,10 @@ fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean
                     modifier = Modifier.weight(1f).focusRequester(focus)) { nav.play(tracks, 0, false) }
                 TvButton("Aleatorio", Icons.Filled.Shuffle, primary = false, modifier = Modifier.weight(1f)) { nav.play(tracks.shuffled(), 0, false) }
             }
+            val pending = tracks.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
+            Spacer(Modifier.height(10.dp))
+            if (pending.isNotEmpty()) TvButton("Descargar álbum", Icons.Filled.Download, primary = false, modifier = Modifier.fillMaxWidth()) { nav.download(pending) }
+            else Text("Álbum descargado", color = CR.Verde, style = MaterialTheme.typography.bodySmall)
         }
     }
 
@@ -149,7 +153,7 @@ fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean
                 }
                 Spacer(Modifier.width(28.dp))
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 32.dp)) {
-                    itemsIndexed(tracks, key = { _, it -> it.id }) { i, t -> SongRow(t, api, false, i + 1) { nav.play(tracks, i, false) } }
+                    itemsIndexed(tracks, key = { _, it -> it.id }) { i, t -> SongRow(t, api, false, i + 1, nav) { nav.play(tracks, i, false) } }
                 }
             }
         } else {
@@ -163,14 +167,14 @@ fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean
                     header(true)
                     Spacer(Modifier.height(12.dp))
                 }
-                itemsIndexed(tracks, key = { _, it -> it.id }) { i, t -> SongRow(t, api, false, i + 1) { nav.play(tracks, i, false) } }
+                itemsIndexed(tracks, key = { _, it -> it.id }) { i, t -> SongRow(t, api, false, i + 1, nav) { nav.play(tracks, i, false) } }
             }
         }
     }
 }
 
 @Composable
-fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, onClick: () -> Unit) {
+fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, nav: Nav? = null, onClick: () -> Unit) {
     Column {
         Row(
             Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f, onClick = onClick)
@@ -191,6 +195,7 @@ fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, onClick: 
                 if (leadingArt) Text(t.artistName(), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
             }
             if (t.durationSec > 0) Text(formatTime(t.durationSec * 1000), color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
+            if (nav != null) DownloadIcon(t, nav)
         }
         HorizontalDivider(Modifier.padding(start = if (leadingArt) 62.dp else 38.dp), color = CR.AzulPanel)
     }

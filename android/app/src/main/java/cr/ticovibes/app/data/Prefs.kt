@@ -40,6 +40,11 @@ class Prefs(context: Context) {
         get() = sp.getString("theme_$userId", "") ?: ""
         set(v) = sp.edit().putString("theme_$userId", v).apply()
 
+    /** Última calidad elegida para descargar videos. */
+    var downloadQuality: String
+        get() = sp.getString("downloadQuality", "720") ?: "720"
+        set(v) = sp.edit().putString("downloadQuality", v).apply()
+
     val isConfigured get() = server.isNotBlank()
     val isLoggedIn get() = token.isNotBlank()
 
@@ -98,6 +103,19 @@ class Prefs(context: Context) {
             }
         }
         e.apply()
+    }
+
+    /** Progreso visto sin conexión, pendiente de mandar al servidor. */
+    fun queueProgress(id: String, t: Long, duration: Long, updatedAt: Long) {
+        ps.edit().putString("pend_$id", "$t,$duration,$updatedAt").apply()
+    }
+
+    /** Manda lo pendiente; lo que el servidor acepta se borra de la cola. */
+    fun flushProgress(api: Api) {
+        ps.all.filterKeys { it.startsWith("pend_") }.forEach { (k, v) ->
+            val (t, d, u) = (v as? String)?.split(",")?.mapNotNull { it.toLongOrNull() }?.takeIf { it.size == 3 } ?: return@forEach
+            if (api.saveProgressBlocking(k.removePrefix("pend_"), t, d, u)) ps.edit().remove(k).apply()
+        }
     }
 
     fun isWatched(id: String) = ps.getBoolean("done_$id", false)
