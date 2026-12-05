@@ -63,7 +63,6 @@ struct ProfileBubble: View {
     var size: CGFloat = 96
 
     var body: some View {
-        let pal = Themes.byId(user.theme)
         VStack(spacing: 8) {
             Avatar(user: user, size: size)
             Text(user.name).font(.headline).foregroundStyle(AppModel.shared.palette.fg)
