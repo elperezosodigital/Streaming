@@ -1,6 +1,17 @@
 package cr.ticovibes.app.data
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/**
+ * Por dónde hablamos con el servidor ahora mismo: la dirección de la casa o la de internet
+ * (Cloudflare, solo música). Es global para que toda la app use la misma.
+ */
+object Route {
+    var away by mutableStateOf(false)
+}
 
 /** Ajustes, usuario y progreso de reproducción guardados en el dispositivo. */
 class Prefs(context: Context) {
@@ -13,6 +24,29 @@ class Prefs(context: Context) {
     var server: String
         get() = sp.getString("server", "") ?: ""
         set(v) = sp.edit().putString("server", v).apply()
+
+    /** Dirección de internet (solo música) que el servidor anuncia; se usa fuera de casa. */
+    var awayServer: String
+        get() = sp.getString("awayServer", "") ?: ""
+        set(v) = sp.edit().putString("awayServer", v).apply()
+
+    /** La dirección que se usa ahora: la de la casa, o la de internet si la casa no contesta. */
+    val activeServer get() = if (Route.away && awayServer.isNotBlank()) awayServer else server
+
+    /**
+     * Prueba la casa (2,5 s). Si contesta, se usa y se guarda su dirección de internet;
+     * si no, se pasa a la de internet. Llamar fuera del hilo principal.
+     */
+    fun pickRoute() {
+        if (server.isBlank()) return
+        val home = Api.probe(server)
+        if (home != null) {
+            if (home.isNotBlank()) awayServer = home
+            Route.away = false
+        } else if (awayServer.isNotBlank()) {
+            Route.away = Api.probe(awayServer, 6000) != null
+        }
+    }
 
     /** Contraseña de servidores viejos sin usuarios (Basic auth). */
     var password: String
@@ -70,7 +104,7 @@ class Prefs(context: Context) {
         get() = sp.getString("deviceName", "") ?: ""
         set(v) = sp.edit().putString("deviceName", v).apply()
 
-    fun api() = Api(server, password, token)
+    fun api() = Api(activeServer, password, token)
 
     fun position(id: String): Long = ps.getLong("pos_$id", 0L)
     fun duration(id: String): Long = ps.getLong("dur_$id", 0L)

@@ -15,6 +15,10 @@ final class AppModel {
 
     var serverText: String { didSet { ud.set(serverText, forKey: "server") } }
     private(set) var token: String { didSet { ud.set(token, forKey: "token") } }
+    /// Dirección de internet (Cloudflare, solo música) que anuncia el servidor; se usa fuera de casa.
+    private(set) var awayText: String { didSet { ud.set(awayText, forKey: "awayServer") } }
+    /// true cuando la casa no contesta y hablamos por la dirección de internet.
+    private(set) var away = false
     private(set) var user: UserProfile?
     var palette: TicoPalette = Themes.volcan
     var library: Library = .empty
@@ -38,12 +42,32 @@ final class AppModel {
         return token.isEmpty || user == nil ? .profiles : .ready
     }
 
-    var api: Api { Api(baseURL: Api.normalize(serverText) ?? URL(string: "http://localhost:8080")!, token: token) }
+    var api: Api {
+        let home = Api.normalize(serverText) ?? URL(string: "http://localhost:8080")!
+        let base = away ? (Api.normalize(awayText) ?? home) : home
+        return Api(baseURL: base, token: token)
+    }
+
+    /// Prueba la casa (2,5 s): si contesta se usa y se guarda su dirección de internet;
+    /// si no, se pasa a la de internet (solo música). Devuelve true si cambió.
+    @discardableResult
+    func pickRoute() async -> Bool {
+        guard let home = Api.normalize(serverText) else { return false }
+        let before = away
+        if let pub = await Api.probe(home) {
+            if !pub.isEmpty { awayText = pub }
+            away = false
+        } else if let out = Api.normalize(awayText) {
+            away = await Api.probe(out, timeout: 6) != nil
+        }
+        return away != before
+    }
 
     private init() {
         serverText = ud.string(forKey: "server") ?? ""
         connected = ud.bool(forKey: "connected")
         token = ud.string(forKey: "token") ?? ""
+        awayText = ud.string(forKey: "awayServer") ?? ""
         preferredQuality = VideoQuality(rawValue: ud.string(forKey: "quality") ?? "") ?? .original
         cellularQuality = VideoQuality(rawValue: ud.string(forKey: "qualityCell") ?? "") ?? .q720
         if let data = ud.data(forKey: "user"), let u = try? JSONDecoder().decode(UserProfile.self, from: data) {
@@ -115,10 +139,11 @@ final class AppModel {
         guard !token.isEmpty else { return }
         loading = true
         defer { loading = false }
+        await pickRoute()
         do {
             let (resp, data) = try await api.library()
             library = Library(response: resp)
-            try? data.write(to: Self.libraryCache, options: .atomic)
+            if !away { try? data.write(to: Self.libraryCache, options: .atomic) } // afuera solo llega la música
             TicoShortcuts.updateAppShortcutParameters()
             await flushPendingProgress()
             if let p = try? await api.progress() {

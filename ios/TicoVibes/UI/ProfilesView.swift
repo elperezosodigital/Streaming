@@ -45,6 +45,7 @@ struct ProfilesView: View {
 
     private func load() async {
         error = nil
+        await AppModel.shared.pickRoute()
         do { kind = try await AppModel.shared.api.serverKind() }
         catch { self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
     }
