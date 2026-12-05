@@ -67,7 +67,8 @@ const THEMES = [
 ];
 // Temas con imágenes realistas (las demás usan los dibujos SVG de public/skins/).
 const PHOTO_THEMES = new Set(['carreta']);
-const themeLogo = (t) => (PHOTO_THEMES.has(t) ? `/skins/${t}/logo.webp` : `/skins/${t}-logo.svg`);
+const PHOTO_LOGOS = new Set(['carreta', 'volcan']);
+const themeLogo = (t) => (PHOTO_LOGOS.has(t) ? `/skins/${t}/logo.webp` : `/skins/${t}-logo.svg`);
 const themeCard = (t) => (PHOTO_THEMES.has(t) ? `/skins/${t}/tarjeta.webp` : `/skins/${t}-scene.svg`);
 function applyTheme(theme) {
   const t = THEMES.some(([id]) => id === theme) ? theme : 'volcan';
