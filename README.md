@@ -76,6 +76,17 @@ programada *TicoVibes* que lo arranca al encender la PC (aunque nadie inicie ses
 solo para la red de la casa y al final muestra la dirección para entrar. Volver a ejecutarlo actualiza
 el programa sin tocar `data\`. El registro queda en `C:\TicoVibes\logs\ticovibes.log`.
 
+**SSD con formato Mac (APFS) leído a través de WSL.** Si el disco se monta en WSL con `apfs-fuse` (y se ve
+como `\\wsl.localhost\Ubuntu\mnt\mac`), instala así para que TicoVibes corra con tu usuario y monte el disco
+solo al iniciar sesión (solo lee el disco):
+
+```powershell
+$env:TICOVIBES_SSD_MAC='1'; irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar.ps1 | iex
+```
+
+Opcionales: `TICOVIBES_WSL_DISTRO` (por defecto `Ubuntu`) y `TICOVIBES_WSL_PUNTO` (por defecto `/mnt/mac`). Para que
+arranque solo después de un reinicio, activa el inicio de sesión automático de Windows.
+
 **Instalación a mano:**
 
 1. Instala Node.js (versión LTS) desde https://nodejs.org.

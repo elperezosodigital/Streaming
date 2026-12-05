@@ -8,6 +8,8 @@
 #   1. Instala con winget lo que falte: Node.js LTS, ffmpeg y Git.
 #   2. Descarga o actualiza el código en C:\TicoVibes (sus datos en data\ no se tocan).
 #   3. Crea la tarea programada "TicoVibes" que lo arranca al encender la PC, aunque nadie inicie sesión.
+#      Con TICOVIBES_SSD_MAC=1 la tarea corre con tu usuario al iniciar sesión y antes monta el SSD Mac (APFS)
+#      en WSL con scripts\windows\montar-ssd-mac.ps1 (WSL solo existe dentro de una sesión de usuario).
 #   4. Abre el puerto 8080 en el Firewall SOLO para la red local (perfil Privado, subred local).
 #   5. Arranca el servidor y prueba que responda.
 # No pide ni guarda claves: la clave de TMDB y el PIN de administrador se ponen en la página.
@@ -18,6 +20,7 @@ param(
   [int]$Puerto = 8080
 )
 $ErrorActionPreference = 'Stop'
+$ssdMac = $env:TICOVIBES_SSD_MAC -eq '1'
 $Repo = 'https://github.com/elperezosodigital/Streaming.git'
 function Paso($t) { Write-Host "`n==> $t" -ForegroundColor Cyan }
 
@@ -90,11 +93,24 @@ cd /d "$Carpeta"
 set "FFMPEG_PATH=$ffmpeg"
 set "FFPROBE_PATH=$ffprobe"
 set "PORT=$Puerto"
+$(if ($ssdMac) { "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Carpeta\scripts\windows\montar-ssd-mac.ps1`" >> `"$logs\ticovibes.log`" 2>&1" })
 "$node" src\server.js >> "$logs\ticovibes.log" 2>&1
 "@ | Set-Content -Encoding ASCII $cmd
-$accion = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$cmd`"" -WorkingDirectory $Carpeta
-$cuando = New-ScheduledTaskTrigger -AtStartup
-$quien = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+if ($ssdMac) {
+  # WSL y \\wsl.localhost solo existen en la sesión del usuario: la tarea corre con tu usuario al iniciar sesión,
+  # con permisos de administrador (wsl --mount los pide) y sin ventana visible.
+  $usuario = "$env:USERDOMAIN\$env:USERNAME"
+  $vbs = Join-Path $Carpeta 'iniciar-oculto.vbs'
+  "CreateObject(`"WScript.Shell`").Run `"`"`"$cmd`"`"`", 0, True" | Set-Content -Encoding ASCII $vbs
+  $accion = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$vbs`"" -WorkingDirectory $Carpeta
+  $cuando = New-ScheduledTaskTrigger -AtLogOn -User $usuario
+  $quien = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Highest
+  Write-Host "La tarea corre como $usuario al iniciar sesión y monta el SSD Mac antes de arrancar."
+} else {
+  $accion = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$cmd`"" -WorkingDirectory $Carpeta
+  $cuando = New-ScheduledTaskTrigger -AtStartup
+  $quien = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+}
 $ajustes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
 Stop-ScheduledTask -TaskName 'TicoVibes' -ErrorAction SilentlyContinue
 Register-ScheduledTask -TaskName 'TicoVibes' -Action $accion -Trigger $cuando -Principal $quien -Settings $ajustes -Description 'Servidor de streaming TicoVibes' -Force | Out-Null
@@ -117,7 +133,7 @@ if ($redes | Where-Object { $_.NetworkCategory -eq 'Public' }) {
 
 Paso 'Prueba'
 $ok = $false
-for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+for ($i = 0; $i -lt $(if ($ssdMac) { 180 } else { 30 }) -and -not $ok; $i++) {
   Start-Sleep 1
   try { $r = Invoke-WebRequest -UseBasicParsing "http://localhost:$Puerto/" -TimeoutSec 3; $ok = $r.StatusCode -eq 200 } catch {}
 }
