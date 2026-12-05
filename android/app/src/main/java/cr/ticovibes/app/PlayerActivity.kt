@@ -1,6 +1,9 @@
 package cr.ticovibes.app
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -73,7 +76,16 @@ class PlayerActivity : ComponentActivity() {
         prefs = Prefs(this)
         cr.ticovibes.app.ui.Themes.current = cr.ticovibes.app.ui.Themes.byId(prefs.theme)
         queue = parseQueue(intent.getStringExtra(EXTRA_QUEUE) ?: "[]")
+
+        // Volver a "Reproduciendo" desde la notificación o el mini reproductor.
+        if (intent.getBooleanExtra(EXTRA_ATTACH, false)) {
+            val p = MusicService.instance
+            if (p == null || p.mediaItemCount == 0) { finish(); return }
+            showMusic(p); return
+        }
         if (queue.isEmpty()) { finish(); return }
+        if (queue.all { it.audio }) { startMusic(); return }
+        MusicService.pause() // un video pausa la música
         val start = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(queue.indices)
         val resume = intent.getBooleanExtra(EXTRA_RESUME, true)
         val api = prefs.api()
@@ -89,8 +101,7 @@ class PlayerActivity : ComponentActivity() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
-        val audioOnly = queue.all { it.audio }
-        if (!audioOnly) view = PlayerView(this).apply {
+        view = PlayerView(this).apply {
             player = this@PlayerActivity.player
             keepScreenOn = true
             setShowNextButton(queue.size > 1)
@@ -99,8 +110,7 @@ class PlayerActivity : ComponentActivity() {
             defaultArtwork = ContextCompat.getDrawable(this@PlayerActivity, R.drawable.tv_banner)
             controllerShowTimeoutMs = 4000
         }
-        if (audioOnly) setContent { TicoTheme { NowPlaying(player, api) { finish() } } }
-        else setContentView(view!!)
+        setContentView(view!!)
 
         val startSeconds = intent.getLongExtra(EXTRA_START_SECONDS, 0L)
         val startMs = when {
@@ -132,6 +142,31 @@ class PlayerActivity : ComponentActivity() {
         player.playWhenReady = true
     }
 
+    private var musicMode = false
+
+    /** Música: usa el reproductor del servicio para que siga sonando fuera de la app. */
+    private fun startMusic() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        val p = MusicService.player(this)
+        MusicService.refreshAuth(this)
+        val start = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(queue.indices)
+        p.setMediaItems(queue.map { mediaItemFor(it, direct = true) }, start, 0L)
+        p.prepare()
+        p.play()
+        showMusic(p)
+    }
+
+    private fun showMusic(p: ExoPlayer) {
+        musicMode = true
+        player = p
+        ContextCompat.startForegroundService(this, Intent(this, MusicService::class.java))
+        RemoteControl.player = p
+        RemoteControl.playerActivity = this
+        setContent { TicoTheme { NowPlaying(p, prefs.api()) { finish() } } }
+    }
+
     private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem {
         val api = prefs.api()
         val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
@@ -152,7 +187,7 @@ class PlayerActivity : ComponentActivity() {
             .setSubtitleConfigurations(subs)
             .setMediaMetadata(
                 MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
-                    .setArtworkUri(Uri.parse("${api.baseUrl}/art/${e.id}")).build()
+                    .setArtworkUri(Uri.parse(api.withToken("${api.baseUrl}/art/${e.id}"))).build()
             )
             .build()
     }
@@ -211,13 +246,14 @@ class PlayerActivity : ComponentActivity() {
         super.onStop()
         handler.removeCallbacks(saver)
         savePosition()
-        if (::player.isInitialized && !(queue.firstOrNull()?.audio ?: false)) player.pause()
+        if (::player.isInitialized && !musicMode) player.pause()
     }
 
     override fun onDestroy() {
         if (RemoteControl.playerActivity === this) { RemoteControl.player = null; RemoteControl.playerActivity = null }
         session?.release()
-        if (::player.isInitialized) player.release()
+        // La música no se detiene al cerrar la pantalla: el servicio la sigue tocando.
+        if (::player.isInitialized && !musicMode) player.release()
         io.shutdown()
         super.onDestroy()
     }
@@ -227,6 +263,11 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_INDEX = "index"
         private const val EXTRA_RESUME = "resume"
         const val EXTRA_START_SECONDS = "startSeconds"
+        private const val EXTRA_ATTACH = "attach"
+
+        fun attachIntent(ctx: Context): Intent =
+            Intent(ctx, PlayerActivity::class.java).putExtra(EXTRA_ATTACH, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
         fun intent(ctx: Context, items: List<Item>, index: Int, resume: Boolean): Intent {
             val arr = JSONArray()

@@ -11,6 +11,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private var refreshTick by mutableIntStateOf(0)
     private val stack = mutableStateListOf<Screen>()
     private var tab by mutableStateOf(Tab.Inicio)
+    private var musicPlayer by mutableStateOf<androidx.media3.common.Player?>(null)
 
     private val isTv by lazy {
         (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -107,6 +110,10 @@ class MainActivity : ComponentActivity() {
                             is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav) }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
                         }
+                        if (stack.last() !is Screen.Connect && stack.last() !is Screen.Profiles && stack.last() != Screen.Setup) {
+                            MiniPlayer(musicPlayer, api, { startActivity(PlayerActivity.attachIntent(this@MainActivity)) },
+                                Modifier.align(androidx.compose.ui.Alignment.BottomCenter).widthIn(max = 700.dp))
+                        }
                     }
                 }
             }
@@ -115,6 +122,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        musicPlayer = MusicService.instance
         refreshTick++ // al volver del reproductor, actualizar "Continuar viendo" y barras de progreso
         if (library != null) syncProgress()
     }
@@ -184,6 +192,7 @@ class MainActivity : ComponentActivity() {
         val api = prefs.api()
         lifecycleScope.launch { api.logout() }
         prefs.logout()
+        MusicService.instance?.let { it.stop(); it.clearMediaItems() }
         library = null
         stack.clear(); stack.add(Screen.Loading)
         chooseProfile()

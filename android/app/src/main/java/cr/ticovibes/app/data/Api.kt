@@ -101,6 +101,10 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     fun posterUrl(item: MediaItem): String? = item.poster?.let { if (it.startsWith("http")) it else baseUrl + it }
 
+    /** Para imágenes que carga el sistema (notificación) sin poder mandar headers. */
+    fun withToken(url: String): String =
+        if (token.isEmpty()) url else url + (if ('?' in url) "&" else "?") + "token=" + java.net.URLEncoder.encode(token, "UTF-8")
+
     fun absolute(path: String?): String? = path?.let { if (it.startsWith("http")) it else baseUrl + it }
 
     /** Póster de una serie (el servidor usa el del primer episodio si no hay). */

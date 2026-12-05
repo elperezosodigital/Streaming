@@ -94,12 +94,12 @@ object RemoteControl {
     private fun handle(app: Context, json: String) {
         val msg = runCatching { JSONObject(json) }.getOrNull() ?: return
         main.post {
-            val p = player
+            val p = player ?: MusicService.instance
             when (msg.optString("action")) {
                 "play" -> play(app, msg.optString("id"), msg.optLong("t", 0L))
                 "pause" -> p?.pause()
                 "resume" -> p?.play()
-                "stop" -> playerActivity?.finish()
+                "stop" -> { MusicService.pause(); playerActivity?.finish() }
                 "next" -> p?.seekToNextMediaItem()
                 "previous" -> p?.seekToPreviousMediaItem()
             }
@@ -114,6 +114,7 @@ object RemoteControl {
             .putExtra(PlayerActivity.EXTRA_START_SECONDS, t)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         playerActivity?.finish()
+        if (!item.isAudio) MusicService.pause()
         app.startActivity(intent)
     }
 }

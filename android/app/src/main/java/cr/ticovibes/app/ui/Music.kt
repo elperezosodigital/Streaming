@@ -182,3 +182,36 @@ fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, onClick: 
 
 /** Texto tocable sin decoración (el artista en rojo, como enlace). */
 fun Modifier.clickable0(onClick: () -> Unit): Modifier = this.then(Modifier.tvFocusable(RoundedCornerShape(4.dp), grow = 1.02f, onClick = onClick))
+
+/** Barra de abajo con lo que está sonando; tocarla abre "Reproduciendo". */
+@Composable
+fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    if (player == null) return
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(player) { while (true) { tick++; kotlinx.coroutines.delay(1000) } }
+    val id = remember(tick) { player.currentMediaItem?.mediaId }
+    val title = remember(tick) { player.mediaMetadata.title?.toString() ?: "" }
+    val artist = remember(tick) { player.mediaMetadata.artist?.toString() ?: "" }
+    val playing = remember(tick) { player.isPlaying }
+    if (id == null) return
+    Row(
+        modifier.fillMaxWidth().padding(8.dp)
+            .tvFocusable(RoundedCornerShape(8.dp), grow = 1.01f, onClick = onOpen)
+            .background(CR.AzulPanel)
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Poster(title, "${api.baseUrl}/art/$id", api, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)), Icons.Filled.MusicNote)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(artist, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
+        }
+        Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { if (playing) player.pause() else player.play(); tick++ }.padding(8.dp)) {
+            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pausa" else "Reproducir", Modifier.size(30.dp))
+        }
+        Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { player.seekToNext(); tick++ }.padding(8.dp)) {
+            Icon(Icons.Filled.SkipNext, "Siguiente", Modifier.size(30.dp))
+        }
+    }
+}
