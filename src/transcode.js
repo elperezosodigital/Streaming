@@ -120,7 +120,7 @@ const HW_ENCODERS = [
   { name: 'h264_amf', label: 'AMD (AMF)' },
   { name: 'h264_videotoolbox', label: 'Apple (VideoToolbox)' },
 ];
-const caps = { encoder: 'libx264', encoderLabel: 'Procesador (libx264)', hwaccel: false, tonemap: false };
+const caps = { encoder: 'libx264', encoderLabel: 'Procesador (libx264)', hwaccel: false, tonemap: false, qsvFull: false, qsvTonemap: false };
 
 function run(args) {
   return new Promise((resolve) => execFile(FFMPEG, args, { timeout: 15000 }, (err, stdout) => resolve(err ? null : stdout)));
@@ -141,6 +141,16 @@ async function detectCapabilities(pref = 'auto') {
       caps.hwaccel = true;
       break;
     }
+  }
+  if (caps.encoder === 'h264_qsv') {
+    // Quick Sync de punta a punta: decodificar, achicar y pasar HDR a SDR en la GPU de Intel, sin que los
+    // cuadros 4K pasen por el procesador. Se prueba con un video sintético; si falla, se sigue como antes.
+    const qsvTest = (vpp) => run(['-hide_banner', '-loglevel', 'error', '-init_hw_device', 'qsv=hw', '-filter_hw_device', 'hw',
+      '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:d=0.5', '-frames:v', '5', '-vf',
+      `format=p010le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,hwupload=extra_hw_frames=16,${vpp}`,
+      '-c:v', 'h264_qsv', '-f', 'null', '-']);
+    caps.qsvFull = (await qsvTest('vpp_qsv=w=1280:format=nv12')) !== null;
+    caps.qsvTonemap = caps.qsvFull && (await qsvTest('vpp_qsv=w=1280:format=nv12:tonemap=1')) !== null;
   }
   return caps;
 }
@@ -174,11 +184,13 @@ function buildArgs(file, info, startSeconds, quality) {
     args.push('-c:v', 'copy');
   } else {
     const filters = [];
+    // Primero se achica y después se pasan los colores HDR a normales: el tonemap trabaja con
+    // números decimales por píxel, y en 1080p son 4 veces menos píxeles que en 4K.
+    if (needsScale) filters.push(`scale=${q.width}:-2`);
     if (info.hdr && caps.tonemap) {
       filters.push('zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709',
         'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv');
     }
-    if (needsScale) filters.push(`scale=${q.width}:-2`);
     filters.push(caps.encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
     // Sin calidad elegida (archivo mkv/avi en "original"): una tasa acorde al tamaño.
     const kbps = q ? q.bitrate : (info.width >= 3000 ? 20000 : info.width >= 1600 ? 8000 : 4000);
