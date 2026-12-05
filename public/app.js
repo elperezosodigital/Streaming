@@ -94,6 +94,7 @@ function showUserChip() {
 async function showLogin() {
   const box = $('#login');
   box.hidden = false;
+  box.classList.remove('pin-mode');
   box.replaceChildren();
   const setup = await fetch('/api/setup').then((r) => r.json()).catch(() => ({}));
   const brand = el('div', { class: 'brand-big' }, el('img', { src: themeLogo(document.documentElement.dataset.theme), alt: '' }),
@@ -144,15 +145,61 @@ async function pickUser(u, pinArea) {
     return true;
   };
   if (!u.hasPin) { await enter(''); return; }
-  const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: `PIN de ${u.name}`, autocomplete: 'current-password' });
-  const err = el('p', { class: 'error' });
-  const form = el('form', { class: 'login-box' }, pin, err, el('button', { class: 'primary', type: 'submit' }, 'Entrar'));
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (!(await enter(pin.value))) { err.textContent = 'PIN incorrecto'; pin.select(); }
-  });
-  pinArea.replaceChildren(form);
-  pin.focus();
+  showPinPad(u, enter);
+}
+
+// Teclado de PIN (mismo estilo que la app HRE): logo, "Ingrese su clave", círculos y teclado 3x4.
+function showPinPad(u, enter) {
+  const box = $('#login');
+  box.classList.add('pin-mode');
+  let code = '';
+  let busy = false;
+  const dots = el('div', { class: 'pin-dots', 'aria-live': 'polite' });
+  const msg = el('p', { class: 'pin-msg' });
+  const draw = () => {
+    const n = Math.max(6, code.length);
+    dots.replaceChildren(...Array.from({ length: n }, (_, i) => el('i', { class: i < code.length ? 'on' : '' })));
+    dots.setAttribute('aria-label', `${code.length} dígitos`);
+  };
+  const close = () => { document.removeEventListener('keydown', onKey); box.classList.remove('pin-mode'); };
+  const submit = async () => {
+    if (busy || !code) return;
+    busy = true;
+    const ok = await enter(code);
+    busy = false;
+    if (ok) { close(); return; }
+    code = '';
+    draw();
+    msg.textContent = 'Clave incorrecta';
+    card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+  };
+  const press = (k) => {
+    if (k === 'ok') return submit();
+    msg.textContent = '';
+    if (k === 'del') code = code.slice(0, -1);
+    else if (code.length < 32) code += k;
+    draw();
+  };
+  const onKey = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); press('ok'); }
+    else if (e.key === 'Backspace') { e.preventDefault(); press('del'); }
+    else if (e.key === 'Escape') { close(); showLogin(); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); press(e.key); }
+  };
+  document.addEventListener('keydown', onKey);
+  const key = (k, label, cls = '', aria = label) => el('button', { type: 'button', class: `pin-key ${cls}`, 'aria-label': aria, onclick: () => press(k) }, label);
+  const keys = el('div', { class: 'pin-keys' },
+    ...['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => key(d, d)),
+    key('ok', '✓', 'ok', 'Entrar'), key('0', '0'), key('del', '⌫', '', 'Borrar'));
+  const card = el('div', { class: 'pin-card' },
+    el('button', { type: 'button', class: 'pin-back', onclick: () => { close(); showLogin(); } }, '‹ Perfiles'),
+    el('img', { class: 'pin-logo', src: themeLogo(u.theme), alt: 'TicoVibes' }),
+    el('div', { class: 'pin-user' }, u.name),
+    el('h2', { class: 'pin-title' }, 'Ingrese su clave'),
+    dots, msg, keys,
+    el('div', { class: 'pin-foot' }, 'Desarrollado por El Perezoso Digital'));
+  box.replaceChildren(card);
+  draw();
 }
 
 async function logout() {
