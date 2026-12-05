@@ -61,9 +61,9 @@ struct MusicHomeView: View {
         .navigationDestination(for: MusicList.self) { list in
             switch list {
             case .artists: ArtistsView()
-            case .albums: ScrollView { AlbumGrid(albums: lib.albums).padding(.top) }.navigationTitle("Álbumes").ticoScreen()
+            case .albums: AlbumsView(title: "Álbumes", albums: lib.albums, root: false)
             case .songs: SongsView()
-            case .atmos: ScrollView { AlbumGrid(albums: lib.atmosAlbums).padding(.top) }.navigationTitle("Dolby Atmos").ticoScreen()
+            case .atmos: AlbumsView(title: "Dolby Atmos", albums: lib.atmosAlbums, root: false)
             }
         }
     }
@@ -74,7 +74,8 @@ struct AlbumGrid: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], spacing: 18) {
+        // 2 columnas en el iPhone; más en iPad y Mac.
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 230), spacing: 16)], spacing: 18) {
             ForEach(albums) { a in
                 NavigationLink(value: a) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -92,6 +93,18 @@ struct AlbumGrid: View {
             }
         }
         .padding(.horizontal)
+    }
+}
+
+struct AlbumsView: View {
+    let title: String
+    let albums: [Album]
+    var root = true
+    var body: some View {
+        let v = ScrollView { AlbumGrid(albums: albums).padding(.vertical) }
+            .navigationTitle(title)
+            .ticoScreen()
+        if root { v.mediaDestinations() } else { v }
     }
 }
 
@@ -369,6 +382,7 @@ struct NowPlayingView: View {
             }
             .foregroundStyle(pal.fg)
             .padding(.horizontal, 28)
+            .frame(maxWidth: 620) // en iPad y Mac no se estira de lado a lado
         }
         .presentationDragIndicator(.hidden)
         .onChange(of: player.current == nil) { _, empty in if empty { dismiss() } }

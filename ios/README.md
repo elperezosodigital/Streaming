@@ -1,6 +1,12 @@
 # TicoVibes para iPhone y iPad
 
-App nativa (SwiftUI) para tu servidor TicoVibes. Necesita iOS 18 o más nuevo (iPhone XS / XR en adelante).
+App nativa (SwiftUI) para tu servidor TicoVibes. Es la misma app para:
+
+- **iPhone** con iOS 18 o más nuevo (iPhone XS / XR en adelante).
+- **iPad** con iPadOS 18 o más nuevo. Usa una barra lateral como Apple Music (Inicio, Películas, Series,
+  Música y la Biblioteca: Artistas, Álbumes, Canciones, Dolby Atmos) y cuadrículas más anchas.
+- **Mac con chip Apple (M1 en adelante)** y macOS 14 o más nuevo, como app "diseñada para iPad": se
+  ve igual que en el iPad, en su propia ventana. En una Mac con Intel no funciona.
 
 ## Qué hace
 
@@ -41,6 +47,13 @@ Necesitas una Mac con **Xcode 16 o más nuevo** (gratis en la App Store) y tu Ap
    **Configuración → General → VPN y gestión de dispositivos** y confía en tu Apple ID.
 8. Abre TicoVibes, escribe la dirección del servidor (la IP de la PC, por ejemplo `192.168.1.10`, o
    la de Tailscale) y entra con tu usuario.
+
+**En el iPad** es igual: conéctalo y elígelo arriba en vez del iPhone.
+
+**En la Mac** (chip Apple): arriba, donde eliges el iPhone, escoge **Mi Mac (Diseñado para iPad)**
+y toca ▶︎. La app queda en la carpeta Aplicaciones y se abre como cualquier otra. La música sigue
+sonando con la ventana cerrada mientras la app esté abierta, y se controla con las teclas de música
+del teclado y desde el Centro de control de la Mac.
 
 Con la cuenta gratis la app **deja de abrir a los 7 días**: conecta el iPhone y vuelve a tocar ▶︎ en
 Xcode (tus datos no se pierden). Con la cuenta de desarrollador de Apple (99 USD al año) dura un año y
