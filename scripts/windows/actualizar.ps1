@@ -1,4 +1,4 @@
-# Actualización nocturna de TicoVibes (la tarea "TicoVibes - Actualizar" la corre a las 4:00 AM).
+﻿# Actualización nocturna de TicoVibes (la tarea "TicoVibes - Actualizar" la corre a las 4:00 AM).
 # 1. Espera a que nadie esté viendo nada (hasta $EsperaMax minutos; si no, lo deja para otra noche).
 # 2. Baja la app de Android más nueva (GitHub Releases "android-*") a data\apps\android\ para el aviso en la app.
 # 3. Si hay código nuevo, lo baja y reinicia el servidor. data\ y config.json no se tocan.
@@ -48,7 +48,11 @@ try {
       $nueva = Invoke-RestMethod $verA.browser_download_url -Headers @{ 'User-Agent' = 'TicoVibes' } -TimeoutSec 30
       $dir = Join-Path $data 'apps\android'
       $actual = 0
-      try { $actual = [int]((Get-Content (Join-Path $dir 'version.json') -Raw | ConvertFrom-Json).versionCode) } catch {}
+      $verFile = Join-Path $dir 'version.json'
+      # La primera vez todavía no hay versión guardada: no es un error.
+      if (Test-Path $verFile) {
+        try { $actual = [int]((Get-Content $verFile -Raw -ErrorAction Stop | ConvertFrom-Json).versionCode) } catch {}
+      }
       if ([int]$nueva.versionCode -gt $actual) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $tmp = Join-Path $dir 'TicoVibes.apk.part'
