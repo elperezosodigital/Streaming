@@ -20,7 +20,7 @@ function fmtTime(s) {
 function fmtDuration(s) {
   if (!s) return '';
   const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-  return h ? `${h} h ${m} min` : `${m} min`;
+  return h ? `${h} h ${m} min` : `${Math.max(1, m)} min`;
 }
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -70,14 +70,20 @@ async function load() {
   state.ffmpeg = lib.ffmpeg;
   state.progress = progress;
   state.libraryCount = lib.libraryCount;
+  state.optimized = lib.optimized || {};
+  state.encoder = lib.encoder;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
   if (!lib.libraryCount && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
   render();
   // Mientras el servidor lee etiquetas de las canciones, refrescamos cada pocos segundos.
   const t = lib.tagStatus;
+  const o = lib.onlineStatus;
   if (t && t.running) {
     $('#status').textContent = `Leyendo información de archivos: ${t.done} de ${t.total}…`;
     setTimeout(load, 4000);
+  } else if (o && o.running && route().view !== 'bibliotecas') {
+    $('#status').textContent = `Descargando datos de internet: ${o.done} de ${o.total}…`;
+    setTimeout(load, 5000);
   }
 }
 
@@ -109,12 +115,14 @@ function continueWatching() {
 
 // ---------- Vistas ----------
 function route() {
-  const [, view = 'peliculas', arg] = location.hash.split('/');
-  return { view, arg: arg && decodeURIComponent(arg) };
+  const [, view = 'peliculas', a, b] = location.hash.split('/');
+  // #/series/<id>  ·  #/musica/<sección>/<dato>
+  if (view === 'musica') return { view, sub: a, arg: b && decodeURIComponent(b) };
+  return { view, arg: a && decodeURIComponent(a) };
 }
 
 function render() {
-  const { view, arg } = route();
+  const { view, arg, sub } = route();
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   const main = $('#view');
   main.replaceChildren();
@@ -124,7 +132,7 @@ function render() {
   if (view === 'bibliotecas') renderLibraries(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
-  else if (view === 'musica') renderMusic(main, q);
+  else if (view === 'musica') renderMusic(main, q, sub, arg);
   else renderMovies(main, q);
 }
 
@@ -151,11 +159,11 @@ function renderMovies(main, q) {
   main.append(el('h2', { class: 'row-title' }, `Películas (${movies.length})`));
   const grid = el('div', { class: 'grid' });
   for (const it of movies) {
-    const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : null;
+    const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : isReady(it) ? '⚡ 1080p' : resolutionLabel(it) === '4K' ? '4K' : null;
     grid.append(activate(el('div', { class: 'card', title: it.plot || it.title },
       thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge }),
       el('div', { class: 'card-title' }, it.title),
-      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration)].filter(Boolean).join(' · '))),
+      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), it.rating ? `★ ${it.rating}` : ''].filter(Boolean).join(' · '))),
     () => playItem(it, movies)));
   }
   main.append(grid);
@@ -191,10 +199,12 @@ function renderShow(main, showId) {
   let season = state.seasonByShow[showId] ?? (nextUp ? nextUp.season : seasons.find((n) => n > 0) ?? seasons[0]);
 
   main.append(el('a', { class: 'back', href: '#/series' }, '← Series'));
+  if (show.backdrop) main.append(el('div', { class: 'backdrop', style: `background-image:url('${show.backdrop}')` }));
   const head = el('div', { class: 'show-head' }, thumb(`/art/${show.id}`, show.name),
     el('div', {},
       el('h2', {}, show.name),
-      el('div', { class: 'card-sub' }, [show.year, `${seasons.length} temporadas`, `${eps.length} episodios`].filter(Boolean).join(' · ')),
+      el('div', { class: 'card-sub' }, [show.year, `${seasons.length} temporadas`, `${eps.length} episodios`,
+        show.rating ? `★ ${show.rating}` : '', (show.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')),
       show.plot ? el('p', {}, show.plot) : null,
       nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
         `${state.progress[nextUp.id] && !state.progress[nextUp.id].finished ? 'Continuar' : 'Ver'} ${epCode(nextUp)}`) : null));
@@ -234,38 +244,177 @@ function nextEpisode(eps) {
   return state.progress[last.id].finished ? eps[lastIdx + 1] || null : last;
 }
 
-function renderMusic(main, q) {
-  const songs = state.items.filter((i) => i.kind === 'audio' &&
-    matches(q, i.title, i.artist, i.album, i.folder));
-  // Agrupamos por álbum (según etiquetas) o, si no hay, por carpeta.
+// ---------- Música (distribución familiar tipo Apple Music, con identidad TicoVibes) ----------
+function albumKeyOf(s) {
+  const artist = s.albumArtist || s.artist || '';
+  return s.album ? `a|${artist}|${s.album}` : `d|${s.folder}`;
+}
+function musicLibrary() {
   const albums = new Map();
-  for (const s of songs) {
-    const artist = s.albumArtist || s.artist;
-    const key = s.album ? `${artist || ''}|${s.album}` : `dir|${s.folder}`;
-    if (!albums.has(key)) albums.set(key, { title: s.album || s.folder.split(' / ').pop(), artist: artist || (s.album ? '' : s.folder.split(' / ').slice(0, -1).join(' / ')), year: s.year, songs: [] });
-    albums.get(key).songs.push(s);
+  for (const s of state.items) {
+    if (s.kind !== 'audio') continue;
+    const key = albumKeyOf(s);
+    if (!albums.has(key)) {
+      const parts = s.folder.split(' / ');
+      albums.set(key, {
+        key,
+        title: s.album || parts[parts.length - 1],
+        artist: s.albumArtist || s.artist || (s.album ? '' : parts.slice(0, -1).join(' / ')) || 'Artista desconocido',
+        year: s.year, songs: [], added: 0,
+      });
+    }
+    const al = albums.get(key);
+    al.songs.push(s);
+    al.added = Math.max(al.added, s.mtime || 0);
+    if (!al.year && s.year) al.year = s.year;
   }
-  const sorted = [...albums.values()].sort((a, b) => cmp(a.artist, b.artist) || cmp(a.year || 0, b.year || 0) || cmp(a.title, b.title));
-  for (const al of sorted) {
+  for (const al of albums.values()) {
     al.songs.sort((a, b) => ((a.disc || 1) - (b.disc || 1)) || ((a.track ?? 1e9) - (b.track ?? 1e9)) || cmp(a.title, b.title));
-    const first = al.songs[0];
-    const block = el('section', { class: 'album' },
-      el('div', { class: 'album-head' }, thumb(`/art/${first.id}`, '♪'),
-        el('div', {},
-          el('div', { class: 't' }, al.title),
-          el('div', { class: 's' }, [al.artist, al.year, `${al.songs.length} canciones`].filter(Boolean).join(' · ')),
-          el('button', { onclick: () => playItem(al.songs[0], al.songs), style: 'margin-top:6px' }, '▶ Reproducir'))));
-    al.songs.forEach((s, i) => {
-      const showArtist = s.artist && s.artist !== al.artist;
-      block.append(activate(el('div', { class: 'track' + (state.current && state.current.id === s.id ? ' playing' : ''), 'data-id': s.id },
-        el('span', { class: 'n' }, s.track ?? i + 1),
-        el('span', {}, s.title, showArtist ? el('div', { class: 'a' }, s.artist) : null),
-        el('span', { class: 'd' }, s.duration ? fmtTime(s.duration) : s.ext.toUpperCase())),
-      () => playItem(s, al.songs)));
-    });
-    main.append(block);
+    al.cover = `/art/${al.songs[0].id}`;
+    al.duration = al.songs.reduce((n, x) => n + (x.duration || 0), 0);
   }
-  if (!songs.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay música. Agrega una biblioteca de Música en ⚙ Bibliotecas.';
+  return [...albums.values()];
+}
+
+function albumCard(al) {
+  return activate(el('div', { class: 'card album-card' },
+    thumb(al.cover, '♪'),
+    el('div', { class: 'card-title' }, al.title),
+    el('div', { class: 'card-sub' }, al.artist)),
+  () => { location.hash = `#/musica/album/${encodeURIComponent(al.key)}`; });
+}
+
+function renderMusic(main, q, sub, arg) {
+  const albums = musicLibrary();
+  const wrap = el('div', { class: 'music' });
+  const side = el('aside', { class: 'music-side' });
+  const links = [['recientes', 'Recientes', '🕒'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
+  const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : (sub || 'recientes');
+  side.append(el('div', { class: 'side-title' }, 'Biblioteca'));
+  for (const [k, label, icon] of links) {
+    side.append(el('a', { class: 'side-link' + (current === k ? ' active' : ''), href: `#/musica/${k}` },
+      el('span', { class: 'side-icon' }, icon), label));
+  }
+  const body = el('section', { class: 'music-body' });
+  wrap.append(side, body);
+  main.append(wrap);
+
+  if (!albums.length) {
+    body.append(el('p', { class: 'card-sub' }, 'No hay música. Agrega una biblioteca de Música en ⚙ Bibliotecas.'));
+    return;
+  }
+  const qs = (x) => matches(q, x.title, x.artist, x.album);
+  if (q) return renderMusicSearch(body, albums, q);
+
+  if (sub === 'album') return renderAlbum(body, albums.find((a) => a.key === arg));
+  if (sub === 'artista') return renderArtist(body, arg, albums);
+  if (sub === 'artistas') {
+    body.append(el('h2', { class: 'music-h' }, 'Artistas'));
+    const byArtist = new Map();
+    for (const al of albums) {
+      if (!byArtist.has(al.artist)) byArtist.set(al.artist, []);
+      byArtist.get(al.artist).push(al);
+    }
+    const list = el('div', { class: 'artist-list' });
+    for (const [name, als] of [...byArtist].sort((a, b) => cmp(a[0], b[0]))) {
+      list.append(activate(el('div', { class: 'artist-row' },
+        el('div', { class: 'artist-avatar' }, el('img', { src: als[0].cover, alt: '', loading: 'lazy', onerror: (e) => e.target.remove() }),
+          el('span', {}, name.slice(0, 1).toUpperCase())),
+        el('div', {}, el('div', { class: 'card-title' }, name), el('div', { class: 'card-sub' }, `${als.length} ${als.length === 1 ? 'álbum' : 'álbumes'}`))),
+      () => { location.hash = `#/musica/artista/${encodeURIComponent(name)}`; }));
+    }
+    body.append(list);
+    return;
+  }
+  if (sub === 'canciones') {
+    const songs = albums.flatMap((a) => a.songs.map((s) => ({ s, a }))).sort((x, y) => cmp(x.s.title, y.s.title));
+    body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Canciones'),
+      el('div', { class: 'music-actions' },
+        el('button', { class: 'primary', onclick: () => playItem(songs[0].s, songs.map((x) => x.s)) }, '▶ Reproducir'),
+        el('button', { class: 'secondary', onclick: () => shufflePlay(songs.map((x) => x.s)) }, '⤮ Aleatorio'))));
+    body.append(songTable(songs.map((x) => x.s), { showAlbum: true }));
+    return;
+  }
+  if (sub === 'albumes') {
+    body.append(el('h2', { class: 'music-h' }, 'Álbumes'));
+    const grid = el('div', { class: 'grid square' });
+    albums.sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
+    body.append(grid);
+    return;
+  }
+  // Agregados recientemente
+  body.append(el('h2', { class: 'music-h' }, 'Agregados recientemente'));
+  const grid = el('div', { class: 'grid square' });
+  albums.sort((a, b) => b.added - a.added).slice(0, 60).forEach((al) => grid.append(albumCard(al)));
+  body.append(grid);
+  void qs;
+}
+
+function renderMusicSearch(body, albums, q) {
+  const ql = q.toLowerCase();
+  const hitAlbums = albums.filter((a) => matches(ql, a.title, a.artist));
+  const hitSongs = albums.flatMap((a) => a.songs).filter((s) => matches(ql, s.title, s.artist, s.album));
+  body.append(el('h2', { class: 'music-h' }, `Resultados para “${q}”`));
+  if (hitAlbums.length) {
+    body.append(el('h3', { class: 'music-h3' }, 'Álbumes'));
+    const grid = el('div', { class: 'grid square' });
+    hitAlbums.slice(0, 24).forEach((al) => grid.append(albumCard(al)));
+    body.append(grid);
+  }
+  if (hitSongs.length) {
+    body.append(el('h3', { class: 'music-h3' }, 'Canciones'));
+    body.append(songTable(hitSongs.slice(0, 100), { showAlbum: true }));
+  }
+  if (!hitAlbums.length && !hitSongs.length) body.append(el('p', { class: 'card-sub' }, 'Nada coincide con la búsqueda.'));
+}
+
+function renderAlbum(body, al) {
+  if (!al) { body.append(el('p', {}, 'Álbum no encontrado.')); return; }
+  const head = el('div', { class: 'album-hero' },
+    el('div', { class: 'album-hero-art' }, thumb(al.cover, '♪')),
+    el('div', { class: 'album-hero-info' },
+      el('h2', {}, al.title),
+      el('a', { class: 'album-artist', href: `#/musica/artista/${encodeURIComponent(al.artist)}` }, al.artist),
+      el('div', { class: 'card-sub' }, [al.year, `${al.songs.length} canciones`, al.duration ? fmtDuration(al.duration) : ''].filter(Boolean).join(' · ')),
+      el('div', { class: 'music-actions' },
+        el('button', { class: 'primary', onclick: () => playItem(al.songs[0], al.songs) }, '▶ Reproducir'),
+        el('button', { class: 'secondary', onclick: () => shufflePlay(al.songs) }, '⤮ Aleatorio'))));
+  body.append(head, songTable(al.songs, { numbered: true }));
+}
+
+function renderArtist(body, name, albums) {
+  const als = albums.filter((a) => a.artist === name).sort((a, b) => (b.year || 0) - (a.year || 0));
+  const songs = als.flatMap((a) => a.songs);
+  body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h big' }, name),
+    el('div', { class: 'music-actions' },
+      el('button', { class: 'primary', onclick: () => playItem(songs[0], songs) }, '▶ Reproducir'),
+      el('button', { class: 'secondary', onclick: () => shufflePlay(songs) }, '⤮ Aleatorio'))));
+  body.append(el('h3', { class: 'music-h3' }, 'Álbumes'));
+  const grid = el('div', { class: 'grid square' });
+  als.forEach((al) => grid.append(albumCard(al)));
+  body.append(grid);
+}
+
+function songTable(songs, { numbered = false, showAlbum = false } = {}) {
+  const table = el('div', { class: 'songs' + (showAlbum ? ' with-album' : '') });
+  songs.forEach((s, i) => {
+    table.append(activate(el('div', { class: 'song' + (state.current && state.current.id === s.id ? ' playing' : ''), 'data-id': s.id },
+      numbered ? el('span', { class: 'n' }, s.track ?? i + 1)
+        : el('img', { class: 'song-art', src: `/art/${s.id}`, alt: '', loading: 'lazy', onerror: (e) => { e.target.style.visibility = 'hidden'; } }),
+      el('span', { class: 'song-title' }, s.title, !numbered || (s.artist && s.artist !== (s.albumArtist || s.artist))
+        ? el('span', { class: 'song-artist' }, s.artist || '') : null),
+      showAlbum ? el('span', { class: 'song-album' }, s.album || s.folder.split(' / ').pop()) : null,
+      el('span', { class: 'd' }, s.duration ? fmtTime(s.duration) : '')),
+    () => playItem(s, songs)));
+  });
+  return table;
+}
+
+function shufflePlay(songs) {
+  if (!songs.length) return;
+  $('#shuffle').checked = true;
+  syncMiniButtons();
+  playItem(songs[Math.floor(Math.random() * songs.length)], songs);
 }
 
 // ---------- Bibliotecas ----------
@@ -286,10 +435,11 @@ async function renderLibraries(main) {
         'y selecciona las carpetas de tus discos. Puedes poner varias carpetas (por ejemplo, de varios SSD) en una misma biblioteca.')));
   }
 
-  const scanning = data.status.scanning || (data.tagStatus && data.tagStatus.running);
+  const scanning = data.status.scanning || (data.tagStatus && data.tagStatus.running) || data.metadata.status.running;
   const statusText = data.status.scanning
     ? `Escaneando ${data.status.library || ''}…`
-    : data.tagStatus && data.tagStatus.running ? `Leyendo información de archivos: ${data.tagStatus.done} de ${data.tagStatus.total}…` : '';
+    : data.tagStatus && data.tagStatus.running ? `Leyendo información de archivos: ${data.tagStatus.done} de ${data.tagStatus.total}…`
+    : data.metadata.status.running ? `Descargando datos de internet: ${data.metadata.status.done} de ${data.metadata.status.total}…` : '';
   main.append(el('div', { class: 'toolbar' },
     el('button', { class: 'primary', onclick: () => main.append(libraryForm()) }, '+ Agregar biblioteca'),
     data.libraries.length ? el('button', { onclick: () => startScan(null) }, 'Escanear todas') : null,
@@ -305,14 +455,120 @@ async function renderLibraries(main) {
       el('ul', { class: 'paths' }, ...lib.paths.map((x) => el('li', {}, x))),
       el('div', { class: 'actions' },
         el('button', { onclick: () => startScan(lib.id) }, 'Escanear'),
+        el('button', { title: 'Volver a descargar pósters y datos de internet', onclick: () => refreshMetadata(lib.id, true) }, 'Actualizar datos'),
         el('button', { onclick: () => main.append(libraryForm(lib)) }, 'Editar'),
         el('button', { onclick: () => removeLibrary(lib) }, 'Eliminar'))));
   }
   main.append(grid);
+  renderMetadataSettings(main, data.metadata);
+  const optimizing = renderOptimize(main);
 
-  // Mientras escanea, refrescamos la pantalla para ver el avance.
+  // Mientras escanea o convierte, refrescamos la pantalla para ver el avance.
   clearTimeout(libPoll);
-  if (scanning) libPoll = setTimeout(() => { if (route().view === 'bibliotecas') { load(); } }, 2000);
+  if (scanning || optimizing) libPoll = setTimeout(() => { if (route().view === 'bibliotecas') { load(); } }, 2000);
+}
+
+// ----- Versiones livianas (1080p preparadas por adelantado) -----
+// ----- Metadatos de internet -----
+async function refreshMetadata(libraryId, force) {
+  await fetch('/api/metadata/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ libraryId, force }) });
+  setTimeout(load, 500);
+}
+
+function renderMetadataSettings(main, md) {
+  main.append(el('h2', { class: 'row-title' }, 'Datos de internet'));
+  const key = el('input', { type: 'password', autocomplete: 'off',
+    placeholder: md.tmdbConfigured ? 'Clave guardada ✓ (escribe otra para cambiarla)' : 'Pega aquí tu clave de TMDB' });
+  const lang = el('select', {}, ...[['es-MX', 'Español (Latinoamérica)'], ['es-ES', 'Español (España)'], ['en-US', 'Inglés']]
+    .map(([v, l]) => el('option', { value: v, selected: md.language === v }, l)));
+  const music = el('input', { type: 'checkbox', checked: md.musicMetadata });
+  const msg = el('p', { class: 'card-sub' }, md.status.error ? `⚠ ${md.status.error}` : '');
+  const form = el('form', { class: 'form' },
+    el('p', { class: 'card-sub' },
+      'Como en Jellyfin, TicoVibes puede bajar de internet los pósters, fondos, sinopsis, géneros y nombres de episodios. ',
+      'Lo que ya tengas en tus carpetas (poster.jpg, .nfo) se respeta.'),
+    el('label', {}, 'Clave de TMDB, para películas y series (gratis)'), key,
+    el('p', { class: 'card-sub' }, 'Cómo obtenerla: crea una cuenta en ',
+      el('a', { href: 'https://www.themoviedb.org/signup', target: '_blank', rel: 'noopener' }, 'themoviedb.org'),
+      ', entra a ', el('a', { href: 'https://www.themoviedb.org/settings/api', target: '_blank', rel: 'noopener' }, 'Ajustes → API'),
+      ', pide una clave para uso personal y copia la "Clave de API" o el "Token de acceso de lectura". Pégala solo aquí.'),
+    el('label', {}, 'Idioma de los datos'), lang,
+    el('label', { class: 'check' }, music, ' Bajar portadas de álbumes de MusicBrainz (no necesita clave)'),
+    msg,
+    el('div', { class: 'toolbar' },
+      el('button', { class: 'primary', type: 'submit' }, 'Guardar y descargar'),
+      el('button', { type: 'button', onclick: () => refreshMetadata(null, true) }, 'Volver a descargar todo')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { language: lang.value, musicMetadata: music.checked };
+    if (key.value.trim()) body.tmdbKey = key.value.trim();
+    await fetch('/api/metadata', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    key.value = '';
+    refreshMetadata(null, false);
+  });
+  main.append(form);
+}
+
+const optChecked = new Set(); // se conserva al refrescar la pantalla cada pocos segundos
+function renderOptimize(main) {
+  if (!state.ffmpeg) return false;
+  const big = (it) => it.kind === 'video' && it.width > 1920 * 1.05;
+  const jobOf = (it) => state.optimized[it.id];
+  const groups = [];
+  for (const m of state.items.filter((i) => i.category === 'movie' && big(i)).sort((a, b) => cmp(a.title, b.title))) {
+    groups.push({ id: m.id, title: m.title, sub: [m.year, resolutionLabel(m), m.hdr ? 'HDR' : ''].filter(Boolean).join(' · '), items: [m] });
+  }
+  for (const sh of state.shows) {
+    const eps = state.items.filter((i) => i.showId === sh.id && big(i));
+    if (eps.length) groups.push({ id: sh.id, title: sh.name, sub: `Serie · ${eps.length} episodios en 4K`, items: eps });
+  }
+  main.append(el('h2', { class: 'row-title' }, 'Versiones livianas (1080p)'));
+  main.append(el('p', { class: 'card-sub' },
+    'Marca las películas o series en 4K que quieras preparar. Se convierten de a una, con prioridad baja, ',
+    `usando: ${state.encoder || 'el procesador'}. Ocupan unos 4 a 8 GB por película, en la carpeta de datos de TicoVibes. `,
+    'Si la lista está vacía, espera a que termine de leer la información de los archivos.'));
+  const box = el('div', { class: 'opt-list' });
+  const checks = [];
+  let running = false;
+  for (const g of groups) {
+    const jobs = g.items.map(jobOf).filter(Boolean);
+    const done = jobs.filter((j) => j.status === 'done').length;
+    const run = jobs.find((j) => j.status === 'running');
+    const queued = jobs.filter((j) => j.status === 'queued').length;
+    const errors = jobs.filter((j) => j.status === 'error');
+    if (run || queued) running = true;
+    const gb = jobs.reduce((n, j) => n + (j.size || 0), 0) / 1e9;
+    let status = '';
+    if (run) status = `Convirtiendo… ${Math.round((run.progress || 0) * 100)}%`;
+    else if (queued) status = 'En cola';
+    else if (errors.length) status = `Error: ${errors[0].error || 'no se pudo convertir'}`;
+    if (done) status = [status, `${done}/${g.items.length} lista${g.items.length > 1 ? 's' : ''} (${gb.toFixed(1)} GB)`].filter(Boolean).join(' · ');
+    const all = done === g.items.length;
+    const cb = el('input', { type: 'checkbox', disabled: all || !!run || !!queued, checked: optChecked.has(g.id),
+      onchange: (e) => { if (e.target.checked) optChecked.add(g.id); else optChecked.delete(g.id); } });
+    if (!cb.disabled) checks.push({ cb, id: g.id });
+    box.append(el('label', { class: 'opt-row' }, cb,
+      el('span', { class: 'opt-title' }, g.title, el('div', { class: 'card-sub' }, g.sub)),
+      el('span', { class: 'opt-status' + (errors.length && !done ? ' error' : '') }, status),
+      jobs.length ? el('button', { type: 'button', onclick: async (e) => {
+        e.preventDefault();
+        await fetch(`/api/optimize/${g.id}`, { method: 'DELETE' });
+        load();
+      } }, run || queued ? 'Cancelar' : 'Quitar') : null));
+  }
+  if (!groups.length) box.append(el('p', { class: 'card-sub' }, 'No hay videos de más de 1080p.'));
+  main.append(box);
+  if (checks.length) {
+    main.append(el('div', { class: 'toolbar' }, el('button', { class: 'primary', onclick: async () => {
+      const ids = checks.filter((c) => c.cb.checked).map((c) => c.id);
+      if (!ids.length) return;
+      optChecked.clear();
+      await fetch('/api/optimize', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
+      load();
+    } }, 'Preparar las marcadas')));
+  }
+  return running;
 }
 
 async function startScan(id) {
@@ -401,25 +657,102 @@ function position() { return state.current ? seekOffset + media().currentTime : 
 function totalDuration() {
   const it = state.current;
   if (!it) return 0;
-  if (it.needsTranscode) return it.duration || 0;
+  if (transcoding) return it.duration || 0;
   return it.duration || media().duration || 0;
 }
+
+// ---------- Calidad de imagen ----------
+// "auto" empieza con el original (lo más liviano para el servidor) y baja si el video se traba.
+const QUALITIES = [['2160', 3840, '4K'], ['1080', 1920, '1080p'], ['720', 1280, '720p'], ['480', 854, '480p']];
+let transcoding = false; // ¿el stream actual lo está convirtiendo ffmpeg?
+let activeQuality = 'original';
+let stalls = [];
+
+function resolutionLabel(it) {
+  if (!it.width) return '';
+  const q = QUALITIES.find(([, w]) => it.width >= w * 0.9);
+  return q ? q[2] : `${it.height}p`;
+}
+function availableQualities(it) {
+  // Solo calidades menores que el original.
+  return QUALITIES.filter(([, w]) => !it.width || it.width > w * 1.05);
+}
+const isReady = (it) => (state.optimized[it.id] || {}).status === 'done';
+function startQuality(it) {
+  const pref = localStorage.getItem('quality') || 'auto';
+  if (pref === 'liviana' && !isReady(it)) return 'original';
+  if (pref !== 'auto') return pref;
+  // Si hay versión liviana preparada de un video 4K, es lo más fluido.
+  if (isReady(it)) return 'liviana';
+  const remembered = localStorage.getItem('autoQuality');
+  if (remembered && availableQualities(it).some(([k]) => k === remembered)) return remembered;
+  // Un mkv 4K que no es H.264 habría que convertirlo entero en 4K: muy pesado. Mejor 1080p.
+  if (it.needsTranscode && it.videoCodec !== 'h264' && it.width > 1920 * 1.05) return '1080';
+  return 'original';
+}
+function fillQualityMenu(it) {
+  const sel = $('#quality');
+  sel.hidden = it.kind !== 'video' || !state.ffmpeg;
+  if (sel.hidden) return;
+  const pref = localStorage.getItem('quality') || 'auto';
+  const res = resolutionLabel(it);
+  const autoLabel = activeQuality === 'original' ? res || 'original' : activeQuality === 'liviana' ? '1080p ⚡' : `${activeQuality}p`;
+  const opts = [['auto', `Auto${pref === 'auto' ? ` (${autoLabel})` : ''}`],
+    ['original', `Original${res ? ` (${res}${it.hdr ? ' HDR' : ''})` : ''}`],
+    ...(isReady(it) ? [['liviana', '1080p preparada ⚡']] : []),
+    ...availableQualities(it).map(([k, , label]) => [k, label])];
+  sel.replaceChildren(...opts.map(([v, l]) => el('option', { value: v, selected: v === pref }, l)));
+}
+
+$('#quality').addEventListener('change', (e) => {
+  localStorage.setItem('quality', e.target.value);
+  if (e.target.value === 'auto') localStorage.removeItem('autoQuality');
+  activeQuality = e.target.value === 'auto' ? startQuality(state.current) : e.target.value;
+  setSource(state.current, position());
+});
+
+// Si el video se traba 3 veces en 30 segundos en modo Auto, bajamos un escalón.
+video.addEventListener('waiting', () => {
+  const it = state.current;
+  if (!it || (localStorage.getItem('quality') || 'auto') !== 'auto' || video.currentTime < 2) return;
+  const now = Date.now();
+  stalls = stalls.filter((t) => now - t < 30000).concat(now);
+  if (stalls.length < 3) return;
+  const options = ['original', ...availableQualities(it).map(([k]) => k)];
+  const from = activeQuality === 'liviana' ? '1080' : activeQuality;
+  const next = options[options.indexOf(from) + 1];
+  if (!next) return;
+  stalls = [];
+  activeQuality = next;
+  localStorage.setItem('autoQuality', next);
+  $('#now-sub').textContent = `Bajando a ${next}p para que no se trabe…`;
+  setSource(it, position());
+});
 
 function setSource(it, start) {
   const m = it.kind === 'audio' ? audio : video;
   m.querySelectorAll('track').forEach((t) => t.remove());
-  if (it.needsTranscode) {
+  const q = it.kind === 'video' && state.ffmpeg ? activeQuality : 'original';
+  const prepared = q === 'liviana';
+  transcoding = !prepared && (it.needsTranscode || q !== 'original');
+  $('#seek-wrap').hidden = !transcoding;
+  stalls = [];
+  if (transcoding) {
     seekOffset = start;
-    m.src = `/stream/${it.id}${start ? `?t=${Math.floor(start)}` : ''}`;
+    const params = new URLSearchParams();
+    if (q !== 'original') params.set('q', q);
+    if (start) params.set('t', Math.floor(start));
+    m.src = `/stream/${it.id}${params.toString() ? `?${params}` : ''}`;
   } else {
     seekOffset = 0;
-    m.src = `/stream/${it.id}`;
+    m.src = `/stream/${it.id}${prepared ? '?v=liviana' : ''}`;
     if (start) m.addEventListener('loadedmetadata', () => { m.currentTime = start; }, { once: true });
   }
   (it.subtitles || []).forEach((s, i) => {
     m.append(el('track', { kind: 'subtitles', label: s.label, srclang: s.lang || 'und',
       src: `/api/subs/${it.id}/${i}${seekOffset ? `?offset=${Math.floor(seekOffset)}` : ''}` }));
   });
+  fillQualityMenu(it);
   m.play().catch(() => {});
 }
 
@@ -433,24 +766,26 @@ async function playItem(it, queue) {
   other.removeAttribute('src'); // corta el stream anterior (y ffmpeg si estaba convirtiendo)
   other.load();
 
-  $('#player').hidden = false;
-  $('#player').classList.toggle('audio-only', !isVideo);
+  $('#player').hidden = !isVideo;
+  $('#mini').hidden = isVideo;
+  document.body.classList.toggle('has-mini', !isVideo);
   video.hidden = !isVideo;
-  audio.hidden = isVideo;
-  $('#shuffle-wrap').hidden = isVideo;
-  $('#seek-wrap').hidden = !it.needsTranscode;
-  $('#now-art').hidden = isVideo;
-  if (!isVideo) $('#now-art').src = `/art/${it.id}`;
-  $('#now-art').onerror = () => { $('#now-art').hidden = true; };
+  if (!isVideo) {
+    $('#mini-title').textContent = it.title;
+    $('#mini-artist').textContent = [it.artist, it.album].filter(Boolean).join(' — ') || it.folder;
+    $('#mini-art').style.visibility = 'visible';
+    $('#mini-art').src = `/art/${it.id}`;
+    $('#mini-art').onerror = () => { $('#mini-art').style.visibility = 'hidden'; };
+  }
   $('#now-title').textContent = it.showId ? `${it.showName} · ${epCode(it)} · ${it.title}` : it.title;
   $('#now-sub').textContent = isVideo
-    ? [it.year, fmtDuration(it.duration)].filter(Boolean).join(' · ')
+    ? [it.year, fmtDuration(it.duration), resolutionLabel(it), (it.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')
     : [it.artist, it.album].filter(Boolean).join(' · ') || it.folder;
   $('#now-plot').textContent = it.plot || '';
   $('#now-plot').hidden = !it.plot;
   document.title = `${it.title} · TicoVibes`;
 
-  if (it.needsTranscode && !it.duration) {
+  if (isVideo && !it.duration) {
     const info = await fetch(`/api/info/${it.id}`).then((r) => r.json()).catch(() => ({}));
     it.duration = info.duration ? Math.round(info.duration) : null;
   }
@@ -460,6 +795,7 @@ async function playItem(it, queue) {
   const p = isVideo ? state.progress[it.id] : null;
   const start = p && !p.finished && p.t > 5 ? p.t : 0;
   $('#restart').hidden = !start;
+  activeQuality = isVideo ? startQuality(it) : 'original';
   setSource(it, start);
   if (isVideo) window.scrollTo({ top: 0, behavior: 'smooth' });
 
@@ -473,10 +809,9 @@ async function playItem(it, queue) {
 }
 
 function markPlaying() {
-  document.querySelectorAll('.track, .ep').forEach((n) => n.classList.remove('playing'));
+  document.querySelectorAll('.song, .ep').forEach((n) => n.classList.remove('playing'));
   if (state.current) {
-    const node = document.querySelector(`.track[data-id="${state.current.id}"]`);
-    if (node) node.classList.add('playing');
+    document.querySelectorAll(`.song[data-id="${state.current.id}"]`).forEach((n) => n.classList.add('playing'));
   }
 }
 
@@ -494,24 +829,60 @@ function saveProgress(force) {
   }).catch(() => {});
 }
 
+let repeat = 'off'; // off | all | one
 function step(dir) {
   if (!state.current || !state.queue.length) return;
+  // "Anterior" a mitad de canción vuelve al inicio, como en los reproductores de música.
+  if (dir < 0 && state.current.kind === 'audio' && audio.currentTime > 3) { audio.currentTime = 0; return; }
   let i;
-  if (state.current.kind === 'audio' && $('#shuffle').checked) i = Math.floor(Math.random() * state.queue.length);
-  else i = state.queue.findIndex((it) => it.id === state.current.id) + dir;
+  if (state.current.kind === 'audio' && $('#shuffle').checked && state.queue.length > 1) {
+    do { i = Math.floor(Math.random() * state.queue.length); } while (state.queue[i].id === state.current.id);
+  } else {
+    i = state.queue.findIndex((it) => it.id === state.current.id) + dir;
+    if (state.current.kind === 'audio' && repeat === 'all') i = (i + state.queue.length) % state.queue.length;
+  }
   if (i >= 0 && i < state.queue.length) playItem(state.queue[i]);
 }
+
+// ---------- Mini reproductor ----------
+function syncMiniButtons() {
+  $('#m-shuffle').classList.toggle('on', $('#shuffle').checked);
+  $('#m-repeat').classList.toggle('on', repeat !== 'off');
+  $('#m-repeat').textContent = repeat === 'one' ? '↻1' : '↻';
+}
+$('#m-play').addEventListener('click', () => (audio.paused ? audio.play() : audio.pause()));
+$('#m-prev').addEventListener('click', () => step(-1));
+$('#m-next').addEventListener('click', () => step(1));
+$('#m-shuffle').addEventListener('click', () => { $('#shuffle').checked = !$('#shuffle').checked; syncMiniButtons(); });
+$('#m-repeat').addEventListener('click', () => { repeat = { off: 'all', all: 'one', one: 'off' }[repeat]; syncMiniButtons(); });
+$('#m-close').addEventListener('click', () => closePlayer());
+$('#m-vol').addEventListener('input', (e) => { audio.volume = Number(e.target.value); localStorage.setItem('volume', e.target.value); });
+$('#m-seek').addEventListener('input', (e) => { audio.currentTime = Number(e.target.value); });
+audio.addEventListener('play', () => { $('#m-play').textContent = '⏸'; });
+audio.addEventListener('pause', () => { $('#m-play').textContent = '▶'; });
+audio.addEventListener('loadedmetadata', () => { $('#m-seek').max = Math.floor(audio.duration || 0); $('#m-dur').textContent = fmtTime(audio.duration); });
+audio.addEventListener('timeupdate', () => {
+  if (!$('#m-seek').matches(':active')) $('#m-seek').value = Math.floor(audio.currentTime);
+  $('#m-cur').textContent = fmtTime(audio.currentTime);
+});
+audio.volume = Number(localStorage.getItem('volume') || 1);
+$('#m-vol').value = audio.volume;
+syncMiniButtons();
 
 function closePlayer() {
   saveProgress(true);
   for (const m of [video, audio]) { m.pause(); m.removeAttribute('src'); m.load(); }
   state.current = null;
   $('#player').hidden = true;
+  $('#mini').hidden = true;
+  document.body.classList.remove('has-mini');
   document.title = 'TicoVibes';
   render();
 }
 
-audio.addEventListener('ended', () => step(1));
+audio.addEventListener('ended', () => {
+  if (repeat === 'one') { audio.currentTime = 0; audio.play(); } else step(1);
+});
 video.addEventListener('ended', () => {
   saveProgress(true);
   // Series: pasa solo al siguiente episodio.
@@ -521,7 +892,7 @@ video.addEventListener('pause', () => saveProgress(true));
 video.addEventListener('timeupdate', () => {
   saveProgress(false);
   const it = state.current;
-  if (!it || !it.needsTranscode) return;
+  if (!it || !transcoding) return;
   const t = position();
   if (!$('#seek').matches(':active')) $('#seek').value = Math.floor(t);
   $('#seek-time').textContent = `${fmtTime(t)} / ${fmtTime(it.duration)}`;

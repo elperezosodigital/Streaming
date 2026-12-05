@@ -1,0 +1,128 @@
+// Metadatos de internet con servidores falsos de TMDB, MusicBrainz y Cover Art Archive.
+'use strict';
+
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+const { spawn } = require('node:child_process');
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+let root;
+let mock;
+let server;
+let base;
+const seen = [];
+
+function put(rel, content = 'x') {
+  const file = path.join(root, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
+function startMock() {
+  return new Promise((resolve) => {
+    mock = http.createServer((req, res) => {
+      const url = new URL(req.url, 'http://x');
+      seen.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), ua: req.headers['user-agent'], auth: req.headers.authorization });
+      const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+      const p = url.pathname;
+      if (p.startsWith('/img/')) { res.writeHead(200, { 'Content-Type': 'image/jpeg' }); return res.end(`IMG${p}`); }
+      if (p === '/tmdb/search/movie') {
+        if (url.searchParams.get('api_key') !== 'clave123') { res.writeHead(401); return res.end(); }
+        return json({ results: [{ id: 603, title: 'Matrix', release_date: '1999-03-31', overview: 'Un hacker…', poster_path: '/p.jpg', backdrop_path: '/b.jpg' }] });
+      }
+      if (p === '/tmdb/movie/603') return json({ title: 'Matrix', release_date: '1999-03-31', overview: 'Un hacker descubre la verdad.', genres: [{ name: 'Acción' }, { name: 'Ciencia ficción' }], vote_average: 8.24, runtime: 136 });
+      if (p === '/tmdb/search/tv') return json({ results: [{ id: 4607, name: 'Lost', first_air_date: '2004-09-22', overview: 'Sobrevivientes en una isla.', poster_path: '/lost.jpg' }] });
+      if (p === '/tmdb/tv/4607') return json({ name: 'Lost', first_air_date: '2004-09-22', overview: 'Sobrevivientes en una isla.', genres: [{ name: 'Misterio' }], vote_average: 7.9, seasons: [{ season_number: 1, name: 'Temporada 1', poster_path: '/s1.jpg' }] });
+      if (p === '/tmdb/tv/4607/season/1') return json({ episodes: [{ episode_number: 1, name: 'Piloto (1)', overview: 'El avión cae.', still_path: '/e1.jpg' }, { episode_number: 2, name: 'Piloto (2)', overview: 'Siguen.', still_path: '/e2.jpg' }] });
+      if (p === '/mb/release-group/') return json({ 'release-groups': [{ id: 'rg-1', score: 100, 'first-release-date': '2004-05-01' }] });
+      if (p === '/caa/release-group/rg-1/front-500') { res.writeHead(302, { Location: '/img/cover-rg-1.jpg' }); return res.end(); }
+      res.writeHead(404); res.end();
+    }).listen(0, '127.0.0.1', () => resolve(mock.address().port));
+  });
+}
+
+before(async () => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'ticovibes-online-'));
+  put('Peliculas/The.Matrix.1999.1080p/The.Matrix.1999.1080p.mp4');
+  put('Series/Lost (2004)/Season 01/Lost S01E01.mkv');
+  put('Series/Lost (2004)/Season 01/Lost S01E02.mkv');
+  put('Musica/Artista/Disco/01.mp3');
+  const mockPort = await startMock();
+  const m = `http://127.0.0.1:${mockPort}`;
+  const port = 19000 + Math.floor(Math.random() * 900);
+  base = `http://127.0.0.1:${port}`;
+  server = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CONFIG: '/nonexistent', PASSWORD: '',
+      DATA_DIR: path.join(root, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe',
+      MOVIE_DIRS: path.join(root, 'Peliculas'), SHOW_DIRS: path.join(root, 'Series'), MUSIC_DIRS: path.join(root, 'Musica'),
+      TMDB_API_KEY: 'clave123', TMDB_API_URL: `${m}/tmdb`, TMDB_IMAGE_URL: `${m}/img`, MB_API_URL: `${m}/mb`, CAA_URL: `${m}/caa` },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  // Esperar a que termine la descarga en segundo plano.
+  for (let i = 0; i < 50; i++) {
+    const st = await (await fetch(`${base}/api/metadata`)).json();
+    if (!st.status.running && st.status.done > 0) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+});
+
+after(() => {
+  server.kill();
+  mock.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+const library = async () => (await fetch(`${base}/api/library`)).json();
+
+test('película: datos y póster de TMDB, en el idioma elegido', async () => {
+  const movie = (await library()).items.find((i) => i.category === 'movie');
+  assert.strictEqual(movie.title, 'Matrix');
+  assert.strictEqual(movie.plot, 'Un hacker descubre la verdad.');
+  assert.deepStrictEqual(movie.genres, ['Acción', 'Ciencia ficción']);
+  assert.strictEqual(movie.rating, 8.2);
+  assert.strictEqual(await (await fetch(`${base}/art/${movie.id}`)).text(), 'IMG/img/w500/p.jpg');
+  assert.strictEqual(await (await fetch(`${base}${movie.backdrop}`)).text(), 'IMG/img/w1280/b.jpg');
+  const search = seen.find((s) => s.path === '/tmdb/search/movie');
+  assert.strictEqual(search.query.query, 'The Matrix');
+  assert.strictEqual(search.query.year, '1999');
+  assert.strictEqual(search.query.language, 'es-MX');
+});
+
+test('serie: póster, temporada y nombres de episodios', async () => {
+  const data = await library();
+  const show = data.shows[0];
+  assert.strictEqual(show.plot, 'Sobrevivientes en una isla.');
+  assert.strictEqual(await (await fetch(`${base}/art/${show.id}`)).text(), 'IMG/img/w500/lost.jpg');
+  assert.strictEqual(await (await fetch(`${base}/art/${show.id}?season=1`)).text(), 'IMG/img/w342/s1.jpg');
+  const eps = data.items.filter((i) => i.category === 'show').sort((a, b) => a.episode - b.episode);
+  assert.deepStrictEqual(eps.map((e) => e.title), ['Piloto (1)', 'Piloto (2)']);
+  assert.strictEqual(await (await fetch(`${base}/art/${eps[0].id}`)).text(), 'IMG/img/w300/e1.jpg');
+});
+
+test('la clave nunca se devuelve al navegador', async () => {
+  const st = await (await fetch(`${base}/api/metadata`)).json();
+  assert.strictEqual(st.tmdbConfigured, true);
+  assert.ok(!JSON.stringify(st).includes('clave123'));
+  assert.ok(!JSON.stringify(await library()).includes('clave123'));
+});
+
+test('música: portada de MusicBrainz + Cover Art Archive, con User-Agent propio', async () => {
+  const m = `http://127.0.0.1:${mock.address().port}`;
+  Object.assign(process.env, { MB_API_URL: `${m}/mb`, CAA_URL: `${m}/caa` });
+  delete require.cache[require.resolve('../src/online')];
+  const { Online } = require('../src/online');
+  const o = new Online({ dataDir: path.join(root, 'data2') });
+  o.lastMb = 0;
+  await o.fetchAlbum('k1', 'Artista', 'Disco "Uno"');
+  const entry = o.store.get('album:k1');
+  assert.strictEqual(entry.mbid, 'rg-1');
+  assert.strictEqual(entry.year, 2004);
+  assert.strictEqual(fs.readFileSync(entry.cover, 'utf8'), 'IMG/img/cover-rg-1.jpg');
+  const q = seen.find((x) => x.path === '/mb/release-group/');
+  assert.match(q.ua, /^TicoVibes\//);
+  assert.strictEqual(q.query.query, 'releasegroup:"Disco Uno" AND artist:"Artista"');
+});

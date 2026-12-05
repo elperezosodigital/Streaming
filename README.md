@@ -13,12 +13,24 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
   Usa `poster.jpg`/`folder.jpg`; si no hay, saca una miniatura del video. Ignora trailers y extras.
 - **Series**: temporadas y episodios (`Season 01`, `Temporada 1`, `S01E02`, `1x02`, `Specials`),
   con `tvshow.nfo` y pósters de serie y temporada. Pasa solo al siguiente episodio.
+- **Datos de internet** (como Jellyfin): pósters, fondos, sinopsis, géneros, calificación y nombres
+  de episodios desde [TMDB](https://www.themoviedb.org) (clave gratuita), y portadas de álbumes desde
+  MusicBrainz + Cover Art Archive (sin clave). Se descargan una vez a `data/online/`. Lo que ya está
+  en tus carpetas (`poster.jpg`, `.nfo`, `cover.jpg`) tiene prioridad.
 - **Continuar viendo**: recuerda el minuto donde quedaste, en el servidor, así que puedes
   empezar en la tele y seguir en el celular.
 - **Subtítulos**: `.srt` y `.vtt` junto al video (`Pelicula.es.srt`), también los `.srt` viejos en latin1.
 - **Música**: lee artista, álbum, número de pista, año y carátula de las etiquetas de cada canción.
 - **Formatos**: mp4/webm se envían directo, con avance y retroceso; mkv/avi se convierten al vuelo
   con ffmpeg (si el video ya es H.264 solo se reempaqueta, casi sin gastar CPU).
+- **Calidad de imagen** (como YouTube): en el reproductor se elige Auto, Original, 1080p, 720p o 480p.
+  Las calidades bajas se convierten al vuelo; el HDR se pasa a colores normales para que no se vea
+  lavado. En Auto empieza con el original y baja un escalón si el video se traba.
+- **Tarjeta gráfica**: al arrancar prueba NVIDIA (NVENC), Intel (Quick Sync) y AMD (AMF), y usa la
+  primera que funcione; si no hay, usa el procesador.
+- **Versiones livianas**: en ⚙ *Bibliotecas* se marcan películas o series en 4K y TicoVibes les
+  prepara una versión 1080p por adelantado, de a una y con prioridad baja. Ideal para una PC sin
+  buena tarjeta gráfica: después se reproducen sin convertir nada. Se guardan en `data/optimized/`.
 - **Privacidad**: el navegador nunca ve las rutas del disco. Opcionalmente, una contraseña protege todo.
 
 ## Cómo está hecho
@@ -29,7 +41,9 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
  Películas/ ─┐          library.js    escanea (estructura de Jellyfin)        index.html
  Series/    ─┼─ escaneo ─▶ meta.js    etiquetas, carátulas, subtítulos,  ──▶  app.js
  Música/    ─┘             progreso   (guardado en data/)                     style.css
-                        transcode.js  ffmpeg: conversión y miniaturas
+                        transcode.js  ffmpeg: calidades, GPU, HDR y miniaturas
+                        optimize.js   cola de versiones livianas 1080p
+                        online.js     datos de internet (TMDB, MusicBrainz)
                         server.js     API + streaming con Range
 ```
 
@@ -44,6 +58,8 @@ va en la carpeta `data/`. Tus archivos nunca se modifican.
 4. La primera vez Windows preguntará por el Firewall: permite el acceso en **redes privadas**
    para poder entrar desde el celular o la tele.
 5. Abre `http://localhost:8080`, entra a ⚙ *Bibliotecas* y agrega tus carpetas.
+6. Opcional: en ⚙ *Bibliotecas → Datos de internet* pega tu clave de TMDB. Se obtiene gratis creando
+   una cuenta en themoviedb.org y entrando a *Ajustes → API* (uso personal).
 
 Desde otro dispositivo de la misma red usa la IP de la computadora, por ejemplo `http://192.168.1.50:8080`.
 
@@ -60,9 +76,10 @@ Copia `config.example.json` a `config.json` si quieres cambiar algo:
 |------------|------------------------------------------------------------|
 | `port`     | Puerto (por defecto 8080)                                  |
 | `password` | Si no está vacío, el navegador pedirá esta contraseña      |
-| `dataDir`  | Dónde guardar los datos del programa (por defecto `data/`) |
+| `dataDir`  | Dónde guardar los datos del programa (por defecto `data/`). Ponla en un disco con espacio si vas a preparar versiones livianas |
+| `hwaccel`  | Tarjeta gráfica: `auto` (por defecto), `none`, `h264_nvenc`, `h264_qsv` o `h264_amf` |
 
-También sirven las variables de entorno `PORT`, `PASSWORD` y `DATA_DIR`.
+También sirven las variables de entorno `PORT`, `PASSWORD`, `DATA_DIR` y `HWACCEL`.
 
 ## Pruebas
 

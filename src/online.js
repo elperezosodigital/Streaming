@@ -1,0 +1,300 @@
+// Metadatos de internet, como Jellyfin:
+//  - Películas y series: TMDB (The Movie Database). Necesita una clave gratuita.
+//  - Música: MusicBrainz + Cover Art Archive (portadas). No necesita clave.
+// Las imágenes se descargan una vez a data/online/ y desde ahí se sirven.
+// Lo que hay en tus carpetas (poster.jpg, .nfo, cover.jpg) siempre tiene prioridad.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { JsonStore } = require('./store');
+
+const TMDB_API = process.env.TMDB_API_URL || 'https://api.themoviedb.org/3';
+const TMDB_IMG = process.env.TMDB_IMAGE_URL || 'https://image.tmdb.org/t/p';
+const MB_API = process.env.MB_API_URL || 'https://musicbrainz.org/ws/2';
+const CAA = process.env.CAA_URL || 'https://coverartarchive.org';
+const USER_AGENT = 'TicoVibes/0.4 (servidor personal de streaming)';
+const RETRY_MISSES_AFTER = 30 * 24 * 3600 * 1000; // lo no encontrado se reintenta al mes
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const hash = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
+
+class Online {
+  constructor({ dataDir }) {
+    this.dir = path.join(dataDir, 'online');
+    fs.mkdirSync(this.dir, { recursive: true });
+    this.store = new JsonStore(path.join(dataDir, 'online.json'));
+    this.settings = new JsonStore(path.join(dataDir, 'settings.json'));
+    this.status = { running: false, done: 0, total: 0, error: null };
+    this.lastMb = 0;
+  }
+
+  // ---------- Ajustes ----------
+  get tmdbKey() { return this.settings.get('tmdbKey') || process.env.TMDB_API_KEY || ''; }
+  get language() { return this.settings.get('metadataLanguage') || 'es-MX'; }
+  get musicEnabled() { return this.settings.get('musicMetadata') !== false; }
+
+  publicSettings() {
+    return { tmdbConfigured: !!this.tmdbKey, language: this.language, musicMetadata: this.musicEnabled };
+  }
+
+  saveSettings({ tmdbKey, language, musicMetadata }) {
+    if (typeof tmdbKey === 'string') this.settings.set('tmdbKey', tmdbKey.trim());
+    if (language) this.settings.set('metadataLanguage', String(language));
+    if (typeof musicMetadata === 'boolean') this.settings.set('musicMetadata', musicMetadata);
+    this.settings.saveNow();
+  }
+
+  // ---------- HTTP ----------
+  async tmdb(pathname, params = {}) {
+    const key = this.tmdbKey;
+    const url = new URL(TMDB_API + pathname);
+    for (const [k, v] of Object.entries({ language: this.language, ...params })) {
+      if (v != null && v !== '') url.searchParams.set(k, v);
+    }
+    const headers = { Accept: 'application/json' };
+    // Sirve la "API Key" corta o el "token de lectura" largo que da TMDB.
+    if (key.length > 40) headers.Authorization = `Bearer ${key}`;
+    else url.searchParams.set('api_key', key);
+    const res = await fetch(url, { headers });
+    if (res.status === 401) throw Object.assign(new Error('La clave de TMDB no es válida'), { fatal: true });
+    if (res.status === 429) { await sleep(2000); return this.tmdb(pathname, params); }
+    if (!res.ok) throw new Error(`TMDB respondió ${res.status}`);
+    return res.json();
+  }
+
+  async musicbrainz(pathname, params) {
+    // MusicBrainz pide como máximo una consulta por segundo.
+    const wait = this.lastMb + 1100 - Date.now();
+    if (wait > 0) await sleep(wait);
+    this.lastMb = Date.now();
+    const url = new URL(MB_API + pathname);
+    for (const [k, v] of Object.entries({ fmt: 'json', ...params })) url.searchParams.set(k, v);
+    const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } });
+    if (res.status === 503) { await sleep(3000); return this.musicbrainz(pathname, params); }
+    if (!res.ok) throw new Error(`MusicBrainz respondió ${res.status}`);
+    return res.json();
+  }
+
+  // Descarga una imagen a data/online/ y devuelve su ruta (o null).
+  async download(url, name) {
+    if (!url) return null;
+    const file = path.join(this.dir, `${name}.jpg`);
+    if (fs.existsSync(file)) return file;
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT }, redirect: 'follow' });
+      if (!res.ok) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.writeFileSync(`${file}.part`, buf);
+      fs.renameSync(`${file}.part`, file);
+      return file;
+    } catch {
+      return null;
+    }
+  }
+
+  fresh(key) {
+    if (this.forcing) return false;
+    const e = this.store.get(key);
+    if (!e) return false;
+    if (e.notFound) return Date.now() - e.fetchedAt < RETRY_MISSES_AFTER;
+    return true;
+  }
+
+  // ---------- Búsquedas ----------
+  async fetchMovie(item) {
+    const key = `movie:${item.id}`;
+    if (this.fresh(key)) return;
+    const query = item.parsedTitle || item.title;
+    let found = (await this.tmdb('/search/movie', { query, year: item.year })).results || [];
+    if (!found.length && item.year) found = (await this.tmdb('/search/movie', { query })).results || [];
+    const hit = found[0];
+    if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
+    const details = await this.tmdb(`/movie/${hit.id}`).catch(() => hit);
+    this.store.set(key, {
+      tmdbId: hit.id,
+      title: details.title || hit.title,
+      originalTitle: details.original_title || null,
+      overview: details.overview || hit.overview || null,
+      year: Number(String(details.release_date || hit.release_date || '').slice(0, 4)) || null,
+      genres: (details.genres || []).map((g) => g.name),
+      rating: details.vote_average ? Math.round(details.vote_average * 10) / 10 : null,
+      runtime: details.runtime || null,
+      poster: await this.download(hit.poster_path && `${TMDB_IMG}/w500${hit.poster_path}`, `m${hit.id}-poster`),
+      backdrop: await this.download(hit.backdrop_path && `${TMDB_IMG}/w1280${hit.backdrop_path}`, `m${hit.id}-backdrop`),
+      fetchedAt: Date.now(),
+    });
+  }
+
+  async fetchShow(show, episodes) {
+    const key = `show:${show.id}`;
+    if (!this.fresh(key)) {
+      const query = show.parsedName || show.name;
+      let found = (await this.tmdb('/search/tv', { query, first_air_date_year: show.year })).results || [];
+      if (!found.length && show.year) found = (await this.tmdb('/search/tv', { query })).results || [];
+      const hit = found[0];
+      if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
+      const details = await this.tmdb(`/tv/${hit.id}`).catch(() => hit);
+      const seasons = {};
+      for (const s of details.seasons || []) {
+        seasons[s.season_number] = {
+          name: s.name,
+          poster: await this.download(s.poster_path && `${TMDB_IMG}/w342${s.poster_path}`, `t${hit.id}-s${s.season_number}`),
+        };
+      }
+      this.store.set(key, {
+        tmdbId: hit.id,
+        name: details.name || hit.name,
+        overview: details.overview || hit.overview || null,
+        year: Number(String(details.first_air_date || hit.first_air_date || '').slice(0, 4)) || null,
+        genres: (details.genres || []).map((g) => g.name),
+        rating: details.vote_average ? Math.round(details.vote_average * 10) / 10 : null,
+        poster: await this.download(hit.poster_path && `${TMDB_IMG}/w500${hit.poster_path}`, `t${hit.id}-poster`),
+        backdrop: await this.download(hit.backdrop_path && `${TMDB_IMG}/w1280${hit.backdrop_path}`, `t${hit.id}-backdrop`),
+        seasons,
+        fetchedAt: Date.now(),
+      });
+    }
+    const info = this.store.get(key);
+    if (!info || info.notFound) return;
+    // Episodios: una consulta por temporada.
+    const bySeason = new Map();
+    for (const ep of episodes) {
+      if (ep.episode == null || this.fresh(`ep:${ep.id}`)) continue;
+      if (!bySeason.has(ep.season)) bySeason.set(ep.season, []);
+      bySeason.get(ep.season).push(ep);
+    }
+    for (const [season, eps] of bySeason) {
+      let data;
+      try { data = await this.tmdb(`/tv/${info.tmdbId}/season/${season}`); } catch { continue; }
+      const byNumber = new Map((data.episodes || []).map((e) => [e.episode_number, e]));
+      for (const ep of eps) {
+        const e = byNumber.get(ep.episode);
+        if (!e) { this.store.set(`ep:${ep.id}`, { notFound: true, fetchedAt: Date.now() }); continue; }
+        this.store.set(`ep:${ep.id}`, {
+          name: e.name || null,
+          overview: e.overview || null,
+          aired: e.air_date || null,
+          still: await this.download(e.still_path && `${TMDB_IMG}/w300${e.still_path}`, `t${info.tmdbId}-s${season}e${ep.episode}`),
+          fetchedAt: Date.now(),
+        });
+      }
+    }
+  }
+
+  async fetchAlbum(albumKey, artist, album) {
+    const key = `album:${albumKey}`;
+    if (this.fresh(key)) return;
+    const q = `releasegroup:"${album.replace(/"/g, '')}" AND artist:"${artist.replace(/"/g, '')}"`;
+    const data = await this.musicbrainz('/release-group/', { query: q, limit: '3' });
+    const hit = (data['release-groups'] || []).find((g) => Number(g.score) >= 90);
+    if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
+    const cover = await this.download(`${CAA}/release-group/${hit.id}/front-500`, `a${hit.id}`);
+    this.store.set(key, {
+      mbid: hit.id,
+      year: Number(String(hit['first-release-date'] || '').slice(0, 4)) || null,
+      cover,
+      notFound: !cover,
+      fetchedAt: Date.now(),
+    });
+  }
+
+  // ---------- Recorrido completo ----------
+  // libraryId: solo esa biblioteca; force: vuelve a buscar aunque ya se haya buscado.
+  async fetchAll(library, { libraryId = null, force = false } = {}) {
+    if (this.status.running) return;
+    const inLib = (x) => !libraryId || x.libraryId === libraryId;
+    this.forcing = force;
+    const tasks = [];
+    if (this.tmdbKey) {
+      for (const it of library.items.values()) {
+        if (it.category === 'movie' && inLib(it)) tasks.push(() => this.fetchMovie(it));
+      }
+      for (const sh of library.shows.values()) {
+        if (!inLib(sh)) continue;
+        const eps = [...library.items.values()].filter((i) => i.showId === sh.id);
+        tasks.push(() => this.fetchShow(sh, eps));
+      }
+    }
+    if (this.musicEnabled) {
+      const albums = new Map();
+      for (const it of library.items.values()) {
+        // Solo álbumes sin portada propia (cover.jpg o incrustada).
+        if (it.kind !== 'audio' || !inLib(it) || !it.album || it.imageFile || it.hasEmbeddedArt) continue;
+        const artist = it.albumArtist || it.artist;
+        if (!artist) continue;
+        const k = albumKeyFor(artist, it.album);
+        if (!albums.has(k)) albums.set(k, () => this.fetchAlbum(k, artist, it.album));
+      }
+      tasks.push(...albums.values());
+    }
+    if (!tasks.length) { this.forcing = false; return; }
+    this.status = { running: true, done: 0, total: tasks.length, error: null };
+    try {
+      for (const task of tasks) {
+        try {
+          await task();
+        } catch (err) {
+          if (err.fatal) { this.status.error = err.message; break; }
+          console.warn(`[internet] ${err.message}`);
+          if (/fetch failed|ENOTFOUND|ECONNREFUSED/.test(String(err.cause || err.message))) {
+            this.status.error = 'No hay conexión a internet desde el servidor';
+            break;
+          }
+        }
+        this.status.done++;
+      }
+    } finally {
+      this.forcing = false;
+      this.status.running = false;
+      this.store.saveNow();
+      this.apply(library);
+      console.log(`[internet] Metadatos: ${this.status.done} de ${this.status.total}${this.status.error ? ` (${this.status.error})` : ''}`);
+    }
+  }
+
+  // Copia lo descargado a cada elemento. Lo local (nfo, poster.jpg) tiene prioridad.
+  apply(library) {
+    for (const it of library.items.values()) {
+      const m = it.category === 'movie' ? this.store.get(`movie:${it.id}`)
+        : it.category === 'show' ? this.store.get(`ep:${it.id}`) : null;
+      if (it.category === 'movie' && m && !m.notFound) {
+        if (!it.fromNfo) { it.title = m.title || it.title; it.plot = m.overview || it.plot; it.year = m.year || it.year; }
+        it.genres = m.genres;
+        it.rating = m.rating;
+        it.onlineImage = m.poster;
+        it.backdropFile = m.backdrop;
+        it.tmdbId = m.tmdbId;
+      }
+      if (it.category === 'show' && m && !m.notFound) {
+        if (!it.fromNfo) {
+          if (m.name && (!it.titleFromFile || /^Episodio \d/.test(it.title))) it.title = m.name;
+          if (m.overview) it.plot = m.overview;
+        }
+        it.onlineImage = m.still;
+      }
+      if (it.kind === 'audio' && it.album) {
+        const a = this.store.get(`album:${albumKeyFor(it.albumArtist || it.artist || '', it.album)}`);
+        if (a && a.cover) it.onlineImage = a.cover;
+      }
+    }
+    for (const sh of library.shows.values()) {
+      const m = this.store.get(`show:${sh.id}`);
+      if (!m || m.notFound) continue;
+      if (!sh.fromNfo) { sh.name = m.name || sh.name; sh.plot = m.overview || sh.plot; sh.year = m.year || sh.year; }
+      sh.genres = m.genres;
+      sh.rating = m.rating;
+      sh.onlineImage = m.poster;
+      sh.backdropFile = m.backdrop;
+      sh.onlineSeasonImages = Object.fromEntries(Object.entries(m.seasons || {}).filter(([, s]) => s.poster).map(([n, s]) => [n, s.poster]));
+      for (const it of library.items.values()) if (it.showId === sh.id) it.showName = sh.name;
+    }
+  }
+}
+
+function albumKeyFor(artist, album) {
+  return hash(`${artist.toLowerCase()}|${album.toLowerCase()}`);
+}
+
+module.exports = { Online };
