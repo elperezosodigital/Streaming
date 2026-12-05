@@ -1,0 +1,122 @@
+// Usuarios: primer arranque, PIN, permisos, tema y progreso por persona.
+'use strict';
+
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+let root;
+let server;
+let base;
+
+before(async () => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'ticovibes-users-'));
+  fs.mkdirSync(path.join(root, 'Peliculas', 'Up (2009)'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'Peliculas', 'Up (2009)', 'Up (2009).mp4'), '0123456789');
+  const port = 20000 + Math.floor(Math.random() * 900);
+  base = `http://127.0.0.1:${port}`;
+  server = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CONFIG: '/nonexistent', PASSWORD: '',
+      DATA_DIR: path.join(root, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe',
+      MOVIE_DIRS: path.join(root, 'Peliculas') },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+});
+
+after(() => {
+  server.kill();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+const call = async (method, p, { token, body } = {}) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const r = await fetch(base + p, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const text = await r.text();
+  let data = text;
+  try { data = JSON.parse(text); } catch { /* texto */ }
+  return { status: r.status, data, headers: r.headers };
+};
+
+let adminToken;
+let hijoToken;
+let hijo;
+
+test('primer arranque: hay que crear el administrador', async () => {
+  assert.deepStrictEqual((await call('GET', '/api/setup')).data, { needsSetup: true });
+  assert.strictEqual((await call('GET', '/api/library')).status, 401);
+  assert.strictEqual((await call('POST', '/api/setup', { body: { name: 'Hernan' } })).status, 400, 'el admin necesita PIN');
+  const r = await call('POST', '/api/setup', { body: { name: 'Hernan', pin: '2468' } });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.data.user.isAdmin, true);
+  assert.match(r.headers.get('set-cookie'), /tv_session=.*HttpOnly/);
+  adminToken = r.data.token;
+  assert.strictEqual((await call('POST', '/api/setup', { body: { name: 'Otro', pin: '1' } })).status, 409);
+});
+
+test('el administrador crea usuarios; la lista pública no trae contraseñas', async () => {
+  const r = await call('POST', '/api/admin/users', { token: adminToken, body: { name: 'Sofía', theme: 'guaria' } });
+  assert.strictEqual(r.status, 201);
+  hijo = r.data;
+  assert.strictEqual(hijo.hasPin, false);
+  await call('POST', '/api/admin/users', { token: adminToken, body: { name: 'Abuela', pin: '1111', theme: 'ola' } });
+  const list = (await call('GET', '/api/users')).data;
+  assert.deepStrictEqual(list.map((u) => u.name), ['Hernan', 'Sofía', 'Abuela']);
+  assert.ok(!JSON.stringify(list).match(/hash|salt|2468|1111/));
+  assert.strictEqual((await call('POST', '/api/admin/users', { token: adminToken, body: { name: 'sofía' } })).status, 400, 'nombre repetido');
+});
+
+test('entrar con y sin PIN', async () => {
+  assert.strictEqual((await call('POST', '/api/login', { body: { userId: hijo.id } })).status, 200);
+  const abuela = (await call('GET', '/api/users')).data.find((u) => u.name === 'Abuela');
+  assert.strictEqual((await call('POST', '/api/login', { body: { userId: abuela.id, pin: '0000' } })).status, 401);
+  assert.strictEqual((await call('POST', '/api/login', { body: { userId: abuela.id, pin: '1111' } })).status, 200);
+  hijoToken = (await call('POST', '/api/login', { body: { userId: hijo.id } })).data.token;
+});
+
+test('solo el administrador maneja bibliotecas y usuarios', async () => {
+  assert.strictEqual((await call('GET', '/api/library', { token: hijoToken })).status, 200);
+  assert.strictEqual((await call('GET', '/api/libraries', { token: hijoToken })).status, 403);
+  assert.strictEqual((await call('GET', '/api/fs', { token: hijoToken })).status, 403);
+  assert.strictEqual((await call('POST', '/api/admin/users', { token: hijoToken, body: { name: 'X' } })).status, 403);
+  assert.strictEqual((await call('GET', '/api/libraries', { token: adminToken })).status, 200);
+});
+
+test('cada usuario guarda su tema', async () => {
+  const r = await call('PUT', '/api/me', { token: hijoToken, body: { theme: 'yiguirro' } });
+  assert.strictEqual(r.data.theme, 'yiguirro');
+  assert.strictEqual((await call('GET', '/api/me', { token: hijoToken })).data.theme, 'yiguirro');
+  assert.strictEqual((await call('PUT', '/api/me', { token: hijoToken, body: { theme: 'otro' } })).status, 400);
+});
+
+test('el progreso es de cada usuario', async () => {
+  const movie = (await call('GET', '/api/library', { token: adminToken })).data.items[0];
+  await call('POST', `/api/progress/${movie.id}`, { token: adminToken, body: { t: 300, duration: 5000 } });
+  assert.strictEqual((await call('GET', '/api/progress', { token: adminToken })).data[movie.id].t, 300);
+  assert.deepStrictEqual((await call('GET', '/api/progress', { token: hijoToken })).data, {});
+});
+
+test('video con ?token= y clientes con Basic auth', async () => {
+  const movie = (await call('GET', '/api/library', { token: adminToken })).data.items[0];
+  assert.strictEqual((await fetch(`${base}/stream/${movie.id}`)).status, 401);
+  assert.strictEqual(await (await fetch(`${base}/stream/${movie.id}?token=${hijoToken}`)).text(), '0123456789');
+  const basic = Buffer.from('Abuela:1111').toString('base64');
+  assert.strictEqual((await fetch(`${base}/api/me`, { headers: { Authorization: `Basic ${basic}` } })).status, 200);
+});
+
+test('no se puede quedar sin administrador; salir cierra la sesión', async () => {
+  const me = (await call('GET', '/api/me', { token: adminToken })).data;
+  assert.strictEqual((await call('PUT', `/api/admin/users/${me.id}`, { token: adminToken, body: { isAdmin: false } })).status, 400);
+  assert.strictEqual((await call('DELETE', `/api/admin/users/${me.id}`, { token: adminToken })).status, 400);
+  await call('POST', '/api/logout', { token: hijoToken });
+  assert.strictEqual((await call('GET', '/api/me', { token: hijoToken })).status, 401);
+});
+
+test('la página carga sin haber entrado', async () => {
+  assert.strictEqual((await fetch(`${base}/`)).status, 200);
+  assert.strictEqual((await fetch(`${base}/app.js`)).status, 200);
+});

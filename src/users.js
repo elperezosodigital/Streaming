@@ -1,0 +1,155 @@
+// Usuarios y sesiones. Pensado para una casa: unas 10 personas, cada una con su tema y su
+// "Continuar viendo". La contraseña es opcional (como en Jellyfin); el administrador siempre tiene una.
+'use strict';
+
+const crypto = require('crypto');
+const path = require('path');
+const { JsonStore } = require('./store');
+
+const THEMES = ['volcan', 'carreta', 'guaria', 'yiguirro', 'ola'];
+const COLORS = ['#ce1126', '#f2a541', '#6b2c91', '#3e5c3a', '#0fa3b1', '#1d4e9e', '#d98e04', '#ff6b6b', '#2d6a4f', '#8c6239'];
+const SESSION_DAYS = 180;
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(String(password), salt, 32).toString('hex');
+  return { salt, hash };
+}
+
+function checkPassword(user, password) {
+  if (!user.hash) return true; // sin contraseña
+  const { hash } = hashPassword(password || '', user.salt);
+  const a = Buffer.from(hash, 'hex');
+  const b = Buffer.from(user.hash, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+class Users {
+  constructor({ dataDir }) {
+    this.store = new JsonStore(path.join(dataDir, 'users.json'));
+    this.sessions = new JsonStore(path.join(dataDir, 'sessions.json'));
+    if (!this.store.get('list')) this.store.set('list', []);
+    // Limpiar sesiones vencidas.
+    const now = Date.now();
+    for (const [token, s] of Object.entries(this.sessions.all())) {
+      if (now - s.lastSeen > SESSION_DAYS * 86400000) this.sessions.delete(token);
+    }
+  }
+
+  list() { return this.store.get('list'); }
+  get(id) { return this.list().find((u) => u.id === id) || null; }
+  get needsSetup() { return this.list().length === 0; }
+
+  // Lo que se puede mostrar (nunca la contraseña).
+  public(u) {
+    // Nombres acordados con la app de Android/Fire TV.
+    return { id: u.id, name: u.name, color: u.color, theme: u.theme, isAdmin: !!u.admin, hasPin: !!u.hash };
+  }
+
+  validateName(name, exceptId = null) {
+    const n = String(name || '').trim();
+    if (!n) return 'Escribe un nombre';
+    if (n.length > 30) return 'El nombre es muy largo';
+    if (this.list().some((u) => u.id !== exceptId && u.name.toLowerCase() === n.toLowerCase())) return 'Ya existe un usuario con ese nombre';
+    return null;
+  }
+
+  create({ name, password, admin = false, theme }) {
+    const err = this.validateName(name);
+    if (err) throw Object.assign(new Error(err), { status: 400 });
+    if (admin && !password) throw Object.assign(new Error('El administrador necesita contraseña'), { status: 400 });
+    const list = this.list();
+    const user = {
+      id: crypto.randomBytes(6).toString('hex'),
+      name: String(name).trim(),
+      admin: !!admin,
+      theme: THEMES.includes(theme) ? theme : 'volcan',
+      color: COLORS[list.length % COLORS.length],
+      createdAt: Date.now(),
+    };
+    if (password) Object.assign(user, hashPassword(password));
+    this.store.set('list', [...list, user]);
+    this.store.saveNow();
+    return user;
+  }
+
+  update(id, changes) {
+    const user = this.get(id);
+    if (!user) throw Object.assign(new Error('No existe ese usuario'), { status: 404 });
+    const next = { ...user };
+    if (changes.name != null) {
+      const err = this.validateName(changes.name, id);
+      if (err) throw Object.assign(new Error(err), { status: 400 });
+      next.name = String(changes.name).trim();
+    }
+    if (changes.theme != null) {
+      if (!THEMES.includes(changes.theme)) throw Object.assign(new Error('Tema no válido'), { status: 400 });
+      next.theme = changes.theme;
+    }
+    if (changes.admin != null) next.admin = !!changes.admin;
+    if (changes.password !== undefined) {
+      if (changes.password) Object.assign(next, hashPassword(changes.password));
+      else { delete next.hash; delete next.salt; }
+    }
+    if (next.admin && !next.hash) throw Object.assign(new Error('El administrador necesita contraseña'), { status: 400 });
+    // Siempre debe quedar al menos un administrador.
+    const list = this.list().map((u) => (u.id === id ? next : u));
+    if (!list.some((u) => u.admin)) throw Object.assign(new Error('Debe quedar al menos un administrador'), { status: 400 });
+    this.store.set('list', list);
+    this.store.saveNow();
+    if (changes.password !== undefined) this.logoutUser(id, changes.keepToken);
+    return next;
+  }
+
+  remove(id) {
+    const list = this.list().filter((u) => u.id !== id);
+    if (!list.some((u) => u.admin)) throw Object.assign(new Error('Debe quedar al menos un administrador'), { status: 400 });
+    this.store.set('list', list);
+    this.store.saveNow();
+    this.logoutUser(id);
+  }
+
+  // ---------- Sesiones ----------
+  login(id, password, device = '') {
+    const user = this.get(id);
+    if (!user || !checkPassword(user, password)) return null;
+    const token = crypto.randomBytes(24).toString('hex');
+    this.sessions.set(token, { userId: id, device: String(device).slice(0, 60), createdAt: Date.now(), lastSeen: Date.now() });
+    this.sessions.saveNow();
+    return token;
+  }
+
+  fromToken(token) {
+    if (!token) return null;
+    const s = this.sessions.get(token);
+    if (!s) return null;
+    const user = this.get(s.userId);
+    if (!user) return null;
+    if (Date.now() - s.lastSeen > 3600000) this.sessions.set(token, { ...s, lastSeen: Date.now() });
+    return user;
+  }
+
+  findByName(name) {
+    const n = String(name || '').trim().toLowerCase();
+    return this.list().find((u) => u.name.toLowerCase() === n) || null;
+  }
+
+  // Para clientes simples (Basic auth): usuario y contraseña sin sesión.
+  checkCredentials(name, password) {
+    const user = this.findByName(name);
+    return user && checkPassword(user, password) ? user : null;
+  }
+
+  logout(token) {
+    this.sessions.delete(token);
+    this.sessions.saveNow();
+  }
+
+  logoutUser(id, keepToken = null) {
+    for (const [token, s] of Object.entries(this.sessions.all())) {
+      if (s.userId === id && token !== keepToken) this.sessions.delete(token);
+    }
+    this.sessions.saveNow();
+  }
+}
+
+module.exports = { Users, THEMES };
