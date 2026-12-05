@@ -12,6 +12,7 @@ const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES 
 const { Meta } = require('./meta');
 const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
+const { Users } = require('./users');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -52,6 +53,11 @@ if (!libStore.get('list')) {
 const library = new Library({ libraries: libStore.get('list') });
 const optimizer = new Optimizer(config);
 const online = new Online(config);
+const users = new Users(config);
+{
+  const admin = users.list().find((u) => u.admin);
+  if (admin) meta.migrateProgress(admin.id);
+}
 optimizer.library = library;
 // Después de cada escaneo: etiquetas de los archivos, luego metadatos de internet, luego la cola de versiones livianas.
 library.onScanned = (lib) => {
@@ -82,18 +88,101 @@ function sendJSON(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function checkAuth(req, res) {
-  if (!config.password) return true;
-  const header = req.headers.authorization || '';
-  const [scheme, encoded] = header.split(' ');
-  if (scheme === 'Basic' && encoded) {
-    const pass = Buffer.from(encoded, 'base64').toString().split(':').slice(1).join(':');
-    const a = Buffer.from(pass);
-    const b = Buffer.from(config.password);
-    if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
+// ---------- Usuarios y sesiones ----------
+const COOKIE = 'tv_session';
+
+function parseCookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
   }
-  res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="TicoVibes", charset="UTF-8"' });
-  res.end('Se necesita contraseña');
+  return out;
+}
+
+// Token de sesión: cookie (navegador), "Authorization: Bearer" (apps) o ?token= (video/imágenes).
+function tokenOf(req, url) {
+  const header = req.headers.authorization || '';
+  if (header.startsWith('Bearer ')) return header.slice(7).trim();
+  return url.searchParams.get('token') || parseCookies(req)[COOKIE] || null;
+}
+
+function currentUser(req, url) {
+  const byToken = users.fromToken(tokenOf(req, url));
+  if (byToken) return byToken;
+  // Basic auth para clientes simples: usuario = nombre del perfil, contraseña = su PIN.
+  const header = req.headers.authorization || '';
+  if (header.startsWith('Basic ')) {
+    const [name, ...rest] = Buffer.from(header.slice(6), 'base64').toString().split(':');
+    const pass = rest.join(':');
+    const user = users.checkCredentials(name, pass);
+    if (user) return user;
+    // Compatibilidad: la contraseña única de config.json entra como el primer administrador.
+    if (config.password && pass.length === config.password.length &&
+        crypto.timingSafeEqual(Buffer.from(pass), Buffer.from(config.password))) {
+      return users.list().find((u) => u.admin) || null;
+    }
+  }
+  return null;
+}
+
+function sessionCookie(token, req) {
+  const maxAge = token ? 180 * 86400 : 0;
+  return `${COOKIE}=${token || ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+function loginResponse(res, req, user, token) {
+  res.setHeader('Set-Cookie', sessionCookie(token, req));
+  return sendJSON(res, 200, { token, user: users.public(user) });
+}
+
+// Rutas que funcionan sin haber entrado.
+async function handlePublic(req, res, url) {
+  const p = url.pathname;
+  if (p === '/api/setup' && req.method === 'GET') return sendJSON(res, 200, { needsSetup: users.needsSetup }), true;
+  if (p === '/api/setup' && req.method === 'POST') {
+    if (!users.needsSetup) return sendJSON(res, 409, { error: 'Ya hay usuarios creados' }), true;
+    const body = await readBody(req);
+    try {
+      const admin = users.create({ name: body.name, password: body.pin || body.password, admin: true, theme: body.theme });
+      meta.migrateProgress(admin.id);
+      return loginResponse(res, req, admin, users.login(admin.id, body.pin || body.password, body.device)), true;
+    } catch (err) {
+      return sendJSON(res, err.status || 500, { error: err.message }), true;
+    }
+  }
+  if (p === '/api/users' && req.method === 'GET') {
+    return sendJSON(res, 200, users.list().map((u) => users.public(u))), true;
+  }
+  if (p === '/api/login' && req.method === 'POST') {
+    const body = await readBody(req);
+    const user = body.userId ? users.get(body.userId) : users.findByName(body.name);
+    const token = user && users.login(user.id, body.pin ?? body.password ?? '', body.device);
+    if (!token) {
+      await new Promise((r) => setTimeout(r, 400)); // frena intentos repetidos
+      return sendJSON(res, 401, { error: 'PIN incorrecto' }), true;
+    }
+    return loginResponse(res, req, user, token), true;
+  }
+  if (p === '/api/logout' && req.method === 'POST') {
+    const token = tokenOf(req, url);
+    if (token) users.logout(token);
+    res.setHeader('Set-Cookie', sessionCookie(null, req));
+    return sendJSON(res, 200, { ok: true }), true;
+  }
+  // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/')) {
+    serveStatic(p, res);
+    return true;
+  }
+  return false;
+}
+
+function needsAdmin(p, method) {
+  if (p.startsWith('/api/admin/')) return true;
+  if (p.startsWith('/api/libraries') || p === '/api/rescan' || p === '/api/fs') return true;
+  if (p.startsWith('/api/metadata')) return true;
+  if (p.startsWith('/api/optimize') && method !== 'GET') return true;
   return false;
 }
 
@@ -228,14 +317,61 @@ function streamFile(item, req, res) {
 
 // ---------- Rutas ----------
 async function handle(req, res) {
-  if (!checkAuth(req, res)) return;
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
+  if (await handlePublic(req, res, url)) return;
+  const user = currentUser(req, url);
+  if (!user) return sendJSON(res, 401, { error: 'Elige tu usuario para entrar', needsLogin: true, needsSetup: users.needsSetup });
+  if (needsAdmin(p, req.method) && !user.admin) return sendJSON(res, 403, { error: 'Solo el administrador puede hacer esto' });
+
+  // ----- Mi usuario -----
+  if (p === '/api/me' && req.method === 'GET') return sendJSON(res, 200, users.public(user));
+  if (p === '/api/me' && req.method === 'PUT') {
+    const body = await readBody(req);
+    const changes = {};
+    if (body.theme != null) changes.theme = body.theme;
+    if (body.pin !== undefined || body.password !== undefined) {
+      // Cambiar el propio PIN pide el actual (si tiene).
+      if (user.hash && !users.checkCredentials(user.name, body.currentPin ?? body.currentPassword ?? '')) {
+        return sendJSON(res, 403, { error: 'El PIN actual no es correcto' });
+      }
+      changes.password = body.pin ?? body.password;
+      changes.keepToken = tokenOf(req, url);
+    }
+    try { return sendJSON(res, 200, users.public(users.update(user.id, changes))); }
+    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+
+  // ----- Administración de usuarios -----
+  if (p === '/api/admin/users' && req.method === 'GET') return sendJSON(res, 200, users.list().map((u) => users.public(u)));
+  if (p === '/api/admin/users' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const created = users.create({ name: body.name, password: body.pin || body.password, admin: !!body.isAdmin, theme: body.theme });
+      return sendJSON(res, 201, users.public(created));
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  let mu = /^\/api\/admin\/users\/([a-f0-9]{12})$/.exec(p);
+  if (mu && req.method === 'PUT') {
+    const body = await readBody(req);
+    const changes = {};
+    if (body.name != null) changes.name = body.name;
+    if (body.theme != null) changes.theme = body.theme;
+    if (body.isAdmin != null) changes.admin = body.isAdmin;
+    if (body.pin !== undefined) changes.password = body.pin;
+    try { return sendJSON(res, 200, users.public(users.update(mu[1], changes))); }
+    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  if (mu && req.method === 'DELETE') {
+    if (mu[1] === user.id) return sendJSON(res, 400, { error: 'No puedes borrar tu propio usuario' });
+    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); return sendJSON(res, 200, { ok: true }); }
+    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
 
   if (p === '/api/library' && req.method === 'GET') {
     return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status,
-      tagStatus: meta.status, libraryCount: library.libraries.length });
+      tagStatus: meta.status, libraryCount: library.libraries.length, me: users.public(user) });
   }
   if (p === '/api/rescan' && req.method === 'POST') {
     return runScan(null, url, res);
@@ -379,13 +515,13 @@ async function handle(req, res) {
   }
 
   // Minuto donde quedaste, guardado en el servidor para seguir en otro dispositivo.
-  if (p === '/api/progress' && req.method === 'GET') return sendJSON(res, 200, meta.progress.all());
+  if (p === '/api/progress' && req.method === 'GET') return sendJSON(res, 200, meta.progressFor(user.id));
   m = /^\/api\/progress\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
     if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
     const body = await readBody(req);
-    if (body.reset) meta.progress.delete(m[1]);
-    else meta.saveProgress(m[1], Number(body.t), Number(body.duration));
+    if (body.reset) meta.resetProgress(user.id, m[1]);
+    else meta.saveProgress(user.id, m[1], Number(body.t), Number(body.duration));
     return sendJSON(res, 200, { ok: true });
   }
 
@@ -413,7 +549,6 @@ async function handle(req, res) {
     return streamFile(item, req, res);
   }
 
-  if (req.method === 'GET') return serveStatic(p, res);
   sendJSON(res, 404, { error: 'No encontrado' });
 }
 
@@ -445,6 +580,7 @@ function shutdown() {
   optimizer.stop();
   meta.tags.saveNow();
   meta.progress.saveNow();
+  users.sessions.saveNow();
   optimizer.jobs.saveNow();
   online.store.saveNow();
   process.exit(0);

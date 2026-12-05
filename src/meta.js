@@ -112,11 +112,35 @@ class Meta {
   }
 
   // ---------- Progreso ----------
-  saveProgress(id, t, duration) {
+  // Cada usuario tiene su propio progreso: { [userId]: { [itemId]: { t, duration, finished, updatedAt } } }
+  progressFor(userId) {
+    return this.progress.get(`u:${userId}`) || {};
+  }
+
+  saveProgress(userId, id, t, duration) {
     if (!(t > 0)) return;
+    const mine = { ...this.progressFor(userId) };
     const finished = duration > 0 && t > duration - Math.max(30, duration * 0.05);
-    if (finished) this.progress.set(id, { t: 0, duration, finished: true, updatedAt: Date.now() });
-    else this.progress.set(id, { t: Math.round(t), duration: duration || null, updatedAt: Date.now() });
+    mine[id] = finished
+      ? { t: 0, duration, finished: true, updatedAt: Date.now() }
+      : { t: Math.round(t), duration: duration || null, updatedAt: Date.now() };
+    this.progress.set(`u:${userId}`, mine);
+  }
+
+  resetProgress(userId, id) {
+    const mine = { ...this.progressFor(userId) };
+    delete mine[id];
+    this.progress.set(`u:${userId}`, mine);
+  }
+
+  // Versiones anteriores guardaban un solo progreso para todos: se le asigna al primer administrador.
+  migrateProgress(userId) {
+    const old = Object.entries(this.progress.all()).filter(([k]) => !k.startsWith('u:'));
+    if (!old.length) return;
+    const mine = { ...this.progressFor(userId) };
+    for (const [k, v] of old) { mine[k] = v; this.progress.delete(k); }
+    this.progress.set(`u:${userId}`, mine);
+    this.progress.saveNow();
   }
 }
 

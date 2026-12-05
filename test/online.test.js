@@ -62,6 +62,13 @@ before(async () => {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  // Crear el administrador y mandar su token en todas las consultas de las pruebas.
+  const setup = await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Admin', pin: '1234' }) })).json();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (u, opts = {}) => (String(u).startsWith(base) && !(opts.headers || {}).Authorization
+    ? realFetch(u, { ...opts, headers: { ...(opts.headers || {}), Authorization: `Bearer ${setup.token}` } })
+    : realFetch(u, opts));
   // Esperar a que termine la descarga en segundo plano.
   for (let i = 0; i < 50; i++) {
     const st = await (await fetch(`${base}/api/metadata`)).json();

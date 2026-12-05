@@ -17,7 +17,13 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
   de episodios desde [TMDB](https://www.themoviedb.org) (clave gratuita), y portadas de álbumes desde
   MusicBrainz + Cover Art Archive (sin clave). Se descargan una vez a `data/online/`. Lo que ya está
   en tus carpetas (`poster.jpg`, `.nfo`, `cover.jpg`) tiene prioridad.
-- **Continuar viendo**: recuerda el minuto donde quedaste, en el servidor, así que puedes
+- **Usuarios** (pensado para unas 10 personas): la primera vez se crea el administrador. Al abrir
+  TicoVibes aparece *¿Quién está viendo?* y cada quien entra con su perfil (el PIN es opcional,
+  menos para administradores). Solo los administradores ven ⚙ *Bibliotecas*, donde también se
+  agregan, quitan y hacen administradores a los usuarios.
+- **5 temas**: Volcán al amanecer, La rueda de carreta, Guaria Morada, El yigüirro que canta y La ola
+  del Pacífico. Cada usuario elige el suyo en su perfil (tocando su nombre arriba a la derecha).
+- **Continuar viendo**: cada usuario tiene el suyo, guardado en el servidor, así que puedes
   empezar en la tele y seguir en el celular.
 - **Subtítulos**: `.srt` y `.vtt` junto al video (`Pelicula.es.srt`), también los `.srt` viejos en latin1.
 - **Música**: lee artista, álbum, número de pista, año y carátula de las etiquetas de cada canción.
@@ -31,7 +37,7 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
 - **Versiones livianas**: en ⚙ *Bibliotecas* se marcan películas o series en 4K y TicoVibes les
   prepara una versión 1080p por adelantado, de a una y con prioridad baja. Ideal para una PC sin
   buena tarjeta gráfica: después se reproducen sin convertir nada. Se guardan en `data/optimized/`.
-- **Privacidad**: el navegador nunca ve las rutas del disco. Opcionalmente, una contraseña protege todo.
+- **Privacidad**: el navegador nunca ve las rutas del disco, y sin entrar con un usuario no se ve nada.
 
 ## Cómo está hecho
 
@@ -44,6 +50,7 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
                         transcode.js  ffmpeg: calidades, GPU, HDR y miniaturas
                         optimize.js   cola de versiones livianas 1080p
                         online.js     datos de internet (TMDB, MusicBrainz)
+                        users.js      usuarios, PIN (scrypt) y sesiones
                         server.js     API + streaming con Range
 ```
 
@@ -75,11 +82,20 @@ Copia `config.example.json` a `config.json` si quieres cambiar algo:
 | Campo      | Qué es                                                     |
 |------------|------------------------------------------------------------|
 | `port`     | Puerto (por defecto 8080)                                  |
-| `password` | Si no está vacío, el navegador pedirá esta contraseña      |
+| `password` | (Antiguo) Si existía, se vuelve el PIN del primer administrador |
 | `dataDir`  | Dónde guardar los datos del programa (por defecto `data/`). Ponla en un disco con espacio si vas a preparar versiones livianas |
 | `hwaccel`  | Tarjeta gráfica: `auto` (por defecto), `none`, `h264_nvenc`, `h264_qsv` o `h264_amf` |
 
 También sirven las variables de entorno `PORT`, `PASSWORD`, `DATA_DIR` y `HWACCEL`.
+
+## Para apps (Android, Fire TV, Siri/Alexa)
+
+- `GET /api/users` lista los perfiles: `{id, name, color, theme, isAdmin, hasPin}`.
+- `POST /api/login` con `{userId, pin}` devuelve `{token, user}`. El token va en
+  `Authorization: Bearer <token>` (o `?token=` en `/stream` y `/art`). También sirve Basic con
+  `nombre:PIN`.
+- `GET/PUT /api/me` (tema y PIN), `/api/progress` es por usuario, `POST /api/logout`.
+- Sin sesión, la API responde 401 con `{needsLogin: true}`.
 
 ## Pruebas
 
@@ -92,4 +108,3 @@ npm test
 - App para Android y Fire TV.
 - Acceso seguro desde fuera de casa; Siri y Alexa.
 - Subtítulos que vienen dentro del mkv, y elegir pista de audio.
-- Usuarios separados (cada uno con su "Continuar viendo").
