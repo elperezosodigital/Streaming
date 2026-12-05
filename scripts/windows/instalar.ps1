@@ -39,23 +39,23 @@ function Buscar($exe, $extra) {
   }
   return $null
 }
-function Winget($id) {
+function Instalar-Paquete($id) {
   if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "No está winget. Instala 'App Installer' desde Microsoft Store, o instala $id a mano." }
-  winget install --id $id -e --scope machine --accept-source-agreements --accept-package-agreements --silent
-  if ($LASTEXITCODE -ne 0) { winget install --id $id -e --accept-source-agreements --accept-package-agreements --silent }
+  winget.exe install --id $id -e --scope machine --accept-source-agreements --accept-package-agreements --silent
+  if ($LASTEXITCODE -ne 0) { winget.exe install --id $id -e --accept-source-agreements --accept-package-agreements --silent }
 }
 
 Paso 'Node.js'
 $node = Buscar 'node.exe' @("$env:ProgramFiles\nodejs")
 $ver = if ($node) { [int]((& $node -v).TrimStart('v').Split('.')[0]) } else { 0 }
-if ($ver -lt 18) { Winget 'OpenJS.NodeJS.LTS'; $node = Buscar 'node.exe' @("$env:ProgramFiles\nodejs") }
+if ($ver -lt 18) { Instalar-Paquete 'OpenJS.NodeJS.LTS'; $node = Buscar 'node.exe' @("$env:ProgramFiles\nodejs") }
 if (-not $node) { throw 'No se encontró node.exe después de instalarlo.' }
 Write-Host "Node $(& $node -v) en $node"
 
 Paso 'ffmpeg'
 $ffDirs = @("$env:ProgramFiles\WinGet", "$env:LOCALAPPDATA\Microsoft\WinGet", 'C:\ffmpeg')
 $ffmpeg = Buscar 'ffmpeg.exe' $ffDirs
-if (-not $ffmpeg) { Winget 'Gyan.FFmpeg'; $ffmpeg = Buscar 'ffmpeg.exe' $ffDirs }
+if (-not $ffmpeg) { Instalar-Paquete 'Gyan.FFmpeg'; $ffmpeg = Buscar 'ffmpeg.exe' $ffDirs }
 if (-not $ffmpeg) { throw 'No se encontró ffmpeg.exe después de instalarlo.' }
 # Si es un acceso directo de winget, usamos el ejecutable real (la tarea corre como SYSTEM).
 $real = (Get-Item $ffmpeg).Target; if ($real) { $ffmpeg = @($real)[0] }
@@ -64,14 +64,14 @@ Write-Host ((& $ffmpeg -version | Select-Object -First 1))
 
 Paso 'Git'
 $git = Buscar 'git.exe' @("$env:ProgramFiles\Git\cmd")
-if (-not $git) { Winget 'Git.Git'; $git = Buscar 'git.exe' @("$env:ProgramFiles\Git\cmd") }
+if (-not $git) { Instalar-Paquete 'Git.Git'; $git = Buscar 'git.exe' @("$env:ProgramFiles\Git\cmd") }
 if (-not $git) { throw 'No se encontró git.exe después de instalarlo.' }
 
 Paso "Código en $Carpeta (rama $Rama)"
 New-Item -ItemType Directory -Force -Path $Carpeta | Out-Null
 Push-Location $Carpeta
 try {
-  & $git config --global --add safe.directory ($Carpeta -replace '\\', '/') 2>$null
+  & $git config --global --add safe.directory ($Carpeta -replace '\\', '/')
   if (-not (Test-Path '.git')) { & $git init -q; & $git remote add origin $Repo }
   & $git fetch -q origin $Rama
   if ($LASTEXITCODE -ne 0) { throw "No se pudo bajar la rama $Rama." }
@@ -129,5 +129,5 @@ if ($ok) {
 } else {
   Write-Warning "El servidor no respondió. Revisa $logs\ticovibes.log"
   Get-Content "$logs\ticovibes.log" -Tail 20 -ErrorAction SilentlyContinue
-  exit 1
+  throw "TicoVibes no arrancó (ver $logs\ticovibes.log)."
 }
