@@ -230,6 +230,12 @@ async function handlePublic(req, res, url) {
     const info = androidApp();
     return info ? sendJSON(res, 200, info) : sendJSON(res, 404, { error: 'No hay versión publicada' }), true;
   }
+  // Página de descarga de las apps y atajo corto para escribir en el control del Fire TV (app Downloader).
+  if ((p === '/apps' || p === '/apps/') && req.method === 'GET') return serveStatic('/apps.html', res), true;
+  if (p === '/tv' && (req.method === 'GET' || req.method === 'HEAD')) {
+    res.writeHead(302, { Location: '/app/android.apk' });
+    return res.end(), true;
+  }
   if (p === '/app/android.apk' && (req.method === 'GET' || req.method === 'HEAD')) {
     const info = androidApp();
     if (!info) return sendJSON(res, 404, { error: 'No hay versión publicada' }), true;
@@ -437,6 +443,8 @@ function streamFile(item, req, res) {
 function publicAllowed(req, p) {
   const m = req.method;
   if (p.startsWith('/api/voice/') || p.startsWith('/s/')) return true; // traen su propio secreto
+  // Página para bajar la app (teléfono y Fire TV): pública, para instalarla desde cualquier lado.
+  if (p === '/apps' || p === '/apps/' || p === '/tv' || p === '/app/android.apk' || p === '/api/app/android') return m === 'GET' || m === 'HEAD';
   if (p === '/api/setup') return m === 'GET'; // crear el primer administrador solo desde casa
   if (p === '/api/users' || p === '/api/login' || p === '/api/logout') return true;
   if (p === '/api/me' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
@@ -446,9 +454,6 @@ function publicAllowed(req, p) {
     return !!item && item.kind === 'audio';
   }
   if (/^\/api\/users\/[a-f0-9]{12}\/avatar$/.test(p)) return m === 'GET'; // foto en "¿Quién está viendo?"
-  // Página para bajar la app de Android/Fire TV (ticovibes.<dominio>/apps) y el APK.
-  if (p === '/api/app/android') return m === 'GET';
-  if (p === '/app/android.apk') return m === 'GET' || m === 'HEAD';
   if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/')) return false;
   if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // descargas de películas: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos

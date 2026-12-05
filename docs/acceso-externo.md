@@ -4,7 +4,8 @@ Dos caminos, cada uno para lo suyo:
 
 ```
  Música, Alexa, Siri ──▶ https://ticovibes.hernanshic.com   (Cloudflare Tunnel, público)
-                         Solo: página, entrar con tu usuario/PIN, música, voz con token.
+                         Solo: página, entrar con tu usuario/PIN, música, voz con token,
+                         y /apps para bajar la app de Android/Fire TV (/tv = atajo del APK).
                          Nada de películas, series ni administración.
 
  Películas y series  ──▶ https://mi-pc.tu-red.ts.net        (Tailscale, privado)
