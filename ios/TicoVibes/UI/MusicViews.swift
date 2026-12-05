@@ -173,7 +173,7 @@ struct SongsView: View {
     }
 }
 
-@ViewBuilder
+@MainActor @ViewBuilder
 func queueMenu(_ s: MediaItem) -> some View {
     Button { AudioPlayer.shared.playNext(s) } label: { Label("Reproducir después", systemImage: "text.insert") }
     Button { AudioPlayer.shared.addToQueue(s) } label: { Label("Agregar a la cola", systemImage: "text.append") }

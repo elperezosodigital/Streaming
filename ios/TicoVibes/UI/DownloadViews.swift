@@ -19,7 +19,7 @@ struct ProgressRing: View {
 }
 
 /// Texto del estado de una descarga.
-func downloadStatusText(_ s: DownloadState?) -> String? {
+@MainActor func downloadStatusText(_ s: DownloadState?) -> String? {
     switch s {
     case .preparing(let p)?: return p > 0 ? "La PC la está preparando… \(Int(p * 100)) %" : "La PC la está preparando…"
     case .downloading(let p)?: return "Descargando… \(Int(p * 100)) %"
@@ -108,7 +108,7 @@ struct DownloadIcon: View {
 }
 
 /// Opciones de descarga para el menú contextual de una fila.
-@ViewBuilder
+@MainActor @ViewBuilder
 func downloadMenu(_ item: MediaItem) -> some View {
     let dm = DownloadManager.shared
     if dm.state(item.id) == nil || { if case .failed? = dm.state(item.id) { return true } else { return false } }() {
