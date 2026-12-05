@@ -1,23 +1,24 @@
 # Skill de Alexa "Tico Vibes"
 
 Una skill propia, privada (solo para tu cuenta), que corre gratis en Amazon como
-**Alexa-hosted** y le habla a tu servidor por la dirección pública de voz.
+**Alexa-hosted** y le habla a tu servidor por `https://ticovibes.hernashic.com` (Cloudflare).
 
-> "Alexa, pídele a Tico Vibes que ponga Shrek"
+> "Alexa, pídele a Tico Vibes que ponga Contramarea"
 > "Alexa, abre Tico Vibes" → "Pon Lost temporada dos capítulo tres en la sala"
-> "Alexa, dile a Tico Vibes que pause la sala" / "…que ponga el siguiente"
+> "Alexa, pausa" / "Alexa, siguiente" (mientras suena música de TicoVibes en ese Echo)
+> "Alexa, dile a Tico Vibes que pause la sala"
 
 Qué pasa con cada pedido:
 
-- Si hay un reproductor de TicoVibes abierto (tele, Fire TV, navegador con 📡), la orden va ahí.
-  "…en la sala" elige cuál.
-- Si no hay ninguno y le hablas a un **Echo Show**, el video se abre en la pantalla del Echo.
-  Amazon limita ese reproductor a 720p y MP4/H.264; los mkv se convierten al vuelo si hay ffmpeg.
-- En un Echo sin pantalla te avisa que abras TicoVibes en algún lado.
+- **Música**: suena en el mismo Echo, con pausa, seguir y siguiente, y al terminar una canción
+  sigue con la próxima del álbum. Si dices "…en la sala", va a ese reproductor.
+  Alexa solo reproduce MP3/AAC: los FLAC, OGG o Atmos se mandan como copia AAC estéreo (necesita ffmpeg).
+- **Películas y series**: van al reproductor de TicoVibes abierto (Fire TV, navegador con 📡).
+  "…en la sala" elige cuál. El video nunca sale por internet, así que no se abre en el Echo Show.
 
 ## Requisitos
 
-- Guía de [acceso externo](../docs/acceso-externo.md) terminada: Funnel encendido y `voiceToken` puesto.
+- Parte 1 de la guía de [acceso externo](../docs/acceso-externo.md) terminada (Cloudflare) y `voiceToken` puesto.
 - Una cuenta de desarrollador de Amazon, gratis, **con el mismo correo de tus Echo**:
   https://developer.amazon.com/alexa/console/ask
 
@@ -29,11 +30,11 @@ Qué pasa con cada pedido:
    - Tipo: **Other** → **Custom**. Hosting: **Alexa-hosted (Node.js)**. Plantilla: **Start from Scratch**.
 2. **Build → Interaction Model → JSON Editor**: borra todo, pega
    `modelos/es-US.json` (o `es-MX.json`, `es-ES.json` según el idioma) y toca **Save** y **Build skill**.
-3. **Build → Interfaces**: activa **Video App** y guarda (para el Echo Show).
+3. **Build → Interfaces**: activa **Audio Player** y guarda (para la música).
 4. **Code**:
    - Reemplaza `index.js` por el de `lambda/index.js` de este repositorio.
-   - Crea un archivo `config.js` (copia de `lambda/config.example.js`) con tu dirección
-     (`https://mi-pc.tu-red.ts.net:8443`) y tu token.
+   - Crea un archivo `config.js` (copia de `lambda/config.example.js`) con
+     `https://ticovibes.hernashic.com` y tu token.
    - No hace falta `package.json` ni librerías. Toca **Deploy**.
 5. **Test**: cambia "Off" a **Development** y escribe `abre tico vibes`, luego `pon shrek`.
 6. Listo: en modo desarrollo la skill ya funciona en todos los Echo de tu cuenta.
@@ -43,13 +44,8 @@ Opcional y más seguro: copia el **Skill ID** (amzn1.ask.skill…) y ponlo en `s
 
 ## Si algo no funciona
 
-- "No pude hablar con TicoVibes": la PC está apagada, TicoVibes no corre, o Funnel está apagado
-  (`tailscale funnel status`).
+- "No pude hablar con TicoVibes": la PC está apagada, TicoVibes no corre, o el túnel está caído
+  (`Get-Service cloudflared` en la PC; en Cloudflare el túnel debe verse Healthy).
 - "Token inválido": el token de `config.js` no coincide con `voiceToken` del servidor.
 - Alexa no entiende un título raro: di "pon la película …" o pídelo por partes. Si un nombre
   falla mucho, avísame y agrego sinónimos.
-
-## Música (más adelante)
-
-Cuando haya música, la skill puede usar el reproductor de audio de Alexa para que suene en
-cualquier Echo ("pon música de Malpaís"). Hoy la skill está pensada para películas y series.

@@ -24,7 +24,13 @@
             "busca {consulta}",
             "poner {consulta}",
             "ver {consulta}",
-            "que reproduzca {consulta}"
+            "que reproduzca {consulta}",
+            "pon música de {consulta}",
+            "pon canciones de {consulta}",
+            "quiero escuchar {consulta}",
+            "pon el álbum {consulta}",
+            "pon la canción {consulta}",
+            "escuchar {consulta}"
           ]
         },
         {
@@ -141,6 +147,30 @@
         },
         {
           "name": "AMAZON.FallbackIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.LoopOffIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.LoopOnIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.RepeatIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ShuffleOffIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ShuffleOnIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StartOverIntent",
           "samples": []
         }
       ],

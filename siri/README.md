@@ -1,10 +1,10 @@
 # Siri: Atajos para TicoVibes (iPhone, iPad y Mac)
 
-Los Atajos le hablan a la API de voz de TicoVibes. Funcionan desde cualquier lado, aun
-sin Tailscale encendido, porque usan la dirección pública de voz (puerto 8443).
+Los Atajos le hablan a la API de voz de TicoVibes por `https://ticovibes.hernashic.com`
+(Cloudflare), así que funcionan desde cualquier lado sin Tailscale.
 
-Antes: termina la guía de [acceso externo](../docs/acceso-externo.md) y ten a mano tu
-`voiceToken` y tu dirección, por ejemplo `https://mi-pc.tu-red.ts.net:8443`.
+Antes: termina la parte 1 de la guía de [acceso externo](../docs/acceso-externo.md) y ten a mano
+tu `voiceToken` (está en `config.json` de la PC).
 
 En la tele o el navegador donde quieres ver, abre TicoVibes y toca **📡** para darle
 un nombre (por ejemplo "Sala"). Así aparece como reproductor para Siri y Alexa.
@@ -17,12 +17,13 @@ así que basta hacerlos una vez. El nombre del atajo es la frase que le dices a 
 ## Atajo 1: "Pon en TicoVibes" (manda a la tele)
 
 > "Oye Siri, pon en TicoVibes" → "¿Qué quieres ver?" → "Lost temporada 2 capítulo 3 en la sala"
+> (también sirve con música: "Contramarea en la sala")
 
 1. **Solicitar entrada** (Ask for Input): tipo *Texto*, pregunta `¿Qué quieres ver?`
 2. **Diccionario** (Dictionary), con dos claves de texto:
    - `q` → la variable *Entrada proporcionada*
 3. **Obtener contenido de URL** (Get Contents of URL):
-   - URL: `https://mi-pc.tu-red.ts.net:8443/api/voice/play`
+   - URL: `https://ticovibes.hernashic.com/api/voice/play`
    - Método: **POST**
    - Encabezados: `Authorization` = `Bearer TU-TOKEN`
    - Cuerpo de la solicitud: **JSON** → elige el *Diccionario* del paso 2
@@ -44,12 +45,16 @@ Si pides una serie sin capítulo ("pon Lost"), sigue donde ibas.
 3. **Obtener valor del diccionario**: clave `url`.
 4. **Abrir URL** (Open URLs): *Valor del diccionario*.
 
-Se abre el video en el reproductor del iPhone o del Mac (sirve AirPlay). El enlace vence en 6 horas.
+Se abre en el reproductor del iPhone o del Mac (sirve AirPlay). El enlace vence en 6 horas.
+
+- **Música**: funciona desde cualquier lado.
+- **Películas y series**: el enlace es de la dirección privada (Tailscale), así que fuera de casa
+  necesitas Tailscale encendido en el iPhone.
 
 ## Atajo 3: "Pausa TicoVibes" / "Sigue TicoVibes" / "Siguiente en TicoVibes"
 
 1. **Obtener contenido de URL**:
-   - URL: `https://mi-pc.tu-red.ts.net:8443/api/voice/control`
+   - URL: `https://ticovibes.hernashic.com/api/voice/control`
    - Método **POST**, encabezado `Authorization` = `Bearer TU-TOKEN`
    - JSON: `action` = `pause` (o `resume`, `next`, `previous`, `stop`).
      Opcional: `device` = `Sala`.
