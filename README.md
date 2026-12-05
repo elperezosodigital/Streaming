@@ -64,6 +64,16 @@ Copia `config.example.json` a `config.json` si quieres cambiar algo:
 
 También sirven las variables de entorno `PORT`, `PASSWORD` y `DATA_DIR`.
 
+Para Siri y Alexa: `voiceToken`, `voicePort` y `publicUrl` (o `VOICE_TOKEN`, `VOICE_PORT`, `PUBLIC_URL`).
+
+## Desde fuera de casa, Siri y Alexa
+
+- [Acceso externo con Tailscale](docs/acceso-externo.md): HTTPS privado para tus equipos y
+  solo la voz pública, con token.
+- [Atajos de Siri](siri/README.md) para iPhone, iPad y Mac.
+- [Skill de Alexa](alexa/README.md) propia, privada y gratis.
+- En cualquier reproductor, el botón **📡** le pone nombre ("Sala") para recibir órdenes de voz.
+
 ## Pruebas
 
 ```bash
@@ -73,6 +83,5 @@ npm test
 ## Próximos pasos posibles
 
 - App para Android y Fire TV.
-- Acceso seguro desde fuera de casa; Siri y Alexa.
 - Subtítulos que vienen dentro del mkv, y elegir pista de audio.
 - Usuarios separados (cada uno con su "Continuar viendo").

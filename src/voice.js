@@ -1,0 +1,335 @@
+// Control por voz y control remoto: lo usan el Atajo de Siri, la skill de Alexa
+// y cualquier reproductor (web, Fire TV, Android) que quiera recibir órdenes.
+//
+// Rutas (todas bajo /api/voice/, protegidas con un token propio):
+//   GET  /api/voice/search?q=shrek            -> mejores coincidencias
+//   POST /api/voice/play     {q|id, device?}  -> busca y manda "reproducir" a un reproductor
+//   POST /api/voice/control  {action, device?} pause | resume | stop | next | previous
+//   GET  /api/voice/devices                   -> reproductores conectados ahora
+//   GET  /api/voice/link/:id                  -> enlace firmado y temporal al archivo
+// Reproductores:
+//   GET  /api/remote/events?device=Sala       -> órdenes en vivo (Server-Sent Events)
+//                                              (usa la autenticación normal del sitio)
+// Enlaces firmados (Alexa y Echo Show no pueden mandar contraseña):
+//   GET  /s/:id?exp=...&sig=...               -> igual que /stream/:id, sin contraseña
+'use strict';
+
+const crypto = require('crypto');
+
+// ---------- Búsqueda tolerante (sin tildes, mayúsculas ni puntuación) ----------
+const NUM_WORDS = {
+  uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9,
+  diez: 10, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, dieciseis: 16,
+  diecisiete: 17, dieciocho: 18, diecinueve: 19, veinte: 20, primera: 1, primer: 1, primero: 1,
+  segunda: 2, segundo: 2, tercera: 3, tercer: 3, tercero: 3, cuarta: 4, cuarto: 4, quinta: 5, quinto: 5,
+};
+const STOP = new Set(['el', 'la', 'los', 'las', 'de', 'del', 'un', 'una', 'y', 'en', 'pon', 'ponme',
+  'reproduce', 'quiero', 'ver', 'escuchar', 'pelicula', 'serie', 'por', 'favor', 'the', 'a', 'of']);
+
+function normalize(s) {
+  return String(s || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+// "temporada 2 capitulo 3", "t2 e3", "s02e03", "2x03" -> { season: 2, episode: 3 }
+function parseEpisode(text) {
+  const t = normalize(text).split(' ').map((w) => (NUM_WORDS[w] !== undefined ? String(NUM_WORDS[w]) : w)).join(' ');
+  let m = /\bs(\d{1,2}) ?e(\d{1,3})\b/.exec(t) || /\b(\d{1,2})x(\d{1,3})\b/.exec(t);
+  if (m) return { season: +m[1], episode: +m[2] };
+  const s = /\b(?:temporada|season|t)\s?(\d{1,2})\b/.exec(t);
+  const e = /\b(?:capitulo|episodio|episode|cap|ep|e)\s?(\d{1,3})\b/.exec(t);
+  if (s || e) return { season: s ? +s[1] : null, episode: e ? +e[1] : null };
+  return null;
+}
+
+function stripEpisodeWords(text) {
+  return normalize(text)
+    .replace(/\b(temporada|season|capitulo|episodio|episode|cap|ep)\s?\S*/g, ' ')
+    .replace(/\bs\d{1,2} ?e\d{1,3}\b|\b\d{1,2}x\d{1,3}\b/g, ' ')
+    .trim();
+}
+
+function episodeOf(item) {
+  if (item.season != null || item.episode != null) return { season: item.season ?? null, episode: item.episode ?? null };
+  const text = `${item.folder} ${item.title}`;
+  const m = /s(\d{1,2})\s?e(\d{1,3})/i.exec(text) || /\b(\d{1,2})x(\d{1,3})\b/.exec(text);
+  if (m) return { season: +m[1], episode: +m[2] };
+  const s = /(?:temporada|season)\s?(\d{1,2})/i.exec(normalize(item.folder));
+  const e = /(?:capitulo|episodio|episode|cap|ep)\s?(\d{1,3})/i.exec(normalize(item.title));
+  if (s || e) return { season: s ? +s[1] : null, episode: e ? +e[1] : null };
+  return null;
+}
+
+// "dos" -> "2", para que "Shrek dos" encuentre "Shrek 2" (y "Shrek Dos" también).
+function numberize(text) {
+  return text.split(' ').map((w) => (NUM_WORDS[w] !== undefined && w !== 'un' && w !== 'una' ? String(NUM_WORDS[w]) : w)).join(' ');
+}
+
+function haystack(item) {
+  return numberize(normalize(`${item.showName || ''} ${item.folder || ''} ${item.title} ${item.year || ''}`));
+}
+
+function score(item, qWords, qJoined) {
+  const hay = haystack(item);
+  const title = numberize(normalize(item.title));
+  if (!qWords.length) return 0;
+  let hits = 0;
+  for (const w of qWords) {
+    if (new RegExp(`\\b${w}\\b`).test(hay)) hits += 1;
+    else if (w.length >= 4 && hay.includes(w)) hits += 0.6;
+  }
+  let s = hits / qWords.length;
+  const show = normalize(item.showName);
+  if (title === qJoined || (show && show === qJoined)) s += 1;
+  else if (title.startsWith(qJoined)) s += 0.5;
+  else if (hay.includes(qJoined)) s += 0.3;
+  return s;
+}
+
+function search(items, query, { kind, limit = 5 } = {}) {
+  const ep = parseEpisode(query);
+  const base = ep ? stripEpisodeWords(query) : normalize(query);
+  const qWords = numberize(base).split(' ').filter((w) => w && !STOP.has(w));
+  const qJoined = qWords.join(' ');
+  const results = [];
+  for (const item of items) {
+    if (kind && item.kind !== kind) continue;
+    let s = score(item, qWords, qJoined);
+    if (s <= 0.34) continue;
+    if (ep) {
+      const ie = episodeOf(item);
+      if (!ie) s -= 0.5;
+      else {
+        if (ep.season != null && ie.season != null) s += ie.season === ep.season ? 0.5 : -1;
+        if (ep.episode != null && ie.episode != null) s += ie.episode === ep.episode ? 0.8 : -1;
+      }
+    }
+    if (s > 0.34) results.push({ item, score: Math.round(s * 100) / 100 });
+  }
+  results.sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title, 'es', { numeric: true }));
+  return results.slice(0, limit);
+}
+
+// ---------- Módulo ----------
+// Para "pon Lost" sin decir capítulo: el episodio a medias, o el siguiente al último terminado.
+function nextEpisode(items, showId, progressOf) {
+  const eps = items.filter((i) => i.showId === showId)
+    .sort((a, b) => ((a.season || 0) - (b.season || 0)) || ((a.episode || 0) - (b.episode || 0)));
+  if (!eps.length) return null;
+  let inProgress = null;
+  let lastDone = -1;
+  let lastDoneAt = 0;
+  eps.forEach((ep, i) => {
+    const pr = progressOf(ep.id);
+    if (!pr) return;
+    if (pr.finished) { if ((pr.updatedAt || 0) >= lastDoneAt) { lastDone = i; lastDoneAt = pr.updatedAt || 0; } }
+    else if (pr.t > 0 && (!inProgress || (pr.updatedAt || 0) > (inProgress.pr.updatedAt || 0))) inProgress = { ep, pr };
+  });
+  if (inProgress && (inProgress.pr.updatedAt || 0) > lastDoneAt) return { item: inProgress.ep, t: inProgress.pr.t };
+  return { item: eps[Math.min(lastDone + 1, eps.length - 1)], t: 0 };
+}
+
+function createVoice({ library, token, secret, streamItem, publicUrl, progressOf = () => null }) {
+  const signKey = secret || crypto.randomBytes(32).toString('hex');
+  const players = new Map(); // nombre -> Set de respuestas SSE abiertas
+  const lastPlayed = new Map(); // nombre -> id
+
+  function safeEqual(a, b) {
+    const x = Buffer.from(String(a));
+    const y = Buffer.from(String(b));
+    return x.length === y.length && crypto.timingSafeEqual(x, y);
+  }
+
+  function tokenOk(req, url) {
+    if (!token) return false; // sin token configurado, la API de voz queda apagada
+    const h = req.headers.authorization || '';
+    const given = h.startsWith('Bearer ') ? h.slice(7) : url.searchParams.get('token');
+    return !!given && safeEqual(given, token);
+  }
+
+  function sign(id, ttlSeconds = 6 * 3600) {
+    const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+    const sig = crypto.createHmac('sha256', signKey).update(`${id}.${exp}`).digest('base64url');
+    return `/s/${id}?exp=${exp}&sig=${sig}`;
+  }
+
+  function signatureOk(id, url) {
+    const exp = Number(url.searchParams.get('exp'));
+    const sig = url.searchParams.get('sig') || '';
+    if (!exp || exp < Date.now() / 1000) return false;
+    const want = crypto.createHmac('sha256', signKey).update(`${id}.${exp}`).digest('base64url');
+    return safeEqual(sig, want);
+  }
+
+  function absolute(req, path) {
+    if (publicUrl) return publicUrl.replace(/\/$/, '') + path;
+    const proto = req.headers['x-forwarded-proto'] || 'http';
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    return `${proto}://${host}${path}`;
+  }
+
+  function pub(item) {
+    return { id: item.id, title: item.title, folder: item.folder, kind: item.kind,
+      showName: item.showName, season: item.season, episode: item.episode, art: `/art/${item.id}` };
+  }
+
+  function spoken(item) {
+    if (item.showName && item.episode != null) return `${item.showName}, temporada ${item.season}, capítulo ${item.episode}`;
+    return item.title;
+  }
+
+  function send(res, status, body) {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(body));
+  }
+
+  async function readBody(req) {
+    let raw = '';
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > 10000) throw new Error('Cuerpo demasiado grande');
+    }
+    if (!raw) return {};
+    try { return JSON.parse(raw); } catch { return Object.fromEntries(new URLSearchParams(raw)); }
+  }
+
+  function pickDevice(name) {
+    if (name) {
+      const want = normalize(name);
+      for (const key of players.keys()) if (normalize(key) === want) return key;
+      for (const key of players.keys()) if (normalize(key).includes(want)) return key;
+      return null;
+    }
+    const keys = [...players.keys()];
+    return keys.length ? keys[keys.length - 1] : null; // el último que se conectó
+  }
+
+  function broadcast(device, msg) {
+    const conns = players.get(device);
+    if (!conns) return 0;
+    const data = `data: ${JSON.stringify(msg)}\n\n`;
+    for (const res of conns) res.write(data);
+    return conns.size;
+  }
+
+  // Devuelve true si atendió la petición.
+  async function route(req, res, url) {
+    const p = url.pathname;
+
+    let m = /^\/s\/([a-f0-9]{16})$/.exec(p);
+    if (m) {
+      const item = library.items.get(m[1]);
+      if (!item || !signatureOk(m[1], url)) { send(res, 403, { error: 'Enlace vencido o inválido' }); return true; }
+      await streamItem(item, req, res, url);
+      return true;
+    }
+
+    if (!p.startsWith('/api/voice/')) return false;
+    if (!tokenOk(req, url)) {
+      send(res, token ? 401 : 503, { error: token ? 'Token inválido' : 'Configura voiceToken para usar la voz' });
+      return true;
+    }
+    const items = [...library.items.values()];
+
+    if (p === '/api/voice/search' && req.method === 'GET') {
+      const kind = url.searchParams.get('kind') || undefined;
+      const results = search(items, url.searchParams.get('q') || '', { kind });
+      send(res, 200, { results: results.map((r) => ({ ...pub(r.item), score: r.score })) });
+      return true;
+    }
+
+    if (p === '/api/voice/devices' && req.method === 'GET') {
+      send(res, 200, { devices: [...players.keys()] });
+      return true;
+    }
+
+    m = /^\/api\/voice\/link\/([a-f0-9]{16})$/.exec(p);
+    if (m && req.method === 'GET') {
+      const item = library.items.get(m[1]);
+      if (!item) { send(res, 404, { error: 'No existe' }); return true; }
+      send(res, 200, { ...pub(item), url: absolute(req, sign(item.id)), mime: item.needsTranscode ? 'video/mp4' : item.mime });
+      return true;
+    }
+
+    if (p === '/api/voice/play' && req.method === 'POST') {
+      const body = await readBody(req);
+      // "pon Lost en la sala": si termina con el nombre de un reproductor conectado, se lo quitamos.
+      if (!body.device && body.q) {
+        const nq = normalize(body.q);
+        for (const name of players.keys()) {
+          const n = normalize(name);
+          const m2 = new RegExp(`\\s+(?:en|a)\\s+(?:(?:la|el|mi)\\s+)?${n.replace(/ /g, '\\s+')}$`).exec(nq);
+          if (m2) { body.device = name; body.q = nq.slice(0, m2.index); break; }
+        }
+      }
+      let item = body.id ? library.items.get(String(body.id)) : null;
+      let t = 0;
+      if (!item && body.q) {
+        const [best] = search(items, body.q, { kind: body.kind });
+        item = best && best.item;
+        // Pidió la serie, no un capítulo: seguimos donde iba.
+        if (item && item.showId && !parseEpisode(body.q)) {
+          const q = normalize(body.q).split(' ').filter((w) => !STOP.has(w)).join(' ');
+          const show = normalize(item.showName);
+          if (show && (show.includes(q) || q.includes(show))) {
+            const next = nextEpisode(items, item.showId, progressOf);
+            if (next) ({ item, t } = next);
+          }
+        }
+      }
+      if (!item) { send(res, 404, { error: 'No encontré nada con ese nombre', speech: `No encontré ${body.q || 'eso'} en tu biblioteca.` }); return true; }
+      const link = absolute(req, sign(item.id));
+      const device = pickDevice(body.device);
+      let sentTo = null;
+      if (device && body.device !== 'none') {
+        broadcast(device, { action: 'play', id: item.id, title: item.title, t });
+        lastPlayed.set(device, item.id);
+        sentTo = device;
+      }
+      const name = spoken(item);
+      const speech = sentTo ? `Poniendo ${name} en ${sentTo}.` : `Encontré ${name}.`;
+      send(res, 200, { ...pub(item), t, device: sentTo, url: link, speech });
+      return true;
+    }
+
+    if (p === '/api/voice/control' && req.method === 'POST') {
+      const body = await readBody(req);
+      const action = String(body.action || '');
+      if (!['pause', 'resume', 'stop', 'next', 'previous'].includes(action)) {
+        send(res, 400, { error: 'Acción desconocida' });
+        return true;
+      }
+      const device = pickDevice(body.device);
+      if (!device) { send(res, 404, { error: 'No hay reproductores conectados', speech: 'No hay ningún reproductor de TicoVibes abierto.' }); return true; }
+      broadcast(device, { action });
+      send(res, 200, { device, action, speech: 'Listo.' });
+      return true;
+    }
+
+    send(res, 404, { error: 'No encontrado' });
+    return true;
+  }
+
+  // Un reproductor se suscribe para recibir órdenes. Pasa por la autenticación normal del sitio.
+  function events(req, res, url) {
+    const name = (url.searchParams.get('device') || 'Reproductor').slice(0, 40);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+    res.write(`data: ${JSON.stringify({ action: 'hello', device: name })}\n\n`);
+    if (!players.has(name)) players.set(name, new Set());
+    else { const s = players.get(name); players.delete(name); players.set(name, s); } // pasa a ser el más reciente
+    players.get(name).add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+    req.on('close', () => {
+      clearInterval(ping);
+      const set = players.get(name);
+      if (set) { set.delete(res); if (!set.size) players.delete(name); }
+    });
+  }
+
+  return { route, events, sign };
+}
+
+module.exports = { createVoice, search, normalize, parseEpisode, nextEpisode };

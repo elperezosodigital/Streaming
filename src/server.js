@@ -10,6 +10,7 @@ const { Library, TYPE_LABELS } = require('./library');
 const { JsonStore } = require('./store');
 const { hasFfmpeg, probe, streamTranscoded } = require('./transcode');
 const { Meta } = require('./meta');
+const { createVoice } = require('./voice');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -26,6 +27,11 @@ function loadConfig() {
     showDirs: list(process.env.SHOW_DIRS) || cfg.showDirs || [],
     musicDirs: list(process.env.MUSIC_DIRS) || cfg.musicDirs || [],
     password: process.env.PASSWORD || cfg.password || '',
+    // Voz (Siri/Alexa): token secreto, puerto aparte que solo atiende voz (para Tailscale Funnel)
+    // y dirección pública con la que se arman los enlaces firmados.
+    voiceToken: process.env.VOICE_TOKEN || cfg.voiceToken || '',
+    voicePort: Number(process.env.VOICE_PORT || cfg.voicePort || 0),
+    publicUrl: process.env.PUBLIC_URL || cfg.publicUrl || '',
     // Aquí se guardan miniaturas, etiquetas leídas y el minuto donde quedaste.
     dataDir: path.resolve(root, process.env.DATA_DIR || cfg.dataDir || 'data'),
   };
@@ -214,9 +220,14 @@ function streamFile(item, req, res) {
 
 // ---------- Rutas ----------
 async function handle(req, res) {
-  if (!checkAuth(req, res)) return;
   const url = new URL(req.url, 'http://localhost');
+  // La voz usa su propio token y los enlaces firmados no llevan contraseña.
+  if (await voice.route(req, res, url)) return;
+  if (!checkAuth(req, res)) return;
   const p = url.pathname;
+
+  // Reproductores (web, Fire TV, Android) escuchan aquí las órdenes de Siri y Alexa.
+  if (p === '/api/remote/events' && req.method === 'GET') return voice.events(req, res, url);
 
   if (p === '/api/library' && req.method === 'GET') {
     return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, tagStatus: meta.status, libraryCount: library.libraries.length });
@@ -331,15 +342,35 @@ async function handle(req, res) {
   if (m) {
     const item = library.items.get(m[1]);
     if (!item) return sendJSON(res, 404, { error: 'No existe' });
-    if (item.needsTranscode) {
-      if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Este formato necesita ffmpeg instalado en el servidor' });
-      const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
-      return streamTranscoded(item, t, req, res);
-    }
-    return streamFile(item, req, res);
+    return streamItem(item, req, res, url);
   }
 
   if (req.method === 'GET') return serveStatic(p, res);
+  sendJSON(res, 404, { error: 'No encontrado' });
+}
+
+function streamItem(item, req, res, url) {
+  if (item.needsTranscode) {
+    if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Este formato necesita ffmpeg instalado en el servidor' });
+    const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
+    return streamTranscoded(item, t, req, res);
+  }
+  return streamFile(item, req, res);
+}
+
+const voice = createVoice({
+  library,
+  token: config.voiceToken,
+  secret: config.voiceToken ? crypto.createHash('sha256').update('firma:' + config.voiceToken).digest('hex') : '',
+  publicUrl: config.publicUrl,
+  streamItem,
+  progressOf: (id) => meta.progress.get(id),
+});
+
+// Puerto solo-voz: es lo único que se publica a internet (Tailscale Funnel) para Alexa.
+async function handleVoiceOnly(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  if (await voice.route(req, res, url)) return;
   sendJSON(res, 404, { error: 'No encontrado' });
 }
 
@@ -359,6 +390,18 @@ async function main() {
   }).listen(config.port, config.host, () => {
     console.log(`TicoVibes listo: abre http://localhost:${config.port} en tu navegador`);
   });
+
+  if (config.voicePort) {
+    http.createServer((req, res) => {
+      handleVoiceOnly(req, res).catch((err) => {
+        console.error(err);
+        if (!res.headersSent) sendJSON(res, 500, { error: 'Error interno' });
+        else res.end();
+      });
+    }).listen(config.voicePort, '127.0.0.1', () => {
+      console.log(`Voz (Siri/Alexa) en http://127.0.0.1:${config.voicePort} ${config.voiceToken ? '' : '(falta voiceToken: apagada)'}`);
+    });
+  }
 }
 
 process.on('SIGINT', () => { meta.tags.saveNow(); meta.progress.saveNow(); process.exit(0); });
