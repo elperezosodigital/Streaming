@@ -319,3 +319,42 @@ dialog h3 { margin: 0 0 8px; }
 .album-hero-info .atmos-badge { margin: 8px 0 0; font-size: 11px; color: var(--text); }
 #mini-title .atmos-badge { color: var(--accent); }
 #mini-title .atmos-badge.off { color: var(--muted); }
+
+/* ---------- Teclado de PIN (estilo HRE) ---------- */
+#login.pin-mode { background: linear-gradient(rgba(10,10,12,.86), rgba(10,10,12,.94)), var(--login-bg, var(--scene)) center / cover, #111; }
+.pin-card { position: relative; width: min(390px, 100%); background: #1e1e20; border: 1px solid rgba(255,255,255,.12); border-radius: 18px;
+  padding: 26px 14px 16px; display: flex; flex-direction: column; align-items: center; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.pin-card.shake { animation: pin-shake .35s; }
+@keyframes pin-shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
+.pin-back { position: absolute; top: 10px; left: 10px; background: none; border: 0; color: #9a9aa0; font: inherit; font-size: 14px; padding: 6px 8px; cursor: pointer; }
+.pin-back:hover { color: #fff; background: none; }
+.pin-logo { width: min(220px, 60%); aspect-ratio: 1; object-fit: contain; filter: drop-shadow(0 6px 18px rgba(0,0,0,.6)); }
+.pin-user { margin-top: 10px; color: #b5b5bb; font-size: 14px; }
+#login .pin-title { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; font-weight: 700; font-size: 19px; color: #fff; margin: 6px 0 14px; }
+.pin-dots { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; min-height: 18px; }
+.pin-dots i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid #8e8e93; box-sizing: border-box; transition: background .1s; }
+.pin-dots i.on { background: #fff; border-color: #fff; }
+.pin-msg { color: #ff6b6b; font-size: 14px; min-height: 20px; margin: 8px 0 6px; }
+.pin-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; width: 100%; padding: 0 2px; }
+.pin-key { height: 62px; border-radius: 12px; border: 0; background: #fff; color: #1c1c1e; font: 500 26px system-ui, -apple-system, 'Segoe UI', sans-serif;
+  cursor: pointer; display: flex; align-items: center; justify-content: center; transition: transform .06s, background .1s; }
+.pin-key:hover { background: #ececf0; color: #1c1c1e; }
+.pin-key:active { transform: scale(.96); background: #d8d8de; }
+.pin-key:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.pin-key.ok { background: #2a2a2d; color: #fff; font-size: 28px; }
+.pin-key.ok:hover { background: #3a3a3e; color: #fff; }
+.pin-foot { margin-top: 18px; color: #8e8e93; font-size: 13px; }
+
+/* ---------- Pedidos de música ---------- */
+.req-form { max-width: 520px; margin-bottom: 8px; }
+.req-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); max-width: 900px; }
+.req-row { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 12px 4px; border-bottom: 1px solid var(--line); }
+.req-what { font-weight: 600; }
+.req-status { margin-left: 10px; padding: 1px 6px; border: 1px solid currentColor; border-radius: 3px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+.req-status.agregado { color: #4cd07d; }
+.req-status.rechazado { color: #ff7b7b; }
+.req-status.pendiente { color: var(--accent); }
+.req-note { font-size: 14px; color: var(--muted); margin-top: 4px; font-style: italic; }
+.req-note.admin { font-style: normal; color: var(--text); }
+.req-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
+@media (max-width: 640px) { .req-row { flex-direction: column; align-items: stretch; } .req-actions { justify-content: flex-start; } }
