@@ -71,6 +71,33 @@ va en la carpeta `data/`. Tus archivos nunca se modifican.
 
 ## Instalar en Windows
 
+**Instalación automática (recomendada).** Abre PowerShell *como administrador* y pega:
+
+```powershell
+irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar.ps1 | iex
+```
+
+Instala lo que falte (Node.js LTS, ffmpeg y Git), deja el programa en `C:\TicoVibes`, crea la tarea
+programada *TicoVibes* que lo arranca al encender la PC (aunque nadie inicie sesión), abre el puerto 8080
+solo para la red de la casa y al final muestra la dirección para entrar. Volver a ejecutarlo actualiza
+el programa sin tocar `data\`. El registro queda en `C:\TicoVibes\logs\ticovibes.log`.
+Además deja la tarea *TicoVibes - Actualizar*, que cada noche a las 4:00 AM baja la versión nueva (si nadie
+está viendo nada; si hay alguien, espera hasta 2 horas) y la app de Android más reciente
+(registro en `logs\actualizar.log`).
+
+**SSD con formato Mac (APFS) leído a través de WSL.** Si el disco se monta en WSL con `apfs-fuse` (y se ve
+como `\\wsl.localhost\Ubuntu\mnt\mac`), instala así para que TicoVibes corra con tu usuario y monte el disco
+solo al iniciar sesión (solo lee el disco):
+
+```powershell
+$env:TICOVIBES_SSD_MAC='1'; irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar.ps1 | iex
+```
+
+Opcionales: `TICOVIBES_WSL_DISTRO` (por defecto `Ubuntu`) y `TICOVIBES_WSL_PUNTO` (por defecto `/mnt/mac`). Para que
+arranque solo después de un reinicio, activa el inicio de sesión automático de Windows.
+
+**Instalación a mano:**
+
 1. Instala Node.js (versión LTS) desde https://nodejs.org.
 2. Recomendado, para mkv/avi y miniaturas: en PowerShell, `winget install Gyan.FFmpeg`.
 3. Descarga este repositorio y, en esa carpeta, abre PowerShell y ejecuta `npm start`.
@@ -127,6 +154,9 @@ Para Siri y Alexa: `voiceToken`, `voicePort` y `publicUrl` (o `VOICE_TOKEN`, `VO
   `GET /api/download/:id/status?q=` da `{ready, status, progress, size, error}` y `GET /download/:id?q=`
   la envía (409 si no está lista; 403 si llega por Cloudflare). La música se baja de `/stream/:id`.
 - `POST /api/progress/:id` acepta `updatedAt` (ms) para el progreso visto sin conexión.
+- `GET /api/app/android` (sin sesión) da `{versionCode, versionName, size, url}` de la app Android más nueva
+  y `GET /app/android.apk` la descarga (sale de `data/apps/android/TicoVibes.apk` + `version.json`).
+- `GET /api/status` (solo desde la misma PC) da `{watching, idleSeconds}` para la actualización nocturna.
 
 ## Pruebas
 

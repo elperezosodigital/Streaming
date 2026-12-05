@@ -186,12 +186,49 @@ async function handlePublic(req, res, url) {
     res.setHeader('Set-Cookie', sessionCookie(null, req));
     return sendJSON(res, 200, { ok: true }), true;
   }
+  // Estado para la actualización nocturna: solo desde la misma PC.
+  if (p === '/api/status' && req.method === 'GET') {
+    if (!isLoopback(req)) return sendJSON(res, 403, { error: 'Solo desde el servidor' }), true;
+    return sendJSON(res, 200, { watching: activity.open, idleSeconds: Math.round((Date.now() - activity.last) / 1000) }), true;
+  }
+  // App de Android/Fire TV: la versión más nueva publicada en data/apps/android/ (la baja la actualización nocturna).
+  if (p === '/api/app/android' && req.method === 'GET') {
+    const info = androidApp();
+    return info ? sendJSON(res, 200, info) : sendJSON(res, 404, { error: 'No hay versión publicada' }), true;
+  }
+  if (p === '/app/android.apk' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const info = androidApp();
+    if (!info) return sendJSON(res, 404, { error: 'No hay versión publicada' }), true;
+    res.setHeader('Content-Disposition', 'attachment; filename="TicoVibes.apk"');
+    return streamFile({ file: path.join(ANDROID_DIR, 'TicoVibes.apk'), size: info.size, mime: 'application/vnd.android.package-archive' }, req, res), true;
+  }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
   if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/')) {
     serveStatic(p, res);
     return true;
   }
   return false;
+}
+
+const ANDROID_DIR = path.join(config.dataDir, 'apps', 'android');
+function androidApp() {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(ANDROID_DIR, 'version.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const st = fs.statSync(path.join(ANDROID_DIR, 'TicoVibes.apk'));
+    return { versionCode: Number(v.versionCode) || 0, versionName: String(v.versionName || ''), size: st.size, url: '/app/android.apk' };
+  } catch { return null; }
+}
+
+// Cuántas reproducciones hay abiertas y cuándo fue la última petición de video/audio.
+const activity = { open: 0, last: 0 };
+function trackActivity(p, res) {
+  if (!p.startsWith('/stream/') && !p.startsWith('/hls/')) return;
+  activity.open++; activity.last = Date.now();
+  res.on('close', () => { activity.open--; activity.last = Date.now(); });
+}
+function isLoopback(req) {
+  const a = req.socket.remoteAddress || '';
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 }
 
 function needsAdmin(p, method) {
@@ -282,8 +319,15 @@ async function listDirs(dir) {
   } catch (err) {
     return { path: full, parent: parentOf(full), dirs: [], error: `No se puede abrir: ${err.code || err.message}` };
   }
-  const dirs = entries
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('$') && e.name !== 'System Volume Information')
+  // Los accesos directos de tipo enlace (symlink/junction, p. ej. un disco montado como carpeta) cuentan si apuntan a una carpeta.
+  const isDir = async (e) => {
+    if (e.isDirectory()) return true;
+    if (!e.isSymbolicLink()) return false;
+    try { return (await fs.promises.stat(path.join(full, e.name))).isDirectory(); } catch { return false; }
+  };
+  const visible = entries.filter((e) => !e.name.startsWith('.') && !e.name.startsWith('$') && e.name !== 'System Volume Information');
+  const flags = await Promise.all(visible.map(isDir));
+  const dirs = visible.filter((e, i) => flags[i])
     .map((e) => ({ name: e.name, path: path.join(full, e.name) }))
     .sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true, sensitivity: 'base' }));
   return { path: full, parent: parentOf(full), dirs };
@@ -337,6 +381,7 @@ async function handle(req, res) {
   // La voz usa su propio token y los enlaces firmados no llevan contraseña.
   if (await voice.route(req, res, url)) return;
   const p = url.pathname;
+  trackActivity(p, res);
   if (await handlePublic(req, res, url)) return;
   const user = currentUser(req, url);
   if (!user) return sendJSON(res, 401, { error: 'Elige tu usuario para entrar', needsLogin: true, needsSetup: users.needsSetup });
