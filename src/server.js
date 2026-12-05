@@ -8,8 +8,9 @@ const crypto = require('crypto');
 const os = require('os');
 const { Library, TYPE_LABELS } = require('./library');
 const { JsonStore } = require('./store');
-const { hasFfmpeg, probe, streamTranscoded } = require('./transcode');
+const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES } = require('./transcode');
 const { Meta } = require('./meta');
+const { Optimizer } = require('./optimize');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -26,6 +27,8 @@ function loadConfig() {
     showDirs: list(process.env.SHOW_DIRS) || cfg.showDirs || [],
     musicDirs: list(process.env.MUSIC_DIRS) || cfg.musicDirs || [],
     password: process.env.PASSWORD || cfg.password || '',
+    // Tarjeta gráfica para convertir: "auto", "none", "h264_nvenc", "h264_qsv" o "h264_amf".
+    hwaccel: process.env.HWACCEL || cfg.hwaccel || 'auto',
     // Aquí se guardan miniaturas, etiquetas leídas y el minuto donde quedaste.
     dataDir: path.resolve(root, process.env.DATA_DIR || cfg.dataDir || 'data'),
   };
@@ -46,7 +49,11 @@ if (!libStore.get('list')) {
   libStore.saveNow();
 }
 const library = new Library({ libraries: libStore.get('list') });
-library.onScanned = (lib) => { meta.enrich(lib).catch((err) => console.error('[etiquetas]', err)); };
+const optimizer = new Optimizer(config);
+optimizer.library = library;
+library.onScanned = (lib) => {
+  meta.enrich(lib).catch((err) => console.error('[etiquetas]', err)).finally(() => optimizer.next());
+};
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
 
@@ -219,7 +226,9 @@ async function handle(req, res) {
   const p = url.pathname;
 
   if (p === '/api/library' && req.method === 'GET') {
-    return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, tagStatus: meta.status, libraryCount: library.libraries.length });
+    return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
+      optimized: optimizer.all(),
+      tagStatus: meta.status, libraryCount: library.libraries.length });
   }
   if (p === '/api/rescan' && req.method === 'POST') {
     return runScan(null, url, res);
@@ -257,6 +266,31 @@ async function handle(req, res) {
       saveLibraries(list.filter((l) => l.id !== lib.id));
       return sendJSON(res, 200, { ok: true });
     }
+  }
+
+  // ----- Versiones livianas preparadas por adelantado -----
+  if (p === '/api/optimize' && req.method === 'POST') {
+    if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Necesita ffmpeg instalado en el servidor' });
+    const body = await readBody(req);
+    // Acepta ids de películas, episodios o series completas (opcionalmente una temporada).
+    const ids = [];
+    for (const id of body.ids || []) {
+      if (library.shows.has(id)) {
+        for (const ep of library.items.values()) {
+          if (ep.showId === id && (body.season == null || ep.season === Number(body.season))) ids.push(ep.id);
+        }
+      } else if (library.items.has(id) && library.items.get(id).kind === 'video') {
+        ids.push(id);
+      }
+    }
+    return sendJSON(res, 200, { added: optimizer.add(ids) });
+  }
+  m = /^\/api\/optimize\/([a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'DELETE') {
+    const ids = library.shows.has(m[1])
+      ? [...library.items.values()].filter((i) => i.showId === m[1]).map((i) => i.id) : [m[1]];
+    ids.forEach((id) => optimizer.remove(id));
+    return sendJSON(res, 200, { ok: true });
   }
 
   // Explorador de carpetas del servidor, para elegir dónde están las películas.
@@ -331,10 +365,22 @@ async function handle(req, res) {
   if (m) {
     const item = library.items.get(m[1]);
     if (!item) return sendJSON(res, 404, { error: 'No existe' });
-    if (item.needsTranscode) {
-      if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Este formato necesita ffmpeg instalado en el servidor' });
+    // ?q=1080|720|480 pide una versión más liviana, convertida al vuelo.
+    // ?direct=1 manda el archivo original con Range aunque sea mkv/avi (apps con reproductor
+    // propio, como ExoPlayer en Android/Fire TV, lo leen sin convertir).
+    if (url.searchParams.get('direct')) return streamFile(item, req, res);
+    // ?v=liviana usa la versión 1080p preparada por adelantado (MP4 normal, se adelanta sin convertir).
+    if (url.searchParams.get('v') === 'liviana') {
+      const file = optimizer.ready(item.id);
+      if (!file) return sendJSON(res, 404, { error: 'La versión liviana no está lista' });
+      return streamFile({ file, size: fs.statSync(file).size, mime: 'video/mp4' }, req, res);
+    }
+    const q = url.searchParams.get('q');
+    const quality = item.kind === 'video' && QUALITIES[q] ? q : 'original';
+    if (item.needsTranscode || quality !== 'original') {
+      if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
       const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
-      return streamTranscoded(item, t, req, res);
+      return streamTranscoded(item, t, req, res, quality);
     }
     return streamFile(item, req, res);
   }
@@ -346,7 +392,13 @@ async function handle(req, res) {
 async function main() {
   ffmpegAvailable = await hasFfmpeg();
   meta.ffmpeg = ffmpegAvailable;
-  console.log(ffmpegAvailable ? 'ffmpeg encontrado: mkv/avi se convertirán al vuelo.' : 'ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...).');
+  if (ffmpegAvailable) {
+    await detectCapabilities(config.hwaccel);
+    optimizer.enabled = true;
+    console.log(`ffmpeg encontrado. Conversión con: ${caps.encoderLabel}${caps.tonemap ? ', HDR a SDR disponible' : ''}.`);
+  } else {
+    console.log('ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...) y sin elegir calidad.');
+  }
   if (!library.libraries.length) console.log('Aún no hay bibliotecas: créalas desde la pantalla "Bibliotecas" en el navegador.');
   await library.scan();
 
@@ -361,7 +413,14 @@ async function main() {
   });
 }
 
-process.on('SIGINT', () => { meta.tags.saveNow(); meta.progress.saveNow(); process.exit(0); });
-process.on('SIGTERM', () => { meta.tags.saveNow(); meta.progress.saveNow(); process.exit(0); });
+function shutdown() {
+  optimizer.stop();
+  meta.tags.saveNow();
+  meta.progress.saveNow();
+  optimizer.jobs.saveNow();
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
 
 main();

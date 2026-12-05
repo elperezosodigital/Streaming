@@ -338,6 +338,12 @@ const PRIVATE = new Set(['file', 'imageFile', 'subFiles', 'seasonImages']);
 function publicCopy(obj) {
   const pub = {};
   for (const [k, v] of Object.entries(obj)) if (!PRIVATE.has(k)) pub[k] = v;
+  // Nombres alternativos que usa la app de Android/Fire TV.
+  if (obj.file) {
+    pub.poster = `/art/${obj.id}`;
+    if (obj.plot) pub.overview = obj.plot;
+    if (obj.showName) { pub.series = obj.showName; pub.seriesPoster = `/art/${obj.showId}`; }
+  }
   return pub;
 }
 

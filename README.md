@@ -19,6 +19,14 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
 - **Música**: lee artista, álbum, número de pista, año y carátula de las etiquetas de cada canción.
 - **Formatos**: mp4/webm se envían directo, con avance y retroceso; mkv/avi se convierten al vuelo
   con ffmpeg (si el video ya es H.264 solo se reempaqueta, casi sin gastar CPU).
+- **Calidad de imagen** (como YouTube): en el reproductor se elige Auto, Original, 1080p, 720p o 480p.
+  Las calidades bajas se convierten al vuelo; el HDR se pasa a colores normales para que no se vea
+  lavado. En Auto empieza con el original y baja un escalón si el video se traba.
+- **Tarjeta gráfica**: al arrancar prueba NVIDIA (NVENC), Intel (Quick Sync) y AMD (AMF), y usa la
+  primera que funcione; si no hay, usa el procesador.
+- **Versiones livianas**: en ⚙ *Bibliotecas* se marcan películas o series en 4K y TicoVibes les
+  prepara una versión 1080p por adelantado, de a una y con prioridad baja. Ideal para una PC sin
+  buena tarjeta gráfica: después se reproducen sin convertir nada. Se guardan en `data/optimized/`.
 - **Privacidad**: el navegador nunca ve las rutas del disco. Opcionalmente, una contraseña protege todo.
 
 ## Cómo está hecho
@@ -29,7 +37,8 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
  Películas/ ─┐          library.js    escanea (estructura de Jellyfin)        index.html
  Series/    ─┼─ escaneo ─▶ meta.js    etiquetas, carátulas, subtítulos,  ──▶  app.js
  Música/    ─┘             progreso   (guardado en data/)                     style.css
-                        transcode.js  ffmpeg: conversión y miniaturas
+                        transcode.js  ffmpeg: calidades, GPU, HDR y miniaturas
+                        optimize.js   cola de versiones livianas 1080p
                         server.js     API + streaming con Range
 ```
 
@@ -60,9 +69,10 @@ Copia `config.example.json` a `config.json` si quieres cambiar algo:
 |------------|------------------------------------------------------------|
 | `port`     | Puerto (por defecto 8080)                                  |
 | `password` | Si no está vacío, el navegador pedirá esta contraseña      |
-| `dataDir`  | Dónde guardar los datos del programa (por defecto `data/`) |
+| `dataDir`  | Dónde guardar los datos del programa (por defecto `data/`). Ponla en un disco con espacio si vas a preparar versiones livianas |
+| `hwaccel`  | Tarjeta gráfica: `auto` (por defecto), `none`, `h264_nvenc`, `h264_qsv` o `h264_amf` |
 
-También sirven las variables de entorno `PORT`, `PASSWORD` y `DATA_DIR`.
+También sirven las variables de entorno `PORT`, `PASSWORD`, `DATA_DIR` y `HWACCEL`.
 
 ## Pruebas
 
