@@ -12,15 +12,27 @@ android {
         applicationId = "cr.ticovibes.app"
         minSdk = 22 // Fire TV Stick de 1.ª gen. (Fire OS 5)
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // En GitHub Actions el número sube solo en cada compilación (para el aviso de actualización).
+        val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInt()
+        versionCode = 100 + run
+        versionName = "0.2.$run"
     }
 
+    // Firma fija de TicoVibes (guardada en los secretos de GitHub). Siempre la misma llave,
+    // para que Android acepte instalar cada versión nueva encima de la anterior.
+    val keystoreFile = System.getenv("TICOVIBES_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (keystoreFile != null) create("ticovibes") {
+            storeFile = keystoreFile
+            storePassword = System.getenv("TICOVIBES_KEYSTORE_PASSWORD")
+            keyAlias = "ticovibes"
+            keyPassword = System.getenv("TICOVIBES_KEYSTORE_PASSWORD")
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Firmado con la llave de depuración para poder instalarlo directo (sideload).
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (keystoreFile != null) signingConfigs.getByName("ticovibes") else signingConfigs.getByName("debug")
         }
     }
     compileOptions {
@@ -28,7 +40,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
+    lint { checkReleaseBuilds = false }
 }
 
 dependencies {

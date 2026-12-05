@@ -51,6 +51,11 @@ class MainActivity : ComponentActivity() {
     private var musicPlayer by mutableStateOf<androidx.media3.common.Player?>(null)
     private var offline by mutableStateOf(false)
     private var askQuality by mutableStateOf<List<MediaItem>?>(null)
+    private var update by mutableStateOf<Updater.Update?>(null)
+    private var updateProgress by mutableStateOf<Float?>(null)
+    private var updateError by mutableStateOf<String?>(null)
+    private var updateChecked = false
+    private var pendingApk: java.io.File? = null
 
     private val isTv by lazy {
         (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -119,11 +124,15 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onSwitchUser = ::switchUser,
                                 offline = offline,
+                                onCheckUpdate = { checkUpdate(silent = false) },
                             )
                             is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav) }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
+                        }
+                        update?.let { u ->
+                            UpdateDialog(u.versionName, updateProgress, updateError, onInstall = ::installUpdate, onLater = { update = null })
                         }
                         askQuality?.let { items ->
                             QualityDialog(items.size, prefs.downloadQuality, onPick = { q ->
@@ -146,6 +155,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         musicPlayer = MusicService.instance
+        // Volviendo de dar permiso para instalar apps: seguir con la instalación.
+        pendingApk?.let { apk -> if (Updater.ensurePermissionQuiet(this)) { pendingApk = null; Updater.install(this, apk) } }
         refreshTick++ // al volver del reproductor, actualizar "Continuar viendo" y barras de progreso
         if (library != null) syncProgress()
     }
@@ -164,6 +175,7 @@ class MainActivity : ComponentActivity() {
                 val api = prefs.api()
                 library = api.library()
                 offline = false
+                if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
                 launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
                 RemoteControl.library = library
                 RemoteControl.start(this@MainActivity)
@@ -187,6 +199,33 @@ class MainActivity : ComponentActivity() {
                 }
             } finally {
                 loading = false
+            }
+        }
+    }
+
+    private fun checkUpdate(silent: Boolean) {
+        lifecycleScope.launch {
+            val u = Updater.check(prefs.api())
+            if (u != null) { updateError = null; updateProgress = null; update = u }
+            else if (!silent) Toast.makeText(this@MainActivity, "TicoVibes está al día (${Updater.currentName})", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun installUpdate() {
+        val u = update ?: return
+        updateError = null; updateProgress = 0f
+        lifecycleScope.launch {
+            try {
+                val apk = Updater.download(this@MainActivity, prefs.api(), u) { updateProgress = it }
+                update = null; updateProgress = null
+                if (Updater.ensurePermission(this@MainActivity)) Updater.install(this@MainActivity, apk)
+                else {
+                    pendingApk = apk
+                    Toast.makeText(this@MainActivity, "Activa \"Permitir de esta fuente\" para TicoVibes y vuelve", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                updateProgress = null
+                updateError = "No se pudo descargar: ${e.message}"
             }
         }
     }

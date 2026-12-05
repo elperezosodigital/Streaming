@@ -143,3 +143,27 @@ fun DownloadsTab(api: Api, nav: Nav, onPlay: (Download) -> Unit) {
         }
     }
 }
+
+/** Aviso de versión nueva de la app, con "Instalar". */
+@Composable
+fun UpdateDialog(versionName: String, progress: Float?, error: String?, onInstall: () -> Unit, onLater: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onLater,
+        containerColor = CR.AzulPanel,
+        shape = RoundedCornerShape(8.dp),
+        title = { Text("Hay una versión nueva de TicoVibes") },
+        text = {
+            Column {
+                Text("Versión $versionName. Se instala encima de la actual; no se pierde nada.")
+                if (progress != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Descargando ${(progress * 100).toInt()}%", color = CR.Texto2)
+                    LinearProgressIndicator(progress = { progress }, color = CR.Rojo, trackColor = CR.AzulNoche, modifier = Modifier.fillMaxWidth().height(4.dp))
+                }
+                error?.let { Spacer(Modifier.height(8.dp)); Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = { if (progress == null) TvButton("Instalar", Icons.Filled.SystemUpdate, onClick = onInstall) },
+        dismissButton = { TvButton("Después", null, primary = false, onClick = onLater) },
+    )
+}

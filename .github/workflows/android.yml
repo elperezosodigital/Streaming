@@ -7,6 +7,9 @@ on:
       - ".github/workflows/android.yml"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,13 +23,42 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+
+      # Llave de firma fija (secretos ANDROID_KEYSTORE_B64 y ANDROID_KEYSTORE_PASSWORD).
+      - name: Preparar firma
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ticovibes.jks"
+            echo "TICOVIBES_KEYSTORE=$RUNNER_TEMP/ticovibes.jks" >> "$GITHUB_ENV"
+            echo "FIRMA_FIJA=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Falta el secreto ANDROID_KEYSTORE_B64: el APK sale con firma de prueba y no se publica para actualizar."
+          fi
+
       - name: Compilar APK
+        env:
+          TICOVIBES_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+          ./gradlew --no-daemon assembleRelease
           mkdir -p ../apk
-          cp app/build/outputs/apk/debug/app-debug.apk ../apk/TicoVibes.apk
+          cp app/build/outputs/apk/release/app-release.apk ../apk/TicoVibes.apk
+          echo "{\"versionCode\": $((100 + GITHUB_RUN_NUMBER)), \"versionName\": \"0.2.$GITHUB_RUN_NUMBER\"}" > ../apk/version.json
+
       - uses: actions/upload-artifact@v4
         with:
           name: TicoVibes-apk
-          path: apk/TicoVibes.apk
+          path: apk/
+
+      # En main y con la firma fija: publica la versión para que el servidor la ofrezca a las apps.
+      - name: Publicar versión (GitHub Release)
+        if: github.ref == 'refs/heads/main' && env.FIRMA_FIJA == '1'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VC=$((100 + GITHUB_RUN_NUMBER))
+          gh release create "android-$VC" apk/TicoVibes.apk apk/version.json \
+            --title "TicoVibes Android 0.2.$GITHUB_RUN_NUMBER" --notes "Compilado de ${GITHUB_SHA::7}" --latest=false

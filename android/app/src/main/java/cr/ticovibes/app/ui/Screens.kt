@@ -107,6 +107,7 @@ fun HomeScreen(
     onTheme: (TicoPalette) -> Unit,
     onSwitchUser: () -> Unit,
     offline: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
 ) {
     val firstTab = remember { FocusRequester() }
     LaunchedEffect(isTv) { if (isTv) runCatching { firstTab.requestFocus() } }
@@ -142,7 +143,7 @@ fun HomeScreen(
         }
         Box(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
             when {
-                tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onRescan, onChangeServer, onDeviceName, onTheme, onSwitchUser)
+                tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onRescan, onChangeServer, onDeviceName, onTheme, onSwitchUser, onCheckUpdate)
                 library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 library == null -> ErrorBox(error ?: "No se pudo cargar la biblioteca", onReload)
                 else -> when (tab) {
@@ -295,6 +296,7 @@ private fun SearchTab(library: Library, api: Api, nav: Nav) {
 private fun SettingsTab(
     library: Library?, api: Api, prefs: Prefs, onRescan: () -> Unit, onChangeServer: () -> Unit,
     onDeviceName: (String) -> Unit, onTheme: (TicoPalette) -> Unit, onSwitchUser: () -> Unit,
+    onCheckUpdate: () -> Unit = {},
 ) {
     var device by remember { mutableStateOf(prefs.deviceName) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp)) {
@@ -332,7 +334,10 @@ private fun SettingsTab(
             TvButton(if (device.isBlank()) "Apagar" else "Guardar", Icons.Filled.RecordVoiceOver, primary = false) { onDeviceName(device.trim()) }
         }
         Spacer(Modifier.height(24.dp))
-        Text("TicoVibes 0.1 · Hecho con orgullo tico 🇨🇷", color = CR.Texto2)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("TicoVibes ${cr.ticovibes.app.Updater.currentName} · Hecho con orgullo tico 🇨🇷", color = CR.Texto2, modifier = Modifier.padding(end = 16.dp))
+            TvButton("Buscar actualización", Icons.Filled.SystemUpdate, primary = false, onClick = onCheckUpdate)
+        }
     }
 }
 
