@@ -1,6 +1,8 @@
 package cr.ticovibes.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -32,7 +34,15 @@ import cr.ticovibes.app.data.MediaItem
 fun MediaItem.artistName(): String = artist ?: folder.split(" / ").first()
 fun albumTitle(folder: String, tracks: List<MediaItem>): String = tracks.first().album ?: folder.substringAfterLast(" / ")
 
-private enum class MusicView(val label: String) { Albumes("Álbumes"), Artistas("Artistas"), Canciones("Canciones") }
+private enum class MusicView(val label: String) { Albumes("Álbumes"), Artistas("Artistas"), Canciones("Canciones"), Atmos("Dolby Atmos") }
+
+/** Etiqueta "Dolby Atmos" (rectángulo pequeño, sin forma de pastilla). */
+@Composable
+fun AtmosBadge(modifier: Modifier = Modifier) {
+    Box(modifier.border(1.dp, CR.Texto2, RoundedCornerShape(3.dp)).padding(horizontal = 5.dp, vertical = 1.dp)) {
+        Text("Dolby Atmos", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CR.Texto2, maxLines = 1)
+    }
+}
 
 @Composable
 fun MusicTab(library: Library, api: Api, nav: Nav) {
@@ -45,10 +55,12 @@ fun MusicTab(library: Library, api: Api, nav: Nav) {
     var view by remember { mutableStateOf(MusicView.Albumes) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 4.dp, bottom = 6.dp)) {
-            MusicView.entries.forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
+            val hasAtmos = remember(library) { library.music.any { it.atmos } }
+            MusicView.entries.filter { it != MusicView.Atmos || hasAtmos }.forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
         }
         when (view) {
             MusicView.Albumes -> AlbumGrid(library.albums.entries.toList(), api, nav)
+            MusicView.Atmos -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             MusicView.Artistas -> {
                 val artists = remember(library) { library.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
                 LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
@@ -116,6 +128,7 @@ fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean
                 modifier = Modifier.clickable0 { nav.openArtist(artist) })
             Text(listOfNotNull("${tracks.size} canciones", totalMin.takeIf { it > 0 }?.let { "$it min" }).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+            if (tracks.any { it.atmos }) { Spacer(Modifier.height(6.dp)); AtmosBadge() }
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvButton("Reproducir", Icons.Filled.PlayArrow, primary = false,
@@ -171,7 +184,10 @@ fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, onClick: 
                 Text("$number", color = CR.Texto2, modifier = Modifier.width(32.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(t.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (t.atmos) { Spacer(Modifier.width(8.dp)); AtmosBadge() }
+                }
                 if (leadingArt) Text(t.artistName(), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
             }
             if (t.durationSec > 0) Text(formatTime(t.durationSec * 1000), color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
@@ -193,6 +209,7 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
     val title = remember(tick) { player.mediaMetadata.title?.toString() ?: "" }
     val artist = remember(tick) { player.mediaMetadata.artist?.toString() ?: "" }
     val playing = remember(tick) { player.isPlaying }
+    val atmos = remember(tick) { player.mediaMetadata.extras?.getBoolean("atmos") == true }
     if (id == null) return
     Row(
         modifier.fillMaxWidth().padding(8.dp)
@@ -205,7 +222,10 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(artist, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(artist, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
+                if (atmos) { Spacer(Modifier.width(6.dp)); AtmosBadge() }
+            }
         }
         Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { if (playing) player.pause() else player.play(); tick++ }.padding(8.dp)) {
             Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pausa" else "Reproducir", Modifier.size(30.dp))

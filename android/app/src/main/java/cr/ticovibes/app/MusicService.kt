@@ -6,6 +6,8 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -62,7 +64,23 @@ class MusicService : MediaSessionService() {
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build()
-                .also { instance = it }
+                .also { p ->
+                    instance = p
+                    // Si el aparato no logra tocar el original (Atmos, TrueHD…), probar la copia estéreo.
+                    p.addListener(object : Player.Listener {
+                        override fun onPlayerError(error: PlaybackException) {
+                            val idx = p.currentMediaItemIndex
+                            val item = p.currentMediaItem ?: return
+                            val uri = item.localConfiguration?.uri?.toString() ?: return
+                            if ("stereo=1" in uri || "/stream/" !in uri) return
+                            val stereo = uri.substringBefore('?') + "?stereo=1"
+                            p.replaceMediaItem(idx, item.buildUpon().setUri(stereo).build())
+                            p.seekTo(idx, 0)
+                            p.prepare()
+                            p.play()
+                        }
+                    })
+                }
         }
 
         /** Al cambiar de usuario cambia el token: se actualiza antes de cada lista nueva. */

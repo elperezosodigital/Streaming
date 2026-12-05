@@ -47,6 +47,9 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
     val playing = remember(tick) { player.isPlaying }
     val shuffle = remember(tick) { player.shuffleModeEnabled }
     val repeat = remember(tick) { player.repeatMode }
+    val atmos = remember(tick) { player.mediaMetadata.extras?.getBoolean("atmos") == true }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val passthrough = remember { cr.ticovibes.app.AudioSupport.atmosPassthrough(ctx) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
@@ -64,6 +67,15 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                 Column(Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
                     Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(artist, style = MaterialTheme.typography.titleMedium, color = CR.Rojo, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (atmos) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AtmosBadge()
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (passthrough) "Enviando Atmos a tu barra de sonido o TV" else "Sin equipo Atmos conectado: se oye en estéreo",
+                                style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                        }
+                    }
                     Spacer(Modifier.height(14.dp))
                     Slider(
                         value = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,

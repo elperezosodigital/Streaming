@@ -62,6 +62,8 @@ class PlayerActivity : ComponentActivity() {
         val needsTranscode: Boolean,
         val audio: Boolean,
         val subs: List<Pair<String?, String>> = emptyList(), // (idioma, nombre)
+        val audioCodec: String? = null,
+        val atmos: Boolean = false,
     )
 
     private val io = Executors.newSingleThreadExecutor()
@@ -181,12 +183,16 @@ class PlayerActivity : ComponentActivity() {
                 .setLabel(label)
                 .build()
         }
+        // Música: si el aparato no puede con Atmos/TrueHD/AC-3, el servidor manda AAC estéreo.
+        val url = if (e.audio && !AudioSupport.canPlay(this, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
+            else api.streamUrl(item, direct, startSeconds)
         return MediaItem.Builder()
             .setMediaId(e.id)
-            .setUri(Uri.parse(api.streamUrl(item, direct, startSeconds)))
+            .setUri(Uri.parse(url))
             .setSubtitleConfigurations(subs)
             .setMediaMetadata(
                 MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
+                    .setExtras(Bundle().apply { putBoolean("atmos", e.atmos) })
                     .setArtworkUri(Uri.parse(api.withToken("${api.baseUrl}/art/${e.id}"))).build()
             )
             .build()
@@ -278,6 +284,8 @@ class PlayerActivity : ComponentActivity() {
                     .put("subtitle", it.series ?: it.folder)
                     .put("nt", it.needsTranscode)
                     .put("audio", it.isAudio)
+                    .put("codec", it.audioCodec ?: "")
+                    .put("atmos", it.atmos)
                     .put("subs", JSONArray().apply {
                         it.subtitles.forEach { s -> put(JSONObject().put("lang", s.lang ?: "").put("label", s.label)) }
                     }))
@@ -299,6 +307,8 @@ class PlayerActivity : ComponentActivity() {
                         val so = subs!!.getJSONObject(i)
                         so.optString("lang").ifBlank { null } to so.optString("label")
                     },
+                    o.optString("codec").ifBlank { null },
+                    o.optBoolean("atmos"),
                 )
             }
         }

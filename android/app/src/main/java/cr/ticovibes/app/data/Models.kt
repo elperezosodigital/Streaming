@@ -33,6 +33,9 @@ data class MediaItem(
     val genres: List<String> = emptyList(),
     val rating: Double? = null,
     val backdrop: String? = null,
+    val audioCodec: String? = null,
+    val channels: Int? = null,
+    val atmos: Boolean = false,
 ) {
     val isVideo get() = kind == "video"
     val isAudio get() = kind == "audio"
@@ -101,6 +104,9 @@ data class MediaItem(
                 genres = o.genres(),
                 rating = o.optDouble("rating").takeIf { !it.isNaN() && it > 0 },
                 backdrop = o.optStringOrNull("backdrop"),
+                audioCodec = o.optStringOrNull("audioCodec"),
+                channels = o.optIntOrNull("channels"),
+                atmos = o.optBoolean("atmos"),
             )
         }
     }
