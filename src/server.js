@@ -222,7 +222,8 @@ function androidApp() {
 // Cuántas reproducciones hay abiertas y cuándo fue la última petición de video/audio.
 const activity = { open: 0, last: 0 };
 function trackActivity(p, res) {
-  if (!p.startsWith('/stream/') && !p.startsWith('/hls/')) return;
+  // Una descarga en curso también cuenta: la actualización nocturna no la corta.
+  if (!p.startsWith('/stream/') && !p.startsWith('/hls/') && !p.startsWith('/download/')) return;
   activity.open++; activity.last = Date.now();
   res.on('close', () => { activity.open--; activity.last = Date.now(); });
 }
