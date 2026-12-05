@@ -32,13 +32,31 @@ function encoderArgs(kbps) {
 }
 
 // Argumentos de ffmpeg para producir trozos desde el número `start`.
-function buildHlsArgs(item, info, quality, start, dir) {
+// Códecs que Quick Sync decodifica en la GPU.
+const QSV_DECODE = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg2video', 'vc1']);
+
+// ¿Este video puede ir entero por Quick Sync (decodificar, achicar, HDR->SDR y codificar en la GPU)?
+function useQsv(item, info, soft) {
+  if (soft || item.kind === 'audio' || !caps.qsvFull) return false;
+  if (info.video && !QSV_DECODE.has(info.video)) return false;
+  return !info.hdr || caps.qsvTonemap;
+}
+
+function buildHlsArgs(item, info, quality, start, dir, soft = false) {
   const audioOnly = item.kind === 'audio';
+  const qsv = useQsv(item, info, soft);
   const args = ['-hide_banner', '-loglevel', 'error'];
-  if (!audioOnly && caps.hwaccel) args.push('-hwaccel', 'auto');
+  if (qsv) args.push('-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv');
+  else if (!audioOnly && caps.hwaccel) args.push('-hwaccel', 'auto');
   if (start > 0) args.push('-ss', String(start * SEG));
   args.push('-i', item.file);
-  if (audioOnly) {
+  if (qsv) {
+    const q = QUALITIES[quality] || QUALITIES['1080'];
+    const w = info.width && info.width < q.width ? info.width : q.width;
+    args.push('-map', '0:v:0', '-map', '0:a:0?', '-vf', `vpp_qsv=w=${w}:format=nv12${info.hdr ? ':tonemap=1' : ''}`,
+      ...encoderArgs(q.bitrate), '-force_key_frames', `expr:gte(t,n_forced*${SEG})`,
+      '-c:a', 'aac', '-b:a', '192k', '-ac', '2');
+  } else if (audioOnly) {
     args.push('-map', '0:a:0', '-vn', '-c:a', 'aac', '-b:a', '256k', '-ac', '2');
   } else {
     const q = QUALITIES[quality] || QUALITIES['1080'];
@@ -80,6 +98,7 @@ class Hls {
   constructor(config) {
     this.root = path.join(config.dataDir, 'hls');
     this.jobs = new Map(); // clave "id-calidad" -> { proc, start, dir, lastUse }
+    this.softItems = new Set(); // videos con los que Quick Sync falló: van por el camino normal
     fs.rmSync(this.root, { recursive: true, force: true }); // restos de una corrida anterior
     this.timer = setInterval(() => this.sweep(), 15000);
     this.timer.unref();
@@ -124,10 +143,22 @@ class Hls {
     }
     fs.mkdirSync(dir, { recursive: true });
     const info = (await probe(item.file)) || {};
-    const proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, n, dir), { stdio: ['ignore', 'ignore', 'pipe'] });
-    const job = { proc, start: n, dir, lastUse: Date.now(), alive: true };
+    return this.launch(item, info, quality, n, key, dir, this.softItems.has(item.id));
+  }
+
+  launch(item, info, quality, n, key, dir, soft) {
+    const proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, n, dir, soft), { stdio: ['ignore', 'ignore', 'pipe'] });
+    const job = { proc, start: n, dir, lastUse: Date.now(), alive: true, next: null };
     proc.stderr.on('data', (d) => console.warn(`[hls] ${String(d).trim()}`));
-    proc.on('close', () => { job.alive = false; });
+    proc.on('close', (code) => {
+      job.alive = false;
+      // Si Quick Sync no pudo con este archivo y no salió ni un trozo, se repite por el camino normal.
+      if (code && !job.killed && !soft && useQsv(item, info, false) && this.produced(job) < job.start) {
+        console.warn(`[hls] Quick Sync no pudo con "${item.title}"; sigo con el método normal`);
+        this.softItems.add(item.id);
+        job.next = this.launch(item, info, quality, n, key, dir, true);
+      }
+    });
     proc.on('error', () => { job.alive = false; });
     this.jobs.set(key, job);
     return job;
@@ -137,6 +168,7 @@ class Hls {
     return new Promise((resolve) => {
       const t0 = Date.now();
       const tick = () => {
+        while (job.next) job = job.next;
         if (fs.existsSync(file)) return resolve(file);
         if (Date.now() - t0 > timeoutMs || (!job.alive && !fs.existsSync(file))) return resolve(null);
         job.lastUse = Date.now();
@@ -149,6 +181,7 @@ class Hls {
   stop(key, remove = false) {
     const job = this.jobs.get(key);
     if (!job) return;
+    job.killed = true;
     if (job.alive) try { job.proc.kill('SIGKILL'); } catch { /* ya terminó */ }
     job.alive = false;
     if (remove) {

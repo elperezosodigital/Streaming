@@ -120,7 +120,7 @@ const HW_ENCODERS = [
   { name: 'h264_amf', label: 'AMD (AMF)' },
   { name: 'h264_videotoolbox', label: 'Apple (VideoToolbox)' },
 ];
-const caps = { encoder: 'libx264', encoderLabel: 'Procesador (libx264)', hwaccel: false, tonemap: false };
+const caps = { encoder: 'libx264', encoderLabel: 'Procesador (libx264)', hwaccel: false, tonemap: false, qsvFull: false, qsvTonemap: false };
 
 function run(args) {
   return new Promise((resolve) => execFile(FFMPEG, args, { timeout: 15000 }, (err, stdout) => resolve(err ? null : stdout)));
@@ -141,6 +141,16 @@ async function detectCapabilities(pref = 'auto') {
       caps.hwaccel = true;
       break;
     }
+  }
+  if (caps.encoder === 'h264_qsv') {
+    // Quick Sync de punta a punta: decodificar, achicar y pasar HDR a SDR en la GPU de Intel, sin que los
+    // cuadros 4K pasen por el procesador. Se prueba con un video sintético; si falla, se sigue como antes.
+    const qsvTest = (vpp) => run(['-hide_banner', '-loglevel', 'error', '-init_hw_device', 'qsv=hw', '-filter_hw_device', 'hw',
+      '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:d=0.5', '-frames:v', '5', '-vf',
+      `format=p010le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,hwupload=extra_hw_frames=16,${vpp}`,
+      '-c:v', 'h264_qsv', '-f', 'null', '-']);
+    caps.qsvFull = (await qsvTest('vpp_qsv=w=1280:format=nv12')) !== null;
+    caps.qsvTonemap = caps.qsvFull && (await qsvTest('vpp_qsv=w=1280:format=nv12:tonemap=1')) !== null;
   }
   return caps;
 }
