@@ -1,0 +1,44 @@
+name: App iPhone
+
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  pull_request:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versión de Xcode
+        run: xcodebuild -version
+      - name: Compilar para el simulador (sin firmar)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project TicoVibes.xcodeproj -scheme TicoVibes \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build | tee build.log | grep -E "error:|warning: .*Swift|BUILD" || true
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: Compilar para iPhone (sin firmar, para Sideloadly)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project TicoVibes.xcodeproj -scheme TicoVibes -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build-device \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | tail -5
+          mkdir -p Payload
+          cp -R build-device/Build/Products/Release-iphoneos/TicoVibes.app Payload/
+          zip -qry TicoVibes-sin-firmar.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TicoVibes-ipa-sin-firmar
+          path: ios/TicoVibes-sin-firmar.ipa
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: registro-compilacion
+          path: ios/build.log
