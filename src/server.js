@@ -234,6 +234,11 @@ function trackActivity(p, res) {
   // Una descarga en curso también cuenta: la actualización nocturna no la corta.
   if (!p.startsWith('/stream/') && !p.startsWith('/hls/') && !p.startsWith('/download/')) return;
   activity.open++; activity.last = Date.now();
+  if (p.startsWith('/stream/') || p.endsWith('/index.m3u8')) {
+    const id = p.split('/')[2];
+    const it = library.items.get(id);
+    console.log(`[reproducción] ${new Date().toLocaleString('es-CR')} ${it ? it.title : id} ${p.startsWith('/hls/') ? `HLS ${p.split('/')[3]}` : 'directo'}`);
+  }
   res.on('close', () => { activity.open--; activity.last = Date.now(); });
 }
 function isLoopback(req) {

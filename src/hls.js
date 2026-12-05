@@ -43,11 +43,13 @@ function buildHlsArgs(item, info, quality, start, dir) {
   } else {
     const q = QUALITIES[quality] || QUALITIES['1080'];
     const filters = [];
+    // Primero se achica y después se pasan los colores HDR a normales: el tonemap trabaja con
+    // números decimales por píxel, y en 1080p son 4 veces menos píxeles que en 4K.
+    if (info.width && info.width > q.width) filters.push(`scale=${q.width}:-2`);
     if (info.hdr && caps.tonemap) {
       filters.push('zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709',
         'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv');
     }
-    if (info.width && info.width > q.width) filters.push(`scale=${q.width}:-2`);
     filters.push(caps.encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
     args.push('-map', '0:v:0', '-map', '0:a:0?', '-vf', filters.join(','), ...encoderArgs(q.bitrate),
       // Un cuadro clave exacto cada 6 s: así cada trozo dura lo que dice la lista.
