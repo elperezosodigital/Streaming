@@ -1,4 +1,4 @@
-# Deja listo un SSD con formato Mac (APFS) para que TicoVibes lo lea a través de WSL.
+﻿# Deja listo un SSD con formato Mac (APFS) para que TicoVibes lo lea a través de WSL.
 # Lo llama iniciar-ticovibes.cmd antes de arrancar el servidor (instalado con TICOVIBES_SSD_MAC=1).
 # Necesita permisos de administrador (wsl --mount) y apfs-fuse instalado en la distribución.
 # Solo lee el disco: apfs-fuse lo monta en modo lectura, nada se escribe en el SSD.

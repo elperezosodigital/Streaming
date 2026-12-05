@@ -1,4 +1,4 @@
-# Publica la MÚSICA de TicoVibes (y la voz para Alexa/Siri) en tu dominio con Cloudflare Tunnel.
+﻿# Publica la MÚSICA de TicoVibes (y la voz para Alexa/Siri) en tu dominio con Cloudflare Tunnel.
 # El video y la administración NO salen a internet: se ven en casa o por Tailscale.
 #
 # Crea el túnel por ti: no hay que entrar al panel de Cloudflare ni copiar tokens.
