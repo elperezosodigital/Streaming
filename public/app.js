@@ -65,10 +65,14 @@ const THEMES = [
   ['yiguirro', 'El yigüirro que canta', ['#8c6239', '#e8d5b5', '#3e5c3a', '#d98e04']],
   ['ola', 'La ola del Pacífico', ['#0fa3b1', '#ff6b6b', '#ffd166', '#073b4c']],
 ];
+// Temas con imágenes realistas (las demás usan los dibujos SVG de public/skins/).
+const PHOTO_THEMES = new Set(['carreta']);
+const themeLogo = (t) => (PHOTO_THEMES.has(t) ? `/skins/${t}/logo.webp` : `/skins/${t}-logo.svg`);
+const themeCard = (t) => (PHOTO_THEMES.has(t) ? `/skins/${t}/tarjeta.webp` : `/skins/${t}-scene.svg`);
 function applyTheme(theme) {
   const t = THEMES.some(([id]) => id === theme) ? theme : 'volcan';
   document.documentElement.dataset.theme = t;
-  $('#brand-logo').src = `/skins/${t}-logo.svg`;
+  $('#brand-logo').src = themeLogo(t);
   localStorage.setItem('theme', t); // para la pantalla de entrada antes de saber quién es
 }
 applyTheme(localStorage.getItem('theme'));
@@ -91,7 +95,7 @@ async function showLogin() {
   box.hidden = false;
   box.replaceChildren();
   const setup = await fetch('/api/setup').then((r) => r.json()).catch(() => ({}));
-  const brand = el('div', { class: 'brand-big' }, el('img', { src: `/skins/${document.documentElement.dataset.theme}-logo.svg`, alt: '' }),
+  const brand = el('div', { class: 'brand-big' }, el('img', { src: themeLogo(document.documentElement.dataset.theme), alt: '' }),
     el('h2', {}, 'Tico', el('span', { class: 'vibes', style: 'color:var(--accent)' }, 'Vibes')));
   if (setup.needsSetup) {
     const name = el('input', { type: 'text', placeholder: 'Tu nombre', style: 'letter-spacing:0' });
@@ -535,7 +539,7 @@ function renderProfile(main) {
   const grid = el('div', { class: 'themes' });
   for (const [id, label, colors] of THEMES) {
     grid.append(activate(el('div', { class: 'theme-card' + (me.theme === id ? ' on' : ''), 'data-id': id },
-      el('div', { class: 'tc-scene', style: `background-image:url('/skins/${id}-scene.svg')` }, el('img', { src: `/skins/${id}-logo.svg`, alt: '' })),
+      el('div', { class: 'tc-scene', style: `background-image:url('${themeCard(id)}')` }, el('img', { src: themeLogo(id), alt: '' })),
       el('div', { class: 'tc-body' }, el('strong', {}, label), me.theme === id ? el('span', { class: 'card-sub' }, ' · el tuyo') : null,
         el('div', { class: 'tc-sw' }, ...colors.map((c) => el('i', { style: `background:${c}` }))))),
     async () => {
@@ -611,7 +615,7 @@ async function renderLibraries(main) {
 
   if (!data.libraries.length) {
     main.append(el('div', { class: 'welcome' },
-      el('div', { class: 'brand-big' }, el('img', { src: '/logo.svg', alt: '' }),
+      el('div', { class: 'brand-big' }, el('img', { src: themeLogo(document.documentElement.dataset.theme), alt: '' }),
         el('h3', {}, '¡Pura vida! Bienvenido a TicoVibes')),
       el('p', {}, 'Para empezar, crea una biblioteca: ponle un nombre, elige si son películas, series o música, ',
         'y selecciona las carpetas de tus discos. Puedes poner varias carpetas (por ejemplo, de varios SSD) en una misma biblioteca.')));
