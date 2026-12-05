@@ -30,6 +30,7 @@ import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Prefs
 import cr.ticovibes.app.data.Show
+import kotlinx.coroutines.launch
 
 enum class Tab(val label: String, val icon: ImageVector) {
     Inicio("Inicio", Icons.Filled.Home),
@@ -302,10 +303,37 @@ private fun SettingsTab(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp)) {
         if (prefs.isLoggedIn) {
             SectionTitle("Usuario")
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val scope = rememberCoroutineScope()
+            var avatar by remember { mutableStateOf(prefs.avatar) }
+            var photoMsg by remember { mutableStateOf<String?>(null) }
+            val me = cr.ticovibes.app.data.UserProfile(prefs.userId, prefs.userName, null, null, prefs.isAdmin, false, avatar.ifBlank { null })
+            // Elegir foto de la galería (en Fire TV normalmente no hay galería: se cambia desde la web o el celular).
+            val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+                if (uri != null) scope.launch {
+                    photoMsg = "Subiendo foto…"
+                    runCatching { api.uploadAvatar(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cropAvatar(ctx, uri) }) }
+                        .onSuccess { u -> avatar = u.avatar ?: ""; prefs.avatar = avatar; photoMsg = null }
+                        .onFailure { photoMsg = "No se pudo subir la foto: ${it.message}" }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(me, api, 56.dp)
+                Spacer(Modifier.width(14.dp))
                 Text(prefs.userName + if (prefs.isAdmin) "  (administrador)" else "", Modifier.padding(end = 16.dp))
                 TvButton("Cambiar de usuario", Icons.Filled.People, primary = false, onClick = onSwitchUser)
             }
+            Spacer(Modifier.height(10.dp))
+            Row {
+                TvButton(if (avatar.isBlank()) "Poner foto" else "Cambiar foto", Icons.Filled.AddAPhoto, primary = false) { picker.launch("image/*") }
+                if (avatar.isNotBlank()) {
+                    Spacer(Modifier.width(12.dp))
+                    TvButton("Quitar foto", Icons.Filled.Delete, primary = false) {
+                        scope.launch { runCatching { api.deleteAvatar() }.onSuccess { avatar = ""; prefs.avatar = "" } }
+                    }
+                }
+            }
+            photoMsg?.let { Text(it, color = CR.Texto2) }
         }
         SectionTitle("Tema")
         Text("Cada usuario elige el suyo.", color = CR.Texto2)
