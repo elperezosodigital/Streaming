@@ -70,6 +70,23 @@ struct Api {
         let _: UserProfile = try await send("/api/me", method: "PUT", body: ["theme": theme])
     }
 
+    /// Sube la foto de perfil (JPEG). Devuelve el usuario actualizado.
+    func uploadAvatar(_ jpeg: Data) async throws -> UserProfile {
+        let data = try await raw("/api/me/avatar", method: "PUT", body: jpeg, contentType: "image/jpeg")
+        return try JSONDecoder().decode(UserProfile.self, from: data)
+    }
+
+    func removeAvatar() async throws -> UserProfile {
+        let data = try await raw("/api/me/avatar", method: "DELETE")
+        return try JSONDecoder().decode(UserProfile.self, from: data)
+    }
+
+    /// La foto se ve sin sesión (sale en "¿Quién está viendo?").
+    func avatarURL(_ path: String?) -> URL? {
+        guard let path, !path.isEmpty else { return nil }
+        return URL(string: path, relativeTo: baseURL)?.absoluteURL
+    }
+
     func logout() async {
         struct Ok: Codable {}
         let _: Ok? = try? await send("/api/logout", method: "POST", body: [:])
@@ -192,7 +209,8 @@ struct Api {
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
 
-    private func raw(_ path: String, method: String = "GET", body: Data? = nil, auth: Bool = true) async throws -> Data {
+    private func raw(_ path: String, method: String = "GET", body: Data? = nil, auth: Bool = true,
+                     contentType: String = "application/json") async throws -> Data {
         var c = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
         let parts = path.split(separator: "?", maxSplits: 1).map(String.init)
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
@@ -204,7 +222,7 @@ struct Api {
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.httpBody = body
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         let data: Data, resp: URLResponse
         do { (data, resp) = try await URLSession.shared.data(for: req) }

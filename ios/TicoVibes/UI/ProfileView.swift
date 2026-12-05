@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 struct ProfileView: View {
@@ -6,16 +7,7 @@ struct ProfileView: View {
         let pal = app.palette
         List {
             if let u = app.user {
-                Section {
-                    HStack(spacing: 14) {
-                        ProfileBubble(user: u, size: 56)
-                        VStack(alignment: .leading) {
-                            Text(u.isAdmin == true ? "Administrador" : "Usuario").font(.caption).foregroundStyle(pal.muted)
-                            Text(app.serverText).font(.caption).foregroundStyle(pal.muted)
-                        }
-                    }
-                }
-                .listRowBackground(pal.panel)
+                ProfilePhotoSection(user: u).listRowBackground(pal.panel)
             }
 
             Section {
@@ -91,4 +83,78 @@ struct ProfileView: View {
         .navigationTitle(app.user?.name ?? "Perfil")
         .ticoScreen()
     }
+}
+
+/// Foto de perfil con "Cambiar foto" y "Quitar foto".
+struct ProfilePhotoSection: View {
+    let user: UserProfile
+    @State private var pick: PhotosPickerItem?
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        Section {
+            HStack(spacing: 16) {
+                ZStack {
+                    Avatar(user: user, size: 72, circle: true)
+                    if busy { ProgressView().tint(.white) }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(user.isAdmin == true ? "Administrador" : "Usuario").font(.caption).foregroundStyle(pal.muted)
+                    Text(app.serverText).font(.caption).foregroundStyle(pal.muted).lineLimit(1)
+                    HStack(spacing: 14) {
+                        PhotosPicker(selection: $pick, matching: .images) {
+                            Text("Cambiar foto").font(.callout.weight(.semibold)).foregroundStyle(pal.accent)
+                        }
+                        if user.avatar != nil {
+                            Button("Quitar foto") { remove() }.font(.callout).foregroundStyle(pal.muted)
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.top, 4)
+                }
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(Color(hex: 0xFF6B6B)) }
+        }
+        .onChange(of: pick) { _, item in
+            guard let item else { return }
+            Task { await upload(item) }
+        }
+    }
+
+    private func upload(_ item: PhotosPickerItem) async {
+        busy = true
+        defer { busy = false; pick = nil }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self), let img = UIImage(data: data),
+                  let jpeg = squareJPEG(img, side: 512) else { error = "No se pudo leer la foto."; return }
+            AppModel.shared.updateUser(try await AppModel.shared.api.uploadAvatar(jpeg))
+            error = nil
+        } catch {
+            self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    private func remove() {
+        busy = true
+        Task {
+            defer { busy = false }
+            if let u = try? await AppModel.shared.api.removeAvatar() { AppModel.shared.updateUser(u) }
+        }
+    }
+}
+
+/// Recorta al cuadrado del centro y lo deja en 512 px, como la web.
+func squareJPEG(_ img: UIImage, side: CGFloat) -> Data? {
+    let s = min(img.size.width, img.size.height)
+    let rect = CGRect(x: (img.size.width - s) / 2, y: (img.size.height - s) / 2, width: s, height: s)
+    let fmt = UIGraphicsImageRendererFormat()
+    fmt.scale = 1
+    let out = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: fmt).image { _ in
+        img.draw(in: CGRect(x: -rect.minX * side / s, y: -rect.minY * side / s,
+                            width: img.size.width * side / s, height: img.size.height * side / s))
+    }
+    return out.jpegData(compressionQuality: 0.85)
 }

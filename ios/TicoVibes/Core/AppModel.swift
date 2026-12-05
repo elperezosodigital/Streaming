@@ -84,6 +84,9 @@ final class AppModel {
         SharedState.defaults?.set(palette.id, forKey: "theme")
     }
 
+    /// Usuario actualizado por el servidor (por ejemplo, foto nueva).
+    func updateUser(_ u: UserProfile) { setUser(u) }
+
     func choose(theme: TicoPalette) {
         palette = theme
         if let u = user { ud.set(theme.id, forKey: "theme_\(u.id)") }

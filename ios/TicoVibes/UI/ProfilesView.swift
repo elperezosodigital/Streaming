@@ -65,12 +65,7 @@ struct ProfileBubble: View {
     var body: some View {
         let pal = Themes.byId(user.theme)
         VStack(spacing: 8) {
-            Text(String(user.name.prefix(1)).uppercased())
-                .font(.system(size: size * 0.42, weight: .bold))
-                .foregroundStyle(pal.onAccent)
-                .frame(width: size, height: size)
-                .background(LinearGradient(colors: [pal.accent, pal.cards[1]], startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+            Avatar(user: user, size: size)
             Text(user.name).font(.headline).foregroundStyle(AppModel.shared.palette.fg)
             if user.hasPin == true { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(AppModel.shared.palette.muted) }
         }
@@ -78,6 +73,37 @@ struct ProfileBubble: View {
 }
 
 /// Pantalla de clave como la de HRE: tarjeta centrada con el logo del tema, puntos y teclado numérico.
+/// Foto de perfil, o la inicial sobre el color del usuario si no tiene.
+struct Avatar: View {
+    let user: UserProfile
+    var size: CGFloat = 96
+    var circle = false
+
+    var body: some View {
+        let pal = Themes.byId(user.theme)
+        let shape = RoundedRectangle(cornerRadius: circle ? size / 2 : size * 0.22, style: .continuous)
+        let initial = Text(String(user.name.prefix(1)).uppercased())
+            .font(.system(size: size * 0.42, weight: .bold))
+            .foregroundStyle(pal.onAccent)
+            .frame(width: size, height: size)
+            .background(userColor(pal), in: shape)
+        if let url = AppModel.shared.api.avatarURL(user.avatar) {
+            AsyncImage(url: url) { phase in
+                if case let .success(img) = phase { img.resizable().scaledToFill() } else { initial }
+            }
+            .frame(width: size, height: size)
+            .clipShape(shape)
+        } else {
+            initial
+        }
+    }
+
+    private func userColor(_ pal: TicoPalette) -> LinearGradient {
+        let base = user.color.flatMap { UInt32($0.replacingOccurrences(of: "#", with: ""), radix: 16) }.map { Color(hex: $0) }
+        return LinearGradient(colors: [base ?? pal.accent, pal.cards[1]], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
 struct PinSheet: View {
     let user: UserProfile
     @Environment(\.dismiss) private var dismiss
@@ -121,7 +147,11 @@ struct PinSheet: View {
             .frame(width: 230, height: 230)
             .padding(.top, 14)
 
-            Text(user.name).font(.subheadline).foregroundStyle(.white.opacity(0.6)).padding(.top, 10)
+            HStack(spacing: 8) {
+                Avatar(user: user, size: 40, circle: true)
+                Text(user.name).font(.subheadline).foregroundStyle(.white.opacity(0.7))
+            }
+            .padding(.top, 10)
             Text("Ingrese su clave").font(.title3.weight(.bold)).foregroundStyle(.white).padding(.top, 4)
 
             HStack(spacing: 18) {

@@ -275,6 +275,8 @@ struct UserProfile: Codable, Identifiable, Hashable {
     let theme: String?
     let isAdmin: Bool?
     let hasPin: Bool?
+    /// Foto de perfil: ruta relativa (/api/users/<id>/avatar?v=…) o nil.
+    let avatar: String?
 }
 
 struct LoginResponse: Codable {
