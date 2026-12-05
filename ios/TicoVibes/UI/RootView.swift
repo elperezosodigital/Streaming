@@ -41,6 +41,10 @@ struct MainTabs: View {
                     NavigationStack { SongsView().mediaDestinations() }.withMiniPlayer()
                 }
                 .defaultVisibility(.hidden, for: .tabBar)
+                Tab("Descargas", systemImage: "arrow.down.circle", value: 14) {
+                    NavigationStack { DownloadsView() }.withMiniPlayer()
+                }
+                .defaultVisibility(.hidden, for: .tabBar)
                 if !app.library.atmosAlbums.isEmpty {
                     Tab("Dolby Atmos", systemImage: "dot.radiowaves.left.and.right", value: 13) {
                         NavigationStack { AlbumsView(title: "Dolby Atmos", albums: app.library.atmosAlbums) }.withMiniPlayer()

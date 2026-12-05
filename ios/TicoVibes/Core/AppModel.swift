@@ -50,6 +50,7 @@ final class AppModel {
             user = u
             palette = Themes.byId(ud.string(forKey: "theme_\(u.id)") ?? u.theme)
         }
+        loadPersistedProgress()
         if let data = try? Data(contentsOf: Self.libraryCache),
            let r = try? JSONDecoder().decode(LibraryResponse.self, from: data) {
             library = Library(response: r)
@@ -116,10 +117,19 @@ final class AppModel {
             library = Library(response: resp)
             try? data.write(to: Self.libraryCache, options: .atomic)
             TicoShortcuts.updateAppShortcutParameters()
-            progress = (try? await api.progress()) ?? progress
+            await flushPendingProgress()
+            if let p = try? await api.progress() {
+                // Lo visto sin conexión que el servidor aún no tiene se conserva.
+                var merged = p
+                for (id, local) in progress where (local.updatedAt ?? 0) > (p[id]?.updatedAt ?? 0) { merged[id] = local }
+                progress = merged
+                persistProgress()
+            }
             errorMessage = nil
         } catch ApiError.unauthorized {
             signOutLocally()
+        } catch ApiError.offline {
+            errorMessage = "Sin conexión con el servidor. Puedes ver y oír lo que descargaste."
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -142,10 +152,46 @@ final class AppModel {
     func saveProgress(_ item: MediaItem, seconds: Double, duration: Double) {
         guard duration > 0 else { return }
         let finished = seconds > duration * 0.95
-        progress[item.id] = ServerProgress(t: finished ? 0 : seconds, duration: duration, finished: finished,
-                                           updatedAt: Date().timeIntervalSince1970 * 1000)
+        let now = Date().timeIntervalSince1970 * 1000
+        progress[item.id] = ServerProgress(t: finished ? 0 : seconds, duration: duration, finished: finished, updatedAt: now)
+        persistProgress()
+        let a = api, id = item.id
+        Task {
+            if !(await a.saveProgress(id: id, seconds: seconds, duration: duration)) {
+                // Sin conexión: se manda cuando vuelva.
+                self.pendingProgress[id] = PendingProgress(t: seconds, duration: duration, updatedAt: now)
+            }
+        }
+    }
+
+    struct PendingProgress: Codable { let t: Double; let duration: Double; let updatedAt: Double }
+
+    private var pendingProgress: [String: PendingProgress] {
+        get { (try? JSONDecoder().decode([String: PendingProgress].self, from: ud.data(forKey: "pendingProgress") ?? Data())) ?? [:] }
+        set { ud.set(try? JSONEncoder().encode(newValue), forKey: "pendingProgress") }
+    }
+
+    /// Manda el progreso que se guardó sin conexión.
+    private func flushPendingProgress() async {
+        let pending = pendingProgress
+        guard !pending.isEmpty else { return }
         let a = api
-        Task { await a.saveProgress(id: item.id, seconds: seconds, duration: duration) }
+        var left = pending
+        for (id, p) in pending {
+            if await a.saveProgress(id: id, seconds: p.t, duration: p.duration, updatedAt: p.updatedAt) { left[id] = nil }
+        }
+        pendingProgress = left
+    }
+
+    private func persistProgress() {
+        guard let u = user else { return }
+        ud.set(try? JSONEncoder().encode(progress), forKey: "progress_\(u.id)")
+    }
+
+    private func loadPersistedProgress() {
+        guard let u = user, let data = ud.data(forKey: "progress_\(u.id)"),
+              let p = try? JSONDecoder().decode([String: ServerProgress].self, from: data) else { return }
+        progress = p
     }
 
     /// Videos a medias, del más reciente al más viejo.

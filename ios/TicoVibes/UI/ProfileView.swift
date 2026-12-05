@@ -18,6 +18,19 @@ struct ProfileView: View {
                 .listRowBackground(pal.panel)
             }
 
+            Section {
+                NavigationLink {
+                    DownloadsView()
+                } label: {
+                    HStack {
+                        Label("Descargas", systemImage: "arrow.down.circle").foregroundStyle(pal.fg)
+                        Spacer()
+                        Text(bytesText(DownloadManager.shared.usedBytes)).foregroundStyle(pal.muted)
+                    }
+                }
+            }
+            .listRowBackground(pal.panel)
+
             Section("Tu tema") {
                 ForEach(Themes.all) { t in
                     Button { app.choose(theme: t) } label: {

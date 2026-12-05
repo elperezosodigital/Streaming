@@ -33,11 +33,12 @@ struct MediaItem: Codable, Identifiable, Hashable {
     let audioCodec: String?
     let channels: Int?
     let atmos: Bool?
+    let size: Double?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
              season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
-             audioCodec, channels, atmos
+             audioCodec, channels, atmos, size
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -74,6 +75,7 @@ struct MediaItem: Codable, Identifiable, Hashable {
         audioCodec = c.lenient(.audioCodec)
         channels = c.int(.channels)
         atmos = c.lenient(.atmos)
+        size = c.number(.size)
     }
 
     var isVideo: Bool { kind == "video" }

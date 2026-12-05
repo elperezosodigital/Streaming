@@ -84,10 +84,37 @@ struct Api {
 
     func progress() async throws -> [String: ServerProgress] { try await get("/api/progress") }
 
-    func saveProgress(id: String, seconds: Double, duration: Double) async {
+    /// Devuelve false si no se pudo (sin conexión): la app lo guarda y lo manda después.
+    @discardableResult
+    func saveProgress(id: String, seconds: Double, duration: Double, updatedAt: Double? = nil) async -> Bool {
         struct Ok: Codable {}
-        let _: Ok? = try? await send("/api/progress/\(id)", method: "POST",
-                                      body: ["t": Int(seconds), "duration": Int(duration)])
+        var body: [String: Any] = ["t": Int(seconds), "duration": Int(duration)]
+        if let updatedAt { body["updatedAt"] = Int64(updatedAt) }
+        do {
+            let _: Ok = try await send("/api/progress/\(id)", method: "POST", body: body)
+            return true
+        } catch ApiError.offline {
+            return false
+        } catch {
+            return true // el servidor contestó (por ejemplo, el archivo ya no existe): no reintentar
+        }
+    }
+
+    // MARK: Descargas
+
+    struct DownloadStatus: Codable {
+        let ready: Bool
+        let progress: Double?
+        let size: Double?
+        let error: String?
+    }
+
+    func prepareDownload(_ id: String, quality: String) async throws -> DownloadStatus {
+        try await send("/api/download/\(id)?q=\(quality)", method: "POST", body: [:])
+    }
+
+    func downloadStatus(_ id: String, quality: String) async throws -> DownloadStatus {
+        try await get("/api/download/\(id)/status?q=\(quality)")
     }
 
     // MARK: Direcciones (con ?token= porque AVPlayer e imágenes no mandan cabeceras)
@@ -102,22 +129,31 @@ struct Api {
     }
 
     func artURL(_ id: String, season: Int? = nil) -> URL {
-        url("/art/\(id)", season.map { [URLQueryItem(name: "season", value: String($0))] } ?? [])
+        if season == nil, LocalFiles.shared.hasArt(id) { return LocalFiles.artURL(id) } // guardada para sin conexión
+        return url("/art/\(id)", season.map { [URLQueryItem(name: "season", value: String($0))] } ?? [])
     }
 
     func backdropURL(_ id: String) -> URL { url("/art/\(id)", [URLQueryItem(name: "type", value: "backdrop")]) }
 
-    func subtitleURL(_ id: String, index: Int) -> URL { url("/api/subs/\(id)/\(index)") }
+    func subtitleURL(_ id: String, index: Int) -> URL {
+        LocalFiles.shared.subtitle(id, index) ?? url("/api/subs/\(id)/\(index)")
+    }
 
     /// Música: el archivo tal cual si el iPhone lo entiende (incluido Dolby Atmos en E-AC-3, que suena
     /// como Audio espacial). Si no (TrueHD en mka, ogg, opus), la copia AAC estéreo del servidor.
     func audioURL(_ item: MediaItem) -> URL {
+        if let local = LocalFiles.shared.file(for: item.id) { return local }
+        return remoteAudioURL(item)
+    }
+
+    func remoteAudioURL(_ item: MediaItem) -> URL {
         item.playsDirectly ? url("/stream/\(item.id)") : url("/stream/\(item.id)", [URLQueryItem(name: "stereo", value: "1")])
     }
 
     /// Video: "Original" va directo si es mp4/mov (el iPhone lee HEVC y HDR); si no, o si se pide
     /// menos calidad, HLS convertido por el servidor.
     func videoURL(_ item: MediaItem, quality: VideoQuality) -> URL {
+        if let local = LocalFiles.shared.file(for: item.id) { return local }
         if quality == .original && item.playsDirectly { return url("/stream/\(item.id)") }
         let q = quality == .original ? "1080" : quality.rawValue
         return url("/hls/\(item.id)/\(q)/index.m3u8")
@@ -136,7 +172,9 @@ struct Api {
 
     private func raw(_ path: String, method: String = "GET", body: Data? = nil, auth: Bool = true) async throws -> Data {
         var c = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-        c.path = (c.path == "/" ? "" : c.path) + path
+        let parts = path.split(separator: "?", maxSplits: 1).map(String.init)
+        c.path = (c.path == "/" ? "" : c.path) + parts[0]
+        if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
         var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : 12)
         req.httpMethod = method

@@ -355,6 +355,9 @@ struct VideoPlayerView: View {
 
     private var menuButton: some View {
         Menu {
+            if LocalFiles.shared.file(for: model.item.id) != nil {
+                Section("Calidad") { Label("Viendo la descarga (sin conexión)", systemImage: "arrow.down.circle.fill") }
+            } else {
             Section("Calidad") {
                 ForEach(VideoQuality.allCases) { q in
                     Button {
@@ -363,6 +366,7 @@ struct VideoPlayerView: View {
                         if q == model.quality { Label(qualityLabel(q), systemImage: "checkmark") } else { Text(qualityLabel(q)) }
                     }
                 }
+            }
             }
             if let subs = model.item.subtitles, !subs.isEmpty {
                 Section("Subtítulos") {

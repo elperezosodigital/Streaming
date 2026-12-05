@@ -177,6 +177,7 @@ struct SongsView: View {
 func queueMenu(_ s: MediaItem) -> some View {
     Button { AudioPlayer.shared.playNext(s) } label: { Label("Reproducir después", systemImage: "text.insert") }
     Button { AudioPlayer.shared.addToQueue(s) } label: { Label("Agregar a la cola", systemImage: "text.append") }
+    downloadMenu(s)
 }
 
 struct SongRow: View {
@@ -205,6 +206,7 @@ struct SongRow: View {
             }
             Spacer()
             if song.isAtmos { AtmosBadge(compact: true) }
+            DownloadIcon(item: song)
             if let d = song.duration, d > 0 { Text(formatTime(d)).font(.caption.monospacedDigit()).foregroundStyle(pal.muted) }
         }
         .contentShape(Rectangle())
@@ -237,6 +239,7 @@ struct AlbumView: View {
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     Button { AudioPlayer.shared.play(album.tracks, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                    DownloadAllButton(items: album.tracks)
                 }
                 .padding(.vertical, 12)
 
