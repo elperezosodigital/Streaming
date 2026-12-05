@@ -13,6 +13,7 @@ const { Meta } = require('./meta');
 const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
 const { Users } = require('./users');
+const { Hls, playlist } = require('./hls');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -54,6 +55,7 @@ const library = new Library({ libraries: libStore.get('list') });
 const optimizer = new Optimizer(config);
 const online = new Online(config);
 const users = new Users(config);
+const hls = new Hls(config);
 {
   const admin = users.list().find((u) => u.admin);
   if (admin) meta.migrateProgress(admin.id);
@@ -171,7 +173,7 @@ async function handlePublic(req, res, url) {
     return sendJSON(res, 200, { ok: true }), true;
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/')) {
     serveStatic(p, res);
     return true;
   }
@@ -525,6 +527,27 @@ async function handle(req, res) {
     return sendJSON(res, 200, { ok: true });
   }
 
+  // HLS para la app de iPhone: /hls/:id/:calidad/index.m3u8 y /hls/:id/:calidad/seg-N.ts
+  m = /^\/hls\/([a-f0-9]{16})\/(\w+)\/(index\.m3u8|seg-(\d+)\.ts)$/.exec(p);
+  if (m) {
+    const item = library.items.get(m[1]);
+    if (!item) return sendJSON(res, 404, { error: 'No existe' });
+    if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
+    const quality = QUALITIES[m[2]] ? m[2] : '1080';
+    if (m[3] === 'index.m3u8') {
+      const duration = await hls.duration(item);
+      if (!duration) return sendJSON(res, 500, { error: 'No se pudo leer la duración' });
+      // El token viaja en cada trozo porque el reproductor no siempre manda la cabecera.
+      const token = url.searchParams.get('token');
+      const query = token ? `?token=${encodeURIComponent(token)}` : '';
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
+      return res.end(playlist(duration, query));
+    }
+    const file = await hls.segment(item, quality, Number(m[4]));
+    if (!file) return sendJSON(res, 503, { error: 'No se pudo convertir este trozo' });
+    return serveFile(file, req, res, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' });
+  }
+
   m = /^\/stream\/([a-f0-9]{16})$/.exec(p);
   if (m) {
     const item = library.items.get(m[1]);
@@ -577,6 +600,7 @@ async function main() {
 }
 
 function shutdown() {
+  hls.stopAll();
   optimizer.stop();
   meta.tags.saveNow();
   meta.progress.saveNow();
