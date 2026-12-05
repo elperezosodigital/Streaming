@@ -1,6 +1,6 @@
 # Siri: Atajos para TicoVibes (iPhone, iPad y Mac)
 
-Los Atajos le hablan a la API de voz de TicoVibes por `https://ticovibes.hernashic.com`
+Los Atajos le hablan a la API de voz de TicoVibes por `https://ticovibes.hernanshic.com`
 (Cloudflare), así que funcionan desde cualquier lado sin Tailscale.
 
 Antes: termina la parte 1 de la guía de [acceso externo](../docs/acceso-externo.md) y ten a mano
@@ -23,7 +23,7 @@ así que basta hacerlos una vez. El nombre del atajo es la frase que le dices a 
 2. **Diccionario** (Dictionary), con dos claves de texto:
    - `q` → la variable *Entrada proporcionada*
 3. **Obtener contenido de URL** (Get Contents of URL):
-   - URL: `https://ticovibes.hernashic.com/api/voice/play`
+   - URL: `https://ticovibes.hernanshic.com/api/voice/play`
    - Método: **POST**
    - Encabezados: `Authorization` = `Bearer TU-TOKEN`
    - Cuerpo de la solicitud: **JSON** → elige el *Diccionario* del paso 2
@@ -54,7 +54,7 @@ Se abre en el reproductor del iPhone o del Mac (sirve AirPlay). El enlace vence 
 ## Atajo 3: "Pausa TicoVibes" / "Sigue TicoVibes" / "Siguiente en TicoVibes"
 
 1. **Obtener contenido de URL**:
-   - URL: `https://ticovibes.hernashic.com/api/voice/control`
+   - URL: `https://ticovibes.hernanshic.com/api/voice/control`
    - Método **POST**, encabezado `Authorization` = `Bearer TU-TOKEN`
    - JSON: `action` = `pause` (o `resume`, `next`, `previous`, `stop`).
      Opcional: `device` = `Sala`.

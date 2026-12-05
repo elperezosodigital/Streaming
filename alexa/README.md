@@ -1,7 +1,7 @@
 # Skill de Alexa "Tico Vibes"
 
 Una skill propia, privada (solo para tu cuenta), que corre gratis en Amazon como
-**Alexa-hosted** y le habla a tu servidor por `https://ticovibes.hernashic.com` (Cloudflare).
+**Alexa-hosted** y le habla a tu servidor por `https://ticovibes.hernanshic.com` (Cloudflare).
 
 > "Alexa, pídele a Tico Vibes que ponga Contramarea"
 > "Alexa, abre Tico Vibes" → "Pon Lost temporada dos capítulo tres en la sala"
@@ -34,7 +34,7 @@ Qué pasa con cada pedido:
 4. **Code**:
    - Reemplaza `index.js` por el de `lambda/index.js` de este repositorio.
    - Crea un archivo `config.js` (copia de `lambda/config.example.js`) con
-     `https://ticovibes.hernashic.com` y tu token.
+     `https://ticovibes.hernanshic.com` y tu token.
    - No hace falta `package.json` ni librerías. Toca **Deploy**.
 5. **Test**: cambia "Off" a **Development** y escribe `abre tico vibes`, luego `pon shrek`.
 6. Listo: en modo desarrollo la skill ya funciona en todos los Echo de tu cuenta.

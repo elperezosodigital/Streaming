@@ -6,7 +6,7 @@
 #
 # Uso (PowerShell como administrador):
 #   powershell -ExecutionPolicy Bypass -File scripts\windows\cloudflare.ps1
-#   (opcional) -Dominio ticovibes.hernashic.com -PuertoPublico 8081 -DireccionPrivada https://mi-pc.tu-red.ts.net
+#   (opcional) -Dominio ticovibes.hernanshic.com -PuertoPublico 8081 -DireccionPrivada https://mi-pc.tu-red.ts.net
 #
 # Qué hace (se puede volver a ejecutar):
 #   1. Instala cloudflared con winget si falta.
@@ -16,7 +16,7 @@
 
 param(
   [string]$Carpeta = 'C:\TicoVibes',
-  [string]$Dominio = 'ticovibes.hernashic.com',
+  [string]$Dominio = 'ticovibes.hernanshic.com',
   [int]$PuertoPublico = 8081,
   [string]$DireccionPrivada = ''
 )
