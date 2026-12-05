@@ -446,8 +446,11 @@ function publicAllowed(req, p) {
     return !!item && item.kind === 'audio';
   }
   if (/^\/api\/users\/[a-f0-9]{12}\/avatar$/.test(p)) return m === 'GET'; // foto en "¿Quién está viendo?"
+  // Página para bajar la app de Android/Fire TV (ticovibes.<dominio>/apps) y el APK.
+  if (p === '/api/app/android') return m === 'GET';
+  if (p === '/app/android.apk') return m === 'GET' || m === 'HEAD';
   if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/')) return false;
-  if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // películas y APK: solo en casa/Tailscale
+  if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // descargas de películas: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos
 }
 

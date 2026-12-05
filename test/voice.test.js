@@ -131,11 +131,14 @@ test('puerto público: la página y la música sí; video y administración no',
   assert.strictEqual((await fetch(`${vbase}/stream/${song.id}`, { headers: basic })).status, 200);
   // El administrador tampoco administra desde internet.
   for (const pth of ['/api/libraries', '/api/fs', '/api/admin/users', '/api/rescan', '/api/metadata', '/api/requests',
-    `/download/${movie.id}`, `/api/download/${movie.id}/status`, '/app/android.apk', '/api/status']) {
+    `/download/${movie.id}`, `/api/download/${movie.id}/status`, '/app/otra.apk', '/api/status']) {
     assert.strictEqual((await fetch(`${vbase}${pth}`, { headers: basic })).status, 404, pth);
   }
   const setup = await fetch(`${vbase}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.strictEqual(setup.status, 404);
+  // La app de Android sí se puede bajar desde internet (404 aquí solo porque no hay versión publicada).
+  const apk = await (await fetch(`${vbase}/api/app/android`)).json();
+  assert.strictEqual(apk.error, 'No hay versión publicada');
   // En casa todo sigue igual.
   assert.strictEqual((await fetch(`${base}/api/libraries`, { headers: basic })).status, 200);
 });
