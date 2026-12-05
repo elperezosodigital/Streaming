@@ -60,12 +60,14 @@ class Api(serverUrl: String, private val password: String, private val token: St
     }
 
     suspend fun login(userId: String, pin: String): Login {
-        val o = JSONObject(request("/api/login", "POST", JSONObject().put("userId", userId).put("pin", pin), auth = false))
+        val body = JSONObject().put("userId", userId).put("pin", pin).put("device", "App Android")
+        val o = JSONObject(request("/api/login", "POST", body, auth = false))
         return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
     }
 
     suspend fun setup(name: String, pin: String): Login {
-        request("/api/setup", "POST", JSONObject().put("name", name).put("pin", pin), auth = false)
+        val r = JSONObject(request("/api/setup", "POST", JSONObject().put("name", name).put("pin", pin).put("device", "App Android"), auth = false))
+        if (r.has("token")) return Login(r.getString("token"), UserProfile.fromJson(r.getJSONObject("user")))
         val users = (serverKind() as? ServerKind.Profiles)?.users.orEmpty()
         val me = users.firstOrNull { it.name == name } ?: users.first()
         return login(me.id, pin)

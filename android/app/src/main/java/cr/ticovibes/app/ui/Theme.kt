@@ -37,40 +37,40 @@ data class TicoPalette(
 object Themes {
     val Carreta = TicoPalette(
         "carreta", "La rueda de carreta", "Rojo, naranja y madera, como las carretas de Sarchí",
-        bg = Color(0xFF1C0D08), panel = Color(0xFF2E1810), fg = Color(0xFFFBE9D0), muted = Color(0xFFC4A88A),
+        bg = Color(0xFF1C0D08), panel = Color(0xFF2A140C), fg = Color(0xFFFBE9D0), muted = Color(0xFFC9A98A),
         accent = Color(0xFFF2A541), onAccent = Color(0xFF3A0D06), focus = Color(0xFFF6E7C8),
         cards = listOf(0xFFC8102E, 0xFF1D4E9E, 0xFF8B5A2B, 0xFFF2A541, 0xFF5E3A1A, 0xFF9E0C22).map { Color(it) },
     )
     val Volcan = TicoPalette(
         "volcan", "Volcán al amanecer", "Azul noche, dorado y los colores de la bandera",
-        bg = Color(0xFF0A1328), panel = Color(0xFF13224A), fg = Color(0xFFE8EDF7), muted = Color(0xFFAAB6CF),
-        accent = Color(0xFFF5A623), onAccent = Color(0xFF0B1E3F), focus = Color(0xFFFFFFFF),
+        bg = Color(0xFF0A1328), panel = Color(0xFF0F1D3D), fg = Color(0xFFE8EDF7), muted = Color(0xFF9FB0CF),
+        accent = Color(0xFFCE1126), onAccent = Color(0xFFFFFFFF), focus = Color(0xFFF5A623),
         cards = listOf(0xFFCE1126, 0xFF002B7F, 0xFF3A4A6B, 0xFFF5A623, 0xFF14213D, 0xFF5A4A8A).map { Color(it) },
     )
     val Guaria = TicoPalette(
         "guaria", "Guaria Morada", "Morado y lila de la flor nacional, con verde hoja",
-        bg = Color(0xFF160B1F), panel = Color(0xFF251433), fg = Color(0xFFF1E6F8), muted = Color(0xFFBFA8CF),
-        accent = Color(0xFFC77DFF), onAccent = Color(0xFF2E1440), focus = Color(0xFFFFD166),
+        bg = Color(0xFF160B1F), panel = Color(0xFF22112F), fg = Color(0xFFF1E6F8), muted = Color(0xFFB9A3C9),
+        accent = Color(0xFF9B4FD1), onAccent = Color(0xFFFFFFFF), focus = Color(0xFFFFD166),
         cards = listOf(0xFF6B2C91, 0xFF2D6A4F, 0xFFC77DFF, 0xFF4A1F66, 0xFF8E44C4, 0xFF1B4332).map { Color(it) },
     )
     val Yiguirro = TicoPalette(
         "yiguirro", "El yigüirro que canta", "Café, crema y verde montaña, cálido y cercano",
-        bg = Color(0xFF1D1A14), panel = Color(0xFF2B261D), fg = Color(0xFFEFE4D0), muted = Color(0xFFBFAE90),
-        accent = Color(0xFFD98E04), onAccent = Color(0xFF2F2416), focus = Color(0xFFE8D5B5),
+        bg = Color(0xFF1D1A14), panel = Color(0xFF29241B), fg = Color(0xFFEFE4D0), muted = Color(0xFFB8A88C),
+        accent = Color(0xFFD98E04), onAccent = Color(0xFF1D1A14), focus = Color(0xFFE8D5B5),
         cards = listOf(0xFF8C6239, 0xFF3E5C3A, 0xFFD98E04, 0xFF5B4630, 0xFF577553, 0xFF6E4B2A).map { Color(it) },
     )
     val Ola = TicoPalette(
         "ola", "La ola del Pacífico", "Turquesa, coral y atardecer de playa",
-        bg = Color(0xFF06222C), panel = Color(0xFF0B3440), fg = Color(0xFFE6F6F8), muted = Color(0xFF9CC4CC),
+        bg = Color(0xFF06222C), panel = Color(0xFF0A3240), fg = Color(0xFFE6F6F8), muted = Color(0xFF94C3CC),
         accent = Color(0xFFFF6B6B), onAccent = Color(0xFFFFFFFF), focus = Color(0xFFFFD166),
         cards = listOf(0xFF0FA3B1, 0xFFFF6B6B, 0xFFFFD166, 0xFF0B5D6E, 0xFF073B4C, 0xFFE05A5A).map { Color(it) },
     )
 
-    val all = listOf(Carreta, Volcan, Guaria, Yiguirro, Ola)
-    fun byId(id: String?) = all.firstOrNull { it.id == id } ?: Carreta
+    val all = listOf(Volcan, Carreta, Guaria, Yiguirro, Ola)
+    fun byId(id: String?) = all.firstOrNull { it.id == id } ?: Volcan // el mismo predeterminado que la web
 
     /** Tema actual; al cambiarlo toda la app se vuelve a pintar. */
-    var current by mutableStateOf(Carreta)
+    var current by mutableStateOf(Volcan)
 }
 
 /** Colores del tema actual (los nombres viejos se mantienen para no tocar cada pantalla). */
