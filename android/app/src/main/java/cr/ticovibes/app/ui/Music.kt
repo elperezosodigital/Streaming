@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,7 +35,7 @@ import cr.ticovibes.app.data.MediaItem
 fun MediaItem.artistName(): String = artist ?: folder.split(" / ").first()
 fun albumTitle(folder: String, tracks: List<MediaItem>): String = tracks.first().album ?: folder.substringAfterLast(" / ")
 
-private enum class MusicView(val label: String) { Albumes("Álbumes"), Artistas("Artistas"), Canciones("Canciones"), Atmos("Dolby Atmos") }
+private enum class MusicView(val label: String) { Albumes("Álbumes"), Artistas("Artistas"), Canciones("Canciones"), Atmos("Dolby Atmos"), Pedidos("Pedidos") }
 
 /** Etiqueta "Dolby Atmos" (rectángulo pequeño, sin forma de pastilla). */
 @Composable
@@ -45,14 +46,9 @@ fun AtmosBadge(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun MusicTab(library: Library, api: Api, nav: Nav) {
-    if (library.albums.isEmpty()) {
-        Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) {
-            Text("Todavía no hay música. Cuando agregues una biblioteca de música aparecerá aquí.", color = CR.Texto2)
-        }
-        return
-    }
-    var view by remember { mutableStateOf(MusicView.Albumes) }
+fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false) {
+    // Sin música todavía se abre en Pedidos, para pedir lo que se quiere agregar.
+    var view by remember { mutableStateOf(if (library.albums.isEmpty()) MusicView.Pedidos else MusicView.Albumes) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 4.dp, bottom = 6.dp)) {
             val hasAtmos = remember(library) { library.music.any { it.atmos } }
@@ -60,6 +56,7 @@ fun MusicTab(library: Library, api: Api, nav: Nav) {
         }
         when (view) {
             MusicView.Albumes -> AlbumGrid(library.albums.entries.toList(), api, nav)
+            MusicView.Pedidos -> RequestsView(api, isAdmin)
             MusicView.Atmos -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             MusicView.Artistas -> {
                 val artists = remember(library) { library.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
@@ -237,6 +234,71 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
         }
         Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { player.seekToNext(); tick++ }.padding(8.dp)) {
             Icon(Icons.Filled.SkipNext, "Siguiente", Modifier.size(30.dp))
+        }
+    }
+}
+
+/** Pedidos de música: cada quien pide un álbum, canción o artista; el administrador los marca. */
+@Composable
+fun RequestsView(api: Api, isAdmin: Boolean) {
+    val scope = rememberCoroutineScope()
+    var list by remember { mutableStateOf<List<Api.MusicRequest>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var kind by remember { mutableStateOf("album") }
+    var artist by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    fun load() { scope.launch { runCatching { api.requests() }.onSuccess { list = it; error = null }.onFailure { error = "No se pudieron cargar los pedidos" } } }
+    LaunchedEffect(Unit) { load() }
+
+    LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+        item {
+            Text("Pide la música que quieres que se agregue.", color = CR.Texto2, modifier = Modifier.padding(6.dp))
+            Row { listOf("album" to "Álbum", "cancion" to "Canción", "artista" to "Artista").forEach { (k, l) -> UnderlineTab(l, k == kind) { kind = k } } }
+            Column(Modifier.widthIn(max = 520.dp).padding(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(artist, { artist = it.take(100) }, label = { Text("Artista") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (kind != "artista") OutlinedTextField(title, { title = it.take(150) }, label = { Text(if (kind == "album") "Álbum" else "Canción") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(note, { note = it.take(300) }, label = { Text("Nota (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                TvButton("Pedir", Icons.Filled.Send) {
+                    if (artist.isBlank()) { error = "Escribe el artista"; return@TvButton }
+                    scope.launch {
+                        runCatching { api.createRequest(kind, artist.trim(), title.trim(), note.trim()) }
+                            .onSuccess { artist = ""; title = ""; note = ""; load() }
+                            .onFailure { error = "No se pudo enviar el pedido" }
+                    }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+            SectionTitle(if (isAdmin) "Todos los pedidos" else "Mis pedidos")
+        }
+        val items = list.orEmpty()
+        if (list != null && items.isEmpty()) item { Text("Todavía no hay pedidos.", color = CR.Texto2, modifier = Modifier.padding(6.dp)) }
+        items(items.size) { i ->
+            val r = items[i]
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).background(CR.AzulPanel, RoundedCornerShape(8.dp)).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(listOf(r.artist, r.title).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(listOfNotNull(when (r.kind) { "album" -> "Álbum"; "cancion" -> "Canción"; else -> "Artista" },
+                        if (isAdmin) r.userName else null, r.note).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
+                    Text(when (r.status) { "agregado" -> "Agregado"; "rechazado" -> "No se pudo agregar"; else -> "Pendiente" } + (r.adminNote?.let { ": $it" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (r.status) { "agregado" -> CR.Verde; "rechazado" -> MaterialTheme.colorScheme.error; else -> CR.Rojo })
+                }
+                if (isAdmin && r.status == "pendiente") {
+                    Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { scope.launch { runCatching { api.updateRequest(r.id, "agregado") }; load() } }.padding(8.dp)) {
+                        Icon(Icons.Filled.Check, "Marcar agregado", tint = CR.Verde)
+                    }
+                    Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { scope.launch { runCatching { api.updateRequest(r.id, "rechazado") }; load() } }.padding(8.dp)) {
+                        Icon(Icons.Filled.Close, "Rechazar", tint = CR.Texto2)
+                    }
+                }
+                if (isAdmin || r.status == "pendiente") {
+                    Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { scope.launch { runCatching { api.deleteRequest(r.id) }; load() } }.padding(8.dp)) {
+                        Icon(Icons.Filled.Delete, "Borrar", tint = CR.Texto2)
+                    }
+                }
+            }
         }
     }
 }

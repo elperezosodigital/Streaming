@@ -69,6 +69,7 @@ fun QualityDialog(count: Int, last: String, onPick: (String) -> Unit, onCancel: 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
                     "original" to "Original (la mejor; ocupa más)",
+                    "2160" to "4K (2160p)",
                     "1080" to "1080p (muy buena)",
                     "720" to "720p (buena, la mitad del espacio)",
                     "480" to "480p (para ahorrar espacio)",

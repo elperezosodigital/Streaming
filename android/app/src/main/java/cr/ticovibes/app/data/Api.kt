@@ -143,6 +143,32 @@ class Api(serverUrl: String, private val password: String, private val token: St
             }
         }.getOrDefault(false)
 
+    // ---------- Pedidos de música ----------
+
+    data class MusicRequest(
+        val id: String, val userName: String, val kind: String, val artist: String, val title: String,
+        val note: String?, val status: String, val adminNote: String?, val createdAt: Long,
+    )
+
+    suspend fun requests(): List<MusicRequest> {
+        val arr = org.json.JSONArray(request("/api/requests", "GET"))
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            MusicRequest(o.optString("id"), o.optString("userName"), o.optString("kind"), o.optString("artist"), o.optString("title"),
+                o.optStringOrNull("note"), o.optString("status", "pendiente"), o.optStringOrNull("adminNote"), o.optLong("createdAt"))
+        }.sortedByDescending { it.createdAt }
+    }
+
+    suspend fun createRequest(kind: String, artist: String, title: String, note: String) {
+        request("/api/requests", "POST", JSONObject().put("kind", kind).put("artist", artist).put("title", title).put("note", note))
+    }
+
+    suspend fun updateRequest(id: String, status: String, adminNote: String = "") {
+        request("/api/requests/$id", "PUT", JSONObject().put("status", status).put("adminNote", adminNote))
+    }
+
+    suspend fun deleteRequest(id: String) { request("/api/requests/$id", "DELETE") }
+
     // ---------- Descargas (contrato acordado con el servidor) ----------
 
     /** Pide al servidor que prepare el MP4 para descargar. q = original|1080|720|480. */

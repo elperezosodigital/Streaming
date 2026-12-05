@@ -149,7 +149,7 @@ fun HomeScreen(
                     Tab.Inicio -> HomeTab(library, api, prefs, refreshTick, nav)
                     Tab.Peliculas -> MovieGrid(library.movies.sortedBy { it.title.lowercase() }, api, prefs, nav)
                     Tab.Series -> SeriesGrid(library, api, nav)
-                    Tab.Musica -> MusicTab(library, api, nav)
+                    Tab.Musica -> MusicTab(library, api, nav, prefs.isAdmin)
                     Tab.Buscar -> SearchTab(library, api, nav)
                     Tab.Descargas -> DownloadsTab(api, nav) { d ->
                         val item = library.byId(d.id) ?: MediaItem.fromJson(d.item)
