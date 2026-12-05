@@ -1,10 +1,10 @@
 {
-  "name": "Mi Streaming",
-  "short_name": "Streaming",
+  "name": "TicoVibes",
+  "short_name": "TicoVibes",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#111418",
-  "theme_color": "#1b2027",
+  "background_color": "#07122b",
+  "theme_color": "#0d1c3f",
   "icons": [
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },

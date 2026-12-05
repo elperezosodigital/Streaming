@@ -1,69 +1,68 @@
-# Mi Streaming
+# TicoVibes 🇨🇷
 
-Servidor propio para ver mis videos y escuchar mi música desde el navegador,
-en cualquier dispositivo de la casa. Código propio, sin Jellyfin ni Plex.
+Servidor propio para ver mis películas y series y escuchar mi música desde el navegador,
+en cualquier dispositivo de la casa. Código propio, sin Jellyfin ni Plex. El diseño se inspira
+en la bandera, el escudo y los símbolos nacionales de Costa Rica.
 
-## Cómo funciona
+## Qué hace
+
+- **Bibliotecas como en Jellyfin**: desde la pantalla ⚙ *Bibliotecas* se crean bibliotecas de
+  Películas, Series o Música, se eligen sus carpetas con un explorador (unidades C:, D:, SSD
+  externos…) y se escanean. Una biblioteca puede tener varias carpetas, en varios discos.
+- **Películas**: nombre y año salen de la carpeta (`Matrix (1999)`), o del `movie.nfo` si existe.
+  Usa `poster.jpg`/`folder.jpg`; si no hay, saca una miniatura del video. Ignora trailers y extras.
+- **Series**: temporadas y episodios (`Season 01`, `Temporada 1`, `S01E02`, `1x02`, `Specials`),
+  con `tvshow.nfo` y pósters de serie y temporada. Pasa solo al siguiente episodio.
+- **Continuar viendo**: recuerda el minuto donde quedaste, en el servidor, así que puedes
+  empezar en la tele y seguir en el celular.
+- **Subtítulos**: `.srt` y `.vtt` junto al video (`Pelicula.es.srt`), también los `.srt` viejos en latin1.
+- **Música**: lee artista, álbum, número de pista, año y carátula de las etiquetas de cada canción.
+- **Formatos**: mp4/webm se envían directo, con avance y retroceso; mkv/avi se convierten al vuelo
+  con ffmpeg (si el video ya es H.264 solo se reempaqueta, casi sin gastar CPU).
+- **Privacidad**: el navegador nunca ve las rutas del disco. Opcionalmente, una contraseña protege todo.
+
+## Cómo está hecho
 
 ```
- Carpetas en disco            Servidor (Node.js, sin dependencias)          Navegador
- ─────────────────            ────────────────────────────────────          ─────────
- Videos/  ──┐                 library.js   escanea y arma la lista           index.html
- Musica/  ──┴──▶  escaneo ──▶ server.js    /api/library   (lista)   ──▶     app.js
-                               │           /stream/:id    (archivo)         <video> / <audio>
-                               └─ transcode.js  ffmpeg al vuelo para mkv/avi
+ SSD / carpetas         Servidor (Node.js, sin dependencias npm)              Navegador
+ ──────────────         ─────────────────────────────────────────            ─────────
+ Películas/ ─┐          library.js    escanea (estructura de Jellyfin)        index.html
+ Series/    ─┼─ escaneo ─▶ meta.js    etiquetas, carátulas, subtítulos,  ──▶  app.js
+ Música/    ─┘             progreso   (guardado en data/)                     style.css
+                        transcode.js  ffmpeg: conversión y miniaturas
+                        server.js     API + streaming con Range
 ```
 
-- **Escaneo**: recorre las carpetas configuradas y reconoce videos (mp4, webm, mov, mkv, avi…)
-  y música (mp3, m4a, flac, ogg, wav…). La lista vive en memoria; el botón *Actualizar* vuelve a escanear.
-- **Streaming**: los archivos se sirven con soporte de `Range`, así se puede adelantar y
-  retroceder sin descargar el archivo completo.
-- **Formatos que el navegador no entiende** (mkv, avi…): si `ffmpeg` está instalado, se
-  convierten al vuelo a MP4. Si el video ya es H.264 solo se reempaqueta, casi sin gastar CPU.
-- **Seguridad**: el navegador solo ve identificadores, nunca rutas del disco, y solo se puede
-  pedir lo que está en la biblioteca. Opcionalmente, una contraseña protege todo el sitio.
-
-## Requisitos
-
-- [Node.js](https://nodejs.org) 18 o más nuevo.
-- Opcional: [ffmpeg](https://ffmpeg.org/download.html) para reproducir mkv/avi.
+Todo lo que el programa guarda (bibliotecas, miniaturas, etiquetas leídas, minuto donde quedaste)
+va en la carpeta `data/`. Tus archivos nunca se modifican.
 
 ## Instalar en Windows
 
 1. Instala Node.js (versión LTS) desde https://nodejs.org.
-2. Opcional, para mkv/avi: en PowerShell, `winget install Gyan.FFmpeg`.
-3. Descarga este repositorio, copia `config.example.json` a `config.json` y pon tus carpetas.
-   En JSON usa barras normales o dobles: `"D:/Peliculas"` o `"D:\\Peliculas"`.
-4. En esa carpeta, abre PowerShell y ejecuta `npm start`.
-5. La primera vez Windows preguntará por el Firewall: permite el acceso en **redes privadas**
+2. Recomendado, para mkv/avi y miniaturas: en PowerShell, `winget install Gyan.FFmpeg`.
+3. Descarga este repositorio y, en esa carpeta, abre PowerShell y ejecuta `npm start`.
+4. La primera vez Windows preguntará por el Firewall: permite el acceso en **redes privadas**
    para poder entrar desde el celular o la tele.
+5. Abre `http://localhost:8080`, entra a ⚙ *Bibliotecas* y agrega tus carpetas.
+
+Desde otro dispositivo de la misma red usa la IP de la computadora, por ejemplo `http://192.168.1.50:8080`.
 
 ## En el celular, la tablet o el iPhone
 
 Abre la dirección del servidor en el navegador y elige **Añadir a pantalla de inicio**
 (Safari en iPhone, Chrome en Android). Queda como un ícono más, a pantalla completa.
 
-## Uso
+## Opciones
 
-```bash
-cp config.example.json config.json   # y edita las rutas
-npm start
-```
+Copia `config.example.json` a `config.json` si quieres cambiar algo:
 
-Abre `http://localhost:8080`. Desde otro dispositivo de la misma red usa la IP de la
-máquina, por ejemplo `http://192.168.1.50:8080`.
+| Campo      | Qué es                                                     |
+|------------|------------------------------------------------------------|
+| `port`     | Puerto (por defecto 8080)                                  |
+| `password` | Si no está vacío, el navegador pedirá esta contraseña      |
+| `dataDir`  | Dónde guardar los datos del programa (por defecto `data/`) |
 
-`config.json`:
-
-| Campo       | Qué es                                                      |
-|-------------|-------------------------------------------------------------|
-| `port`      | Puerto (por defecto 8080)                                   |
-| `videoDirs` | Lista de carpetas con videos                                |
-| `musicDirs` | Lista de carpetas con música (ideal: `Artista/Álbum/canción`) |
-| `password`  | Si no está vacío, el navegador pedirá esta contraseña       |
-
-También se puede configurar con variables de entorno: `PORT`, `VIDEO_DIRS`, `MUSIC_DIRS`
-(separadas por comas) y `PASSWORD`.
+También sirven las variables de entorno `PORT`, `PASSWORD` y `DATA_DIR`.
 
 ## Pruebas
 
@@ -73,8 +72,7 @@ npm test
 
 ## Próximos pasos posibles
 
-- Carátulas de álbum y miniaturas de video.
-- Recordar en qué minuto quedó cada video.
-- Subtítulos (.srt).
-- Leer etiquetas de las canciones (artista, álbum, número de pista).
-- Acceso seguro desde fuera de casa.
+- App para Android y Fire TV.
+- Acceso seguro desde fuera de casa; Siri y Alexa.
+- Subtítulos que vienen dentro del mkv, y elegir pista de audio.
+- Usuarios separados (cada uno con su "Continuar viendo").

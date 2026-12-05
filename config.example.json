@@ -1,6 +1,4 @@
 {
   "port": 8080,
-  "videoDirs": ["/ruta/a/mis/Videos"],
-  "musicDirs": ["/ruta/a/mi/Musica"],
   "password": ""
 }

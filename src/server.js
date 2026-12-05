@@ -1,12 +1,15 @@
-// Servidor de streaming: sirve la biblioteca y el reproductor web.
+// TicoVibes: servidor de streaming que sirve la biblioteca y el reproductor web.
 'use strict';
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { Library } = require('./library');
+const os = require('os');
+const { Library, TYPE_LABELS } = require('./library');
+const { JsonStore } = require('./store');
 const { hasFfmpeg, probe, streamTranscoded } = require('./transcode');
+const { Meta } = require('./meta');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -14,17 +17,36 @@ function loadConfig() {
   let cfg = {};
   if (fs.existsSync(file)) cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
   const list = (v) => (v ? v.split(',').map((s) => s.trim()).filter(Boolean) : null);
+  const root = path.join(__dirname, '..');
   return {
     port: Number(process.env.PORT || cfg.port || 8080),
     host: process.env.HOST || cfg.host || '0.0.0.0',
-    videoDirs: list(process.env.VIDEO_DIRS) || cfg.videoDirs || [],
+    // "videoDirs" (versión anterior) se trata como películas.
+    movieDirs: list(process.env.MOVIE_DIRS) || cfg.movieDirs || list(process.env.VIDEO_DIRS) || cfg.videoDirs || [],
+    showDirs: list(process.env.SHOW_DIRS) || cfg.showDirs || [],
     musicDirs: list(process.env.MUSIC_DIRS) || cfg.musicDirs || [],
     password: process.env.PASSWORD || cfg.password || '',
+    // Aquí se guardan miniaturas, etiquetas leídas y el minuto donde quedaste.
+    dataDir: path.resolve(root, process.env.DATA_DIR || cfg.dataDir || 'data'),
   };
 }
 
 const config = loadConfig();
-const library = new Library(config);
+const meta = new Meta(config);
+
+// Bibliotecas: se crean y editan desde la pantalla "Bibliotecas" y se guardan en data/libraries.json.
+const libStore = new JsonStore(path.join(config.dataDir, 'libraries.json'));
+if (!libStore.get('list')) {
+  // Primera vez: si hay carpetas en config.json o variables de entorno, se convierten en bibliotecas.
+  const seed = [];
+  if (config.movieDirs.length) seed.push({ name: 'Películas', type: 'movies', paths: config.movieDirs });
+  if (config.showDirs.length) seed.push({ name: 'Series', type: 'shows', paths: config.showDirs });
+  if (config.musicDirs.length) seed.push({ name: 'Música', type: 'music', paths: config.musicDirs });
+  libStore.set('list', seed.map((l) => ({ id: crypto.randomBytes(6).toString('hex'), ...l })));
+  libStore.saveNow();
+}
+const library = new Library({ libraries: libStore.get('list') });
+library.onScanned = (lib) => { meta.enrich(lib).catch((err) => console.error('[etiquetas]', err)); };
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
 
@@ -35,6 +57,9 @@ const STATIC_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.json': 'application/json; charset=utf-8',
 };
 
@@ -53,7 +78,7 @@ function checkAuth(req, res) {
     const b = Buffer.from(config.password);
     if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
   }
-  res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Streaming", charset="UTF-8"' });
+  res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="TicoVibes", charset="UTF-8"' });
   res.end('Se necesita contraseña');
   return false;
 }
@@ -66,6 +91,95 @@ function serveStatic(urlPath, res) {
     if (err) return sendJSON(res, 404, { error: 'No encontrado' });
     res.writeHead(200, { 'Content-Type': STATIC_TYPES[path.extname(file)] || 'application/octet-stream' });
     res.end(data);
+  });
+}
+
+function serveFile(file, req, res, extraHeaders = {}) {
+  fs.stat(file, (err, st) => {
+    if (err) return sendJSON(res, 404, { error: 'No encontrado' });
+    const type = STATIC_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const etag = `"${st.size}-${Math.round(st.mtimeMs)}"`;
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, ETag: etag, ...extraHeaders });
+    fs.createReadStream(file).pipe(res);
+  });
+}
+
+function cleanPaths(paths) {
+  return [...new Set((paths || []).map((x) => path.resolve(String(x).trim())).filter(Boolean))];
+}
+
+function validateLibrary(body) {
+  if (!body || !body.name || !String(body.name).trim()) return 'Ponle un nombre a la biblioteca';
+  if (!TYPE_LABELS[body.type]) return 'Tipo de biblioteca no válido';
+  const paths = cleanPaths(body.paths);
+  if (!paths.length) return 'Agrega al menos una carpeta';
+  for (const dir of paths) {
+    try {
+      if (!fs.statSync(dir).isDirectory()) return `No es una carpeta: ${dir}`;
+    } catch {
+      return `No se encuentra la carpeta: ${dir}`;
+    }
+  }
+  return null;
+}
+
+function saveLibraries(list) {
+  libStore.set('list', list);
+  libStore.saveNow();
+  library.setLibraries(list);
+}
+
+// ?background=1 responde enseguida y escanea en segundo plano (la pantalla consulta el avance).
+async function runScan(libId, url, res) {
+  const job = library.scan(libId);
+  if (url.searchParams.get('background')) {
+    job.catch((e) => console.error(e));
+    return sendJSON(res, 202, { started: true });
+  }
+  await job;
+  return sendJSON(res, 200, { ok: true, scannedAt: library.scannedAt, total: library.items.size });
+}
+
+async function listDirs(dir) {
+  if (!dir) {
+    // Raíz: en Windows, las unidades (C:, D:, discos SSD...); en Mac/Linux, "/" y la carpeta personal.
+    const roots = [];
+    if (process.platform === 'win32') {
+      for (const letter of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
+        const drive = `${letter}:\\`;
+        if (fs.existsSync(drive)) roots.push({ name: `${letter}:`, path: drive });
+      }
+    } else {
+      roots.push({ name: 'Carpeta personal', path: os.homedir() }, { name: '/', path: '/' });
+      for (const mnt of ['/Volumes', '/mnt', '/media']) if (fs.existsSync(mnt)) roots.push({ name: mnt, path: mnt });
+    }
+    return { path: null, parent: null, dirs: roots };
+  }
+  const full = path.resolve(dir);
+  let entries = [];
+  try {
+    entries = await fs.promises.readdir(full, { withFileTypes: true });
+  } catch (err) {
+    return { path: full, parent: parentOf(full), dirs: [], error: `No se puede abrir: ${err.code || err.message}` };
+  }
+  const dirs = entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('$') && e.name !== 'System Volume Information')
+    .map((e) => ({ name: e.name, path: path.join(full, e.name) }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true, sensitivity: 'base' }));
+  return { path: full, parent: parentOf(full), dirs };
+}
+
+function parentOf(full) {
+  const up = path.dirname(full);
+  return up === full ? '' : up; // '' = volver a la lista de unidades
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > 1e5) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
   });
 }
 
@@ -105,24 +219,117 @@ async function handle(req, res) {
   const p = url.pathname;
 
   if (p === '/api/library' && req.method === 'GET') {
-    return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable });
+    return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, tagStatus: meta.status, libraryCount: library.libraries.length });
   }
   if (p === '/api/rescan' && req.method === 'POST') {
-    await library.scan();
-    return sendJSON(res, 200, { ok: true, scannedAt: library.scannedAt, total: library.items.size });
+    return runScan(null, url, res);
   }
 
-  let m = /^\/api\/info\/([a-f0-9]{16})$/.exec(p);
+  // ----- Bibliotecas (pantalla de administración) -----
+  if (p === '/api/libraries' && req.method === 'GET') {
+    return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status, types: TYPE_LABELS });
+  }
+  if (p === '/api/libraries' && req.method === 'POST') {
+    const body = await readBody(req);
+    const err = validateLibrary(body);
+    if (err) return sendJSON(res, 400, { error: err });
+    const lib = { id: crypto.randomBytes(6).toString('hex'), name: body.name.trim(), type: body.type, paths: cleanPaths(body.paths) };
+    saveLibraries([...libStore.get('list'), lib]);
+    library.scan(lib.id).catch((e) => console.error(e)); // se escanea sola al crearla
+    return sendJSON(res, 201, lib);
+  }
+  let m = /^\/api\/libraries\/([a-f0-9]{12})(\/scan)?$/.exec(p);
   if (m) {
-    const item = library.get(m[1]);
+    const list = libStore.get('list');
+    const lib = list.find((l) => l.id === m[1]);
+    if (!lib) return sendJSON(res, 404, { error: 'No existe esa biblioteca' });
+    if (m[2] && req.method === 'POST') return runScan(lib.id, url, res);
+    if (req.method === 'PUT') {
+      const body = await readBody(req);
+      const err = validateLibrary(body);
+      if (err) return sendJSON(res, 400, { error: err });
+      const updated = { ...lib, name: body.name.trim(), type: body.type, paths: cleanPaths(body.paths) };
+      saveLibraries(list.map((l) => (l.id === lib.id ? updated : l)));
+      library.scan(lib.id).catch((e) => console.error(e));
+      return sendJSON(res, 200, updated);
+    }
+    if (req.method === 'DELETE') {
+      saveLibraries(list.filter((l) => l.id !== lib.id));
+      return sendJSON(res, 200, { ok: true });
+    }
+  }
+
+  // Explorador de carpetas del servidor, para elegir dónde están las películas.
+  if (p === '/api/fs' && req.method === 'GET') {
+    return sendJSON(res, 200, await listDirs(url.searchParams.get('path')));
+  }
+
+  m = /^\/api\/info\/([a-f0-9]{16})$/.exec(p);
+  if (m) {
+    const item = library.items.get(m[1]);
     if (!item) return sendJSON(res, 404, { error: 'No existe' });
+    if (item.duration) return sendJSON(res, 200, { duration: item.duration });
     const info = ffmpegAvailable ? await probe(item.file) : null;
     return sendJSON(res, 200, { duration: info ? info.duration : null });
   }
 
+  // Carátula, póster o miniatura. Para una serie, ?season=N da el póster de la temporada.
+  m = /^\/art\/([a-f0-9]{16})$/.exec(p);
+  if (m) {
+    const target = library.get(m[1]);
+    if (!target) return sendJSON(res, 404, { error: 'No existe' });
+    let file = null;
+    if (target.seasonImages) {
+      const season = url.searchParams.get('season');
+      if (season != null) file = target.seasonImages[Number(season)] || null;
+      if (!file) file = target.imageFile;
+      if (!file) {
+        // Sin póster: usamos la imagen del primer episodio.
+        const first = [...library.items.values()]
+          .filter((i) => i.showId === target.id && (season == null || i.season === Number(season)))
+          .sort((a, b) => (a.season - b.season) || ((a.episode || 0) - (b.episode || 0)))[0];
+        if (first) file = await meta.art(first);
+      }
+    } else {
+      file = await meta.art(target);
+      if (!file && target.kind === 'audio') {
+        // Esta canción no trae carátula: probamos con otra del mismo álbum.
+        const key = meta.artKey(target);
+        for (const other of library.items.values()) {
+          if (other === target || other.kind !== 'audio' || meta.artKey(other) !== key) continue;
+          file = await meta.art(other);
+          if (file) break;
+        }
+      }
+    }
+    if (!file) return sendJSON(res, 404, { error: 'Sin imagen' });
+    return serveFile(file, req, res, { 'Cache-Control': 'private, max-age=86400' });
+  }
+
+  m = /^\/api\/subs\/([a-f0-9]{16})\/(\d+)$/.exec(p);
+  if (m) {
+    const item = library.items.get(m[1]);
+    if (!item) return sendJSON(res, 404, { error: 'No existe' });
+    const vtt = meta.subtitle(item, Number(m[2]), Math.max(0, Number(url.searchParams.get('offset')) || 0));
+    if (vtt == null) return sendJSON(res, 404, { error: 'No existe' });
+    res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(vtt);
+  }
+
+  // Minuto donde quedaste, guardado en el servidor para seguir en otro dispositivo.
+  if (p === '/api/progress' && req.method === 'GET') return sendJSON(res, 200, meta.progress.all());
+  m = /^\/api\/progress\/([a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'POST') {
+    if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
+    const body = await readBody(req);
+    if (body.reset) meta.progress.delete(m[1]);
+    else meta.saveProgress(m[1], Number(body.t), Number(body.duration));
+    return sendJSON(res, 200, { ok: true });
+  }
+
   m = /^\/stream\/([a-f0-9]{16})$/.exec(p);
   if (m) {
-    const item = library.get(m[1]);
+    const item = library.items.get(m[1]);
     if (!item) return sendJSON(res, 404, { error: 'No existe' });
     if (item.needsTranscode) {
       if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Este formato necesita ffmpeg instalado en el servidor' });
@@ -137,11 +344,10 @@ async function handle(req, res) {
 }
 
 async function main() {
-  if (!config.videoDirs.length && !config.musicDirs.length) {
-    console.warn('Aviso: no hay carpetas configuradas. Copia config.example.json a config.json y edítalo.');
-  }
   ffmpegAvailable = await hasFfmpeg();
+  meta.ffmpeg = ffmpegAvailable;
   console.log(ffmpegAvailable ? 'ffmpeg encontrado: mkv/avi se convertirán al vuelo.' : 'ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...).');
+  if (!library.libraries.length) console.log('Aún no hay bibliotecas: créalas desde la pantalla "Bibliotecas" en el navegador.');
   await library.scan();
 
   http.createServer((req, res) => {
@@ -151,8 +357,11 @@ async function main() {
       else res.end();
     });
   }).listen(config.port, config.host, () => {
-    console.log(`Listo: abre http://localhost:${config.port} en tu navegador`);
+    console.log(`TicoVibes listo: abre http://localhost:${config.port} en tu navegador`);
   });
 }
+
+process.on('SIGINT', () => { meta.tags.saveNow(); meta.progress.saveNow(); process.exit(0); });
+process.on('SIGTERM', () => { meta.tags.saveNow(); meta.progress.saveNow(); process.exit(0); });
 
 main();
