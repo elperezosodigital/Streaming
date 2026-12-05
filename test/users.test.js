@@ -124,3 +124,30 @@ test('la página carga sin haber entrado', async () => {
   assert.strictEqual((await fetch(`${base}/`)).status, 200);
   assert.strictEqual((await fetch(`${base}/app.js`)).status, 200);
 });
+
+test('foto de perfil: subir, verla sin entrar, cambiarla y quitarla', async () => {
+  const token = (await call('POST', '/api/login', { body: { userId: hijo.id } })).data.token;
+  const put = (body, t = token, url = '/api/me/avatar') => fetch(base + url, { method: 'PUT', headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'image/jpeg' }, body });
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7)]);
+  assert.strictEqual((await put(Buffer.from('no soy una foto, soy texto'))).status, 400);
+  const r = await put(jpg);
+  assert.strictEqual(r.status, 200);
+  const me = await r.json();
+  assert.match(me.avatar, new RegExp(`^/api/users/${hijo.id}/avatar\\?v=\\d+$`));
+  const pub = (await call('GET', '/api/users')).data.find((u) => u.id === hijo.id);
+  assert.strictEqual(pub.avatar, me.avatar);
+  const img = await fetch(base + me.avatar); // sin sesión: sale en "¿Quién está viendo?"
+  assert.strictEqual(img.status, 200);
+  assert.strictEqual(img.headers.get('content-type'), 'image/jpeg');
+  assert.deepStrictEqual(Buffer.from(await img.arrayBuffer()), jpg);
+  // Un usuario no puede cambiar la foto de otro; el administrador sí.
+  const other = (await call('GET', '/api/users')).data.find((u) => u.name === 'Hernan');
+  assert.strictEqual((await put(jpg, token, `/api/admin/users/${other.id}/avatar`)).status, 403);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(100, 1)]);
+  const byAdmin = await (await put(png, adminToken, `/api/admin/users/${hijo.id}/avatar`)).json();
+  assert.notStrictEqual(byAdmin.avatar, me.avatar, 'la URL cambia con la foto nueva');
+  assert.strictEqual((await fetch(base + byAdmin.avatar)).headers.get('content-type'), 'image/png');
+  const del = await call('DELETE', '/api/me/avatar', { token });
+  assert.strictEqual(del.data.avatar, null);
+  assert.strictEqual((await fetch(base + byAdmin.avatar)).status, 404);
+});

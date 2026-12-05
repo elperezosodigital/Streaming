@@ -79,7 +79,34 @@ function applyTheme(theme) {
 applyTheme(localStorage.getItem('theme'));
 
 function avatar(u, cls = 'avatar') {
-  return el('div', { class: cls, style: `background:${u.color}` }, (u.name || '?').slice(0, 1).toUpperCase());
+  const initial = (u.name || '?').slice(0, 1).toUpperCase();
+  if (!u.avatar) return el('div', { class: cls, style: `background:${u.color}` }, initial);
+  const box = el('div', { class: `${cls} has-photo`, style: `background:${u.color}` });
+  const img = el('img', { src: u.avatar, alt: '' });
+  img.addEventListener('error', () => { box.classList.remove('has-photo'); box.replaceChildren(initial); });
+  box.append(img);
+  return box;
+}
+
+// Recorta la foto al centro en un cuadrado de 512 px y la sube en JPG (liviana, y sin datos del GPS).
+async function uploadAvatar(file, url) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error('No se pudo leer esa foto. Prueba con una JPG o PNG.'); }
+  const side = Math.min(bmp.width, bmp.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  canvas.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 512, 512);
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.88));
+  const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'No se pudo subir la foto');
+  return data;
+}
+function pickPhoto(onFile) {
+  const input = el('input', { type: 'file', accept: 'image/*', hidden: true });
+  input.addEventListener('change', () => { if (input.files[0]) onFile(input.files[0]); input.remove(); });
+  document.body.append(input);
+  input.click();
 }
 
 function showUserChip() {
@@ -194,7 +221,7 @@ function showPinPad(u, enter) {
   const card = el('div', { class: 'pin-card' },
     el('button', { type: 'button', class: 'pin-back', onclick: () => { close(); showLogin(); } }, '‹ Perfiles'),
     el('img', { class: 'pin-logo', src: themeLogo(u.theme), alt: 'TicoVibes' }),
-    el('div', { class: 'pin-user' }, u.name),
+    el('div', { class: 'pin-user' }, avatar(u, 'avatar pin-avatar'), el('span', {}, u.name)),
     el('h2', { class: 'pin-title' }, 'Ingrese su clave'),
     dots, msg, keys,
     el('div', { class: 'pin-foot' }, 'Desarrollado por El Perezoso Digital'));
@@ -743,9 +770,21 @@ function shufflePlay(songs) {
 function renderProfile(main) {
   const me = state.me;
   if (!me) return;
+  const photoMsg = el('p', { class: 'error' });
+  const savePhoto = async (action) => {
+    try {
+      state.me = await action();
+      showUserChip();
+      render();
+    } catch (e) { photoMsg.textContent = e.message; }
+  };
   main.append(el('div', { class: 'show-head' }, avatar(me, 'avatar big-avatar'),
     el('div', {}, el('h2', {}, me.name), el('div', { class: 'card-sub' }, me.isAdmin ? 'Administrador' : 'Usuario'),
-      el('div', { class: 'toolbar' }, el('button', { onclick: logout }, 'Cambiar de usuario')))));
+      el('div', { class: 'toolbar' },
+        el('button', { onclick: () => pickPhoto((f) => savePhoto(() => uploadAvatar(f, '/api/me/avatar'))) }, me.avatar ? 'Cambiar foto' : 'Poner foto'),
+        me.avatar ? el('button', { onclick: () => savePhoto(async () => (await fetch('/api/me/avatar', { method: 'DELETE' })).json()) }, 'Quitar foto') : null,
+        el('button', { onclick: logout }, 'Cambiar de usuario')),
+      photoMsg)));
   main.append(el('h2', { class: 'row-title' }, 'Elige tu tema'));
   const grid = el('div', { class: 'themes' });
   for (const [id, label, colors] of THEMES) {
@@ -794,6 +833,7 @@ async function renderUsersAdmin(main) {
     section.append(el('div', { class: 'urow' }, avatar(u),
       el('div', { class: 'uname' }, el('strong', {}, u.name),
         el('div', { class: 'card-sub' }, [u.isAdmin ? 'Administrador' : 'Usuario', u.hasPin ? 'con PIN' : 'sin PIN', themeName(u.theme)].join(' · '))),
+      el('button', { onclick: () => pickPhoto(async (f) => { try { await uploadAvatar(f, `/api/admin/users/${u.id}/avatar`); } catch (e) { alert(e.message); } load(); }) }, 'Foto'),
       el('button', { onclick: () => { const v = prompt(`PIN nuevo para ${u.name}${u.isAdmin ? '' : ' (vacío = sin PIN)'}:`); if (v !== null) call('PUT', `/api/admin/users/${u.id}`, { pin: v }); } }, 'PIN'),
       el('button', { onclick: () => call('PUT', `/api/admin/users/${u.id}`, { isAdmin: !u.isAdmin }) }, u.isAdmin ? 'Quitar admin' : 'Hacer admin'),
       u.id === state.me.id ? null : el('button', { onclick: () => { if (confirm(`¿Eliminar a ${u.name}? Se borra su progreso.`)) call('DELETE', `/api/admin/users/${u.id}`); } }, 'Eliminar')));

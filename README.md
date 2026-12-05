@@ -143,6 +143,8 @@ Para Siri y Alexa: `voiceToken`, `voicePort` y `publicUrl` (o `VOICE_TOKEN`, `VO
 - `POST /api/login` con `{userId, pin}` devuelve `{token, user}`. El token va en
   `Authorization: Bearer <token>` (o `?token=` en `/stream` y `/art`). También sirve Basic con
   `nombre:PIN`.
+- Foto de perfil: `PUT /api/me/avatar` con la imagen (JPG/PNG/WebP, máx. 5 MB) como cuerpo, `DELETE /api/me/avatar`;
+  el admin usa `/api/admin/users/:id/avatar`. Cada usuario trae `avatar` (URL o null), que se ve sin sesión.
 - `GET/PUT /api/me` (tema y PIN), `/api/progress` es por usuario, `POST /api/logout`.
 - Cada elemento trae `audioCodec`, `channels` y `atmos`. Para Atmos pide `/stream/:id` normal (va
   tal cual); `?stereo=1` solo para reproductores que no decodifican E-AC-3/TrueHD.

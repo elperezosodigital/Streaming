@@ -4,6 +4,7 @@
 
 const crypto = require('crypto');
 const path = require('path');
+const fs = require('fs');
 const { JsonStore } = require('./store');
 
 const THEMES = ['volcan', 'carreta', 'guaria', 'yiguirro', 'ola'];
@@ -23,10 +24,21 @@ function checkPassword(user, password) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+const AVATAR_MAX = 5 * 1024 * 1024;
+const AVATAR_MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+function imageType(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return { ext: 'jpg' };
+  if (buf.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { ext: 'png' };
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return { ext: 'webp' };
+  return null;
+}
+
 class Users {
   constructor({ dataDir }) {
     this.store = new JsonStore(path.join(dataDir, 'users.json'));
     this.sessions = new JsonStore(path.join(dataDir, 'sessions.json'));
+    this.avatarDir = path.join(dataDir, 'avatars');
     if (!this.store.get('list')) this.store.set('list', []);
     // Limpiar sesiones vencidas.
     const now = Date.now();
@@ -42,7 +54,51 @@ class Users {
   // Lo que se puede mostrar (nunca la contraseña).
   public(u) {
     // Nombres acordados con la app de Android/Fire TV.
-    return { id: u.id, name: u.name, color: u.color, theme: u.theme, isAdmin: !!u.admin, hasPin: !!u.hash };
+    // avatar: URL de la foto de perfil (cambia con cada foto nueva, así no se queda la vieja en caché) o null.
+    return { id: u.id, name: u.name, color: u.color, theme: u.theme, isAdmin: !!u.admin, hasPin: !!u.hash,
+      avatar: u.avatar ? `/api/users/${u.id}/avatar?v=${u.avatar.v}` : null };
+  }
+
+  // ---------- Foto de perfil ----------
+  // La app achica y recorta la foto antes de subirla; aquí solo se revisa que sea una imagen de verdad.
+  setAvatar(id, buf) {
+    const user = this.get(id);
+    if (!user) throw Object.assign(new Error('No existe ese usuario'), { status: 404 });
+    const type = imageType(buf);
+    if (!type) throw Object.assign(new Error('La foto debe ser JPG, PNG o WebP'), { status: 400 });
+    if (buf.length > AVATAR_MAX) throw Object.assign(new Error('La foto es muy pesada (máximo 5 MB)'), { status: 413 });
+    fs.mkdirSync(this.avatarDir, { recursive: true });
+    this.dropAvatarFiles(id);
+    const tmp = path.join(this.avatarDir, `${id}.${type.ext}.tmp`);
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, path.join(this.avatarDir, `${id}.${type.ext}`));
+    return this.saveUser({ ...user, avatar: { ext: type.ext, v: Date.now() } });
+  }
+
+  removeAvatar(id) {
+    const user = this.get(id);
+    if (!user) throw Object.assign(new Error('No existe ese usuario'), { status: 404 });
+    this.dropAvatarFiles(id);
+    const next = { ...user };
+    delete next.avatar;
+    return this.saveUser(next);
+  }
+
+  avatarFile(id) {
+    const user = this.get(id);
+    if (!user || !user.avatar) return null;
+    const file = path.join(this.avatarDir, `${id}.${user.avatar.ext}`);
+    return fs.existsSync(file) ? { file, mime: AVATAR_MIME[user.avatar.ext] } : null;
+  }
+
+  dropAvatarFiles(id) {
+    for (const ext of Object.keys(AVATAR_MIME)) fs.rmSync(path.join(this.avatarDir, `${id}.${ext}`), { force: true });
+  }
+
+  saveUser(next) {
+    this.store.set('list', this.list().map((u) => (u.id === next.id ? next : u)));
+    this.store.saveNow();
+    return next;
   }
 
   validateName(name, exceptId = null) {
@@ -106,6 +162,7 @@ class Users {
     this.store.set('list', list);
     this.store.saveNow();
     this.logoutUser(id);
+    this.dropAvatarFiles(id);
   }
 
   // ---------- Sesiones ----------
