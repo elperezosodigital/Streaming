@@ -77,10 +77,14 @@ before(async () => {
   }
 });
 
-after(() => {
-  server.kill();
+after(async () => {
+  if (server.exitCode === null) {
+    const exited = new Promise((r) => server.once('exit', r));
+    server.kill();
+    await exited;
+  }
   mock.close();
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const library = async () => (await fetch(`${base}/api/library`)).json();
