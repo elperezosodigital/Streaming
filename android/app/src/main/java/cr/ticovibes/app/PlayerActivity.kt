@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -25,6 +26,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.ui.PlayerView
 import cr.ticovibes.app.data.Prefs
 import org.json.JSONArray
+import java.util.concurrent.Executors
 import org.json.JSONObject
 import cr.ticovibes.app.data.MediaItem as Item
 
@@ -47,7 +49,16 @@ class PlayerActivity : ComponentActivity() {
     private val fellBack = mutableSetOf<String>()
 
     /** Lo mínimo de cada archivo que el reproductor necesita. */
-    data class QueueEntry(val id: String, val title: String, val subtitle: String, val needsTranscode: Boolean, val audio: Boolean)
+    data class QueueEntry(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val needsTranscode: Boolean,
+        val audio: Boolean,
+        val subs: List<Pair<String?, String>> = emptyList(), // (idioma, nombre)
+    )
+
+    private val io = Executors.newSingleThreadExecutor()
 
     private val saver = object : Runnable {
         override fun run() { savePosition(); handler.postDelayed(this, 10_000) }
@@ -79,13 +90,19 @@ class PlayerActivity : ComponentActivity() {
             keepScreenOn = true
             setShowNextButton(queue.size > 1)
             setShowPreviousButton(queue.size > 1)
+            setShowSubtitleButton(true)
             defaultArtwork = ContextCompat.getDrawable(this@PlayerActivity, R.drawable.tv_banner)
             controllerShowTimeoutMs = 4000
         }
         setContentView(view)
 
-        player.setMediaItems(queue.map { mediaItemFor(it, direct = true) }, start,
-            if (resume) prefs.position(queue[start].id) else 0L)
+        val startSeconds = intent.getLongExtra(EXTRA_START_SECONDS, 0L)
+        val startMs = when {
+            startSeconds > 0 -> startSeconds * 1000
+            resume -> prefs.position(queue[start].id)
+            else -> 0L
+        }
+        player.setMediaItems(queue.map { mediaItemFor(it, direct = true) }, start, startMs)
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 // Al pasar al siguiente episodio, retomar donde quedó si lo había empezado.
@@ -103,6 +120,8 @@ class PlayerActivity : ComponentActivity() {
             override fun onPlayerError(error: PlaybackException) = handleError(error)
         })
         session = MediaSession.Builder(this, player).build()
+        RemoteControl.player = player
+        RemoteControl.playerActivity = this
         player.prepare()
         player.playWhenReady = true
     }
@@ -110,11 +129,25 @@ class PlayerActivity : ComponentActivity() {
     private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem {
         val api = prefs.api()
         val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
-            e.needsTranscode, null, null, null, null, null, null)
+            e.needsTranscode, null, null, null, null, null, null, null)
+        // Subtítulos .srt/.vtt que el servidor encuentra junto al video (convertidos a WebVTT).
+        // En la versión convertida al vuelo el video arranca en "startSeconds", así que se desplazan.
+        val subs = e.subs.mapIndexed { i, (lang, label) ->
+            val url = api.subtitleUrl(e.id, i) + if (!direct && startSeconds > 0) "?offset=$startSeconds" else ""
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+                .setMimeType(MimeTypes.TEXT_VTT)
+                .setLanguage(lang)
+                .setLabel(label)
+                .build()
+        }
         return MediaItem.Builder()
             .setMediaId(e.id)
             .setUri(Uri.parse(api.streamUrl(item, direct, startSeconds)))
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle).build())
+            .setSubtitleConfigurations(subs)
+            .setMediaMetadata(
+                MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
+                    .setArtworkUri(Uri.parse("${api.baseUrl}/art/${e.id}")).build()
+            )
             .build()
     }
 
@@ -157,7 +190,12 @@ class PlayerActivity : ComponentActivity() {
         // En la versión convertida al vuelo la posición es relativa al punto de inicio; no se guarda.
         if (id in fellBack) return
         val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-        prefs.savePosition(id, player.currentPosition, dur)
+        val pos = player.currentPosition
+        if (pos < 5_000) return
+        prefs.savePosition(id, pos, dur)
+        // También en el servidor, para seguir viendo en otro dispositivo.
+        val api = prefs.api()
+        io.execute { api.saveProgressBlocking(id, pos / 1000, dur / 1000) }
     }
 
     override fun onStart() { super.onStart(); handler.post(saver) }
@@ -170,8 +208,10 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (RemoteControl.playerActivity === this) { RemoteControl.player = null; RemoteControl.playerActivity = null }
         session?.release()
         if (::player.isInitialized) player.release()
+        io.shutdown()
         super.onDestroy()
     }
 
@@ -179,6 +219,7 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_QUEUE = "queue"
         private const val EXTRA_INDEX = "index"
         private const val EXTRA_RESUME = "resume"
+        const val EXTRA_START_SECONDS = "startSeconds"
 
         fun intent(ctx: Context, items: List<Item>, index: Int, resume: Boolean): Intent {
             val arr = JSONArray()
@@ -188,7 +229,10 @@ class PlayerActivity : ComponentActivity() {
                     .put("title", it.title)
                     .put("subtitle", it.series ?: it.folder)
                     .put("nt", it.needsTranscode)
-                    .put("audio", it.isAudio))
+                    .put("audio", it.isAudio)
+                    .put("subs", JSONArray().apply {
+                        it.subtitles.forEach { s -> put(JSONObject().put("lang", s.lang ?: "").put("label", s.label)) }
+                    }))
             }
             return Intent(ctx, PlayerActivity::class.java)
                 .putExtra(EXTRA_QUEUE, arr.toString())
@@ -200,7 +244,14 @@ class PlayerActivity : ComponentActivity() {
             val arr = JSONArray(json)
             return (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
-                QueueEntry(o.getString("id"), o.optString("title"), o.optString("subtitle"), o.optBoolean("nt"), o.optBoolean("audio"))
+                val subs = o.optJSONArray("subs")
+                QueueEntry(
+                    o.getString("id"), o.optString("title"), o.optString("subtitle"), o.optBoolean("nt"), o.optBoolean("audio"),
+                    (0 until (subs?.length() ?: 0)).map { i ->
+                        val so = subs!!.getJSONObject(i)
+                        so.optString("lang").ifBlank { null } to so.optString("label")
+                    },
+                )
             }
         }
     }

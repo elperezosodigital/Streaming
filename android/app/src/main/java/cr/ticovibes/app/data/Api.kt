@@ -7,6 +7,8 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean, val updatedAt: Long)
+
 class AuthException : Exception("Contraseña incorrecta")
 
 /** Cliente del servidor TicoVibes (src/server.js). */
@@ -42,6 +44,41 @@ class Api(serverUrl: String, private val password: String) {
     }
 
     fun posterUrl(item: MediaItem): String? = item.poster?.let { if (it.startsWith("http")) it else baseUrl + it }
+
+    /** Póster de una serie (el servidor usa el del primer episodio si no hay). */
+    fun showPosterUrl(showId: String): String = "$baseUrl/art/$showId"
+
+    /** Subtítulo convertido a WebVTT por el servidor. */
+    fun subtitleUrl(itemId: String, index: Int): String = "$baseUrl/api/subs/$itemId/$index"
+
+    /** Progreso guardado en el servidor: id -> (segundos, duración, terminado, cuándo). */
+    suspend fun progress(): Map<String, ServerProgress> {
+        val o = getJson("/api/progress")
+        return o.keys().asSequence().associateWith { id ->
+            val p = o.getJSONObject(id)
+            ServerProgress(p.optDouble("t", 0.0).toLong(), p.optDouble("duration", 0.0).toLong(),
+                p.optBoolean("finished"), p.optLong("updatedAt"))
+        }
+    }
+
+    /** Guarda el minuto en el servidor para seguir en otro dispositivo. Bloquea: llamar fuera del hilo principal. */
+    fun saveProgressBlocking(id: String, seconds: Long, durationSec: Long) {
+        runCatching {
+            val conn = URL("$baseUrl/api/progress/$id").openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                conn.doOutput = true
+                authHeader?.let { conn.setRequestProperty("Authorization", it) }
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write("""{"t":$seconds,"duration":$durationSec}""".toByteArray()) }
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
 
     private suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
 

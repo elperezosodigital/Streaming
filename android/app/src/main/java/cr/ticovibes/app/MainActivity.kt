@@ -26,7 +26,7 @@ sealed interface Screen {
     data object Connect : Screen
     data object Home : Screen
     data class Movie(val id: String) : Screen
-    data class Series(val name: String) : Screen
+    data class Series(val key: String) : Screen
     data class Album(val folder: String) : Screen
 }
 
@@ -47,7 +47,7 @@ class MainActivity : ComponentActivity() {
 
     private val nav = object : Nav {
         override fun openMovie(item: MediaItem) { stack.add(Screen.Movie(item.id)) }
-        override fun openSeries(name: String) { stack.add(Screen.Series(name)) }
+        override fun openSeries(key: String) { stack.add(Screen.Series(key)) }
         override fun openAlbum(folder: String) { stack.add(Screen.Album(folder)) }
         override fun play(queue: List<MediaItem>, index: Int, resume: Boolean) {
             if (queue.isEmpty()) return
@@ -78,10 +78,11 @@ class MainActivity : ComponentActivity() {
                                 onReload = ::reload,
                                 onRescan = ::rescan,
                                 onChangeServer = { stack.add(Screen.Connect) },
+                                onDeviceName = { prefs.deviceName = it; RemoteControl.start(this@MainActivity) },
                             )
                             is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav) }
-                            is Screen.Series -> library?.series?.get(s.name)?.let { SeriesScreen(s.name, it, api, prefs, refreshTick, isTv, nav) }
-                            is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, isTv, nav) }
+                            is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
+                            is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav) }
                         }
                     }
                 }
@@ -92,13 +93,26 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshTick++ // al volver del reproductor, actualizar "Continuar viendo" y barras de progreso
+        if (library != null) syncProgress()
+    }
+
+    /** Trae lo que se vio en otros dispositivos (web, Mac, iPhone…). */
+    private fun syncProgress() {
+        lifecycleScope.launch {
+            runCatching { prefs.applyServer(prefs.api().progress()) }.onSuccess { refreshTick++ }
+        }
     }
 
     private fun reload() {
         loading = true; error = null
         lifecycleScope.launch {
             try {
-                library = prefs.api().library()
+                val api = prefs.api()
+                library = api.library()
+                RemoteControl.library = library
+                RemoteControl.start(this@MainActivity)
+                runCatching { prefs.applyServer(api.progress()) }
+                refreshTick++
             } catch (e: AuthException) {
                 error = "La contraseña no es correcta."
                 stack.clear(); stack.add(Screen.Connect)

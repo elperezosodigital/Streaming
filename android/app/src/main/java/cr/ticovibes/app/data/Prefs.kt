@@ -16,6 +16,11 @@ class Prefs(context: Context) {
 
     val isConfigured get() = server.isNotBlank()
 
+    /** Nombre de este aparato para Siri y Alexa ("Sala", "Cuarto"…). Vacío = apagado. */
+    var deviceName: String
+        get() = sp.getString("deviceName", "") ?: ""
+        set(v) = sp.edit().putString("deviceName", v).apply()
+
     fun api() = Api(server, password)
 
     fun position(id: String): Long = sp.getLong("pos_$id", 0L)
@@ -32,9 +37,26 @@ class Prefs(context: Context) {
         if (durationMs > 0 && positionMs > durationMs * 0.95) {
             // Terminado: se quita de "Continuar viendo".
             e.remove("pos_$id").remove("dur_$id").remove("seen_$id").putBoolean("done_$id", true)
+                .putLong("doneAt_$id", System.currentTimeMillis())
         } else if (positionMs > 15_000) {
             e.putLong("pos_$id", positionMs).putLong("seen_$id", System.currentTimeMillis())
             if (durationMs > 0) e.putLong("dur_$id", durationMs)
+        }
+        e.apply()
+    }
+
+    /** Mezcla el progreso del servidor (otros dispositivos) con el local; gana el más reciente. */
+    fun applyServer(server: Map<String, ServerProgress>) {
+        val e = sp.edit()
+        for ((id, p) in server) {
+            val localWhen = maxOf(sp.getLong("seen_$id", 0L), sp.getLong("doneAt_$id", 0L))
+            if (p.updatedAt <= localWhen) continue
+            if (p.finished) {
+                e.remove("pos_$id").remove("dur_$id").remove("seen_$id").putBoolean("done_$id", true).putLong("doneAt_$id", p.updatedAt)
+            } else if (p.t > 0) {
+                e.putLong("pos_$id", p.t * 1000).putLong("seen_$id", p.updatedAt)
+                if (p.duration > 0) e.putLong("dur_$id", p.duration * 1000)
+            }
         }
         e.apply()
     }

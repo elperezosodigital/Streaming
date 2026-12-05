@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -28,6 +29,7 @@ import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Prefs
+import cr.ticovibes.app.data.Show
 
 enum class Tab(val label: String, val icon: ImageVector) {
     Inicio("Inicio", Icons.Filled.Home),
@@ -41,7 +43,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
 /** Acciones que las pantallas piden a la actividad. */
 interface Nav {
     fun openMovie(item: MediaItem)
-    fun openSeries(name: String)
+    fun openSeries(key: String)
     fun openAlbum(folder: String)
     fun play(queue: List<MediaItem>, index: Int, resume: Boolean)
 }
@@ -76,6 +78,7 @@ fun HomeScreen(
     onReload: () -> Unit,
     onRescan: () -> Unit,
     onChangeServer: () -> Unit,
+    onDeviceName: (String) -> Unit,
 ) {
     val firstTab = remember { FocusRequester() }
     LaunchedEffect(isTv) { if (isTv) runCatching { firstTab.requestFocus() } }
@@ -112,7 +115,7 @@ fun HomeScreen(
 
         Box(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
             when {
-                tab == Tab.Ajustes -> SettingsTab(library, api, onRescan, onChangeServer)
+                tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onRescan, onChangeServer, onDeviceName)
                 library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 library == null -> ErrorBox(error ?: "No se pudo cargar la biblioteca", onReload)
                 else -> when (tab) {
@@ -163,7 +166,7 @@ private fun HomeTab(library: Library, api: Api, prefs: Prefs, refreshTick: Int, 
                 items(library.recent, key = { "r" + it.id }) { item ->
                     MediaCard(item.series ?: item.title, item.episodeLabel() ?: item.year?.toString(), api.posterUrl(item), api,
                         progress = prefs.progress(item.id)) {
-                        if (item.isEpisode) nav.openSeries(item.series!!) else nav.openMovie(item)
+                        if (item.isEpisode) nav.openSeries(item.seriesKey!!) else nav.openMovie(item)
                     }
                 }
             }
@@ -179,8 +182,8 @@ private fun HomeTab(library: Library, api: Api, prefs: Prefs, refreshTick: Int, 
         if (library.series.isNotEmpty()) item {
             SectionTitle("Series")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
-                items(library.series.entries.take(30).toList(), key = { "s" + it.key }) { (name, eps) ->
-                    MediaCard(name, "${eps.size} episodios", eps.firstNotNullOfOrNull { api.posterUrl(it) }, api) { nav.openSeries(name) }
+                items(library.series.values.take(30), key = { "s" + it.id }) { show ->
+                    MediaCard(show.name, "${show.episodes.size} episodios", api.showPosterUrl(show.id), api) { nav.openSeries(show.id) }
                 }
             }
         }
@@ -188,8 +191,8 @@ private fun HomeTab(library: Library, api: Api, prefs: Prefs, refreshTick: Int, 
             SectionTitle("Música")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
                 items(library.albums.entries.take(30).toList(), key = { "a" + it.key }) { (folder, tracks) ->
-                    MediaCard(folder.substringAfterLast(" / "), "${tracks.size} canciones", null, api,
-                        icon = Icons.Filled.Album) { nav.openAlbum(folder) }
+                    MediaCard(tracks.first().album ?: folder.substringAfterLast(" / "), tracks.first().artist ?: "${tracks.size} canciones",
+                        api.posterUrl(tracks.first()), api, icon = Icons.Filled.Album) { nav.openAlbum(folder) }
                 }
             }
         }
@@ -198,7 +201,7 @@ private fun HomeTab(library: Library, api: Api, prefs: Prefs, refreshTick: Int, 
 
 /** Para "Continuar viendo": un episodio sigue con el resto de la serie. */
 fun queueFor(library: Library, item: MediaItem): List<MediaItem> = when {
-    item.isEpisode -> library.series[item.series] ?: listOf(item)
+    item.isEpisode -> library.series[item.seriesKey]?.episodes ?: listOf(item)
     item.isAudio -> library.albums[item.folder] ?: listOf(item)
     else -> listOf(item)
 }
@@ -217,10 +220,10 @@ private fun MovieGrid(movies: List<MediaItem>, api: Api, prefs: Prefs, nav: Nav)
 private fun SeriesGrid(library: Library, api: Api, nav: Nav) {
     if (library.series.isEmpty()) return EmptyText("No hay series todavía. Se reconocen por carpetas \"Temporada 1\" o nombres como S01E02.")
     LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
-        items(library.series.entries.toList(), key = { it.key }) { (name, eps) ->
-            val seasons = eps.mapNotNull { it.season }.distinct().size
-            MediaCard(name, if (seasons > 1) "$seasons temporadas" else "${eps.size} episodios",
-                eps.firstNotNullOfOrNull { api.posterUrl(it) }, api, width = 170.dp) { nav.openSeries(name) }
+        items(library.series.values.toList(), key = { it.id }) { show ->
+            val seasons = show.episodes.mapNotNull { it.season }.distinct().size
+            MediaCard(show.name, if (seasons > 1) "$seasons temporadas" else "${show.episodes.size} episodios",
+                api.showPosterUrl(show.id), api, width = 170.dp) { nav.openSeries(show.id) }
         }
     }
 }
@@ -230,8 +233,9 @@ private fun AlbumGrid(library: Library, api: Api, nav: Nav) {
     if (library.albums.isEmpty()) return EmptyText("Todavía no hay música. Cuando agregues una carpeta de música aparecerá aquí.")
     LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
         items(library.albums.entries.toList(), key = { it.key }) { (folder, tracks) ->
-            MediaCard(folder.substringAfterLast(" / "), folder.substringBeforeLast(" / ", "${tracks.size} canciones"), null, api,
-                width = 170.dp, icon = Icons.Filled.Album) { nav.openAlbum(folder) }
+            MediaCard(tracks.first().album ?: folder.substringAfterLast(" / "),
+                tracks.first().artist ?: folder.substringBeforeLast(" / ", "${tracks.size} canciones"),
+                api.posterUrl(tracks.first()), api, width = 170.dp, icon = Icons.Filled.Album) { nav.openAlbum(folder) }
         }
     }
 }
@@ -257,7 +261,7 @@ private fun SearchTab(library: Library, api: Api, nav: Nav) {
             items(results, key = { it.id }) { item ->
                 ListRow(item.title, item.series ?: item.folder, if (item.isAudio) "♪" else item.episodeLabel()) {
                     when {
-                        item.isEpisode -> nav.openSeries(item.series!!)
+                        item.isEpisode -> nav.openSeries(item.seriesKey!!)
                         item.isAudio -> nav.openAlbum(item.folder)
                         else -> nav.openMovie(item)
                     }
@@ -268,8 +272,9 @@ private fun SearchTab(library: Library, api: Api, nav: Nav) {
 }
 
 @Composable
-private fun SettingsTab(library: Library?, api: Api, onRescan: () -> Unit, onChangeServer: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(8.dp)) {
+private fun SettingsTab(library: Library?, api: Api, prefs: Prefs, onRescan: () -> Unit, onChangeServer: () -> Unit, onDeviceName: (String) -> Unit) {
+    var device by remember { mutableStateOf(prefs.deviceName) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp)) {
         SectionTitle("Servidor")
         Text(api.baseUrl)
         if (library != null) {
@@ -282,6 +287,15 @@ private fun SettingsTab(library: Library?, api: Api, onRescan: () -> Unit, onCha
             TvButton("Escanear biblioteca", Icons.Filled.Refresh, onClick = onRescan)
             Spacer(Modifier.width(12.dp))
             TvButton("Cambiar servidor", Icons.Filled.Dns, primary = false, onClick = onChangeServer)
+        }
+        SectionTitle("Siri y Alexa")
+        Text("Ponle un nombre a este aparato (por ejemplo Sala o Cuarto) y di: \"Alexa, pídele a TicoVibes que ponga Shrek en la Sala\".", color = CR.Texto2)
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(device, { device = it.take(40) }, label = { Text("Nombre de este aparato") }, singleLine = true,
+                modifier = Modifier.widthIn(max = 320.dp))
+            Spacer(Modifier.width(12.dp))
+            TvButton(if (device.isBlank()) "Apagar" else "Guardar", Icons.Filled.RecordVoiceOver, primary = false) { onDeviceName(device.trim()) }
         }
         Spacer(Modifier.height(24.dp))
         Text("TicoVibes 0.1 · Hecho con orgullo tico 🇨🇷", color = CR.Texto2)
@@ -329,7 +343,9 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
 }
 
 @Composable
-fun SeriesScreen(name: String, episodes: List<MediaItem>, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boolean, nav: Nav) {
+fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boolean, nav: Nav) {
+    val name = show.name
+    val episodes = show.episodes
     val seasons = remember(episodes) { episodes.map { it.season ?: 0 }.distinct().sorted() }
     // Arranca en la temporada del próximo episodio por ver.
     val next = remember(episodes, refreshTick) {
@@ -343,7 +359,8 @@ fun SeriesScreen(name: String, episodes: List<MediaItem>, api: Api, prefs: Prefs
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
             Text(name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-            Text("${episodes.size} episodios", color = CR.Texto2)
+            Text(listOfNotNull(show.year?.toString(), "${episodes.size} episodios").joinToString("  ·  "), color = CR.Texto2)
+            show.plot?.let { Spacer(Modifier.height(8.dp)); Text(it, maxLines = 4) }
             Spacer(Modifier.height(14.dp))
             val label = next.episodeLabel()?.let { "Ver $it" } ?: "Reproducir"
             TvButton(if (prefs.position(next.id) > 0) "Continuar ${next.episodeLabel() ?: ""}" else label, Icons.Filled.PlayArrow,
@@ -363,7 +380,8 @@ fun SeriesScreen(name: String, episodes: List<MediaItem>, api: Api, prefs: Prefs
             Spacer(Modifier.height(10.dp))
         }
         itemsIndexed(shown, key = { _, it -> it.id }) { _, ep ->
-            ListRow(ep.title, formatSize(ep.size), ep.episodeLabel(), prefs.progress(ep.id), prefs.isWatched(ep.id)) {
+            ListRow(ep.title, listOfNotNull(ep.durationSec.takeIf { it > 0 }?.let { "${it / 60} min" }, formatSize(ep.size)).joinToString(" · "),
+                ep.episodeLabel(), prefs.progress(ep.id), prefs.isWatched(ep.id)) {
                 nav.play(episodes, episodes.indexOf(ep), true)
             }
         }
@@ -371,13 +389,19 @@ fun SeriesScreen(name: String, episodes: List<MediaItem>, api: Api, prefs: Prefs
 }
 
 @Composable
-fun AlbumScreen(folder: String, tracks: List<MediaItem>, isTv: Boolean, nav: Nav) {
+fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean, nav: Nav) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(folder) { if (isTv) runCatching { focus.requestFocus() } }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
-            Text(folder.substringAfterLast(" / "), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-            Text(folder.substringBeforeLast(" / ", ""), color = CR.Texto2)
+            Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Poster(folder, api.posterUrl(tracks.first()), api, Modifier.size(110.dp), Icons.Filled.Album)
+                Spacer(Modifier.width(16.dp))
+                Column {
+                    Text(tracks.first().album ?: folder.substringAfterLast(" / "), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(tracks.first().artist ?: folder.substringBeforeLast(" / ", ""), color = CR.Texto2)
+                }
+            }
             Spacer(Modifier.height(14.dp))
             Row {
                 TvButton("Reproducir todo", Icons.Filled.PlayArrow, modifier = Modifier.focusRequester(focus)) { nav.play(tracks, 0, false) }
@@ -387,7 +411,7 @@ fun AlbumScreen(folder: String, tracks: List<MediaItem>, isTv: Boolean, nav: Nav
             Spacer(Modifier.height(10.dp))
         }
         itemsIndexed(tracks, key = { _, it -> it.id }) { i, t ->
-            ListRow(t.title, t.ext.uppercase(), "${i + 1}") { nav.play(tracks, i, false) }
+            ListRow(t.title, t.artist ?: t.ext.uppercase(), "${i + 1}") { nav.play(tracks, i, false) }
         }
     }
 }

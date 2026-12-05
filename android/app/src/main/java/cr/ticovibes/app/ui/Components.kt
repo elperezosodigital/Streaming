@@ -62,15 +62,8 @@ fun Poster(title: String, imageUrl: String?, api: Api, modifier: Modifier = Modi
         modifier.background(Brush.verticalGradient(listOf(base, base.copy(alpha = 0.55f).compositeOverDark()))),
         contentAlignment = Alignment.Center,
     ) {
-        if (imageUrl != null) {
-            val ctx = LocalContext.current
-            val req = remember(imageUrl) {
-                ImageRequest.Builder(ctx).data(imageUrl).crossfade(true).apply {
-                    api.headers.forEach { (k, v) -> addHeader(k, v) }
-                }.build()
-            }
-            AsyncImage(req, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else if (icon != null) {
+        // La inicial (o el ícono) queda debajo: se ve si no hay imagen o mientras carga.
+        if (icon != null) {
             Icon(icon, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(40.dp))
         } else {
             Text(
@@ -79,6 +72,15 @@ fun Poster(title: String, imageUrl: String?, api: Api, modifier: Modifier = Modi
                 fontSize = 44.sp,
                 fontWeight = FontWeight.Black,
             )
+        }
+        if (imageUrl != null) {
+            val ctx = LocalContext.current
+            val req = remember(imageUrl) {
+                ImageRequest.Builder(ctx).data(imageUrl).crossfade(true).apply {
+                    api.headers.forEach { (k, v) -> addHeader(k, v) }
+                }.build()
+            }
+            AsyncImage(req, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
     }
 }
