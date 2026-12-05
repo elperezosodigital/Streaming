@@ -31,6 +31,10 @@ class Prefs(context: Context) {
         get() = sp.getString("userName", "") ?: ""
         set(v) = sp.edit().putString("userName", v).apply()
 
+    var avatar: String
+        get() = sp.getString("avatar", "") ?: ""
+        set(v) = sp.edit().putString("avatar", v).apply()
+
     var isAdmin: Boolean
         get() = sp.getBoolean("isAdmin", false)
         set(v) = sp.edit().putBoolean("isAdmin", v).apply()
@@ -53,11 +57,12 @@ class Prefs(context: Context) {
         userId = login.user.id
         userName = login.user.name
         isAdmin = login.user.isAdmin
+        avatar = login.user.avatar ?: ""
         if (login.user.theme != null) theme = login.user.theme
     }
 
     fun logout() {
-        token = ""; userId = ""; userName = ""; isAdmin = false
+        token = ""; userId = ""; userName = ""; isAdmin = false; avatar = ""
     }
 
     /** Nombre de este aparato para Siri y Alexa ("Sala", "Cuarto"…). Vacío = apagado. */

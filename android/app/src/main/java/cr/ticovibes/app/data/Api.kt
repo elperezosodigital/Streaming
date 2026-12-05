@@ -14,11 +14,14 @@ data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean
 class AuthException(val needsLogin: Boolean = false) : Exception("Contraseña incorrecta")
 
 /** Perfil para la pantalla "¿Quién está viendo?". */
-data class UserProfile(val id: String, val name: String, val color: String?, val theme: String?, val isAdmin: Boolean, val hasPin: Boolean) {
+data class UserProfile(
+    val id: String, val name: String, val color: String?, val theme: String?, val isAdmin: Boolean, val hasPin: Boolean,
+    val avatar: String? = null, // ruta relativa /api/users/<id>/avatar?v=…, pública
+) {
     companion object {
         fun fromJson(o: JSONObject) = UserProfile(
             o.getString("id"), o.optString("name"), o.optStringOrNull("color"), o.optStringOrNull("theme"),
-            o.optBoolean("isAdmin"), o.optBoolean("hasPin"),
+            o.optBoolean("isAdmin"), o.optBoolean("hasPin"), o.optStringOrNull("avatar"),
         )
     }
 }
@@ -74,6 +77,23 @@ class Api(serverUrl: String, private val password: String, private val token: St
     }
 
     suspend fun saveTheme(theme: String) { request("/api/me", "PUT", JSONObject().put("theme", theme)) }
+
+    /** Sube la foto de perfil (JPEG ya recortado). Devuelve el usuario actualizado. */
+    suspend fun uploadAvatar(jpeg: ByteArray): UserProfile = withContext(Dispatchers.IO) {
+        val conn = URL("$baseUrl/api/me/avatar").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "PUT"; conn.doOutput = true
+            conn.connectTimeout = 8000; conn.readTimeout = 30000
+            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            conn.setRequestProperty("Content-Type", "image/jpeg")
+            conn.outputStream.use { it.write(jpeg) }
+            val code = conn.responseCode
+            if (code !in 200..299) throw Exception("El servidor respondió $code")
+            UserProfile.fromJson(JSONObject(conn.inputStream.bufferedReader().use { it.readText() }))
+        } finally { conn.disconnect() }
+    }
+
+    suspend fun deleteAvatar() { request("/api/me/avatar", "DELETE") }
 
     suspend fun logout() { runCatching { request("/api/logout", "POST") } }
 

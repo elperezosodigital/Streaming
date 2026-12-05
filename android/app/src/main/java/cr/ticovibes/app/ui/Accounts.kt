@@ -27,6 +27,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -83,6 +84,7 @@ fun ProfilesScreen(users: List<UserProfile>, api: Api, isTv: Boolean, onLoggedIn
                         Alignment.Center,
                     ) {
                         Text(u.name.take(1).uppercase(), fontSize = 46.sp, fontWeight = FontWeight.Black, color = Color.White)
+                        u.avatar?.let { a -> AsyncImage(api.baseUrl + a, u.name, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
                         if (u.hasPin) Icon(Icons.Filled.Lock, null, Modifier.align(Alignment.BottomEnd).padding(6.dp).size(16.dp), tint = Color.White.copy(alpha = 0.8f))
                     }
                     Spacer(Modifier.height(8.dp))
@@ -154,7 +156,11 @@ fun PinPad(user: UserProfile, api: Api, busy: Boolean, error: String?, onSubmit:
             val logo = remember(t.id) { ImageRequest.Builder(ctx).data("${api.baseUrl}/skins/${t.id}/logo.webp").crossfade(true).build() }
             AsyncImage(logo, "TicoVibes", Modifier.size(120.dp))
             Spacer(Modifier.height(4.dp))
-            Text(user.name, color = Color(0xFF9AA3B2), fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(user, api, 24.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(user.name, color = Color(0xFF9AA3B2), fontSize = 13.sp)
+            }
             Spacer(Modifier.height(10.dp))
             Text("Ingrese su clave", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
@@ -268,3 +274,22 @@ fun ThemePicker(selected: String, onPick: (TicoPalette) -> Unit) {
 @Composable
 private fun Modifier.horizontalScrollCompat(): Modifier =
     this.then(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()))
+
+/** Foto de perfil redonda, o la inicial sobre el color del usuario si no tiene. */
+@Composable
+fun Avatar(user: UserProfile, api: Api, size: androidx.compose.ui.unit.Dp) {
+    Box(Modifier.size(size).clip(CircleShape).background(profileColor(user)), Alignment.Center) {
+        Text(user.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.45f).sp)
+        user.avatar?.let { a -> AsyncImage(api.baseUrl + a, user.name, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+    }
+}
+
+/** Recorta al centro en cuadrado de 512 px y lo pasa a JPEG, como pide el servidor. */
+fun cropAvatar(context: android.content.Context, uri: android.net.Uri): ByteArray {
+    val src = context.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it) }
+        ?: throw Exception("No se pudo leer la imagen")
+    val side = minOf(src.width, src.height)
+    val square = android.graphics.Bitmap.createBitmap(src, (src.width - side) / 2, (src.height - side) / 2, side, side)
+    val scaled = android.graphics.Bitmap.createScaledBitmap(square, 512, 512, true)
+    return java.io.ByteArrayOutputStream().also { scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
+}
