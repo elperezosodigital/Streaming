@@ -64,6 +64,7 @@ class Optimizer {
 
   next() {
     if (!this.enabled || this.current || !this.library) return;
+    if (this.blocked && this.blocked()) return; // hay una descarga preparándose: una conversión a la vez
     const queued = Object.entries(this.jobs.all())
       .filter(([, j]) => j.status === 'queued')
       .sort((a, b) => a[1].addedAt - b[1].addedAt);
@@ -121,6 +122,7 @@ class Optimizer {
     }
     this.jobs.saveNow();
     this.next();
+    if (!this.current && this.onIdle) this.onIdle();
   }
 
   stop() {

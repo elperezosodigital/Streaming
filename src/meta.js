@@ -121,14 +121,19 @@ class Meta {
     return this.progress.get(`u:${userId}`) || {};
   }
 
-  saveProgress(userId, id, t, duration) {
-    if (!(t > 0)) return;
+  // updatedAt (opcional): cuándo se vio de verdad. Las apps lo mandan al recuperar la conexión con lo
+  // que se vio sin internet; si en el servidor ya hay algo más nuevo, ese avance viejo se ignora.
+  saveProgress(userId, id, t, duration, updatedAt = null) {
+    if (!(t > 0)) return false;
     const mine = { ...this.progressFor(userId) };
+    const when = updatedAt > 0 ? Math.min(updatedAt, Date.now()) : Date.now();
+    if (updatedAt > 0 && mine[id] && mine[id].updatedAt > when) return false;
     const finished = duration > 0 && t > duration - Math.max(30, duration * 0.05);
     mine[id] = finished
-      ? { t: 0, duration, finished: true, updatedAt: Date.now() }
-      : { t: Math.round(t), duration: duration || null, updatedAt: Date.now() };
+      ? { t: 0, duration, finished: true, updatedAt: when }
+      : { t: Math.round(t), duration: duration || null, updatedAt: when };
     this.progress.set(`u:${userId}`, mine);
+    return true;
   }
 
   resetProgress(userId, id) {

@@ -230,6 +230,7 @@ async function load() {
   state.libraryCount = lib.libraryCount;
   state.optimized = lib.optimized || {};
   state.encoder = lib.encoder;
+  state.requestsPending = lib.requestsPending || 0;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
   if (!lib.libraryCount && lib.me.isAdmin && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
   const y = window.scrollY;
@@ -519,6 +520,7 @@ function renderMusic(main, q, sub, arg) {
   const side = el('aside', { class: 'music-side' });
   const links = [['recientes', 'Recientes', '🕒'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
   if (albums.some((a) => a.atmos)) links.push(['atmos', 'Dolby Atmos', '🎧']);
+  links.push(['pedidos', state.requestsPending ? `Pedidos (${state.requestsPending})` : 'Pedidos', '📝']);
   const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : (sub || 'recientes');
   side.append(el('div', { class: 'side-title' }, 'Biblioteca'));
   for (const [k, label, icon] of links) {
@@ -529,6 +531,7 @@ function renderMusic(main, q, sub, arg) {
   wrap.append(side, body);
   main.append(wrap);
 
+  if (sub === 'pedidos') return renderRequests(body);
   if (!albums.length) {
     body.append(el('p', { class: 'card-sub' }, 'No hay música. Agrega una biblioteca de Música en ⚙ Bibliotecas.'));
     return;
@@ -586,6 +589,86 @@ function renderMusic(main, q, sub, arg) {
   albums.sort((a, b) => b.added - a.added).slice(0, 60).forEach((al) => grid.append(albumCard(al)));
   body.append(grid);
   void qs;
+}
+
+// ---------- Pedidos de música ----------
+const REQ_KINDS = [['album', 'Álbum'], ['cancion', 'Canción'], ['artista', 'Artista']];
+const REQ_STATUS = { pendiente: 'Pendiente', agregado: 'Agregado ✓', rechazado: 'Rechazado' };
+
+async function renderRequests(body) {
+  const admin = state.me && state.me.isAdmin;
+  body.append(el('h2', { class: 'music-h' }, 'Pedidos'),
+    el('p', { class: 'card-sub' }, admin
+      ? 'Lo que la familia quiere escuchar. Cuando agregues la música a la biblioteca, márcalo como agregado.'
+      : '¿Falta algo? Pide un álbum, una canción o un artista y aquí verás cuando esté agregado.'));
+
+  // Formulario para pedir
+  const kind = el('select', {}, ...REQ_KINDS.map(([v, l]) => el('option', { value: v }, l)));
+  const artist = el('input', { type: 'text', placeholder: 'Ej.: Debi Nova', maxlength: 120 });
+  const title = el('input', { type: 'text', placeholder: 'Ej.: Gran Ola', maxlength: 160 });
+  const titleLabel = el('label', {}, 'Nombre del álbum');
+  const note = el('input', { type: 'text', placeholder: 'Opcional: versión, año, en Dolby Atmos…', maxlength: 500 });
+  const err = el('p', { class: 'error' });
+  const syncKind = () => {
+    titleLabel.textContent = kind.value === 'cancion' ? 'Nombre de la canción' : 'Nombre del álbum';
+    title.hidden = titleLabel.hidden = kind.value === 'artista';
+  };
+  kind.addEventListener('change', syncKind);
+  const form = el('form', { class: 'form req-form' }, el('h3', {}, 'Hacer un pedido'),
+    el('label', {}, '¿Qué quieres pedir?'), kind, el('label', {}, 'Artista'), artist, titleLabel, title,
+    el('label', {}, 'Nota'), note, err,
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Enviar pedido')));
+  form.querySelectorAll('input, select').forEach((i) => { i.style.width = '100%'; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await fetch('/api/requests', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: kind.value, artist: artist.value, title: title.value, note: note.value }) });
+    const data = await r.json();
+    if (!r.ok) { err.textContent = data.error; return; }
+    location.hash = '#/musica/pedidos';
+    render();
+  });
+  body.append(form);
+  syncKind();
+
+  const list = await fetch('/api/requests').then((r) => r.json()).catch(() => []);
+  if (route().sub !== 'pedidos') return;
+  const call = async (method, id, data) => {
+    const r = await fetch(`/api/requests/${id}`, { method, headers: { 'Content-Type': 'application/json' }, body: data ? JSON.stringify(data) : undefined });
+    if (!r.ok) alert((await r.json()).error || 'No se pudo');
+    if (admin) load(); else render();
+  };
+  const sections = admin
+    ? [['Pendientes', list.filter((x) => x.status === 'pendiente')], ['Atendidos', list.filter((x) => x.status !== 'pendiente')]]
+    : [['Mis pedidos', list]];
+  for (const [label, rows] of sections) {
+    body.append(el('h3', { class: 'music-h3' }, `${label} (${rows.length})`));
+    if (!rows.length) { body.append(el('p', { class: 'card-sub' }, admin && label === 'Pendientes' ? 'No hay pedidos pendientes. ¡Pura vida!' : 'Todavía no hay pedidos.')); continue; }
+    const box = el('div', { class: 'req-list' });
+    for (const x of rows) {
+      const what = x.kind === 'artista' ? x.artist : [x.title, x.artist].filter(Boolean).join(' — ');
+      const kindLabel = (REQ_KINDS.find(([v]) => v === x.kind) || [, ''])[1];
+      const meta = [kindLabel, admin ? `pedido por ${x.userName}` : null, new Date(x.createdAt).toLocaleDateString('es-CR')].filter(Boolean).join(' · ');
+      const actions = el('div', { class: 'req-actions' });
+      if (admin) {
+        if (x.status !== 'agregado') actions.append(el('button', { class: 'primary', onclick: () => call('PUT', x.id, { status: 'agregado' }) }, 'Agregado'));
+        if (x.status !== 'rechazado') actions.append(el('button', { onclick: () => {
+          const why = prompt('¿Por qué no se puede agregar? (opcional, lo verá el usuario)', x.adminNote || '');
+          if (why !== null) call('PUT', x.id, { status: 'rechazado', adminNote: why });
+        } }, 'Rechazar'));
+        if (x.status !== 'pendiente') actions.append(el('button', { onclick: () => call('PUT', x.id, { status: 'pendiente' }) }, 'Volver a pendiente'));
+      }
+      if (admin || x.status === 'pendiente') actions.append(el('button', { onclick: () => { if (confirm('¿Borrar este pedido?')) call('DELETE', x.id); } }, 'Borrar'));
+      box.append(el('div', { class: `req-row ${x.status}` },
+        el('div', { class: 'req-main' },
+          el('div', { class: 'req-what' }, what, el('span', { class: `req-status ${x.status}` }, REQ_STATUS[x.status] || x.status)),
+          el('div', { class: 'card-sub' }, meta),
+          x.note ? el('div', { class: 'req-note' }, `“${x.note}”`) : null,
+          x.adminNote ? el('div', { class: 'req-note admin' }, `Respuesta: ${x.adminNote}`) : null),
+        actions));
+    }
+    body.append(box);
+  }
 }
 
 function renderMusicSearch(body, albums, q) {

@@ -21,6 +21,12 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
   TicoVibes aparece *¿Quién está viendo?* y cada quien entra con su perfil (el PIN es opcional,
   menos para administradores). Solo los administradores ven ⚙ *Bibliotecas*, donde también se
   agregan, quitan y hacen administradores a los usuarios.
+- **Pedidos de música**: en *Música → Pedidos* cualquiera pide un álbum, canción o artista (con una
+  nota). El administrador ve todos los pedidos y los marca como agregados o rechazados; cada usuario ve
+  el estado de los suyos.
+- **Descargas para ver sin conexión** (apps): las películas y episodios se preparan como MP4 completo
+  por calidad, de a uno y con prioridad baja (`data/downloads/`, se borran solos si nadie los usa en 30
+  días). Solo en la casa o por Tailscale, no por Cloudflare.
 - **5 temas**: Volcán al amanecer, La rueda de carreta, Guaria Morada, El yigüirro que canta y La ola
   del Pacífico. Cada usuario elige el suyo en su perfil (tocando su nombre arriba a la derecha).
 - **Continuar viendo**: cada usuario tiene el suyo, guardado en el servidor, así que puedes
@@ -114,6 +120,13 @@ Para Siri y Alexa: `voiceToken`, `voicePort` y `publicUrl` (o `VOICE_TOKEN`, `VO
 - Cada elemento trae `audioCodec`, `channels` y `atmos`. Para Atmos pide `/stream/:id` normal (va
   tal cual); `?stereo=1` solo para reproductores que no decodifican E-AC-3/TrueHD.
 - Sin sesión, la API responde 401 con `{needsLogin: true}`.
+- Pedidos: `GET /api/requests` (el admin ve todos), `POST /api/requests` `{kind: album|cancion|artista,
+  artist, title, note}`, `PUT /api/requests/:id` `{status: pendiente|agregado|rechazado, adminNote}` (admin),
+  `DELETE /api/requests/:id` (el dueño mientras está pendiente, o el admin).
+- Descargas de video: `POST /api/download/:id?q=original|2160|1080|720|480` empieza a prepararla,
+  `GET /api/download/:id/status?q=` da `{ready, status, progress, size, error}` y `GET /download/:id?q=`
+  la envía (409 si no está lista; 403 si llega por Cloudflare). La música se baja de `/stream/:id`.
+- `POST /api/progress/:id` acepta `updatedAt` (ms) para el progreso visto sin conexión.
 
 ## Pruebas
 

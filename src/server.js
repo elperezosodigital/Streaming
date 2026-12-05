@@ -14,6 +14,8 @@ const { createVoice } = require('./voice');
 const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
 const { Users } = require('./users');
+const { Requests } = require('./requests');
+const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 
 // ---------- Configuración ----------
@@ -63,12 +65,16 @@ const library = new Library({ libraries: libStore.get('list') });
 const optimizer = new Optimizer(config);
 const online = new Online(config);
 const users = new Users(config);
+const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const hls = new Hls(config);
 {
   const admin = users.list().find((u) => u.admin);
   if (admin) meta.migrateProgress(admin.id);
 }
 optimizer.library = library;
+const downloads = new Downloads({ dataDir: config.dataDir, optimizer });
+downloads.library = library;
+optimizer.onIdle = () => downloads.next();
 // Después de cada escaneo: etiquetas de los archivos, luego metadatos de internet, luego la cola de versiones livianas.
 library.onScanned = (lib) => {
   meta.enrich(lib)
@@ -181,7 +187,7 @@ async function handlePublic(req, res, url) {
     return sendJSON(res, 200, { ok: true }), true;
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/')) {
     serveStatic(p, res);
     return true;
   }
@@ -376,7 +382,7 @@ async function handle(req, res) {
   }
   if (mu && req.method === 'DELETE') {
     if (mu[1] === user.id) return sendJSON(res, 400, { error: 'No puedes borrar tu propio usuario' });
-    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); return sendJSON(res, 200, { ok: true }); }
+    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); requests.removeUser(mu[1]); return sendJSON(res, 200, { ok: true }); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
 
@@ -386,7 +392,8 @@ async function handle(req, res) {
   if (p === '/api/library' && req.method === 'GET') {
     return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
-      tagStatus: meta.status, libraryCount: library.libraries.length, me: users.public(user) });
+      tagStatus: meta.status, libraryCount: library.libraries.length, me: users.public(user),
+      requestsPending: user.admin ? requests.pendingCount() : undefined });
   }
   if (p === '/api/rescan' && req.method === 'POST') {
     return runScan(null, url, res);
@@ -530,13 +537,57 @@ async function handle(req, res) {
   }
 
   // Minuto donde quedaste, guardado en el servidor para seguir en otro dispositivo.
+  // ----- Descargas para ver sin conexión -----
+  // Las películas pesan mucho: solo se descargan en la casa o por Tailscale, no por Cloudflare.
+  if ((p.startsWith('/api/download/') || p.startsWith('/download/')) && req.headers['cf-connecting-ip']) {
+    return sendJSON(res, 403, { error: 'Las películas solo se descargan en la casa o por Tailscale' });
+  }
+  m = /^\/(?:api\/)?download\/([a-f0-9]{16})(\/status)?$/.exec(p);
+  if (m) {
+    const item = library.items.get(m[1]);
+    if (!item) return sendJSON(res, 404, { error: 'No existe' });
+    if (item.kind !== 'video') return sendJSON(res, 400, { error: 'La música se descarga desde /stream' });
+    const q = url.searchParams.get('q') || 'original';
+    if (!DOWNLOAD_QUALITIES.includes(q)) return sendJSON(res, 400, { error: 'Calidad no válida' });
+    const isApi = p.startsWith('/api/');
+    if (isApi && m[2] && req.method === 'GET') return sendJSON(res, 200, downloads.status(item, q));
+    if (isApi && !m[2] && req.method === 'POST') {
+      const ready = downloads.readyFile(item, q);
+      if (!ready && !ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
+      return sendJSON(res, 200, downloads.request(item, q));
+    }
+    if (!isApi && !m[2] && (req.method === 'GET' || req.method === 'HEAD')) {
+      const ready = downloads.readyFile(item, q);
+      if (!ready) return sendJSON(res, 409, { error: 'Todavía se está preparando', ...downloads.status(item, q) });
+      downloads.touch(item, q);
+      const name = `${item.showId ? `${item.showName} S${String(item.season).padStart(2, '0')}E${String(item.episode ?? 0).padStart(2, '0')} ` : ''}${item.title}${item.year && !item.showId ? ` (${item.year})` : ''}${q === 'original' ? '' : ` ${q}p`}.mp4`
+        .replace(/[\\/:*?"<>|]/g, '');
+      res.setHeader('Content-Disposition', `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+      return streamFile({ file: ready.file, size: ready.size, mime: 'video/mp4' }, req, res);
+    }
+    return sendJSON(res, 405, { error: 'Método no permitido' });
+  }
+
+  // ----- Pedidos de música -----
+  if (p === '/api/requests' && req.method === 'GET') return sendJSON(res, 200, requests.visibleTo(user));
+  if (p === '/api/requests' && req.method === 'POST') {
+    try { return sendJSON(res, 201, requests.create(user, await readBody(req))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  m = /^\/api\/requests\/([a-f0-9]{12})$/.exec(p);
+  if (m && req.method === 'PUT') {
+    try { return sendJSON(res, 200, requests.update(user, m[1], await readBody(req))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (m && req.method === 'DELETE') {
+    try { requests.remove(user, m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+
   if (p === '/api/progress' && req.method === 'GET') return sendJSON(res, 200, meta.progressFor(user.id));
   m = /^\/api\/progress\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
     if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
     const body = await readBody(req);
     if (body.reset) meta.resetProgress(user.id, m[1]);
-    else meta.saveProgress(user.id, m[1], Number(body.t), Number(body.duration));
+    else meta.saveProgress(user.id, m[1], Number(body.t), Number(body.duration), Number(body.updatedAt) || null);
     return sendJSON(res, 200, { ok: true });
   }
 
@@ -632,6 +683,8 @@ async function main() {
   if (ffmpegAvailable) {
     await detectCapabilities(config.hwaccel);
     optimizer.enabled = true;
+    downloads.enabled = true;
+    downloads.next();
     console.log(`ffmpeg encontrado. Conversión con: ${caps.encoderLabel}${caps.tonemap ? ', HDR a SDR disponible' : ''}.`);
   } else {
     console.log('ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...) y sin elegir calidad.');
@@ -665,10 +718,13 @@ async function main() {
 function shutdown() {
   hls.stopAll();
   optimizer.stop();
+  downloads.stop();
   meta.tags.saveNow();
   meta.progress.saveNow();
   users.sessions.saveNow();
+  requests.store.saveNow();
   optimizer.jobs.saveNow();
+  downloads.jobs.saveNow();
   online.store.saveNow();
   process.exit(0);
 }

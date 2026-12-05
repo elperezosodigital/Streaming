@@ -344,3 +344,17 @@ dialog h3 { margin: 0 0 8px; }
 .pin-key.ok { background: #2a2a2d; color: #fff; font-size: 28px; }
 .pin-key.ok:hover { background: #3a3a3e; color: #fff; }
 .pin-foot { margin-top: 18px; color: #8e8e93; font-size: 13px; }
+
+/* ---------- Pedidos de música ---------- */
+.req-form { max-width: 520px; margin-bottom: 8px; }
+.req-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); max-width: 900px; }
+.req-row { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 12px 4px; border-bottom: 1px solid var(--line); }
+.req-what { font-weight: 600; }
+.req-status { margin-left: 10px; padding: 1px 6px; border: 1px solid currentColor; border-radius: 3px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+.req-status.agregado { color: #4cd07d; }
+.req-status.rechazado { color: #ff7b7b; }
+.req-status.pendiente { color: var(--accent); }
+.req-note { font-size: 14px; color: var(--muted); margin-top: 4px; font-style: italic; }
+.req-note.admin { font-style: normal; color: var(--text); }
+.req-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
+@media (max-width: 640px) { .req-row { flex-direction: column; align-items: stretch; } .req-actions { justify-content: flex-start; } }
