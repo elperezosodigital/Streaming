@@ -76,6 +76,7 @@ class PlayerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = Prefs(this)
+        Downloads.init(this)
         cr.ticovibes.app.ui.Themes.current = cr.ticovibes.app.ui.Themes.byId(prefs.theme)
         queue = parseQueue(intent.getStringExtra(EXTRA_QUEUE) ?: "[]")
 
@@ -97,7 +98,7 @@ class PlayerActivity : ComponentActivity() {
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(api.headers)
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, http))) // también archivos descargados
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .setHandleAudioBecomingNoisy(true)
@@ -175,8 +176,11 @@ class PlayerActivity : ComponentActivity() {
             e.needsTranscode, null, null, null, null, null, null, null)
         // Subtítulos .srt/.vtt que el servidor encuentra junto al video (convertidos a WebVTT).
         // En la versión convertida al vuelo el video arranca en "startSeconds", así que se desplazan.
+        val local = Downloads.localFile(e.id)
         val subs = e.subs.mapIndexed { i, (lang, label) ->
-            val url = api.subtitleUrl(e.id, i) + if (!direct && startSeconds > 0) "?offset=$startSeconds" else ""
+            val localSub = Downloads.subFile(e.id, i).takeIf { local != null && it.exists() }
+            val url = localSub?.let { Uri.fromFile(it).toString() }
+                ?: (api.subtitleUrl(e.id, i) + if (!direct && startSeconds > 0) "?offset=$startSeconds" else "")
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
                 .setMimeType(MimeTypes.TEXT_VTT)
                 .setLanguage(lang)
@@ -184,7 +188,9 @@ class PlayerActivity : ComponentActivity() {
                 .build()
         }
         // Música: si el aparato no puede con Atmos/TrueHD/AC-3, el servidor manda AAC estéreo.
-        val url = if (e.audio && !AudioSupport.canPlay(this, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
+        // Descargado: se reproduce del archivo, sin conexión.
+        val url = if (local != null) Uri.fromFile(local).toString()
+            else if (e.audio && !AudioSupport.canPlay(this, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
             else api.streamUrl(item, direct, startSeconds)
         return MediaItem.Builder()
             .setMediaId(e.id)
@@ -193,7 +199,8 @@ class PlayerActivity : ComponentActivity() {
             .setMediaMetadata(
                 MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
                     .setExtras(Bundle().apply { putBoolean("atmos", e.atmos) })
-                    .setArtworkUri(Uri.parse(api.withToken("${api.baseUrl}/art/${e.id}"))).build()
+                    .setArtworkUri(Downloads.posterFile(e.id).takeIf { local != null && it.exists() }?.let { Uri.fromFile(it) }
+                        ?: Uri.parse(api.withToken("${api.baseUrl}/art/${e.id}"))).build()
             )
             .build()
     }
@@ -243,7 +250,11 @@ class PlayerActivity : ComponentActivity() {
         prefs.savePosition(id, pos, dur)
         // También en el servidor, para seguir viendo en otro dispositivo.
         val api = prefs.api()
-        io.execute { api.saveProgressBlocking(id, pos / 1000, dur / 1000) }
+        val now = System.currentTimeMillis()
+        io.execute {
+            // Sin conexión queda en cola y se manda al volver (con la hora en que se vio).
+            if (!api.saveProgressBlocking(id, pos / 1000, dur / 1000, now)) prefs.queueProgress(id, pos / 1000, dur / 1000, now)
+        }
     }
 
     override fun onStart() { super.onStart(); handler.post(saver) }

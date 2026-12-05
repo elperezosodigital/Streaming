@@ -49,6 +49,8 @@ class MainActivity : ComponentActivity() {
     private val stack = mutableStateListOf<Screen>()
     private var tab by mutableStateOf(Tab.Inicio)
     private var musicPlayer by mutableStateOf<androidx.media3.common.Player?>(null)
+    private var offline by mutableStateOf(false)
+    private var askQuality by mutableStateOf<List<MediaItem>?>(null)
 
     private val isTv by lazy {
         (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -60,6 +62,17 @@ class MainActivity : ComponentActivity() {
         override fun openSeries(key: String) { stack.add(Screen.Series(key)) }
         override fun openAlbum(folder: String) { stack.add(Screen.Album(folder)) }
         override fun openArtist(name: String) { stack.add(Screen.Artist(name)) }
+        override fun download(items: List<MediaItem>) {
+            val (audio, video) = items.partition { it.isAudio }
+            audio.forEach { Downloads.enqueue(this@MainActivity, it, "audio") }
+            if (video.isNotEmpty()) askQuality = video
+            if (audio.isNotEmpty()) Toast.makeText(this@MainActivity, "Descargando ${audio.size} canción(es)", Toast.LENGTH_SHORT).show()
+        }
+        override fun retry(d: Download) {
+            val item = MediaItem.fromJson(d.item)
+            Downloads.delete(d.id)
+            Downloads.enqueue(this@MainActivity, item, d.quality)
+        }
         override fun play(queue: List<MediaItem>, index: Int, resume: Boolean) {
             if (queue.isEmpty()) return
             startActivity(PlayerActivity.intent(this@MainActivity, queue, index, resume))
@@ -69,6 +82,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        Downloads.init(this)
         Themes.current = Themes.byId(prefs.theme)
         when {
             !prefs.isConfigured -> stack.add(Screen.Connect)
@@ -104,11 +118,20 @@ class MainActivity : ComponentActivity() {
                                     lifecycleScope.launch { runCatching { prefs.api().saveTheme(t.id) } }
                                 },
                                 onSwitchUser = ::switchUser,
+                                offline = offline,
                             )
                             is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav) }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
+                        }
+                        askQuality?.let { items ->
+                            QualityDialog(items.size, prefs.downloadQuality, onPick = { q ->
+                                prefs.downloadQuality = q
+                                items.forEach { Downloads.enqueue(this@MainActivity, it, q) }
+                                askQuality = null
+                                Toast.makeText(this@MainActivity, "Descargando ${items.size} video(s) en ${qualityLabel(q)}", Toast.LENGTH_SHORT).show()
+                            }, onCancel = { askQuality = null })
                         }
                         if (stack.last() !is Screen.Connect && stack.last() !is Screen.Profiles && stack.last() != Screen.Setup) {
                             MiniPlayer(musicPlayer, api, { startActivity(PlayerActivity.attachIntent(this@MainActivity)) },
@@ -140,6 +163,8 @@ class MainActivity : ComponentActivity() {
             try {
                 val api = prefs.api()
                 library = api.library()
+                offline = false
+                launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
                 RemoteControl.library = library
                 RemoteControl.start(this@MainActivity)
                 runCatching { prefs.applyServer(api.progress()) }
@@ -154,6 +179,12 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (e: Exception) {
                 error = "No se pudo conectar con el servidor (${prefs.server})."
+                // Sin conexión: mostrar lo descargado.
+                if (Downloads.list.any { it.isDone }) {
+                    library = Downloads.offlineLibrary(prefs.userId)
+                    offline = true
+                    tab = Tab.Descargas
+                }
             } finally {
                 loading = false
             }

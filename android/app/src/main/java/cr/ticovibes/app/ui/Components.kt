@@ -132,6 +132,7 @@ fun ListRow(
     leading: String?,
     progress: Float = 0f,
     watched: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Row(
@@ -156,6 +157,7 @@ fun ListRow(
             }
         }
         if (watched) Text("  ✓", color = CR.Verde, fontWeight = FontWeight.Bold)
+        trailing?.invoke()
     }
 }
 
