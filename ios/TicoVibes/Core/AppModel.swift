@@ -13,7 +13,12 @@ final class AppModel {
     private let ud = UserDefaults.standard
     private(set) var connected: Bool { didSet { ud.set(connected, forKey: "connected") } }
 
-    var serverText: String { didSet { ud.set(serverText, forKey: "server") } }
+    /// La dirección escrita al conectar (normalmente la de la casa).
+    var serverText: String { didSet { ud.set(serverText, forKey: "server"); rememberServer(serverText) } }
+    /// Todas las direcciones con todo el contenido que han funcionado: casa, Tailscale (.ts.net o 100.x)…
+    private(set) var knownServers: [String] { didSet { ud.set(knownServers, forKey: "knownServers") } }
+    /// Dirección elegida en la última prueba (nil = serverText).
+    private(set) var activeURL: URL?
     private(set) var token: String { didSet { ud.set(token, forKey: "token") } }
     /// Dirección de internet (Cloudflare, solo música) que anuncia el servidor; se usa fuera de casa.
     private(set) var awayText: String { didSet { ud.set(awayText, forKey: "awayServer") } }
@@ -44,23 +49,42 @@ final class AppModel {
 
     var api: Api {
         let home = Api.normalize(serverText) ?? URL(string: "http://localhost:8080")!
-        let base = away ? (Api.normalize(awayText) ?? home) : home
-        return Api(baseURL: base, token: token)
+        return Api(baseURL: activeURL ?? home, token: token)
     }
 
-    /// Prueba la casa (2,5 s): si contesta se usa y se guarda su dirección de internet;
-    /// si no, se pasa a la de internet (solo música). Devuelve true si cambió.
+    private func rememberServer(_ text: String) {
+        guard let u = Api.normalize(text)?.absoluteString, u != Api.normalize(awayText)?.absoluteString else { return }
+        knownServers = Array(([u] + knownServers.filter { $0 != u }).prefix(8))
+    }
+
+    /// Elige por dónde hablar con el servidor: prueba a la vez todas las direcciones conocidas
+    /// (casa, Tailscale…) y usa la primera de la lista que conteste; si ninguna, la de internet
+    /// (solo música). Guarda las direcciones que anuncia el servidor. Devuelve true si cambió.
     @discardableResult
     func pickRoute() async -> Bool {
         guard let home = Api.normalize(serverText) else { return false }
-        let before = away
-        if let pub = await Api.probe(home) {
-            if !pub.isEmpty { awayText = pub }
-            away = false
-        } else if let out = Api.normalize(awayText) {
-            away = await Api.probe(out, timeout: 6) != nil
+        let before = activeURL
+        let awayURL = Api.normalize(awayText)
+        var list: [URL] = [home]
+        for k in knownServers { if let u = URL(string: k), !list.contains(u) { list.append(u) } }
+        list.removeAll { $0 == awayURL }
+        let answers = await withTaskGroup(of: (Int, Api.Probe?).self) { g in
+            for (i, u) in list.enumerated() { g.addTask { (i, await Api.probe(u)) } }
+            var r = [Int: Api.Probe]()
+            for await (i, p) in g { if let p { r[i] = p } }
+            return r
         }
-        return away != before
+        if let i = answers.keys.min(), let info = answers[i] {
+            if let pub = info.publicUrl, !pub.isEmpty { awayText = pub }
+            if let priv = info.privateUrl, !priv.isEmpty { rememberServer(priv) }
+            activeURL = list[i]
+            away = list[i] == Api.normalize(awayText)
+        } else if let out = awayURL, await Api.probe(out, timeout: 6) != nil {
+            activeURL = out; away = true
+        } else {
+            activeURL = nil; away = false // sin conexión: se ve lo descargado
+        }
+        return activeURL != before
     }
 
     private init() {
@@ -68,6 +92,7 @@ final class AppModel {
         connected = ud.bool(forKey: "connected")
         token = ud.string(forKey: "token") ?? ""
         awayText = ud.string(forKey: "awayServer") ?? ""
+        knownServers = ud.stringArray(forKey: "knownServers") ?? []
         preferredQuality = VideoQuality(rawValue: ud.string(forKey: "quality") ?? "") ?? .original
         cellularQuality = VideoQuality(rawValue: ud.string(forKey: "qualityCell") ?? "") ?? .q720
         if let data = ud.data(forKey: "user"), let u = try? JSONDecoder().decode(UserProfile.self, from: data) {

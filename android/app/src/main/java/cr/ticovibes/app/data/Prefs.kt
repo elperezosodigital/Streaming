@@ -4,12 +4,20 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 /**
  * Por dónde hablamos con el servidor ahora mismo: la dirección de la casa o la de internet
  * (Cloudflare, solo música). Es global para que toda la app use la misma.
  */
 object Route {
+    /** Dirección elegida en la última prueba ("" = la guardada en Ajustes). */
+    var active by mutableStateOf("")
+    /** true = por internet (Cloudflare): solo música. */
     var away by mutableStateOf(false)
 }
 
@@ -21,30 +29,51 @@ class Prefs(context: Context) {
     /** El progreso local se guarda aparte para cada usuario. */
     private val ps get() = ctx.getSharedPreferences("progreso_" + (userId.ifBlank { "general" }), Context.MODE_PRIVATE)
 
+    /** La dirección escrita en Ajustes (normalmente la de la casa). */
     var server: String
         get() = sp.getString("server", "") ?: ""
-        set(v) = sp.edit().putString("server", v).apply()
+        set(v) { sp.edit().putString("server", v).apply(); rememberServer(v) }
 
     /** Dirección de internet (solo música) que el servidor anuncia; se usa fuera de casa. */
     var awayServer: String
         get() = sp.getString("awayServer", "") ?: ""
         set(v) = sp.edit().putString("awayServer", v).apply()
 
-    /** La dirección que se usa ahora: la de la casa, o la de internet si la casa no contesta. */
-    val activeServer get() = if (Route.away && awayServer.isNotBlank()) awayServer else server
+    /**
+     * Todas las direcciones con todo el contenido que han funcionado: la de la casa, la de Tailscale
+     * (nombre .ts.net o IP 100.x), las que se escribieron en Ajustes… Se prueban todas a la vez.
+     */
+    var knownServers: List<String>
+        get() = (sp.getString("knownServers", "") ?: "").split('\n').filter { it.isNotBlank() }
+        set(v) = sp.edit().putString("knownServers", v.distinct().take(8).joinToString("\n")).apply()
+
+    fun rememberServer(url: String) {
+        if (url.isBlank() || url == awayServer) return
+        knownServers = listOf(Api.normalize(url)) + knownServers
+    }
+
+    /** La dirección que se usa ahora (elegida por [pickRoute]). */
+    val activeServer get() = Route.active.ifBlank { server }
 
     /**
-     * Prueba la casa (2,5 s). Si contesta, se usa y se guarda su dirección de internet;
-     * si no, se pasa a la de internet. Llamar fuera del hilo principal.
+     * Elige por dónde hablar con el servidor: prueba a la vez todas las direcciones conocidas
+     * (casa, Tailscale…) y usa la primera de la lista que conteste; si ninguna, la de internet
+     * (solo música). Las direcciones que anuncia el servidor se guardan para la próxima vez.
      */
-    fun pickRoute() {
-        if (server.isBlank()) return
-        val home = Api.probe(server)
-        if (home != null) {
-            if (home.isNotBlank()) awayServer = home
-            Route.away = false
-        } else if (awayServer.isNotBlank()) {
-            Route.away = Api.probe(awayServer, 6000) != null
+    suspend fun pickRoute() = coroutineScope {
+        if (server.isBlank()) return@coroutineScope
+        val list = (listOf(Api.normalize(server)) + knownServers).distinct().filter { it != awayServer }
+        val answers = list.map { url -> async(Dispatchers.IO) { url to Api.probe(url) } }.awaitAll()
+        val hit = answers.firstOrNull { it.second != null }
+        if (hit != null) {
+            val info = hit.second!!
+            if (info.publicUrl.isNotBlank()) awayServer = Api.normalize(info.publicUrl)
+            if (info.privateUrl.isNotBlank()) rememberServer(info.privateUrl)
+            Route.active = hit.first; Route.away = hit.first == awayServer
+        } else if (awayServer.isNotBlank() && withContext(Dispatchers.IO) { Api.probe(awayServer, 6000) } != null) {
+            Route.active = awayServer; Route.away = true
+        } else {
+            Route.active = ""; Route.away = false // sin conexión: se verá lo descargado
         }
     }
 
