@@ -257,17 +257,18 @@ class Api(serverUrl: String, private val password: String, private val token: St
     companion object {
         const val DEFAULT_PORT = 8080
 
-        /**
-         * ¿Responde TicoVibes en esta dirección? Devuelve su publicUrl (o "" si no tiene),
-         * o null si no contesta en [timeoutMs]. Sirve para saber si estamos en casa.
-         */
-        fun probe(serverUrl: String, timeoutMs: Int = 2500): String? = runCatching {
+        /** Lo que contesta /api/setup: las otras direcciones que anuncia el servidor. */
+        data class Probe(val publicUrl: String, val privateUrl: String)
+
+        /** ¿Responde TicoVibes en esta dirección antes de [timeoutMs]? null = no contesta. */
+        fun probe(serverUrl: String, timeoutMs: Int = 2500): Probe? = runCatching {
             val conn = URL(normalize(serverUrl) + "/api/setup").openConnection() as HttpURLConnection
             try {
                 conn.connectTimeout = timeoutMs; conn.readTimeout = timeoutMs
                 if (conn.responseCode !in 200..299) return@runCatching null
                 val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                if (o.isNull("publicUrl")) "" else o.optString("publicUrl", "")
+                Probe(if (o.isNull("publicUrl")) "" else o.optString("publicUrl", ""),
+                      if (o.isNull("privateUrl")) "" else o.optString("privateUrl", ""))
             } finally { conn.disconnect() }
         }.getOrNull()
 

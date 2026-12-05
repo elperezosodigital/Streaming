@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             TicoTheme {
                 Surface(Modifier.fillMaxSize(), color = CR.AzulNoche) {
-                    val api = remember(prefs.server, prefs.password, prefs.token, Route.away, stack.size, stack.lastOrNull()) { prefs.api() }
+                    val api = remember(prefs.server, prefs.password, prefs.token, Route.active, stack.size, stack.lastOrNull()) { prefs.api() }
                     BackHandler(enabled = stack.size > 1) { stack.removeAt(stack.lastIndex) }
                     BackHandler(enabled = stack.size == 1 && stack.last() == Screen.Home && tab != Tab.Inicio) { tab = Tab.Inicio }
 
@@ -162,9 +162,9 @@ class MainActivity : ComponentActivity() {
         if (library != null) syncProgress()
         // ¿Saliste de la casa o volviste? Cambiar de dirección y recargar.
         if (library != null && prefs.isConfigured) lifecycleScope.launch {
-            val before = Route.away
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.pickRoute() }
-            if (Route.away != before) reload()
+            val before = Route.active
+            prefs.pickRoute()
+            if (Route.active != before) reload()
         }
     }
 
@@ -180,7 +180,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 // ¿En casa o afuera? Fuera de casa se usa la dirección de internet (solo música).
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.pickRoute() }
+                prefs.pickRoute()
                 val api = prefs.api()
                 library = api.library()
                 offline = false
@@ -243,7 +243,7 @@ class MainActivity : ComponentActivity() {
     private fun chooseProfile() {
         lifecycleScope.launch {
             try {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.pickRoute() }
+                prefs.pickRoute()
                 showServer(prefs.api().serverKind())
             }
             catch (e: Exception) {

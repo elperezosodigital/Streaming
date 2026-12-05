@@ -173,8 +173,13 @@ function noteLoginFail(who) {
 // Rutas que funcionan sin haber entrado.
 async function handlePublic(req, res, url) {
   const p = url.pathname;
-  // publicUrl: las apps lo guardan para cambiarse solas a internet (solo música) cuando no encuentran la casa.
-  if (p === '/api/setup' && req.method === 'GET') return sendJSON(res, 200, config.publicUrl ? { needsSetup: users.needsSetup, publicUrl: config.publicUrl } : { needsSetup: users.needsSetup }), true;
+  if (p === '/api/setup' && req.method === 'GET') {
+    // Las apps guardan estas direcciones y se cambian solas: casa -> Tailscale (todo) -> internet (solo música).
+    const info = { needsSetup: users.needsSetup };
+    if (config.publicUrl) info.publicUrl = config.publicUrl;
+    if (config.privateUrl) info.privateUrl = config.privateUrl;
+    return sendJSON(res, 200, info), true;
+  }
   if (p === '/api/setup' && req.method === 'POST') {
     if (!users.needsSetup) return sendJSON(res, 409, { error: 'Ya hay usuarios creados' }), true;
     const body = await readBody(req);
