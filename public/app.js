@@ -232,17 +232,83 @@ async function load() {
   state.encoder = lib.encoder;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
   if (!lib.libraryCount && lib.me.isAdmin && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
-  render();
-  // Mientras el servidor lee etiquetas de las canciones, refrescamos cada pocos segundos.
-  const t = lib.tagStatus;
-  const o = lib.onlineStatus;
-  if (t && t.running) {
-    $('#status').textContent = `Leyendo información de archivos: ${t.done} de ${t.total}…`;
-    setTimeout(load, 4000);
-  } else if (o && o.running && route().view !== 'bibliotecas') {
-    $('#status').textContent = `Descargando datos de internet: ${o.done} de ${o.total}…`;
-    setTimeout(load, 5000);
+  const y = window.scrollY;
+  await render();
+  window.scrollTo(0, y);
+  lastSig = jobsSignature(lib);
+  showJobStatus(lib);
+  if (jobsRunning(lib)) schedulePoll();
+}
+
+// ---------- Avance de trabajos en segundo plano (escaneo, etiquetas, datos de internet, versiones livianas) ----------
+// Antes cada avance volvía a dibujar toda la pantalla: subía al inicio y borraba lo que estabas escribiendo.
+// Ahora solo se actualiza el texto del avance, y la pantalla se vuelve a dibujar cuando un trabajo termina
+// (y nunca mientras estás escribiendo o tienes una ventana abierta).
+let pollTimer = null;
+let lastSig = '';
+const optJobs = (lib) => Object.values(lib.optimized || {});
+function jobsRunning(lib) {
+  return !!((lib.scanStatus && lib.scanStatus.scanning) || (lib.tagStatus && lib.tagStatus.running)
+    || (lib.onlineStatus && lib.onlineStatus.running) || optJobs(lib).some((j) => j.status === 'running' || j.status === 'queued'));
+}
+// Lo que cambia la pantalla (no los contadores de avance).
+function jobsSignature(lib) {
+  return JSON.stringify([lib.libraryCount, lib.items.length, !!(lib.scanStatus && lib.scanStatus.scanning),
+    !!(lib.tagStatus && lib.tagStatus.running), !!(lib.onlineStatus && lib.onlineStatus.running),
+    Object.entries(lib.optimized || {}).map(([id, j]) => `${id}:${j.status}`).sort()]);
+}
+function jobStatusText(lib) {
+  const s = lib.scanStatus || {};
+  const t = lib.tagStatus || {};
+  const o = lib.onlineStatus || {};
+  if (s.scanning) return `Escaneando ${s.library || ''}…`;
+  if (t.running) return `Leyendo información de archivos: ${t.done} de ${t.total}…`;
+  if (o.running) return `Descargando datos de internet: ${o.done} de ${o.total}…`;
+  return '';
+}
+function showJobStatus(lib) {
+  const text = jobStatusText(lib);
+  const inLibs = route().view === 'bibliotecas';
+  $('#status').textContent = inLibs ? '' : text;
+  const span = document.querySelector('.scan-status');
+  if (span) span.textContent = text;
+  // Porcentaje de las versiones livianas, en su lugar.
+  document.querySelectorAll('.opt-row[data-group]').forEach((row) => {
+    const g = optGroups.get(row.dataset.group);
+    const st = row.querySelector('.opt-status');
+    if (g && st) st.textContent = groupStatus(g, lib.optimized || {}).text;
+  });
+}
+function isInteracting() {
+  const a = document.activeElement;
+  if (a && a !== document.body && a.matches('input:not([type=checkbox]), select, textarea')) return true;
+  return !!document.querySelector('dialog[open], #view .lib-form');
+}
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, route().view === 'bibliotecas' ? 2000 : 4000);
+}
+async function poll() {
+  pollTimer = null;
+  let lib = null;
+  try { const r = await fetch('/api/library'); if (r.ok) lib = await r.json(); } catch { /* sin conexión: reintenta */ }
+  if (!lib) { pollTimer = setTimeout(poll, 5000); return; }
+  state.items = lib.items;
+  state.byId = new Map(lib.items.map((i) => [i.id, i]));
+  state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
+  state.showById = new Map(lib.shows.map((x) => [x.id, x]));
+  state.libraryCount = lib.libraryCount;
+  state.optimized = lib.optimized || {};
+  const sig = jobsSignature(lib);
+  if (sig !== lastSig && !isInteracting()) {
+    lastSig = sig;
+    const y = window.scrollY;
+    await render();
+    window.scrollTo(0, y);
   }
+  showJobStatus(lib);
+  // Sigue mientras haya trabajo o quede un cambio sin mostrar (porque estabas escribiendo).
+  if (jobsRunning(lib) || sig !== lastSig) schedulePoll();
 }
 
 function episodesOf(showId) {
@@ -288,7 +354,7 @@ function render() {
   const q = state.query.toLowerCase();
   $('#search').hidden = view === 'bibliotecas' || view === 'perfil';
   if (view === 'perfil') renderProfile(main);
-  else if (view === 'bibliotecas' && state.me && state.me.isAdmin) renderLibraries(main);
+  else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -667,7 +733,6 @@ async function renderUsersAdmin(main) {
 
 // ---------- Bibliotecas ----------
 const TYPE_OPTIONS = [['movies', 'Películas'], ['shows', 'Series'], ['music', 'Música']];
-let libPoll = null;
 
 async function renderLibraries(main) {
   const data = await fetch('/api/libraries').then((r) => r.json());
@@ -712,9 +777,8 @@ async function renderLibraries(main) {
   renderMetadataSettings(main, data.metadata);
   const optimizing = renderOptimize(main);
 
-  // Mientras escanea o convierte, refrescamos la pantalla para ver el avance.
-  clearTimeout(libPoll);
-  if (scanning || optimizing) libPoll = setTimeout(() => { if (route().view === 'bibliotecas') { load(); } }, 2000);
+  // Mientras escanea o convierte, el avance se actualiza solo (ver poll()).
+  if ((scanning || optimizing) && !pollTimer) schedulePoll();
 }
 
 // ----- Versiones livianas (1080p preparadas por adelantado) -----
@@ -722,7 +786,8 @@ async function renderLibraries(main) {
 async function refreshMetadata(libraryId, force) {
   await fetch('/api/metadata/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ libraryId, force }) });
-  setTimeout(load, 500);
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, 500);
 }
 
 function renderMetadataSettings(main, md) {
@@ -760,10 +825,25 @@ function renderMetadataSettings(main, md) {
 }
 
 const optChecked = new Set(); // se conserva al refrescar la pantalla cada pocos segundos
+const optGroups = new Map();
+function groupStatus(g, optimized) {
+  const jobs = g.items.map((it) => optimized[it.id]).filter(Boolean);
+  const done = jobs.filter((j) => j.status === 'done').length;
+  const run = jobs.find((j) => j.status === 'running');
+  const queued = jobs.filter((j) => j.status === 'queued').length;
+  const errors = jobs.filter((j) => j.status === 'error');
+  const gb = jobs.reduce((n, j) => n + (j.size || 0), 0) / 1e9;
+  let text = '';
+  if (run) text = `Convirtiendo… ${Math.round((run.progress || 0) * 100)}%`;
+  else if (queued) text = 'En cola';
+  else if (errors.length) text = `Error: ${errors[0].error || 'no se pudo convertir'}`;
+  if (done) text = [text, `${done}/${g.items.length} lista${g.items.length > 1 ? 's' : ''} (${gb.toFixed(1)} GB)`].filter(Boolean).join(' · ');
+  return { jobs, done, run, queued, errors, text };
+}
+
 function renderOptimize(main) {
   if (!state.ffmpeg) return false;
   const big = (it) => it.kind === 'video' && it.width > 1920 * 1.05;
-  const jobOf = (it) => state.optimized[it.id];
   const groups = [];
   for (const m of state.items.filter((i) => i.category === 'movie' && big(i)).sort((a, b) => cmp(a.title, b.title))) {
     groups.push({ id: m.id, title: m.title, sub: [m.year, resolutionLabel(m), m.hdr ? 'HDR' : ''].filter(Boolean).join(' · '), items: [m] });
@@ -780,24 +860,16 @@ function renderOptimize(main) {
   const box = el('div', { class: 'opt-list' });
   const checks = [];
   let running = false;
+  optGroups.clear();
   for (const g of groups) {
-    const jobs = g.items.map(jobOf).filter(Boolean);
-    const done = jobs.filter((j) => j.status === 'done').length;
-    const run = jobs.find((j) => j.status === 'running');
-    const queued = jobs.filter((j) => j.status === 'queued').length;
-    const errors = jobs.filter((j) => j.status === 'error');
+    optGroups.set(g.id, g);
+    const { jobs, done, run, queued, errors, text: status } = groupStatus(g, state.optimized);
     if (run || queued) running = true;
-    const gb = jobs.reduce((n, j) => n + (j.size || 0), 0) / 1e9;
-    let status = '';
-    if (run) status = `Convirtiendo… ${Math.round((run.progress || 0) * 100)}%`;
-    else if (queued) status = 'En cola';
-    else if (errors.length) status = `Error: ${errors[0].error || 'no se pudo convertir'}`;
-    if (done) status = [status, `${done}/${g.items.length} lista${g.items.length > 1 ? 's' : ''} (${gb.toFixed(1)} GB)`].filter(Boolean).join(' · ');
     const all = done === g.items.length;
     const cb = el('input', { type: 'checkbox', disabled: all || !!run || !!queued, checked: optChecked.has(g.id),
       onchange: (e) => { if (e.target.checked) optChecked.add(g.id); else optChecked.delete(g.id); } });
     if (!cb.disabled) checks.push({ cb, id: g.id });
-    box.append(el('label', { class: 'opt-row' }, cb,
+    box.append(el('label', { class: 'opt-row', 'data-group': g.id }, cb,
       el('span', { class: 'opt-title' }, g.title, el('div', { class: 'card-sub' }, g.sub)),
       el('span', { class: 'opt-status' + (errors.length && !done ? ' error' : '') }, status),
       jobs.length ? el('button', { type: 'button', onclick: async (e) => {
@@ -822,7 +894,8 @@ function renderOptimize(main) {
 
 async function startScan(id) {
   await fetch(id ? `/api/libraries/${id}/scan?background=1` : '/api/rescan?background=1', { method: 'POST' });
-  setTimeout(load, 300);
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, 300);
 }
 
 async function removeLibrary(lib) {
@@ -832,7 +905,7 @@ async function removeLibrary(lib) {
 }
 
 function libraryForm(lib) {
-  document.querySelectorAll('.form').forEach((f) => f.remove());
+  document.querySelectorAll('.lib-form').forEach((f) => f.remove());
   const paths = lib ? [...lib.paths] : [];
   const name = el('input', { type: 'text', value: lib ? lib.name : '', placeholder: 'Ej.: Películas, Series, Música' });
   const type = el('select', {}, ...TYPE_OPTIONS.map(([v, l]) => el('option', { value: v, selected: lib && lib.type === v }, l)));
@@ -844,7 +917,7 @@ function libraryForm(lib) {
     if (!paths.length) folders.append(el('div', { class: 'card-sub' }, 'Todavía no hay carpetas.'));
   };
   drawFolders();
-  const form = el('form', { class: 'form' },
+  const form = el('form', { class: 'form lib-form' },
     el('h3', {}, lib ? `Editar "${lib.name}"` : 'Nueva biblioteca'),
     el('label', {}, 'Nombre'), name,
     el('label', {}, 'Tipo de contenido'), type,

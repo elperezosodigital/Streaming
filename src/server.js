@@ -385,7 +385,7 @@ async function handle(req, res) {
 
   if (p === '/api/library' && req.method === 'GET') {
     return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
-      optimized: optimizer.all(), onlineStatus: online.status,
+      optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: users.public(user) });
   }
   if (p === '/api/rescan' && req.method === 'POST') {
