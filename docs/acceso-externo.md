@@ -3,8 +3,9 @@
 Dos caminos, cada uno para lo suyo:
 
 ```
- Música, Alexa, Siri ──▶ https://ticovibes.hernashic.com   (Cloudflare Tunnel, público)
-                         Solo: página, entrar con tu usuario/PIN, música, voz con token.
+ Música, Alexa, Siri ──▶ https://ticovibes.hernanshic.com   (Cloudflare Tunnel, público)
+                         Solo: página, entrar con tu usuario/PIN, música, voz con token,
+                         y /apps para bajar la app de Android/Fire TV (/tv = atajo del APK).
                          Nada de películas, series ni administración.
 
  Películas y series  ──▶ https://mi-pc.tu-red.ts.net        (Tailscale, privado)
@@ -25,7 +26,7 @@ Ninguno de los dos abre puertos en tu router.
 
 ## Parte 1: música, Alexa y Siri con Cloudflare
 
-Necesitas: el dominio `hernashic.com` en tu cuenta de Cloudflare (ya lo tienes) y TicoVibes
+Necesitas: el dominio `hernanshic.com` en tu cuenta de Cloudflare (ya lo tienes) y TicoVibes
 instalado en la PC (`scripts\windows\instalar.ps1`).
 
 ### 1. Crear el túnel en Cloudflare (5 minutos, en el navegador)
@@ -36,7 +37,7 @@ instalado en la PC (`scripts\windows\instalar.ps1`).
    **Cópialo**, pero no lo ejecutes todavía ni lo pegues en ningún chat: es la llave del túnel.
 4. En la pestaña **Routes** → **Add route** → **Published application**:
    - Subdomain: `ticovibes`
-   - Domain: `hernashic.com`
+   - Domain: `hernanshic.com`
    - Service URL: `http://127.0.0.1:8081`  ← importante: **8081**, no 8080.
    Toca **Add route**.
 
@@ -52,8 +53,8 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\cloudflare.ps1
 Te pide el comando del paso 1.3: pégalo (no se ve en pantalla) y Enter. El script instala
 `cloudflared` como servicio de Windows, ajusta `config.json`, reinicia TicoVibes y prueba que:
 
-- `https://ticovibes.hernashic.com` abre TicoVibes (solo la pestaña Música).
-- `https://ticovibes.hernashic.com/api/libraries` da 404 (la administración no sale a internet).
+- `https://ticovibes.hernanshic.com` abre TicoVibes (solo la pestaña Música).
+- `https://ticovibes.hernanshic.com/api/libraries` da 404 (la administración no sale a internet).
 
 Si lo prefieres a mano, en `config.json`:
 
@@ -61,7 +62,7 @@ Si lo prefieres a mano, en `config.json`:
 {
   "voiceToken": "UN-TOKEN-LARGO-Y-SECRETO",
   "publicPort": 8081,
-  "publicUrl": "https://ticovibes.hernashic.com",
+  "publicUrl": "https://ticovibes.hernanshic.com",
   "privateUrl": "https://mi-pc.tu-red.ts.net"
 }
 ```
@@ -101,7 +102,7 @@ El `voiceToken` va en la skill de Alexa y en los Atajos; no lo compartas.
    ```
 
 En las apps (Fire TV, Android, iPhone) usa la IP de la casa cuando estés en casa y la dirección
-`.ts.net` cuando estés fuera. Si solo necesitas música fuera, usa `https://ticovibes.hernashic.com`
+`.ts.net` cuando estés fuera. Si solo necesitas música fuera, usa `https://ticovibes.hernanshic.com`
 y no hace falta Tailscale.
 
 ---

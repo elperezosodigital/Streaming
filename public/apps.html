@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TicoVibes · Descargar la app</title>
+<link rel="icon" href="/icon-192.png">
+<style>
+  :root {
+    --bg: #0a1328; --panel: #0f1d3d; --panel2: #172a57; --line: #22396e; --text: #e8edf7; --muted: #9fb0cf;
+    --accent: #ce1126; --accent-hover: #e01a30; --gold: #f5a623; --blue: #002b7f;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    color: var(--text); background: var(--bg);
+  }
+  .hero {
+    position: relative; padding: 48px 20px 36px; text-align: center; overflow: hidden;
+    background: linear-gradient(to bottom, rgba(10,19,40,.35), var(--bg)), url('/skins/volcan/cabecera.webp') center 60% / cover;
+  }
+  .band { height: 6px; background: linear-gradient(to bottom, #002b7f 0 16.66%, #fff 16.66% 33.33%, #ce1126 33.33% 66.66%, #fff 66.66% 83.33%, #002b7f 83.33%); }
+  .hero img { width: 96px; height: 96px; border-radius: 22px; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  h1 { margin: 16px 0 6px; font-size: 32px; letter-spacing: .5px; }
+  .sub { margin: 0; color: var(--muted); font-size: 17px; }
+  .version { margin-top: 10px; color: var(--muted); font-size: 14px; min-height: 1em; }
+  main { max-width: 980px; margin: 0 auto; padding: 8px 20px 48px; display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
+  .card.mine { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
+  .card h2 { margin: 0 0 4px; font-size: 22px; display: flex; align-items: center; gap: 10px; }
+  .card h2 svg { width: 28px; height: 28px; flex: none; }
+  .tag { display: inline-block; margin-left: auto; font-size: 12px; font-weight: 600; color: #1a1200; background: var(--gold); padding: 3px 8px; border-radius: 4px; }
+  .card p.lead { margin: 0 0 18px; color: var(--muted); }
+  .btn {
+    display: block; width: 100%; text-align: center; text-decoration: none; font-weight: 700; font-size: 17px;
+    color: #fff; background: var(--accent); padding: 14px 16px; border-radius: 8px; border: 0;
+  }
+  .btn:hover, .btn:focus-visible { background: var(--accent-hover); outline: 2px solid #fff; outline-offset: 2px; }
+  .btn.off { background: var(--panel2); color: var(--muted); pointer-events: none; }
+  ol { margin: 18px 0 0; padding-left: 22px; line-height: 1.55; }
+  ol li { margin-bottom: 8px; }
+  ol li::marker { color: var(--gold); font-weight: 700; }
+  .code {
+    display: block; margin: 8px 0 4px; padding: 12px; text-align: center; font: 700 22px/1.2 ui-monospace, Menlo, Consolas, monospace;
+    letter-spacing: .5px; background: var(--bg); border: 1px dashed var(--gold); border-radius: 8px; color: #fff; word-break: break-all;
+  }
+  .note { color: var(--muted); font-size: 14px; }
+  b { color: #fff; }
+  footer { text-align: center; color: var(--muted); font-size: 13px; padding: 0 20px 32px; }
+</style>
+</head>
+<body>
+<div class="band"></div>
+<header class="hero">
+  <img src="/skins/volcan/logo.webp" alt="TicoVibes">
+  <h1>Descargá TicoVibes</h1>
+  <p class="sub">La app para teléfonos y tablets Android, y para Fire TV.</p>
+  <div class="version" id="version"></div>
+</header>
+
+<main>
+  <section class="card" id="phone">
+    <h2>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10.5 18.5h3"/></svg>
+      Teléfono o tablet
+    </h2>
+    <p class="lead">Android 5 o más nuevo.</p>
+    <a class="btn off" id="dl" href="/app/android.apk" download="TicoVibes.apk">Descargar TicoVibes</a>
+    <ol>
+      <li>Tocá <b>Descargar TicoVibes</b> desde el teléfono.</li>
+      <li>Cuando termine, abrí el archivo <b>TicoVibes.apk</b> (en la notificación o en <b>Descargas</b>).</li>
+      <li>Si sale el aviso de <b>apps desconocidas</b>, tocá <b>Configuración</b>, activá <b>Permitir de esta fuente</b> y volvé.</li>
+      <li>Tocá <b>Instalar</b> y luego <b>Abrir</b>.</li>
+    </ol>
+    <p class="note">Las siguientes versiones se instalan solas desde la app con el botón <b>Instalar</b>.</p>
+  </section>
+
+  <section class="card" id="firetv">
+    <h2>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+      Fire TV
+    </h2>
+    <p class="lead">Fire TV Stick, Fire TV Cube o tele con Fire TV.</p>
+    <ol>
+      <li>En el Fire TV, buscá e instalá la app gratis <b>Downloader</b> (el ícono naranja).</li>
+      <li>Andá a <b>Configuración → Mi Fire TV → Opciones para desarrolladores → Instalar apps desconocidas</b> y activá <b>Downloader</b>.
+        <div class="note">¿No ves “Opciones para desarrolladores”? En <b>Mi Fire TV → Acerca de</b>, presioná 7 veces el botón del centro sobre el nombre del aparato.</div>
+      </li>
+      <li>Abrí <b>Downloader</b> y escribí esta dirección:
+        <span class="code" id="tvurl">ticovibes.hernanshic.com/tv</span>
+      </li>
+      <li>Tocá <b>Go</b>, esperá la descarga y elegí <b>Instalar</b>. Al final, <b>Abrir</b>.</li>
+    </ol>
+    <p class="note">TicoVibes aparece en tus apps. Para tenerla a mano, movela a la fila de inicio.</p>
+  </section>
+</main>
+
+<footer>Desarrollado por El Perezoso Digital</footer>
+
+<script>
+  // La dirección corta usa el dominio por el que se abrió esta página.
+  if (location.host) document.getElementById('tvurl').textContent = location.host + '/tv';
+  // Resaltar la tarjeta del aparato desde el que se abrió.
+  const ua = navigator.userAgent;
+  const mine = /AFT|Fire TV|AmazonWebAppPlatform/i.test(ua) ? 'firetv' : /Android/i.test(ua) ? 'phone' : '';
+  if (mine) {
+    const card = document.getElementById(mine);
+    card.classList.add('mine');
+    card.querySelector('h2').insertAdjacentHTML('beforeend', '<span class="tag">Este aparato</span>');
+    if (mine === 'firetv') card.parentNode.prepend(card);
+  }
+  fetch('/api/app/android').then((r) => (r.ok ? r.json() : null)).then((v) => {
+    const dl = document.getElementById('dl');
+    const ver = document.getElementById('version');
+    if (!v) { ver.textContent = 'Todavía no hay una versión publicada. Probá de nuevo más tarde.'; return; }
+    dl.classList.remove('off');
+    ver.textContent = `Versión ${v.versionName} · ${(v.size / 1048576).toFixed(1)} MB`;
+  }).catch(() => {});
+</script>
+</body>
+</html>

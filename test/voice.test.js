@@ -131,13 +131,36 @@ test('puerto público: la página y la música sí; video y administración no',
   assert.strictEqual((await fetch(`${vbase}/stream/${song.id}`, { headers: basic })).status, 200);
   // El administrador tampoco administra desde internet.
   for (const pth of ['/api/libraries', '/api/fs', '/api/admin/users', '/api/rescan', '/api/metadata', '/api/requests',
-    `/download/${movie.id}`, `/api/download/${movie.id}/status`, '/app/android.apk', '/api/status']) {
+    `/download/${movie.id}`, `/api/download/${movie.id}/status`, '/api/status']) {
     assert.strictEqual((await fetch(`${vbase}${pth}`, { headers: basic })).status, 404, pth);
   }
   const setup = await fetch(`${vbase}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.strictEqual(setup.status, 404);
   // En casa todo sigue igual.
   assert.strictEqual((await fetch(`${base}/api/libraries`, { headers: basic })).status, 200);
+});
+
+test('puerto público: la página para bajar la app y el APK sí salen a internet, sin usuario', async () => {
+  const dir = path.join(root, 'data', 'apps', 'android');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'TicoVibes.apk'), Buffer.alloc(2048, 7));
+  fs.writeFileSync(path.join(dir, 'version.json'), '{"versionCode": 123, "versionName": "0.2.23"}');
+  const page = await fetch(`${vbase}/apps`);
+  assert.strictEqual(page.status, 200);
+  assert.match(page.headers.get('content-type'), /text\/html/);
+  assert.match(await page.text(), /Fire TV/);
+  const infoRes = await fetch(`${vbase}/api/app/android`);
+  const info = await infoRes.json();
+  assert.strictEqual(infoRes.status, 200, JSON.stringify(info));
+  assert.strictEqual(info.versionCode, 123);
+  const tv = await fetch(`${vbase}/tv`, { redirect: 'manual' });
+  assert.strictEqual(tv.status, 302);
+  assert.strictEqual(tv.headers.get('location'), '/app/android.apk');
+  const apk = await fetch(`${vbase}/app/android.apk`);
+  assert.strictEqual(apk.status, 200);
+  assert.strictEqual((await apk.arrayBuffer()).byteLength, 2048);
+  // Lo demás de /app/ sigue cerrado.
+  assert.strictEqual((await fetch(`${vbase}/app/otra.apk`)).status, 404);
 });
 
 test('enlace firmado: la música funciona por internet; el video solo en casa', async () => {
