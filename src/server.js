@@ -276,8 +276,15 @@ async function listDirs(dir) {
   } catch (err) {
     return { path: full, parent: parentOf(full), dirs: [], error: `No se puede abrir: ${err.code || err.message}` };
   }
-  const dirs = entries
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('$') && e.name !== 'System Volume Information')
+  // Los accesos directos de tipo enlace (symlink/junction, p. ej. un disco montado como carpeta) cuentan si apuntan a una carpeta.
+  const isDir = async (e) => {
+    if (e.isDirectory()) return true;
+    if (!e.isSymbolicLink()) return false;
+    try { return (await fs.promises.stat(path.join(full, e.name))).isDirectory(); } catch { return false; }
+  };
+  const visible = entries.filter((e) => !e.name.startsWith('.') && !e.name.startsWith('$') && e.name !== 'System Volume Information');
+  const flags = await Promise.all(visible.map(isDir));
+  const dirs = visible.filter((e, i) => flags[i])
     .map((e) => ({ name: e.name, path: path.join(full, e.name) }))
     .sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true, sensitivity: 'base' }));
   return { path: full, parent: parentOf(full), dirs };
