@@ -1,6 +1,17 @@
 package cr.ticovibes.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -87,28 +98,109 @@ fun ProfilesScreen(users: List<UserProfile>, api: Api, isTv: Boolean, onLoggedIn
     }
 
     chosen?.let { u ->
-        val pinFocus = remember { FocusRequester() }
-        LaunchedEffect(u.id) { runCatching { pinFocus.requestFocus() } }
-        AlertDialog(
-            onDismissRequest = { chosen = null },
-            containerColor = CR.AzulPanel,
-            shape = RoundedCornerShape(8.dp),
-            title = { Text("PIN de ${u.name}") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        pin, { pin = it.filter(Char::isDigit).take(8) },
-                        label = { Text("PIN") }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
-                        modifier = Modifier.focusRequester(pinFocus),
-                    )
-                    error?.let { Spacer(Modifier.height(6.dp)); Text(it, color = MaterialTheme.colorScheme.error) }
+        PinPad(
+            user = u, api = api, busy = busy, error = error,
+            onSubmit = { pinValue -> login(u, pinValue) },
+            onCancel = { chosen = null; error = null },
+        )
+    }
+}
+
+/**
+ * Pantalla de clave como la de HRE: fondo oscuro, una tarjeta centrada con el logo del tema
+ * del usuario, "Ingrese su clave", círculos que se llenan y teclado 3x4 de teclas blancas.
+ * Funciona con el dedo, con las flechas del control remoto y con sus teclas numéricas.
+ */
+@Composable
+fun PinPad(user: UserProfile, api: Api, busy: Boolean, error: String?, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
+    val t = Themes.byId(user.theme)
+    var pin by remember(user.id) { mutableStateOf("") }
+    LaunchedEffect(error) { if (error != null) pin = "" }
+    fun type(d: Char) { if (!busy && pin.length < 8) pin += d }
+    fun back() { pin = pin.dropLast(1) }
+    fun submit() { if (!busy && pin.isNotEmpty()) onSubmit(pin) }
+    val firstKey = remember { FocusRequester() }
+    LaunchedEffect(user.id) { runCatching { firstKey.requestFocus() } }
+    androidx.activity.compose.BackHandler(onBack = onCancel)
+
+    Box(
+        Modifier.fillMaxSize()
+            .background(Color(0xFF0B0D12))
+            .onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val code = e.nativeKeyEvent.keyCode
+                when (code) {
+                    in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9 -> { type('0' + (code - android.view.KeyEvent.KEYCODE_0)); true }
+                    in android.view.KeyEvent.KEYCODE_NUMPAD_0..android.view.KeyEvent.KEYCODE_NUMPAD_9 -> { type('0' + (code - android.view.KeyEvent.KEYCODE_NUMPAD_0)); true }
+                    android.view.KeyEvent.KEYCODE_DEL -> { back(); true }
+                    android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> { submit(); true }
+                    else -> false
                 }
             },
-            confirmButton = { TvButton("Entrar", Icons.Filled.ArrowForward) { login(u, pin); chosen = null } },
-            dismissButton = { TvButton("Cancelar", null, primary = false) { chosen = null } },
-        )
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .padding(16.dp)
+                .widthIn(max = 380.dp)
+                .fillMaxWidth()
+                .background(Color(0xFF161A22), RoundedCornerShape(20.dp))
+                .border(1.dp, Color(0xFF2A303C), RoundedCornerShape(20.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val logo = remember(t.id) { ImageRequest.Builder(ctx).data("${api.baseUrl}/skins/${t.id}/logo.webp").crossfade(true).build() }
+            AsyncImage(logo, "TicoVibes", Modifier.size(120.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(user.name, color = Color(0xFF9AA3B2), fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
+            Text("Ingrese su clave", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                repeat(maxOf(6, pin.length)) { i ->
+                    val filled = i < pin.length
+                    Box(
+                        Modifier.size(16.dp)
+                            .border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                            .background(if (filled) Color.White else Color.Transparent, CircleShape)
+                    )
+                }
+            }
+            Box(Modifier.height(30.dp), Alignment.Center) {
+                when {
+                    busy -> CircularProgressIndicator(Modifier.size(20.dp), color = t.accent, strokeWidth = 2.dp)
+                    error != null -> Text(error, color = Color(0xFFFF6B6B), fontSize = 13.sp)
+                }
+            }
+            val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "ok", "0", "del")
+            keys.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { k ->
+                        val dark = k == "ok"
+                        Box(
+                            Modifier.weight(1f).height(60.dp)
+                                .then(if (k == "1") Modifier.focusRequester(firstKey) else Modifier)
+                                .tvFocusable(RoundedCornerShape(12.dp), grow = 1.06f) {
+                                    when (k) { "ok" -> submit(); "del" -> back(); else -> type(k[0]) }
+                                }
+                                .background(if (dark) Color(0xFF2A303C) else Color.White),
+                            Alignment.Center,
+                        ) {
+                            when (k) {
+                                "ok" -> Icon(Icons.Filled.Check, "Entrar", tint = Color.White, modifier = Modifier.size(28.dp))
+                                "del" -> Icon(Icons.AutoMirrored.Filled.Backspace, "Borrar", tint = Color(0xFF161A22), modifier = Modifier.size(26.dp))
+                                else -> Text(k, color = Color(0xFF161A22), fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("Desarrollado por El Perezoso Digital", color = Color(0xFF6B7280), fontSize = 11.sp)
+        }
     }
 }
 
