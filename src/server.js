@@ -455,7 +455,7 @@ function publicAllowed(req, p) {
   }
   if (/^\/api\/users\/[a-f0-9]{12}\/avatar$/.test(p)) return m === 'GET'; // foto en "¿Quién está viendo?"
   if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/')) return false;
-  if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // películas: solo en casa/Tailscale
+  if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // descargas de películas: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos
 }
 

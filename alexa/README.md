@@ -45,7 +45,7 @@ Opcional y más seguro: copia el **Skill ID** (amzn1.ask.skill…) y ponlo en `s
 ## Si algo no funciona
 
 - "No pude hablar con TicoVibes": la PC está apagada, TicoVibes no corre, o el túnel está caído
-  (`Get-Service cloudflared` en la PC; en Cloudflare el túnel debe verse Healthy).
+  (`Get-ScheduledTask 'TicoVibes Cloudflare'` en la PC; en Cloudflare el túnel debe verse Healthy).
 - "Token inválido": el token de `config.js` no coincide con `voiceToken` del servidor.
 - Alexa no entiende un título raro: di "pon la película …" o pídelo por partes. Si un nombre
   falla mucho, avísame y agrego sinónimos.
