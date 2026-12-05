@@ -71,6 +71,7 @@ class PlayerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = Prefs(this)
+        cr.ticovibes.app.ui.Themes.current = cr.ticovibes.app.ui.Themes.byId(prefs.theme)
         queue = parseQueue(intent.getStringExtra(EXTRA_QUEUE) ?: "[]")
         if (queue.isEmpty()) { finish(); return }
         val start = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(queue.indices)

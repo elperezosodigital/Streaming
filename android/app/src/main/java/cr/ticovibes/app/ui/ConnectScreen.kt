@@ -2,9 +2,10 @@ package cr.ticovibes.app.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,13 +18,15 @@ import androidx.compose.ui.unit.dp
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.AuthException
 import cr.ticovibes.app.data.Prefs
+import cr.ticovibes.app.data.ServerKind
 import kotlinx.coroutines.launch
 
-/** Primera pantalla: dirección del servidor de Windows y contraseña (si tiene). */
+/** Primera pantalla: dirección del servidor de Windows. Después se elige el perfil. */
 @Composable
-fun ConnectScreen(prefs: Prefs, onConnected: () -> Unit) {
+fun ConnectScreen(prefs: Prefs, onServer: (ServerKind) -> Unit, onLegacyConnected: () -> Unit) {
     var server by remember { mutableStateOf(prefs.server) }
     var password by remember { mutableStateOf(prefs.password) }
+    var legacy by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -34,10 +37,19 @@ fun ConnectScreen(prefs: Prefs, onConnected: () -> Unit) {
         scope.launch {
             try {
                 val api = Api(server, password)
-                api.library()
-                prefs.server = api.baseUrl
-                prefs.password = password
-                onConnected()
+                if (legacy) {
+                    api.library()
+                    prefs.server = api.baseUrl; prefs.password = password; prefs.logout()
+                    onLegacyConnected()
+                } else {
+                    val kind = api.serverKind()
+                    prefs.server = api.baseUrl
+                    if (kind is ServerKind.Legacy) {
+                        // Servidor sin usuarios: probar sin contraseña, o pedirla.
+                        try { api.library(); prefs.password = ""; prefs.logout(); onLegacyConnected() }
+                        catch (e: AuthException) { legacy = true; error = "Este servidor pide contraseña." }
+                    } else onServer(kind)
+                }
             } catch (e: AuthException) {
                 error = "La contraseña no es correcta."
             } catch (e: Exception) {
@@ -64,11 +76,11 @@ fun ConnectScreen(prefs: Prefs, onConnected: () -> Unit) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
             OutlinedTextField(
                 value = server,
-                onValueChange = { server = it },
+                onValueChange = { server = it; legacy = false },
                 label = { Text("Dirección del servidor") },
                 placeholder = { Text("192.168.1.50:8080") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
@@ -76,25 +88,21 @@ fun ConnectScreen(prefs: Prefs, onConnected: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall, color = CR.Texto2,
                 modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
             )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Contraseña (si el servidor tiene)") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(20.dp))
-            Button(
-                onClick = { connect() },
-                enabled = !busy,
-                shape = RoundedCornerShape(6.dp),
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) {
-                if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = CR.Blanco, strokeWidth = 2.dp)
-                else Text("Conectar", fontWeight = FontWeight.Bold)
+            if (legacy) {
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Contraseña del servidor") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(14.dp))
             }
+            Spacer(Modifier.height(6.dp))
+            if (busy) CircularProgressIndicator(color = CR.Rojo)
+            else TvButton("Conectar", Icons.Filled.ArrowForward, modifier = Modifier.fillMaxWidth()) { connect() }
             error?.let {
                 Spacer(Modifier.height(14.dp))
                 Text(it, color = MaterialTheme.colorScheme.error)

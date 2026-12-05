@@ -7,19 +7,73 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+class NotFoundException : Exception("No existe")
+
 data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean, val updatedAt: Long)
 
-class AuthException : Exception("Contraseña incorrecta")
+class AuthException(val needsLogin: Boolean = false) : Exception("Contraseña incorrecta")
+
+/** Perfil para la pantalla "¿Quién está viendo?". */
+data class UserProfile(val id: String, val name: String, val color: String?, val theme: String?, val isAdmin: Boolean, val hasPin: Boolean) {
+    companion object {
+        fun fromJson(o: JSONObject) = UserProfile(
+            o.getString("id"), o.optString("name"), o.optStringOrNull("color"), o.optStringOrNull("theme"),
+            o.optBoolean("isAdmin"), o.optBoolean("hasPin"),
+        )
+    }
+}
+
+data class Login(val token: String, val user: UserProfile)
+
+/** Qué tipo de servidor es: con usuarios, recién instalado (sin usuarios) o viejo (sin cuentas). */
+sealed interface ServerKind {
+    data class Profiles(val users: List<UserProfile>) : ServerKind
+    data object NeedsSetup : ServerKind
+    data object Legacy : ServerKind
+}
 
 /** Cliente del servidor TicoVibes (src/server.js). */
-class Api(serverUrl: String, private val password: String) {
+class Api(serverUrl: String, private val password: String, private val token: String = "") {
 
     val baseUrl: String = normalize(serverUrl)
 
     /** El servidor solo revisa la contraseña de Basic auth; el usuario puede ser cualquiera. */
-    val authHeader: String? =
-        if (password.isEmpty()) null
-        else "Basic " + Base64.encodeToString("ticovibes:$password".toByteArray(), Base64.NO_WRAP)
+    val authHeader: String? = when {
+        token.isNotEmpty() -> "Bearer $token"
+        password.isNotEmpty() -> "Basic " + Base64.encodeToString("ticovibes:$password".toByteArray(), Base64.NO_WRAP)
+        else -> null
+    }
+
+    // ---------- Usuarios ----------
+
+    suspend fun serverKind(): ServerKind {
+        val setup = runCatching { JSONObject(request("/api/setup", "GET", auth = false)) }.getOrNull()
+        if (setup?.optBoolean("needsSetup") == true) return ServerKind.NeedsSetup
+        return try {
+            val arr = org.json.JSONArray(request("/api/users", "GET", auth = false))
+            ServerKind.Profiles((0 until arr.length()).map { UserProfile.fromJson(arr.getJSONObject(it)) })
+        } catch (e: NotFoundException) {
+            ServerKind.Legacy
+        } catch (e: AuthException) {
+            ServerKind.Legacy // servidor viejo con contraseña única
+        }
+    }
+
+    suspend fun login(userId: String, pin: String): Login {
+        val o = JSONObject(request("/api/login", "POST", JSONObject().put("userId", userId).put("pin", pin), auth = false))
+        return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
+    }
+
+    suspend fun setup(name: String, pin: String): Login {
+        request("/api/setup", "POST", JSONObject().put("name", name).put("pin", pin), auth = false)
+        val users = (serverKind() as? ServerKind.Profiles)?.users.orEmpty()
+        val me = users.firstOrNull { it.name == name } ?: users.first()
+        return login(me.id, pin)
+    }
+
+    suspend fun saveTheme(theme: String) { request("/api/me", "PUT", JSONObject().put("theme", theme)) }
+
+    suspend fun logout() { runCatching { request("/api/logout", "POST") } }
 
     val headers: Map<String, String> get() = authHeader?.let { mapOf("Authorization" to it) } ?: emptyMap()
 
@@ -84,17 +138,25 @@ class Api(serverUrl: String, private val password: String) {
 
     private suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
 
-    private suspend fun request(path: String, method: String): String = withContext(Dispatchers.IO) {
+    private suspend fun request(path: String, method: String, body: JSONObject? = null, auth: Boolean = true): String = withContext(Dispatchers.IO) {
         val conn = URL(baseUrl + path).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
             conn.connectTimeout = 6000
             conn.readTimeout = 60000
-            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            if (auth) authHeader?.let { conn.setRequestProperty("Authorization", it) }
             conn.setRequestProperty("Accept", "application/json")
-            if (method == "POST") { conn.doOutput = true; conn.outputStream.close() }
+            if (method == "POST" || method == "PUT") {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { out -> body?.let { out.write(it.toString().toByteArray()) } }
+            }
             when (val code = conn.responseCode) {
-                401 -> throw AuthException()
+                401 -> {
+                    val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                    throw AuthException(err?.contains("needsLogin") == true || token.isNotEmpty())
+                }
+                404 -> throw NotFoundException()
                 in 200..299 -> conn.inputStream.bufferedReader().use { it.readText() }
                 else -> throw Exception("El servidor respondió $code")
             }

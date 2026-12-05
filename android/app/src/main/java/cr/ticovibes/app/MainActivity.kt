@@ -18,12 +18,18 @@ import androidx.lifecycle.lifecycleScope
 import cr.ticovibes.app.data.AuthException
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
+import cr.ticovibes.app.data.Login
 import cr.ticovibes.app.data.Prefs
+import cr.ticovibes.app.data.ServerKind
+import cr.ticovibes.app.data.UserProfile
 import cr.ticovibes.app.ui.*
 import kotlinx.coroutines.launch
 
 sealed interface Screen {
     data object Connect : Screen
+    data object Loading : Screen
+    data class Profiles(val users: List<UserProfile>) : Screen
+    data object Setup : Screen
     data object Home : Screen
     data class Movie(val id: String) : Screen
     data class Series(val key: String) : Screen
@@ -60,27 +66,41 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        stack.add(if (prefs.isConfigured) Screen.Home else Screen.Connect)
-        if (prefs.isConfigured) reload()
+        Themes.current = Themes.byId(prefs.theme)
+        when {
+            !prefs.isConfigured -> stack.add(Screen.Connect)
+            prefs.isLoggedIn || prefs.password.isNotEmpty() -> { stack.add(Screen.Home); reload() }
+            else -> { stack.add(Screen.Loading); chooseProfile() }
+        }
 
         setContent {
             TicoTheme {
                 Surface(Modifier.fillMaxSize(), color = CR.AzulNoche) {
-                    val api = remember(prefs.server, prefs.password, stack.size) { prefs.api() }
+                    val api = remember(prefs.server, prefs.password, prefs.token, stack.size, stack.lastOrNull()) { prefs.api() }
                     BackHandler(enabled = stack.size > 1) { stack.removeAt(stack.lastIndex) }
                     BackHandler(enabled = stack.size == 1 && stack.last() == Screen.Home && tab != Tab.Inicio) { tab = Tab.Inicio }
 
                     Box(Modifier.fillMaxSize()) {
                         when (val s = stack.last()) {
-                            Screen.Connect -> ConnectScreen(prefs) {
+                            Screen.Connect -> ConnectScreen(prefs, onServer = ::showServer) {
                                 stack.clear(); stack.add(Screen.Home); reload()
                             }
+                            Screen.Loading -> Box(Modifier.fillMaxSize(), androidx.compose.ui.Alignment.Center) {
+                                androidx.compose.material3.CircularProgressIndicator(color = CR.Rojo)
+                            }
+                            is Screen.Profiles -> ProfilesScreen(s.users, api, isTv, ::loggedIn) { stack.clear(); stack.add(Screen.Connect) }
+                            Screen.Setup -> SetupScreen(api, ::loggedIn)
                             Screen.Home -> HomeScreen(
                                 library, loading, error, api, prefs, tab, { tab = it }, refreshTick, isTv, nav,
                                 onReload = ::reload,
                                 onRescan = ::rescan,
                                 onChangeServer = { stack.add(Screen.Connect) },
                                 onDeviceName = { prefs.deviceName = it; RemoteControl.start(this@MainActivity) },
+                                onTheme = { t ->
+                                    Themes.current = t; prefs.theme = t.id
+                                    lifecycleScope.launch { runCatching { prefs.api().saveTheme(t.id) } }
+                                },
+                                onSwitchUser = ::switchUser,
                             )
                             is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
@@ -117,14 +137,56 @@ class MainActivity : ComponentActivity() {
                 runCatching { prefs.applyServer(api.progress()) }
                 refreshTick++
             } catch (e: AuthException) {
-                error = "La contraseña no es correcta."
-                stack.clear(); stack.add(Screen.Connect)
+                if (prefs.isLoggedIn || e.needsLogin) {
+                    // Sesión vencida o servidor con usuarios: elegir perfil otra vez.
+                    prefs.logout(); stack.clear(); stack.add(Screen.Loading); chooseProfile()
+                } else {
+                    error = "La contraseña no es correcta."
+                    stack.clear(); stack.add(Screen.Connect)
+                }
             } catch (e: Exception) {
                 error = "No se pudo conectar con el servidor (${prefs.server})."
             } finally {
                 loading = false
             }
         }
+    }
+
+    /** Pregunta al servidor qué perfiles hay (o si hay que crear el primero). */
+    private fun chooseProfile() {
+        lifecycleScope.launch {
+            try { showServer(prefs.api().serverKind()) }
+            catch (e: Exception) {
+                error = "No se pudo conectar con el servidor (${prefs.server})."
+                stack.clear(); stack.add(Screen.Connect)
+            }
+        }
+    }
+
+    private fun showServer(kind: ServerKind) {
+        stack.clear()
+        when (kind) {
+            is ServerKind.Profiles -> stack.add(Screen.Profiles(kind.users))
+            ServerKind.NeedsSetup -> stack.add(Screen.Setup)
+            ServerKind.Legacy -> { stack.add(Screen.Home); reload() }
+        }
+    }
+
+    private fun loggedIn(login: Login) {
+        prefs.saveLogin(login)
+        Themes.current = Themes.byId(prefs.theme)
+        library = null; tab = Tab.Inicio
+        stack.clear(); stack.add(Screen.Home)
+        reload()
+    }
+
+    private fun switchUser() {
+        val api = prefs.api()
+        lifecycleScope.launch { api.logout() }
+        prefs.logout()
+        library = null
+        stack.clear(); stack.add(Screen.Loading)
+        chooseProfile()
     }
 
     private fun rescan() {

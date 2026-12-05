@@ -78,8 +78,9 @@ fun TvButton(text: String, icon: ImageVector?, primary: Boolean = true, modifier
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) { Icon(icon, null); Spacer(Modifier.width(8.dp)) }
-        Text(text, fontWeight = FontWeight.Bold)
+        val c = if (primary) CR.OnAcento else CR.Blanco
+        if (icon != null) { Icon(icon, null, tint = c); Spacer(Modifier.width(8.dp)) }
+        Text(text, fontWeight = FontWeight.Bold, color = c)
     }
 }
 
@@ -99,6 +100,8 @@ fun HomeScreen(
     onRescan: () -> Unit,
     onChangeServer: () -> Unit,
     onDeviceName: (String) -> Unit,
+    onTheme: (TicoPalette) -> Unit,
+    onSwitchUser: () -> Unit,
 ) {
     val firstTab = remember { FocusRequester() }
     LaunchedEffect(isTv) { if (isTv) runCatching { firstTab.requestFocus() } }
@@ -126,7 +129,7 @@ fun HomeScreen(
 
         Box(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
             when {
-                tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onRescan, onChangeServer, onDeviceName)
+                tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onRescan, onChangeServer, onDeviceName, onTheme, onSwitchUser)
                 library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 library == null -> ErrorBox(error ?: "No se pudo cargar la biblioteca", onReload)
                 else -> when (tab) {
@@ -271,9 +274,23 @@ private fun SearchTab(library: Library, api: Api, nav: Nav) {
 }
 
 @Composable
-private fun SettingsTab(library: Library?, api: Api, prefs: Prefs, onRescan: () -> Unit, onChangeServer: () -> Unit, onDeviceName: (String) -> Unit) {
+private fun SettingsTab(
+    library: Library?, api: Api, prefs: Prefs, onRescan: () -> Unit, onChangeServer: () -> Unit,
+    onDeviceName: (String) -> Unit, onTheme: (TicoPalette) -> Unit, onSwitchUser: () -> Unit,
+) {
     var device by remember { mutableStateOf(prefs.deviceName) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp)) {
+        if (prefs.isLoggedIn) {
+            SectionTitle("Usuario")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(prefs.userName + if (prefs.isAdmin) "  (administrador)" else "", Modifier.padding(end = 16.dp))
+                TvButton("Cambiar de usuario", Icons.Filled.People, primary = false, onClick = onSwitchUser)
+            }
+        }
+        SectionTitle("Tema")
+        Text("Cada usuario elige el suyo.", color = CR.Texto2)
+        Spacer(Modifier.height(8.dp))
+        ThemePicker(Themes.current.id, onTheme)
         SectionTitle("Servidor")
         Text(api.baseUrl)
         if (library != null) {
