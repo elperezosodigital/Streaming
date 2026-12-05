@@ -11,7 +11,8 @@
 #      Con TICOVIBES_SSD_MAC=1 la tarea corre con tu usuario al iniciar sesión y antes monta el SSD Mac (APFS)
 #      en WSL con scripts\windows\montar-ssd-mac.ps1 (WSL solo existe dentro de una sesión de usuario).
 #   4. Abre el puerto 8080 en el Firewall SOLO para la red local (perfil Privado, subred local).
-#   5. Arranca el servidor y prueba que responda.
+#   5. Programa la actualización nocturna (tarea "TicoVibes - Actualizar", 4:00 AM, espera si alguien está viendo).
+#   6. Arranca el servidor y prueba que responda.
 # No pide ni guarda claves: la clave de TMDB y el PIN de administrador se ponen en la página.
 
 param(
@@ -120,6 +121,15 @@ Get-NetTCPConnection -LocalPort $Puerto -State Listen -ErrorAction SilentlyConti
   if ($p -and $p.ProcessName -eq 'node') { Stop-Process -Id $p.Id -Force }
 }
 Start-ScheduledTask -TaskName 'TicoVibes'
+
+# Actualización nocturna: 4:00 AM, espera si alguien está viendo, y baja también la app de Android más nueva.
+$argsAct = "-NoProfile -ExecutionPolicy Bypass -File `"$Carpeta\scripts\windows\actualizar.ps1`" -Carpeta `"$Carpeta`" -Rama `"$Rama`" -Puerto $Puerto -Git `"$git`""
+Register-ScheduledTask -TaskName 'TicoVibes - Actualizar' -Force -Description 'Actualiza TicoVibes cada noche' `
+  -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argsAct -WorkingDirectory $Carpeta) `
+  -Trigger (New-ScheduledTaskTrigger -Daily -At 4am) `
+  -Principal (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest) `
+  -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 3)) | Out-Null
+Write-Host 'Actualización automática programada todas las noches a las 4:00 AM.'
 
 Paso 'Firewall (solo red local)'
 Get-NetFirewallRule -DisplayName 'TicoVibes*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule

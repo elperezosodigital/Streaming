@@ -184,6 +184,22 @@ test('sigue enlaces y junctions (p. ej. un SSD montado como carpeta)', async () 
   await fetch(`${base}/api/libraries/${lib.id}`, { method: 'DELETE' });
 });
 
+test('estado para la actualización nocturna y APK de Android', async () => {
+  let st = await (await fetch(`${base}/api/status`, { headers: { Authorization: 'x' } })).json();
+  assert.strictEqual(st.watching, 0);
+  let r = await fetch(`${base}/api/app/android`, { headers: { Authorization: 'x' } });
+  assert.strictEqual(r.status, 404);
+  const dir = path.join(root, 'data', 'apps', 'android');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'TicoVibes.apk'), 'APK!');
+  fs.writeFileSync(path.join(dir, 'version.json'), '\uFEFF{"versionCode": 7, "versionName": "1.2.0"}');
+  const info = await (await fetch(`${base}/api/app/android`, { headers: { Authorization: 'x' } })).json();
+  assert.deepStrictEqual(info, { versionCode: 7, versionName: '1.2.0', size: 4, url: '/app/android.apk' });
+  r = await fetch(`${base}/app/android.apk`, { headers: { Authorization: 'x' } });
+  assert.strictEqual(r.headers.get('content-type'), 'application/vnd.android.package-archive');
+  assert.strictEqual(await r.text(), 'APK!');
+});
+
 test('mkv: ?direct=1 manda el original; elegir calidad sin ffmpeg avisa', async () => {
   const ep = (await library()).items.find((i) => i.ext === 'mkv');
   const direct = await fetch(`${base}/stream/${ep.id}?direct=1`, { headers: { Range: 'bytes=0-0' } });

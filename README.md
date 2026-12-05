@@ -75,6 +75,9 @@ Instala lo que falte (Node.js LTS, ffmpeg y Git), deja el programa en `C:\TicoVi
 programada *TicoVibes* que lo arranca al encender la PC (aunque nadie inicie sesión), abre el puerto 8080
 solo para la red de la casa y al final muestra la dirección para entrar. Volver a ejecutarlo actualiza
 el programa sin tocar `data\`. El registro queda en `C:\TicoVibes\logs\ticovibes.log`.
+Además deja la tarea *TicoVibes - Actualizar*, que cada noche a las 4:00 AM baja la versión nueva (si nadie
+está viendo nada; si hay alguien, espera hasta 2 horas) y la app de Android más reciente
+(registro en `logs\actualizar.log`).
 
 **SSD con formato Mac (APFS) leído a través de WSL.** Si el disco se monta en WSL con `apfs-fuse` (y se ve
 como `\\wsl.localhost\Ubuntu\mnt\mac`), instala así para que TicoVibes corra con tu usuario y monte el disco
@@ -138,6 +141,9 @@ Para Siri y Alexa: `voiceToken`, `voicePort` y `publicUrl` (o `VOICE_TOKEN`, `VO
 - Cada elemento trae `audioCodec`, `channels` y `atmos`. Para Atmos pide `/stream/:id` normal (va
   tal cual); `?stereo=1` solo para reproductores que no decodifican E-AC-3/TrueHD.
 - Sin sesión, la API responde 401 con `{needsLogin: true}`.
+- `GET /api/app/android` (sin sesión) da `{versionCode, versionName, size, url}` de la app Android más nueva
+  y `GET /app/android.apk` la descarga (sale de `data/apps/android/TicoVibes.apk` + `version.json`).
+- `GET /api/status` (solo desde la misma PC) da `{watching, idleSeconds}` para la actualización nocturna.
 
 ## Pruebas
 
