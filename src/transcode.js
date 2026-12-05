@@ -39,7 +39,7 @@ function probe(file) {
   return limit(() => new Promise((resolve) => {
     execFile(FFPROBE, [
       '-v', 'error',
-      '-show_entries', 'format=duration:format_tags:stream=codec_type,codec_name:stream_tags',
+      '-show_entries', 'format=duration:format_tags:stream=codec_type,codec_name,width,height,color_transfer,pix_fmt:stream_tags',
       '-of', 'json', file,
     ], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       if (err) return resolve(null);
@@ -57,6 +57,10 @@ function probe(file) {
         const info = {
           duration: Number(data.format && data.format.duration) || null,
           video: video ? video.codec_name : null,
+          width: video ? video.width || null : null,
+          height: video ? video.height || null : null,
+          // HDR10 / HLG: al convertir hay que pasarlo a colores normales (SDR) o se ve lavado.
+          hdr: video ? ['smpte2084', 'arib-std-b67'].includes(video.color_transfer) : false,
           audio: audio ? audio.codec_name : null,
           hasEmbeddedArt: streams.some((s) => s.codec_type === 'video' && ['mjpeg', 'png'].includes(s.codec_name)),
           tags: {
@@ -88,22 +92,97 @@ function extractImage(file, outFile, { seekSeconds = null, width = 480 } = {}) {
   }));
 }
 
-// Envía el video como MP4 fragmentado. Si el video ya es H.264 solo se reempaqueta
-// (rápido, casi sin CPU); si no, se convierte. startSeconds permite "saltar".
-async function streamTranscoded(item, startSeconds, req, res) {
-  const info = (await probe(item.file)) || {};
-  const copyVideo = info.video === 'h264';
+// ---------- Calidades ----------
+// Ancho máximo y tasa de bits de cada calidad. "original" no reduce nada.
+const QUALITIES = {
+  '2160': { width: 3840, bitrate: 20000 },
+  '1080': { width: 1920, bitrate: 8000 },
+  '720': { width: 1280, bitrate: 4000 },
+  '480': { width: 854, bitrate: 1500 },
+};
+
+// ---------- Tarjeta gráfica ----------
+// Probamos cada codificador por hardware con un video diminuto; el primero que funcione se usa.
+const HW_ENCODERS = [
+  { name: 'h264_nvenc', label: 'NVIDIA (NVENC)' },
+  { name: 'h264_qsv', label: 'Intel (Quick Sync)' },
+  { name: 'h264_amf', label: 'AMD (AMF)' },
+  { name: 'h264_videotoolbox', label: 'Apple (VideoToolbox)' },
+];
+const caps = { encoder: 'libx264', encoderLabel: 'Procesador (libx264)', hwaccel: false, tonemap: false };
+
+function run(args) {
+  return new Promise((resolve) => execFile(FFMPEG, args, { timeout: 15000 }, (err, stdout) => resolve(err ? null : stdout)));
+}
+
+// pref: "auto" (por defecto), "none" o un codificador concreto como "h264_nvenc".
+async function detectCapabilities(pref = 'auto') {
+  const filters = (await run(['-hide_banner', '-filters'])) || '';
+  caps.tonemap = /\bzscale\b/.test(filters) && /\btonemap\b/.test(filters);
+  if (pref === 'none') return caps;
+  const candidates = pref === 'auto' ? HW_ENCODERS : HW_ENCODERS.filter((e) => e.name === pref);
+  for (const enc of candidates) {
+    const ok = await run(['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=1280x720:d=0.5',
+      '-frames:v', '5', '-vf', 'format=nv12', '-c:v', enc.name, '-f', 'null', '-']);
+    if (ok !== null) {
+      caps.encoder = enc.name;
+      caps.encoderLabel = enc.label;
+      caps.hwaccel = true;
+      break;
+    }
+  }
+  return caps;
+}
+
+function encoderArgs(kbps) {
+  const rate = ['-b:v', `${kbps}k`, '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
+  switch (caps.encoder) {
+    case 'h264_nvenc': return ['-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', ...rate];
+    case 'h264_qsv': return ['-c:v', 'h264_qsv', '-preset', 'veryfast', ...rate];
+    case 'h264_amf': return ['-c:v', 'h264_amf', '-quality', 'speed', ...rate];
+    case 'h264_videotoolbox': return ['-c:v', 'h264_videotoolbox', '-realtime', '1', ...rate];
+    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
+      '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
+  }
+}
+
+// Arma los argumentos de ffmpeg. quality: "original" o una clave de QUALITIES.
+function buildArgs(file, info, startSeconds, quality) {
+  const q = QUALITIES[quality] || null;
+  const needsScale = q && info.width && info.width > q.width;
+  const copyVideo = info.video === 'h264' && !needsScale && !(q && info.hdr);
   const copyAudio = info.audio === 'aac' || info.audio === 'mp3';
 
   const args = ['-hide_banner', '-loglevel', 'error'];
+  // Decodificar en la GPU alivia mucho el 4K HEVC; si falla, ffmpeg sigue con el procesador.
+  if (!copyVideo && caps.hwaccel) args.push('-hwaccel', 'auto');
   if (startSeconds > 0) args.push('-ss', String(startSeconds));
-  args.push('-i', item.file, '-map', '0:v:0', '-map', '0:a:0?');
-  args.push(...(copyVideo
-    ? ['-c:v', 'copy']
-    : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p']));
+  args.push('-i', file, '-map', '0:v:0', '-map', '0:a:0?');
+
+  if (copyVideo) {
+    args.push('-c:v', 'copy');
+  } else {
+    const filters = [];
+    if (info.hdr && caps.tonemap) {
+      filters.push('zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709',
+        'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv');
+    }
+    if (needsScale) filters.push(`scale=${q.width}:-2`);
+    filters.push(caps.encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
+    // Sin calidad elegida (archivo mkv/avi en "original"): una tasa acorde al tamaño.
+    const kbps = q ? q.bitrate : (info.width >= 3000 ? 20000 : info.width >= 1600 ? 8000 : 4000);
+    args.push('-vf', filters.join(','), ...encoderArgs(kbps), '-g', '48');
+  }
   args.push(...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2']));
   args.push('-sn', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+  return args;
+}
 
+// Envía el video como MP4 fragmentado. Si el video ya es H.264 y no hay que reducirlo,
+// solo se reempaqueta (rápido, casi sin CPU). startSeconds permite "saltar".
+async function streamTranscoded(item, startSeconds, req, res, quality = 'original') {
+  const info = (await probe(item.file)) || {};
+  const args = buildArgs(item.file, info, startSeconds, quality);
   const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
   ff.stdout.pipe(res);
@@ -113,4 +192,4 @@ async function streamTranscoded(item, startSeconds, req, res) {
   ff.on('close', () => res.end());
 }
 
-module.exports = { hasFfmpeg, probe, extractImage, streamTranscoded };
+module.exports = { hasFfmpeg, probe, extractImage, streamTranscoded, detectCapabilities, buildArgs, caps, QUALITIES };

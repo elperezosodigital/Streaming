@@ -156,6 +156,30 @@ test('explorador de carpetas', async () => {
   assert.ok(names.includes('Peliculas') && names.includes('Series'));
 });
 
+test('mkv: ?direct=1 manda el original; elegir calidad sin ffmpeg avisa', async () => {
+  const ep = (await library()).items.find((i) => i.ext === 'mkv');
+  const direct = await fetch(`${base}/stream/${ep.id}?direct=1`, { headers: { Range: 'bytes=0-0' } });
+  assert.strictEqual(direct.status, 206);
+  const q = await fetch(`${base}/stream/${ep.id}?q=720`);
+  assert.strictEqual(q.status, 415);
+});
+
+test('campos para la app de Android/Fire TV', async () => {
+  const data = await library();
+  const ep = data.items.find((i) => i.category === 'show');
+  assert.strictEqual(ep.series, 'Lost');
+  assert.strictEqual(ep.poster, `/art/${ep.id}`);
+  const movie = data.items.find((i) => i.category === 'movie');
+  assert.strictEqual(movie.overview, 'Neo & Trinity.');
+});
+
+test('versiones livianas: sin ffmpeg se rechaza y no hay versión lista', async () => {
+  const movie = (await library()).items.find((i) => i.category === 'movie');
+  const r = await fetch(`${base}/api/optimize`, json('POST', { ids: [movie.id] }));
+  assert.strictEqual(r.status, 415);
+  assert.strictEqual((await fetch(`${base}/stream/${movie.id}?v=liviana`)).status, 404);
+});
+
 test('sirve el reproductor web', async () => {
   const r = await fetch(`${base}/`);
   assert.strictEqual(r.status, 200);

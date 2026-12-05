@@ -20,7 +20,7 @@ function fmtTime(s) {
 function fmtDuration(s) {
   if (!s) return '';
   const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-  return h ? `${h} h ${m} min` : `${m} min`;
+  return h ? `${h} h ${m} min` : `${Math.max(1, m)} min`;
 }
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -70,6 +70,8 @@ async function load() {
   state.ffmpeg = lib.ffmpeg;
   state.progress = progress;
   state.libraryCount = lib.libraryCount;
+  state.optimized = lib.optimized || {};
+  state.encoder = lib.encoder;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
   if (!lib.libraryCount && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
   render();
@@ -151,7 +153,7 @@ function renderMovies(main, q) {
   main.append(el('h2', { class: 'row-title' }, `Películas (${movies.length})`));
   const grid = el('div', { class: 'grid' });
   for (const it of movies) {
-    const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : null;
+    const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : isReady(it) ? '⚡ 1080p' : resolutionLabel(it) === '4K' ? '4K' : null;
     grid.append(activate(el('div', { class: 'card', title: it.plot || it.title },
       thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge }),
       el('div', { class: 'card-title' }, it.title),
@@ -309,10 +311,73 @@ async function renderLibraries(main) {
         el('button', { onclick: () => removeLibrary(lib) }, 'Eliminar'))));
   }
   main.append(grid);
+  const optimizing = renderOptimize(main);
 
-  // Mientras escanea, refrescamos la pantalla para ver el avance.
+  // Mientras escanea o convierte, refrescamos la pantalla para ver el avance.
   clearTimeout(libPoll);
-  if (scanning) libPoll = setTimeout(() => { if (route().view === 'bibliotecas') { load(); } }, 2000);
+  if (scanning || optimizing) libPoll = setTimeout(() => { if (route().view === 'bibliotecas') { load(); } }, 2000);
+}
+
+// ----- Versiones livianas (1080p preparadas por adelantado) -----
+const optChecked = new Set(); // se conserva al refrescar la pantalla cada pocos segundos
+function renderOptimize(main) {
+  if (!state.ffmpeg) return false;
+  const big = (it) => it.kind === 'video' && it.width > 1920 * 1.05;
+  const jobOf = (it) => state.optimized[it.id];
+  const groups = [];
+  for (const m of state.items.filter((i) => i.category === 'movie' && big(i)).sort((a, b) => cmp(a.title, b.title))) {
+    groups.push({ id: m.id, title: m.title, sub: [m.year, resolutionLabel(m), m.hdr ? 'HDR' : ''].filter(Boolean).join(' · '), items: [m] });
+  }
+  for (const sh of state.shows) {
+    const eps = state.items.filter((i) => i.showId === sh.id && big(i));
+    if (eps.length) groups.push({ id: sh.id, title: sh.name, sub: `Serie · ${eps.length} episodios en 4K`, items: eps });
+  }
+  main.append(el('h2', { class: 'row-title' }, 'Versiones livianas (1080p)'));
+  main.append(el('p', { class: 'card-sub' },
+    'Marca las películas o series en 4K que quieras preparar. Se convierten de a una, con prioridad baja, ',
+    `usando: ${state.encoder || 'el procesador'}. Ocupan unos 4 a 8 GB por película, en la carpeta de datos de TicoVibes. `,
+    'Si la lista está vacía, espera a que termine de leer la información de los archivos.'));
+  const box = el('div', { class: 'opt-list' });
+  const checks = [];
+  let running = false;
+  for (const g of groups) {
+    const jobs = g.items.map(jobOf).filter(Boolean);
+    const done = jobs.filter((j) => j.status === 'done').length;
+    const run = jobs.find((j) => j.status === 'running');
+    const queued = jobs.filter((j) => j.status === 'queued').length;
+    const errors = jobs.filter((j) => j.status === 'error');
+    if (run || queued) running = true;
+    const gb = jobs.reduce((n, j) => n + (j.size || 0), 0) / 1e9;
+    let status = '';
+    if (run) status = `Convirtiendo… ${Math.round((run.progress || 0) * 100)}%`;
+    else if (queued) status = 'En cola';
+    else if (errors.length) status = `Error: ${errors[0].error || 'no se pudo convertir'}`;
+    if (done) status = [status, `${done}/${g.items.length} lista${g.items.length > 1 ? 's' : ''} (${gb.toFixed(1)} GB)`].filter(Boolean).join(' · ');
+    const all = done === g.items.length;
+    const cb = el('input', { type: 'checkbox', disabled: all || !!run || !!queued, checked: optChecked.has(g.id),
+      onchange: (e) => { if (e.target.checked) optChecked.add(g.id); else optChecked.delete(g.id); } });
+    if (!cb.disabled) checks.push({ cb, id: g.id });
+    box.append(el('label', { class: 'opt-row' }, cb,
+      el('span', { class: 'opt-title' }, g.title, el('div', { class: 'card-sub' }, g.sub)),
+      el('span', { class: 'opt-status' + (errors.length && !done ? ' error' : '') }, status),
+      jobs.length ? el('button', { type: 'button', onclick: async (e) => {
+        e.preventDefault();
+        await fetch(`/api/optimize/${g.id}`, { method: 'DELETE' });
+        load();
+      } }, run || queued ? 'Cancelar' : 'Quitar') : null));
+  }
+  if (!groups.length) box.append(el('p', { class: 'card-sub' }, 'No hay videos de más de 1080p.'));
+  main.append(box);
+  if (checks.length) {
+    main.append(el('div', { class: 'toolbar' }, el('button', { class: 'primary', onclick: async () => {
+      const ids = checks.filter((c) => c.cb.checked).map((c) => c.id);
+      if (!ids.length) return;
+      optChecked.clear();
+      await fetch('/api/optimize', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
+      load();
+    } }, 'Preparar las marcadas')));
+  }
+  return running;
 }
 
 async function startScan(id) {
@@ -401,25 +466,102 @@ function position() { return state.current ? seekOffset + media().currentTime : 
 function totalDuration() {
   const it = state.current;
   if (!it) return 0;
-  if (it.needsTranscode) return it.duration || 0;
+  if (transcoding) return it.duration || 0;
   return it.duration || media().duration || 0;
 }
+
+// ---------- Calidad de imagen ----------
+// "auto" empieza con el original (lo más liviano para el servidor) y baja si el video se traba.
+const QUALITIES = [['2160', 3840, '4K'], ['1080', 1920, '1080p'], ['720', 1280, '720p'], ['480', 854, '480p']];
+let transcoding = false; // ¿el stream actual lo está convirtiendo ffmpeg?
+let activeQuality = 'original';
+let stalls = [];
+
+function resolutionLabel(it) {
+  if (!it.width) return '';
+  const q = QUALITIES.find(([, w]) => it.width >= w * 0.9);
+  return q ? q[2] : `${it.height}p`;
+}
+function availableQualities(it) {
+  // Solo calidades menores que el original.
+  return QUALITIES.filter(([, w]) => !it.width || it.width > w * 1.05);
+}
+const isReady = (it) => (state.optimized[it.id] || {}).status === 'done';
+function startQuality(it) {
+  const pref = localStorage.getItem('quality') || 'auto';
+  if (pref === 'liviana' && !isReady(it)) return 'original';
+  if (pref !== 'auto') return pref;
+  // Si hay versión liviana preparada de un video 4K, es lo más fluido.
+  if (isReady(it)) return 'liviana';
+  const remembered = localStorage.getItem('autoQuality');
+  if (remembered && availableQualities(it).some(([k]) => k === remembered)) return remembered;
+  // Un mkv 4K que no es H.264 habría que convertirlo entero en 4K: muy pesado. Mejor 1080p.
+  if (it.needsTranscode && it.videoCodec !== 'h264' && it.width > 1920 * 1.05) return '1080';
+  return 'original';
+}
+function fillQualityMenu(it) {
+  const sel = $('#quality');
+  sel.hidden = it.kind !== 'video' || !state.ffmpeg;
+  if (sel.hidden) return;
+  const pref = localStorage.getItem('quality') || 'auto';
+  const res = resolutionLabel(it);
+  const autoLabel = activeQuality === 'original' ? res || 'original' : activeQuality === 'liviana' ? '1080p ⚡' : `${activeQuality}p`;
+  const opts = [['auto', `Auto${pref === 'auto' ? ` (${autoLabel})` : ''}`],
+    ['original', `Original${res ? ` (${res}${it.hdr ? ' HDR' : ''})` : ''}`],
+    ...(isReady(it) ? [['liviana', '1080p preparada ⚡']] : []),
+    ...availableQualities(it).map(([k, , label]) => [k, label])];
+  sel.replaceChildren(...opts.map(([v, l]) => el('option', { value: v, selected: v === pref }, l)));
+}
+
+$('#quality').addEventListener('change', (e) => {
+  localStorage.setItem('quality', e.target.value);
+  if (e.target.value === 'auto') localStorage.removeItem('autoQuality');
+  activeQuality = e.target.value === 'auto' ? startQuality(state.current) : e.target.value;
+  setSource(state.current, position());
+});
+
+// Si el video se traba 3 veces en 30 segundos en modo Auto, bajamos un escalón.
+video.addEventListener('waiting', () => {
+  const it = state.current;
+  if (!it || (localStorage.getItem('quality') || 'auto') !== 'auto' || video.currentTime < 2) return;
+  const now = Date.now();
+  stalls = stalls.filter((t) => now - t < 30000).concat(now);
+  if (stalls.length < 3) return;
+  const options = ['original', ...availableQualities(it).map(([k]) => k)];
+  const from = activeQuality === 'liviana' ? '1080' : activeQuality;
+  const next = options[options.indexOf(from) + 1];
+  if (!next) return;
+  stalls = [];
+  activeQuality = next;
+  localStorage.setItem('autoQuality', next);
+  $('#now-sub').textContent = `Bajando a ${next}p para que no se trabe…`;
+  setSource(it, position());
+});
 
 function setSource(it, start) {
   const m = it.kind === 'audio' ? audio : video;
   m.querySelectorAll('track').forEach((t) => t.remove());
-  if (it.needsTranscode) {
+  const q = it.kind === 'video' && state.ffmpeg ? activeQuality : 'original';
+  const prepared = q === 'liviana';
+  transcoding = !prepared && (it.needsTranscode || q !== 'original');
+  $('#seek-wrap').hidden = !transcoding;
+  stalls = [];
+  if (transcoding) {
     seekOffset = start;
-    m.src = `/stream/${it.id}${start ? `?t=${Math.floor(start)}` : ''}`;
+    const params = new URLSearchParams();
+    if (q !== 'original') params.set('q', q);
+    if (start) params.set('t', Math.floor(start));
+    m.src = `/stream/${it.id}${params.toString() ? `?${params}` : ''}`;
   } else {
     seekOffset = 0;
-    m.src = `/stream/${it.id}`;
+    m.src = `/stream/${it.id}${prepared ? '?v=liviana' : ''}`;
     if (start) m.addEventListener('loadedmetadata', () => { m.currentTime = start; }, { once: true });
   }
   (it.subtitles || []).forEach((s, i) => {
     m.append(el('track', { kind: 'subtitles', label: s.label, srclang: s.lang || 'und',
       src: `/api/subs/${it.id}/${i}${seekOffset ? `?offset=${Math.floor(seekOffset)}` : ''}` }));
   });
+  fillQualityMenu(it);
   m.play().catch(() => {});
 }
 
@@ -438,19 +580,18 @@ async function playItem(it, queue) {
   video.hidden = !isVideo;
   audio.hidden = isVideo;
   $('#shuffle-wrap').hidden = isVideo;
-  $('#seek-wrap').hidden = !it.needsTranscode;
   $('#now-art').hidden = isVideo;
   if (!isVideo) $('#now-art').src = `/art/${it.id}`;
   $('#now-art').onerror = () => { $('#now-art').hidden = true; };
   $('#now-title').textContent = it.showId ? `${it.showName} · ${epCode(it)} · ${it.title}` : it.title;
   $('#now-sub').textContent = isVideo
-    ? [it.year, fmtDuration(it.duration)].filter(Boolean).join(' · ')
+    ? [it.year, fmtDuration(it.duration), resolutionLabel(it)].filter(Boolean).join(' · ')
     : [it.artist, it.album].filter(Boolean).join(' · ') || it.folder;
   $('#now-plot').textContent = it.plot || '';
   $('#now-plot').hidden = !it.plot;
   document.title = `${it.title} · TicoVibes`;
 
-  if (it.needsTranscode && !it.duration) {
+  if (isVideo && !it.duration) {
     const info = await fetch(`/api/info/${it.id}`).then((r) => r.json()).catch(() => ({}));
     it.duration = info.duration ? Math.round(info.duration) : null;
   }
@@ -460,6 +601,7 @@ async function playItem(it, queue) {
   const p = isVideo ? state.progress[it.id] : null;
   const start = p && !p.finished && p.t > 5 ? p.t : 0;
   $('#restart').hidden = !start;
+  activeQuality = isVideo ? startQuality(it) : 'original';
   setSource(it, start);
   if (isVideo) window.scrollTo({ top: 0, behavior: 'smooth' });
 
@@ -521,7 +663,7 @@ video.addEventListener('pause', () => saveProgress(true));
 video.addEventListener('timeupdate', () => {
   saveProgress(false);
   const it = state.current;
-  if (!it || !it.needsTranscode) return;
+  if (!it || !transcoding) return;
   const t = position();
   if (!$('#seek').matches(':active')) $('#seek').value = Math.floor(t);
   $('#seek-time').textContent = `${fmtTime(t)} / ${fmtTime(it.duration)}`;

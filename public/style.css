@@ -40,6 +40,7 @@ audio { display: block; width: 100%; background: var(--panel); }
 #now-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #now-sub { color: var(--muted); font-size: 13px; }
 #now-controls { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
+#quality { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; }
 #now-plot { margin: 0; padding: 0 20px 12px; background: var(--panel); color: var(--muted); font-size: 13px; }
 #seek-wrap { display: flex; gap: 10px; align-items: center; padding: 6px 20px; background: var(--panel); }
 #seek { flex: 1; }
@@ -108,6 +109,12 @@ h2.row-title { font-size: 16px; margin: 22px 0 10px; }
 .form .error { color: #ff7b7b; }
 .welcome { background: var(--panel); border: 1px solid var(--line); border-left: 6px solid var(--cr-red); border-radius: 10px; padding: 16px 20px; margin: 18px 0; max-width: 680px; }
 .welcome h3 { margin: 0 0 6px; }
+.opt-list { max-width: 900px; }
+.opt-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.opt-row input { width: 18px; height: 18px; accent-color: var(--cr-red); }
+.opt-title { flex: 1; min-width: 0; }
+.opt-status { color: var(--muted); font-size: 13px; text-align: right; }
+.opt-status.error { color: #ff7b7b; }
 dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; width: min(560px, 94vw); padding: 16px 20px; }
 dialog::backdrop { background: rgba(0,0,0,.6); }
 dialog h3 { margin: 0 0 8px; }
