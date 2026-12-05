@@ -63,6 +63,53 @@ se puede pasar a los demás por TestFlight.
 cuadro **App Groups** de los dos destinos. Todo sigue funcionando; solo el widget dejaría de mostrar la
 canción (los botones siguen sirviendo).
 
+## TestFlight para tus usuarios (cuenta de desarrollador)
+
+Con TestFlight cada persona instala la app desde la app **TestFlight** de Apple, sin cables ni Xcode,
+en iPhone, iPad y Mac con chip Apple. Cada versión dura 90 días; subir una nueva la renueva.
+
+### Una sola vez
+
+1. **Elige tu prefijo** (va a ser parte del identificador de la app y no se puede cambiar después),
+   por ejemplo `com.hernanguevara.ticovibes`. Abajo lo llamamos *PREFIJO*.
+2. **Registra el identificador**: en [developer.apple.com/account](https://developer.apple.com/account) →
+   Certificates, IDs & Profiles → **Identifiers** → **+** → App IDs → App.
+   - Description: `TicoVibes`. Bundle ID: *Explicit*, `PREFIJO.app`.
+   - En Capabilities marca **App Groups**. Guarda.
+3. **Crea la app** en [App Store Connect](https://appstoreconnect.apple.com) → Apps → **+** → Nueva app:
+   plataforma iOS, nombre `TicoVibes` (si ya está tomado en la tienda, usa por ejemplo `TicoVibes Casa`;
+   no se publica), idioma Español, Bundle ID el que registraste, SKU `ticovibes`, acceso completo.
+4. **Crea la clave para GitHub**: App Store Connect → Usuarios y acceso → **Integraciones** →
+   Claves de API de App Store Connect → **+**. Nombre `GitHub`, acceso **Administrador** (hace falta
+   para que GitHub firme la app). Descarga el archivo `.p8` (Apple lo deja bajar una sola vez) y anota
+   el **ID de la clave** y el **ID del emisor** (arriba de la lista).
+5. **Tu Team ID**: en developer.apple.com/account → Membership details (10 letras y números).
+6. **Guárdalo en GitHub** (nunca lo pegues en un chat): en el repositorio → Settings →
+   Secrets and variables → Actions.
+   - Pestaña **Secrets** → New repository secret, uno por uno:
+     `APPSTORE_KEY_ID` (ID de la clave), `APPSTORE_ISSUER_ID` (ID del emisor),
+     `APPLE_TEAM_ID` (Team ID) y `APPSTORE_KEY` (abre el `.p8` con TextEdit y pega todo el texto,
+     incluidas las líneas BEGIN y END).
+   - Pestaña **Variables** → New repository variable: `BUNDLE_PREFIX` con tu *PREFIJO*.
+
+### Cada vez que quieras mandar una versión
+
+En GitHub → **Actions** → **Subir app iPhone a TestFlight** → **Run workflow**. En unos 15 minutos la
+versión aparece en App Store Connect → TestFlight.
+
+(Sin GitHub también se puede: en Xcode pon tu *PREFIJO* en `BUNDLE_PREFIX`, elige "Any iOS Device",
+menú **Product → Archive** y luego **Distribute App → TestFlight & App Store**.)
+
+### Invitar a la familia
+
+- **Hasta 100 personas que sean parte de tu cuenta** (Usuarios y acceso): entran a TestFlight sin
+  revisión de Apple. Sirve si les das un rol limitado como "Marketing".
+- **Lo más simple para ~10 personas**: App Store Connect → TestFlight → **Pruebas externas** → **+** →
+  grupo `Familia` → agrega la versión. La primera vez Apple la revisa (normalmente menos de un día);
+  en "Información de la prueba" explica que es una app para ver tu propia biblioteca en tu servidor
+  personal. Después agrega correos o activa el **enlace público** y mándalo por WhatsApp.
+- Cada persona instala **TestFlight** de la App Store, abre la invitación y toca Instalar.
+
 ## Instalarla sin Mac (Sideloadly, desde Windows)
 
 Cada vez que cambia el código, GitHub compila la app en una Mac en la nube y deja un archivo
