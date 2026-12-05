@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const os = require('os');
 const { Library, TYPE_LABELS } = require('./library');
 const { JsonStore } = require('./store');
-const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES } = require('./transcode');
+const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo } = require('./transcode');
 const { Meta } = require('./meta');
 const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
@@ -556,6 +556,18 @@ async function handle(req, res) {
     // ?direct=1 manda el archivo original con Range aunque sea mkv/avi (apps con reproductor
     // propio, como ExoPlayer en Android/Fire TV, lo leen sin convertir).
     if (url.searchParams.get('direct')) return streamFile(item, req, res);
+    // ?stereo=1 (solo música): copia AAC estéreo para navegadores que no reproducen Dolby Atmos/E-AC-3/TrueHD.
+    // Las apps y Safari piden el archivo normal, que va tal cual (con su Atmos intacto).
+    if (url.searchParams.get('stereo') && item.kind === 'audio') {
+      if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
+      const out = path.join(config.dataDir, 'stereo', `${item.id}.m4a`);
+      let fresh = false;
+      try { fresh = fs.statSync(out).mtimeMs >= item.mtime; } catch {}
+      if (!fresh) {
+        try { await makeStereo(item.file, out); } catch (e) { return sendJSON(res, 500, { error: `No se pudo convertir: ${e.message}` }); }
+      }
+      return streamFile({ file: out, size: fs.statSync(out).size, mime: 'audio/mp4' }, req, res);
+    }
     // ?v=liviana usa la versión 1080p preparada por adelantado (MP4 normal, se adelanta sin convertir).
     if (url.searchParams.get('v') === 'liviana') {
       const file = optimizer.ready(item.id);

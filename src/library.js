@@ -35,6 +35,12 @@ const AUDIO = {
   '.opus': 'audio/ogg',
   '.flac': 'audio/flac',
   '.wav': 'audio/wav',
+  // Música en Dolby Atmos: E-AC-3 suelto o TrueHD en Matroska (se envían tal cual, sin convertir).
+  '.ec3': 'audio/eac3',
+  '.eac3': 'audio/eac3',
+  '.mka': 'audio/x-matroska',
+  '.mkv': 'audio/x-matroska',
+  '.mp4': 'audio/mp4',
 };
 const IMAGE_EXT = ['.jpg', '.jpeg', '.png', '.webp'];
 const COVER_NAMES = ['poster', 'folder', 'cover', 'front', 'album', 'albumart', 'default', 'show', 'movie'];
