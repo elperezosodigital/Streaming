@@ -1,0 +1,184 @@
+package cr.ticovibes.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import cr.ticovibes.app.data.Api
+import cr.ticovibes.app.data.Library
+import cr.ticovibes.app.data.MediaItem
+
+// Música con la distribución que Hernan ya conoce (biblioteca por Álbumes / Artistas / Canciones,
+// álbum con carátula grande, botones Reproducir y Aleatorio, lista numerada), con colores TicoVibes.
+
+fun MediaItem.artistName(): String = artist ?: folder.split(" / ").first()
+fun albumTitle(folder: String, tracks: List<MediaItem>): String = tracks.first().album ?: folder.substringAfterLast(" / ")
+
+private enum class MusicView(val label: String) { Albumes("Álbumes"), Artistas("Artistas"), Canciones("Canciones") }
+
+@Composable
+fun MusicTab(library: Library, api: Api, nav: Nav) {
+    if (library.albums.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) {
+            Text("Todavía no hay música. Cuando agregues una biblioteca de música aparecerá aquí.", color = CR.Texto2)
+        }
+        return
+    }
+    var view by remember { mutableStateOf(MusicView.Albumes) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(start = 4.dp, bottom = 6.dp)) {
+            MusicView.entries.forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
+        }
+        when (view) {
+            MusicView.Albumes -> AlbumGrid(library.albums.entries.toList(), api, nav)
+            MusicView.Artistas -> {
+                val artists = remember(library) { library.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
+                LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+                    itemsIndexed(artists.keys.toList(), key = { _, it -> it }) { _, name ->
+                        Row(
+                            Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { nav.openArtist(name) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(48.dp).clip(CircleShape).background(colorFor(name)), Alignment.Center) {
+                                Text(name.take(1).uppercase(), fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Filled.ChevronRight, null, tint = CR.Texto2)
+                        }
+                        HorizontalDivider(Modifier.padding(start = 70.dp), color = CR.AzulPanel)
+                    }
+                }
+            }
+            MusicView.Canciones -> {
+                val songs = remember(library) { library.music.sortedBy { it.title.lowercase() } }
+                LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+                    itemsIndexed(songs, key = { _, it -> it.id }) { i, t ->
+                        SongRow(t, api, leadingArt = true, number = null) { nav.play(songs, i, false) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumGrid(albums: List<Map.Entry<String, List<MediaItem>>>, api: Api, nav: Nav) {
+    LazyVerticalGrid(GridCells.Adaptive(160.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+        items(albums, key = { it.key }) { (folder, tracks) ->
+            MediaCard(albumTitle(folder, tracks), tracks.first().artistName(), api.posterUrl(tracks.first()), api,
+                width = 180.dp, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }
+        }
+    }
+}
+
+@Composable
+fun ArtistScreen(name: String, library: Library, api: Api, nav: Nav) {
+    val albums = remember(library, name) { library.albums.entries.filter { (_, t) -> t.any { it.artistName() == name } } }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Text(name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 16.dp))
+        AlbumGrid(albums, api, nav)
+    }
+}
+
+@Composable
+fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean, nav: Nav) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(folder) { if (isTv) runCatching { focus.requestFocus() } }
+    val title = albumTitle(folder, tracks)
+    val artist = tracks.first().artistName()
+    val totalMin = tracks.sumOf { it.durationSec } / 60
+
+    val header: @Composable (Boolean) -> Unit = { centered ->
+        Column(horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start, modifier = Modifier.fillMaxWidth()) {
+            Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start)
+            Text(artist, style = MaterialTheme.typography.titleMedium, color = CR.Rojo, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable0 { nav.openArtist(artist) })
+            Text(listOfNotNull("${tracks.size} canciones", totalMin.takeIf { it > 0 }?.let { "$it min" }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvButton("Reproducir", Icons.Filled.PlayArrow, primary = false,
+                    modifier = Modifier.weight(1f).focusRequester(focus)) { nav.play(tracks, 0, false) }
+                TvButton("Aleatorio", Icons.Filled.Shuffle, primary = false, modifier = Modifier.weight(1f)) { nav.play(tracks.shuffled(), 0, false) }
+            }
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (maxWidth > 700.dp) {
+            // Tablet / TV: carátula a la izquierda, canciones a la derecha.
+            Row(Modifier.fillMaxSize().padding(24.dp)) {
+                Column(Modifier.width(300.dp)) {
+                    Poster(folder, api.posterUrl(tracks.first()), api, Modifier.size(300.dp).clip(RoundedCornerShape(8.dp)), Icons.Filled.Album)
+                    Spacer(Modifier.height(16.dp))
+                    header(false)
+                }
+                Spacer(Modifier.width(28.dp))
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 32.dp)) {
+                    itemsIndexed(tracks, key = { _, it -> it.id }) { i, t -> SongRow(t, api, false, i + 1) { nav.play(tracks, i, false) } }
+                }
+            }
+        } else {
+            // Celular: carátula grande centrada arriba.
+            LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 16.dp), Alignment.Center) {
+                        Poster(folder, api.posterUrl(tracks.first()), api,
+                            Modifier.fillMaxWidth(0.72f).aspectRatio(1f).clip(RoundedCornerShape(8.dp)), Icons.Filled.Album)
+                    }
+                    header(true)
+                    Spacer(Modifier.height(12.dp))
+                }
+                itemsIndexed(tracks, key = { _, it -> it.id }) { i, t -> SongRow(t, api, false, i + 1) { nav.play(tracks, i, false) } }
+            }
+        }
+    }
+}
+
+@Composable
+fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, onClick: () -> Unit) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f, onClick = onClick)
+                .padding(horizontal = 6.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (leadingArt) {
+                Poster(t.album ?: t.folder, api.posterUrl(t), api, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)), Icons.Filled.MusicNote)
+                Spacer(Modifier.width(12.dp))
+            } else if (number != null) {
+                Text("$number", color = CR.Texto2, modifier = Modifier.width(32.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (leadingArt) Text(t.artistName(), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
+            }
+            if (t.durationSec > 0) Text(formatTime(t.durationSec * 1000), color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
+        }
+        HorizontalDivider(Modifier.padding(start = if (leadingArt) 62.dp else 38.dp), color = CR.AzulPanel)
+    }
+}
+
+/** Texto tocable sin decoración (el artista en rojo, como enlace). */
+fun Modifier.clickable0(onClick: () -> Unit): Modifier = this.then(Modifier.tvFocusable(RoundedCornerShape(4.dp), grow = 1.02f, onClick = onClick))

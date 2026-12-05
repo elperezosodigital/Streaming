@@ -38,7 +38,7 @@ import kotlin.math.abs
  * al recibir el foco crece un poco y se marca con borde dorado (como el marco del escudo).
  */
 fun Modifier.tvFocusable(
-    shape: RoundedCornerShape = RoundedCornerShape(12.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(8.dp),
     grow: Float = 1.06f,
     onClick: () -> Unit,
 ): Modifier = composed {
@@ -101,10 +101,11 @@ fun MediaCard(
     progress: Float = 0f,
     width: Dp = 150.dp,
     icon: ImageVector? = null,
+    aspect: Float = 2f / 3f, // 1f para carátulas de álbum
     onClick: () -> Unit,
 ) {
     Column(Modifier.width(width).padding(6.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).tvFocusable(onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(aspect).tvFocusable(RoundedCornerShape(8.dp), onClick = onClick)) {
             Poster(title, imageUrl, api, Modifier.fillMaxSize(), icon)
             if (progress > 0f) {
                 LinearProgressIndicator(

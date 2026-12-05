@@ -28,6 +28,7 @@ sealed interface Screen {
     data class Movie(val id: String) : Screen
     data class Series(val key: String) : Screen
     data class Album(val folder: String) : Screen
+    data class Artist(val name: String) : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -49,6 +50,7 @@ class MainActivity : ComponentActivity() {
         override fun openMovie(item: MediaItem) { stack.add(Screen.Movie(item.id)) }
         override fun openSeries(key: String) { stack.add(Screen.Series(key)) }
         override fun openAlbum(folder: String) { stack.add(Screen.Album(folder)) }
+        override fun openArtist(name: String) { stack.add(Screen.Artist(name)) }
         override fun play(queue: List<MediaItem>, index: Int, resume: Boolean) {
             if (queue.isEmpty()) return
             startActivity(PlayerActivity.intent(this@MainActivity, queue, index, resume))
@@ -83,6 +85,7 @@ class MainActivity : ComponentActivity() {
                             is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav) }
+                            is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
                         }
                     }
                 }

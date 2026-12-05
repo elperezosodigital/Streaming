@@ -10,6 +10,9 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import cr.ticovibes.app.ui.NowPlaying
+import cr.ticovibes.app.ui.TicoTheme
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -42,7 +45,7 @@ class PlayerActivity : ComponentActivity() {
 
     private lateinit var prefs: Prefs
     private lateinit var player: ExoPlayer
-    private lateinit var view: PlayerView
+    private var view: PlayerView? = null
     private var session: MediaSession? = null
     private lateinit var queue: List<QueueEntry>
     private val handler = Handler(Looper.getMainLooper())
@@ -85,7 +88,8 @@ class PlayerActivity : ComponentActivity() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
-        view = PlayerView(this).apply {
+        val audioOnly = queue.all { it.audio }
+        if (!audioOnly) view = PlayerView(this).apply {
             player = this@PlayerActivity.player
             keepScreenOn = true
             setShowNextButton(queue.size > 1)
@@ -94,7 +98,8 @@ class PlayerActivity : ComponentActivity() {
             defaultArtwork = ContextCompat.getDrawable(this@PlayerActivity, R.drawable.tv_banner)
             controllerShowTimeoutMs = 4000
         }
-        setContentView(view)
+        if (audioOnly) setContent { TicoTheme { NowPlaying(player, api) { finish() } } }
+        else setContentView(view!!)
 
         val startSeconds = intent.getLongExtra(EXTRA_START_SECONDS, 0L)
         val startMs = when {
@@ -172,14 +177,15 @@ class PlayerActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // Con los controles ocultos, ◀ ▶ del control remoto saltan 10 segundos.
-        if (event.action == KeyEvent.ACTION_DOWN && !view.isControllerFullyVisible) {
+        val v = view ?: return super.dispatchKeyEvent(event) // música: la maneja Compose
+        if (event.action == KeyEvent.ACTION_DOWN && !v.isControllerFullyVisible) {
             when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> { player.seekBack(); view.showController(); return true }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> { player.seekForward(); view.showController(); return true }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { view.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> { player.seekBack(); v.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { player.seekForward(); v.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { v.showController(); return true }
             }
         }
-        return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+        return v.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
     }
 
     private fun savePosition() {

@@ -89,7 +89,7 @@ fun ConnectScreen(prefs: Prefs, onConnected: () -> Unit) {
             Button(
                 onClick = { connect() },
                 enabled = !busy,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) {
                 if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = CR.Blanco, strokeWidth = 2.dp)

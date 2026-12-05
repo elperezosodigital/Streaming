@@ -45,7 +45,27 @@ interface Nav {
     fun openMovie(item: MediaItem)
     fun openSeries(key: String)
     fun openAlbum(folder: String)
+    fun openArtist(name: String)
     fun play(queue: List<MediaItem>, index: Int, resume: Boolean)
+}
+
+/** Pestaña de texto con una raya roja debajo cuando está elegida (sin forma de pastilla). */
+@Composable
+fun UnderlineTab(label: String, selected: Boolean, icon: ImageVector? = null, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        modifier
+            .padding(horizontal = 2.dp)
+            .tvFocusable(RoundedCornerShape(6.dp), grow = 1.04f, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) { Icon(icon, null, Modifier.size(18.dp), tint = if (selected) CR.Blanco else CR.Texto2); Spacer(Modifier.width(6.dp)) }
+            Text(label, color = if (selected) CR.Blanco else CR.Texto2, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+        }
+        Spacer(Modifier.height(5.dp))
+        Box(Modifier.width(28.dp).height(3.dp).background(if (selected) CR.Rojo else Color.Transparent))
+    }
 }
 
 /** Botón que se ve bien con el control remoto. */
@@ -53,7 +73,7 @@ interface Nav {
 fun TvButton(text: String, icon: ImageVector?, primary: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
         modifier
-            .tvFocusable(RoundedCornerShape(10.dp), onClick = onClick)
+            .tvFocusable(RoundedCornerShape(6.dp), onClick = onClick)
             .background(if (primary) CR.Rojo else CR.AzulPanel)
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -96,19 +116,10 @@ fun HomeScreen(
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 Tab.entries.forEachIndexed { i, t ->
                     val selected = t == tab
-                    Row(
-                        Modifier
-                            .padding(horizontal = 3.dp)
-                            .then(if (i == 0) Modifier.focusRequester(firstTab) else Modifier)
-                            .tvFocusable(RoundedCornerShape(20.dp), onClick = { onTab(t) })
-                            .background(if (selected) CR.Rojo else Color.Transparent)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(t.icon, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(t.label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                    }
+                    UnderlineTab(
+                        t.label, selected, t.icon,
+                        if (i == 0) Modifier.focusRequester(firstTab) else Modifier,
+                    ) { onTab(t) }
                 }
             }
         }
@@ -122,7 +133,7 @@ fun HomeScreen(
                     Tab.Inicio -> HomeTab(library, api, prefs, refreshTick, nav)
                     Tab.Peliculas -> MovieGrid(library.movies.sortedBy { it.title.lowercase() }, api, prefs, nav)
                     Tab.Series -> SeriesGrid(library, api, nav)
-                    Tab.Musica -> AlbumGrid(library, api, nav)
+                    Tab.Musica -> MusicTab(library, api, nav)
                     Tab.Buscar -> SearchTab(library, api, nav)
                     Tab.Ajustes -> Unit
                 }
@@ -192,7 +203,7 @@ private fun HomeTab(library: Library, api: Api, prefs: Prefs, refreshTick: Int, 
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
                 items(library.albums.entries.take(30).toList(), key = { "a" + it.key }) { (folder, tracks) ->
                     MediaCard(tracks.first().album ?: folder.substringAfterLast(" / "), tracks.first().artist ?: "${tracks.size} canciones",
-                        api.posterUrl(tracks.first()), api, icon = Icons.Filled.Album) { nav.openAlbum(folder) }
+                        api.posterUrl(tracks.first()), api, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }
                 }
             }
         }
@@ -224,18 +235,6 @@ private fun SeriesGrid(library: Library, api: Api, nav: Nav) {
             val seasons = show.episodes.mapNotNull { it.season }.distinct().size
             MediaCard(show.name, if (seasons > 1) "$seasons temporadas" else "${show.episodes.size} episodios",
                 api.showPosterUrl(show.id), api, width = 170.dp) { nav.openSeries(show.id) }
-        }
-    }
-}
-
-@Composable
-private fun AlbumGrid(library: Library, api: Api, nav: Nav) {
-    if (library.albums.isEmpty()) return EmptyText("Todavía no hay música. Cuando agregues una carpeta de música aparecerá aquí.")
-    LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
-        items(library.albums.entries.toList(), key = { it.key }) { (folder, tracks) ->
-            MediaCard(tracks.first().album ?: folder.substringAfterLast(" / "),
-                tracks.first().artist ?: folder.substringBeforeLast(" / ", "${tracks.size} canciones"),
-                api.posterUrl(tracks.first()), api, width = 170.dp, icon = Icons.Filled.Album) { nav.openAlbum(folder) }
         }
     }
 }
@@ -368,12 +367,7 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
             if (seasons.size > 1) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 14.dp)) {
                     seasons.forEach { s ->
-                        Box(
-                            Modifier.padding(end = 8.dp)
-                                .tvFocusable(RoundedCornerShape(18.dp)) { season = s }
-                                .background(if (s == season) CR.Dorado else CR.AzulPanel)
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                        ) { Text(if (s == 0) "Otros" else "Temporada $s", color = if (s == season) CR.AzulNoche else CR.Blanco, fontWeight = FontWeight.Bold) }
+                        UnderlineTab(if (s == 0) "Otros" else "Temporada $s", s == season) { season = s }
                     }
                 }
             }
@@ -384,34 +378,6 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
                 ep.episodeLabel(), prefs.progress(ep.id), prefs.isWatched(ep.id)) {
                 nav.play(episodes, episodes.indexOf(ep), true)
             }
-        }
-    }
-}
-
-@Composable
-fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean, nav: Nav) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(folder) { if (isTv) runCatching { focus.requestFocus() } }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item {
-            Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Poster(folder, api.posterUrl(tracks.first()), api, Modifier.size(110.dp), Icons.Filled.Album)
-                Spacer(Modifier.width(16.dp))
-                Column {
-                    Text(tracks.first().album ?: folder.substringAfterLast(" / "), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text(tracks.first().artist ?: folder.substringBeforeLast(" / ", ""), color = CR.Texto2)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Row {
-                TvButton("Reproducir todo", Icons.Filled.PlayArrow, modifier = Modifier.focusRequester(focus)) { nav.play(tracks, 0, false) }
-                Spacer(Modifier.width(12.dp))
-                TvButton("Aleatorio", Icons.Filled.Shuffle, primary = false) { nav.play(tracks.shuffled(), 0, false) }
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-        itemsIndexed(tracks, key = { _, it -> it.id }) { i, t ->
-            ListRow(t.title, t.artist ?: t.ext.uppercase(), "${i + 1}") { nav.play(tracks, i, false) }
         }
     }
 }
