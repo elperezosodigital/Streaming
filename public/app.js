@@ -65,10 +65,15 @@ const THEMES = [
   ['yiguirro', 'El yigüirro que canta', ['#8c6239', '#e8d5b5', '#3e5c3a', '#d98e04']],
   ['ola', 'La ola del Pacífico', ['#0fa3b1', '#ff6b6b', '#ffd166', '#073b4c']],
 ];
+// Temas con imágenes realistas (las demás usan los dibujos SVG de public/skins/).
+const PHOTO_THEMES = new Set(['carreta']);
+const PHOTO_LOGOS = new Set(['carreta', 'volcan']);
+const themeLogo = (t) => (PHOTO_LOGOS.has(t) ? `/skins/${t}/logo.webp` : `/skins/${t}-logo.svg`);
+const themeCard = (t) => (PHOTO_THEMES.has(t) ? `/skins/${t}/tarjeta.webp` : `/skins/${t}-scene.svg`);
 function applyTheme(theme) {
   const t = THEMES.some(([id]) => id === theme) ? theme : 'volcan';
   document.documentElement.dataset.theme = t;
-  $('#brand-logo').src = `/skins/${t}-logo.svg`;
+  $('#brand-logo').src = themeLogo(t);
   localStorage.setItem('theme', t); // para la pantalla de entrada antes de saber quién es
 }
 applyTheme(localStorage.getItem('theme'));
@@ -91,7 +96,7 @@ async function showLogin() {
   box.hidden = false;
   box.replaceChildren();
   const setup = await fetch('/api/setup').then((r) => r.json()).catch(() => ({}));
-  const brand = el('div', { class: 'brand-big' }, el('img', { src: `/skins/${document.documentElement.dataset.theme}-logo.svg`, alt: '' }),
+  const brand = el('div', { class: 'brand-big' }, el('img', { src: themeLogo(document.documentElement.dataset.theme), alt: '' }),
     el('h2', {}, 'Tico', el('span', { class: 'vibes', style: 'color:var(--accent)' }, 'Vibes')));
   if (setup.needsSetup) {
     const name = el('input', { type: 'text', placeholder: 'Tu nombre', style: 'letter-spacing:0' });
@@ -379,13 +384,17 @@ function musicLibrary() {
     al.songs.sort((a, b) => ((a.disc || 1) - (b.disc || 1)) || ((a.track ?? 1e9) - (b.track ?? 1e9)) || cmp(a.title, b.title));
     al.cover = `/art/${al.songs[0].id}`;
     al.duration = al.songs.reduce((n, x) => n + (x.duration || 0), 0);
+    al.atmos = al.songs.some((x) => x.atmos);
   }
   return [...albums.values()];
 }
 
+// Distintivo "Dolby Atmos" (como el de Apple Music en los álbumes con audio espacial).
+const atmosBadge = () => el('span', { class: 'atmos-badge', title: 'Dolby Atmos: audio espacial' }, 'Dolby Atmos');
+
 function albumCard(al) {
   return activate(el('div', { class: 'card album-card' },
-    thumb(al.cover, '♪'),
+    thumb(al.cover, '♪', { badge: al.atmos ? 'ATMOS' : null }),
     el('div', { class: 'card-title' }, al.title),
     el('div', { class: 'card-sub' }, al.artist)),
   () => { location.hash = `#/musica/album/${encodeURIComponent(al.key)}`; });
@@ -396,6 +405,7 @@ function renderMusic(main, q, sub, arg) {
   const wrap = el('div', { class: 'music' });
   const side = el('aside', { class: 'music-side' });
   const links = [['recientes', 'Recientes', '🕒'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
+  if (albums.some((a) => a.atmos)) links.push(['atmos', 'Dolby Atmos', '🎧']);
   const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : (sub || 'recientes');
   side.append(el('div', { class: 'side-title' }, 'Biblioteca'));
   for (const [k, label, icon] of links) {
@@ -442,6 +452,14 @@ function renderMusic(main, q, sub, arg) {
     body.append(songTable(songs.map((x) => x.s), { showAlbum: true }));
     return;
   }
+  if (sub === 'atmos') {
+    body.append(el('h2', { class: 'music-h' }, 'Dolby Atmos'),
+      el('p', { class: 'card-sub' }, 'Música en audio espacial. Suena en espacial en el iPhone/iPad/Mac con AirPods o parlantes compatibles, y en la Fire TV con barra de sonido Atmos.'));
+    const grid = el('div', { class: 'grid square' });
+    albums.filter((a) => a.atmos).sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
+    body.append(grid);
+    return;
+  }
   if (sub === 'albumes') {
     body.append(el('h2', { class: 'music-h' }, 'Álbumes'));
     const grid = el('div', { class: 'grid square' });
@@ -483,6 +501,7 @@ function renderAlbum(body, al) {
       el('h2', {}, al.title),
       el('a', { class: 'album-artist', href: `#/musica/artista/${encodeURIComponent(al.artist)}` }, al.artist),
       el('div', { class: 'card-sub' }, [al.year, `${al.songs.length} canciones`, al.duration ? fmtDuration(al.duration) : ''].filter(Boolean).join(' · ')),
+      al.atmos ? el('div', {}, atmosBadge()) : null,
       el('div', { class: 'music-actions' },
         el('button', { class: 'primary', onclick: () => playItem(al.songs[0], al.songs) }, '▶ Reproducir'),
         el('button', { class: 'secondary', onclick: () => shufflePlay(al.songs) }, '⤮ Aleatorio'))));
@@ -508,7 +527,7 @@ function songTable(songs, { numbered = false, showAlbum = false } = {}) {
     table.append(activate(el('div', { class: 'song' + (state.current && state.current.id === s.id ? ' playing' : ''), 'data-id': s.id },
       numbered ? el('span', { class: 'n' }, s.track ?? i + 1)
         : el('img', { class: 'song-art', src: `/art/${s.id}`, alt: '', loading: 'lazy', onerror: (e) => { e.target.style.visibility = 'hidden'; } }),
-      el('span', { class: 'song-title' }, s.title, !numbered || (s.artist && s.artist !== (s.albumArtist || s.artist))
+      el('span', { class: 'song-title' }, el('span', {}, s.title, s.atmos ? atmosBadge() : null), !numbered || (s.artist && s.artist !== (s.albumArtist || s.artist))
         ? el('span', { class: 'song-artist' }, s.artist || '') : null),
       showAlbum ? el('span', { class: 'song-album' }, s.album || s.folder.split(' / ').pop()) : null,
       el('span', { class: 'd' }, s.duration ? fmtTime(s.duration) : '')),
@@ -535,7 +554,7 @@ function renderProfile(main) {
   const grid = el('div', { class: 'themes' });
   for (const [id, label, colors] of THEMES) {
     grid.append(activate(el('div', { class: 'theme-card' + (me.theme === id ? ' on' : ''), 'data-id': id },
-      el('div', { class: 'tc-scene', style: `background-image:url('/skins/${id}-scene.svg')` }, el('img', { src: `/skins/${id}-logo.svg`, alt: '' })),
+      el('div', { class: 'tc-scene', style: `background-image:url('${themeCard(id)}')` }, el('img', { src: themeLogo(id), alt: '' })),
       el('div', { class: 'tc-body' }, el('strong', {}, label), me.theme === id ? el('span', { class: 'card-sub' }, ' · el tuyo') : null,
         el('div', { class: 'tc-sw' }, ...colors.map((c) => el('i', { style: `background:${c}` }))))),
     async () => {
@@ -611,7 +630,7 @@ async function renderLibraries(main) {
 
   if (!data.libraries.length) {
     main.append(el('div', { class: 'welcome' },
-      el('div', { class: 'brand-big' }, el('img', { src: '/logo.svg', alt: '' }),
+      el('div', { class: 'brand-big' }, el('img', { src: themeLogo(document.documentElement.dataset.theme), alt: '' }),
         el('h3', {}, '¡Pura vida! Bienvenido a TicoVibes')),
       el('p', {}, 'Para empezar, crea una biblioteca: ponle un nombre, elige si son películas, series o música, ',
         'y selecciona las carpetas de tus discos. Puedes poner varias carpetas (por ejemplo, de varios SSD) en una misma biblioteca.')));
@@ -912,6 +931,14 @@ video.addEventListener('waiting', () => {
   setSource(it, position());
 });
 
+// ¿Este navegador puede reproducir el audio tal cual? (Safari sí lee E-AC-3/Atmos; Chrome y Firefox no.)
+const SPECIAL_AUDIO = { eac3: 'audio/mp4; codecs="ec-3"', ac3: 'audio/mp4; codecs="ac-3"', truehd: null, mlp: null, dts: null };
+function needsStereo(it) {
+  if (it.kind !== 'audio' || !(it.audioCodec in SPECIAL_AUDIO)) return false;
+  const type = SPECIAL_AUDIO[it.audioCodec];
+  return !type || !audio.canPlayType(type);
+}
+
 function setSource(it, start) {
   const m = it.kind === 'audio' ? audio : video;
   m.querySelectorAll('track').forEach((t) => t.remove());
@@ -928,7 +955,9 @@ function setSource(it, start) {
     m.src = `/stream/${it.id}${params.toString() ? `?${params}` : ''}`;
   } else {
     seekOffset = 0;
-    m.src = `/stream/${it.id}${prepared ? '?v=liviana' : ''}`;
+    // Música en Atmos: va tal cual (passthrough). Solo si el navegador no la puede leer, se pide una copia estéreo.
+    const stereo = needsStereo(it);
+    m.src = `/stream/${it.id}${prepared ? '?v=liviana' : stereo ? '?stereo=1' : ''}`;
     if (start) m.addEventListener('loadedmetadata', () => { m.currentTime = start; }, { once: true });
   }
   (it.subtitles || []).forEach((s, i) => {
@@ -954,7 +983,12 @@ async function playItem(it, queue) {
   document.body.classList.toggle('has-mini', !isVideo);
   video.hidden = !isVideo;
   if (!isVideo) {
-    $('#mini-title').textContent = it.title;
+    $('#mini-title').replaceChildren(it.title);
+    if (it.atmos) {
+      const b = atmosBadge();
+      if (needsStereo(it)) { b.classList.add('off'); b.textContent = 'Dolby Atmos · en estéreo aquí'; b.title = 'Esta canción es Dolby Atmos, pero este navegador la toca en estéreo. En Safari, el iPhone o la Fire TV suena en espacial.'; }
+      $('#mini-title').append(b);
+    }
     $('#mini-artist').textContent = [it.artist, it.album].filter(Boolean).join(' — ') || it.folder;
     $('#mini-art').style.visibility = 'visible';
     $('#mini-art').src = `/art/${it.id}`;

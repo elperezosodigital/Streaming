@@ -27,6 +27,12 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
   empezar en la tele y seguir en el celular.
 - **Subtítulos**: `.srt` y `.vtt` junto al video (`Pelicula.es.srt`), también los `.srt` viejos en latin1.
 - **Música**: lee artista, álbum, número de pista, año y carátula de las etiquetas de cada canción.
+- **Dolby Atmos (audio espacial)**: reconoce la música en Atmos (E-AC-3 JOC en `.m4a`/`.mp4`, TrueHD
+  Atmos en `.mkv`/`.mka`; hace falta ffmpeg 6.1 o más nuevo), la marca con el distintivo *Dolby Atmos*
+  y tiene su sección en Música. El archivo se envía tal cual, sin convertir, para que suene en espacial
+  en Safari/iPhone/Mac (AirPods) y en las apps. Si el navegador no puede leer ese audio (Chrome,
+  Firefox), pide `?stereo=1` y TicoVibes le prepara una copia AAC estéreo una sola vez (`data/stereo/`).
+  Para la música normal, lo recomendado es FLAC.
 - **Formatos**: mp4/webm se envían directo, con avance y retroceso; mkv/avi se convierten al vuelo
   con ffmpeg (si el video ya es H.264 solo se reempaqueta, casi sin gastar CPU).
 - **Calidad de imagen** (como YouTube): en el reproductor se elige Auto, Original, 1080p, 720p o 480p.
@@ -95,6 +101,8 @@ También sirven las variables de entorno `PORT`, `PASSWORD`, `DATA_DIR` y `HWACC
   `Authorization: Bearer <token>` (o `?token=` en `/stream` y `/art`). También sirve Basic con
   `nombre:PIN`.
 - `GET/PUT /api/me` (tema y PIN), `/api/progress` es por usuario, `POST /api/logout`.
+- Cada elemento trae `audioCodec`, `channels` y `atmos`. Para Atmos pide `/stream/:id` normal (va
+  tal cual); `?stereo=1` solo para reproductores que no decodifican E-AC-3/TrueHD.
 - Sin sesión, la API responde 401 con `{needsLogin: true}`.
 
 ## Pruebas

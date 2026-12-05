@@ -25,6 +25,9 @@ class Meta {
     if (info.duration) item.duration = Math.round(info.duration);
     if (info.width) { item.width = info.width; item.height = info.height; item.hdr = !!info.hdr; item.videoCodec = info.video; }
     item.hasEmbeddedArt = !!info.hasEmbeddedArt;
+    item.audioCodec = info.audio || null;
+    item.channels = info.channels || null;
+    item.atmos = !!info.atmos;
     if (item.kind !== 'audio' || !info.tags) return;
     const t = info.tags;
     if (t.title) item.title = t.title;
@@ -41,8 +44,8 @@ class Meta {
     const pending = [];
     for (const item of library.items.values()) {
       const cached = this.tags.get(item.id);
-      // v3: también guarda resolución, códec y HDR; lo leído con la versión anterior se vuelve a leer.
-      if (cached && cached.v === 3 && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
+      // v4: también guarda el audio (códec, canales, Dolby Atmos); lo leído con versiones anteriores se vuelve a leer.
+      if (cached && cached.v === 4 && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
       else pending.push(item);
     }
     if (!this.ffmpeg || !pending.length) return;
@@ -52,8 +55,9 @@ class Meta {
       const info = await probe(item.file);
       this.status.done++;
       if (!info) return;
-      const { duration, hasEmbeddedArt, tags, width, height, hdr, video } = info;
-      this.tags.set(item.id, { v: 3, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video });
+      const { duration, hasEmbeddedArt, tags, width, height, hdr, video, audio, audioProfile, channels, atmos } = info;
+      this.tags.set(item.id, { v: 4, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video,
+        audio, audioProfile, channels, atmos });
       this.apply(item, info);
     }));
     this.status.running = false;
