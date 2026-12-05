@@ -12,7 +12,9 @@
   --bg: #0a1328; --panel: #0f1d3d; --panel2: #172a57; --hover: #1d3670; --line: #22396e; --text: #e8edf7; --muted: #9fb0cf;
   --accent: #ce1126; --accent-hover: #e01a30; --accent-ink: #fff; --accent2: #f5a623;
   --band: linear-gradient(to bottom, #002b7f 0 16.66%, #fff 16.66% 33.33%, #ce1126 33.33% 66.66%, #fff 66.66% 83.33%, #002b7f 83.33%);
-  --font-display: 'Oswald', system-ui, sans-serif; --scene: url('/skins/volcan-scene.svg');
+  --font-display: 'Oswald', system-ui, sans-serif; --scene: url('/skins/volcan/cabecera.webp');
+  --scene-opacity: .5; --scene-pos: center 60%;
+  --login-bg: url('/skins/volcan/fondo.webp'); --poster-fallback: url('/skins/volcan/reserva.webp');
 }
 /* 2. La rueda de carreta */
 [data-theme="carreta"] {
@@ -23,27 +25,39 @@
   --scene-opacity: .5; --scene-pos: center 60%;
   --login-bg: url('/skins/carreta/fondo.webp'); --poster-fallback: url('/skins/carreta/reserva.webp');
 }
-@media (orientation: portrait) { [data-theme="carreta"] { --login-bg: url('/skins/carreta/inicio.webp'); } }
+@media (orientation: portrait) {
+  :root, [data-theme="volcan"] { --login-bg: url('/skins/volcan/inicio.webp'); }
+  [data-theme="carreta"] { --login-bg: url('/skins/carreta/inicio.webp'); }
+  [data-theme="guaria"] { --login-bg: url('/skins/guaria/inicio.webp'); }
+  [data-theme="yiguirro"] { --login-bg: url('/skins/yiguirro/inicio.webp'); }
+  [data-theme="ola"] { --login-bg: url('/skins/ola/inicio.webp'); }
+}
 /* 3. Guaria Morada */
 [data-theme="guaria"] {
   --bg: #160b1f; --panel: #22112f; --panel2: #301843; --hover: #3d1f55; --line: #43225c; --text: #f1e6f8; --muted: #b9a3c9;
   --accent: #9b4fd1; --accent-hover: #b565e8; --accent-ink: #fff; --accent2: #2d6a4f;
   --band: linear-gradient(90deg, #6b2c91, #c77dff 50%, #2d6a4f);
-  --font-display: 'Fraunces', Georgia, serif; --scene: url('/skins/guaria-scene.svg');
+  --font-display: 'Fraunces', Georgia, serif; --scene: url('/skins/guaria/cabecera.webp');
+  --scene-opacity: .5; --scene-pos: center 60%;
+  --login-bg: url('/skins/guaria/fondo.webp'); --poster-fallback: url('/skins/guaria/reserva.webp');
 }
 /* 4. El yigüirro que canta */
 [data-theme="yiguirro"] {
   --bg: #1d1a14; --panel: #29241b; --panel2: #383024; --hover: #45392a; --line: #4a3f2e; --text: #efe4d0; --muted: #b8a88c;
   --accent: #d98e04; --accent-hover: #f0a21a; --accent-ink: #1d1a14; --accent2: #3e5c3a;
   --band: linear-gradient(90deg, #8c6239, #d98e04 40%, #3e5c3a);
-  --font-display: 'Nunito', system-ui, sans-serif; --scene: url('/skins/yiguirro-scene.svg');
+  --font-display: 'Nunito', system-ui, sans-serif; --scene: url('/skins/yiguirro/cabecera.webp');
+  --scene-opacity: .3; --scene-pos: center 60%;
+  --login-bg: url('/skins/yiguirro/fondo.webp'); --poster-fallback: url('/skins/yiguirro/reserva.webp');
 }
 /* 5. La ola del Pacífico */
 [data-theme="ola"] {
   --bg: #06222c; --panel: #0a3240; --panel2: #0f4253; --hover: #145266; --line: #165568; --text: #e6f6f8; --muted: #94c3cc;
   --accent: #ff6b6b; --accent-hover: #ff8585; --accent-ink: #fff; --accent2: #0fa3b1;
   --band: linear-gradient(90deg, #0fa3b1, #ffd166 50%, #ff6b6b);
-  --font-display: 'Baloo 2', system-ui, sans-serif; --scene: url('/skins/ola-scene.svg');
+  --font-display: 'Baloo 2', system-ui, sans-serif; --scene: url('/skins/ola/cabecera.webp');
+  --scene-opacity: .5; --scene-pos: center 60%;
+  --login-bg: url('/skins/ola/fondo.webp'); --poster-fallback: url('/skins/ola/reserva.webp');
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -107,11 +121,15 @@ h2.row-title { font-size: 16px; margin: 22px 0 10px; }
 .thumb { transition: transform .15s; }
 .thumb { position: relative; aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; background: linear-gradient(160deg, var(--panel2), var(--bg)); }
 /* Póster de reserva del tema (si lo tiene): imagen con degradado oscuro abajo para que el título se lea */
-[data-theme="carreta"] .thumb { background: linear-gradient(transparent 40%, rgba(20,5,3,.92) 78%), var(--poster-fallback) center 75% / cover, var(--bg); }
-[data-theme="carreta"] .thumb .ph { align-items: flex-end; padding-bottom: 14px; color: var(--text); font-family: var(--font-display); font-weight: 400; text-shadow: 0 1px 3px #000; }
+.thumb { background: linear-gradient(transparent 40%, color-mix(in srgb, var(--bg) 92%, transparent) 78%), var(--poster-fallback) center 75% / cover, var(--bg); }
 .row .thumb, .ep .thumb { aspect-ratio: 16 / 9; }
 .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .thumb .ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 10px; color: var(--muted); font-weight: 600; }
+/* Póster de reserva del tema: título abajo, sobre el degradado */
+.thumb .ph { align-items: flex-end; padding-bottom: 14px; color: var(--text); font-family: var(--font-display); font-weight: 400; text-shadow: 0 1px 3px #000; }
+/* La música sin carátula no usa el póster de reserva (queda la nota musical, como en Apple Music) */
+.grid.square .thumb, .album-hero-art .thumb { background: linear-gradient(160deg, var(--panel2), var(--bg)); }
+.grid.square .thumb .ph, .album-hero-art .thumb .ph { align-items: center; padding-bottom: 10px; color: var(--muted); font-family: inherit; text-shadow: none; }
 .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(0,0,0,.5); }
 .bar > i { display: block; height: 100%; background: var(--accent); }
 .badge { position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,.75); border-radius: 4px; padding: 1px 6px; font-size: 11px; }
