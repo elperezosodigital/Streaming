@@ -1,96 +1,113 @@
-# Ver TicoVibes desde fuera de casa (Tailscale)
+# TicoVibes desde fuera de casa
 
-TicoVibes **nunca** queda abierto a internet. Usamos [Tailscale](https://tailscale.com),
-una red privada gratuita entre tus equipos:
+Dos caminos, cada uno para lo suyo:
 
 ```
-                      ┌──────────── Tu red privada Tailscale (cifrada) ────────────┐
- iPhone, Mac, Android │  https://mi-pc.tu-red.ts.net        → TicoVibes completo   │
- Fire TV, tablets ────┤  (solo tus equipos con Tailscale encendido lo ven)          │
-                      └─────────────────────────────────────────────────────────────┘
+ Música, Alexa, Siri ──▶ https://ticovibes.hernashic.com   (Cloudflare Tunnel, público)
+                         Solo: página, entrar con tu usuario/PIN, música, voz con token.
+                         Nada de películas, series ni administración.
 
- Alexa (nube de Amazon) ──▶ https://mi-pc.tu-red.ts.net:8443  (Tailscale Funnel, público)
- Siri sin VPN ──────────▶   solo /api/voice/* con token y enlaces firmados que vencen.
-                            Nada más: ni la biblioteca, ni el panel, ni las carpetas.
+ Películas y series  ──▶ https://mi-pc.tu-red.ts.net        (Tailscale, privado)
+ (y todo lo demás)       Solo tus equipos con Tailscale encendido. En casa no hace falta.
 ```
 
-- **Puerto 8080** (TicoVibes completo): solo dentro de tu red Tailscale, con HTTPS.
-- **Puerto 8081** (solo voz): es lo único que Funnel publica. Sin el token no responde
-  nada, y los enlaces de video que da vencen en 6 horas.
+| Puerto en la PC | Qué atiende                                  | Quién llega                         |
+|-----------------|----------------------------------------------|-------------------------------------|
+| 8080            | TicoVibes completo                           | La casa (red local) y Tailscale     |
+| 8081            | Solo música, login y voz (lista cerrada)     | Cloudflare Tunnel (internet)        |
 
-## 1. Instalar Tailscale
+Por qué así: el video pesa mucho y Cloudflare no quiere que sus túneles gratis se usen
+para video; además tu colección queda privada. La música es liviana y entra bien en sus reglas.
 
-1. En la PC con Windows: descarga Tailscale desde https://tailscale.com/download/windows
-   e inicia sesión (con Google, Microsoft o Apple). Esa cuenta es la "dueña" de tu red.
-2. En cada equipo, instala Tailscale e inicia sesión **con la misma cuenta**:
-   - iPhone / iPad / Mac: App Store, "Tailscale".
-   - Android: Google Play, "Tailscale".
-   - Fire TV: Amazon Appstore, "Tailscale".
-3. En la consola de Tailscale (https://login.tailscale.com/admin/dns) activa
-   **MagicDNS** y **HTTPS Certificates**.
+Ninguno de los dos abre puertos en tu router.
 
-## 2. Configurar TicoVibes
+---
 
-En `config.json` del servidor agrega:
+## Parte 1: música, Alexa y Siri con Cloudflare
+
+Necesitas: el dominio `hernashic.com` en tu cuenta de Cloudflare (ya lo tienes) y TicoVibes
+instalado en la PC (`scripts\windows\instalar.ps1`).
+
+### 1. Crear el túnel en Cloudflare (5 minutos, en el navegador)
+
+1. Entra a https://dash.cloudflare.com → **Networking** → **Tunnels** → **Create a tunnel**.
+2. Nombre: `ticovibes`. Toca **Create Tunnel**.
+3. Elige **Windows**. Cloudflare muestra un comando que termina en un token largo.
+   **Cópialo**, pero no lo ejecutes todavía ni lo pegues en ningún chat: es la llave del túnel.
+4. En la pestaña **Routes** → **Add route** → **Published application**:
+   - Subdomain: `ticovibes`
+   - Domain: `hernashic.com`
+   - Service URL: `http://127.0.0.1:8081`  ← importante: **8081**, no 8080.
+   Toca **Add route**.
+
+### 2. Conectar la PC (script)
+
+En la PC, PowerShell **como administrador**:
+
+```powershell
+cd C:\TicoVibes
+powershell -ExecutionPolicy Bypass -File scripts\windows\cloudflare.ps1
+```
+
+Te pide el comando del paso 1.3: pégalo (no se ve en pantalla) y Enter. El script instala
+`cloudflared` como servicio de Windows, ajusta `config.json`, reinicia TicoVibes y prueba que:
+
+- `https://ticovibes.hernashic.com` abre TicoVibes (solo la pestaña Música).
+- `https://ticovibes.hernashic.com/api/libraries` da 404 (la administración no sale a internet).
+
+Si lo prefieres a mano, en `config.json`:
 
 ```json
 {
-  "port": 8080,
-  "password": "una-contraseña-para-la-familia",
-  "voiceToken": "PEGA-AQUI-UN-TOKEN-LARGO",
-  "voicePort": 8081,
-  "publicUrl": "https://mi-pc.tu-red.ts.net:8443"
+  "voiceToken": "UN-TOKEN-LARGO-Y-SECRETO",
+  "publicPort": 8081,
+  "publicUrl": "https://ticovibes.hernashic.com",
+  "privateUrl": "https://mi-pc.tu-red.ts.net"
 }
 ```
 
-- Para crear el token, en PowerShell: `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`.
-  Es como una contraseña: no lo compartas. Si se filtra, cámbialo aquí, en la skill y en los Atajos.
-- `publicUrl`: el nombre de tu PC sale en la consola de Tailscale (Machines). Termina en `.ts.net`.
-- Reinicia TicoVibes (`npm start`). Debe decir `Voz (Siri/Alexa) en http://127.0.0.1:8081`.
+Para crear un token: `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`.
+El `voiceToken` va en la skill de Alexa y en los Atajos; no lo compartas.
 
-## 3. Encender HTTPS y Funnel
+### Seguridad de la parte pública
 
-En PowerShell **como administrador**:
+- Lista cerrada: cualquier ruta que no sea música, login o voz responde 404, **aunque entres como administrador**.
+  El primer administrador solo se puede crear desde la casa.
+- Ponle **PIN a todos los usuarios** (en Perfil). 5 PIN equivocados seguidos bloquean esa IP 15 minutos.
+- La voz exige el `voiceToken`; los enlaces de canciones que da vencen en 6 horas.
+- Para apagar todo lo público al instante: `Stop-Service cloudflared` (y `Start-Service cloudflared` para volver).
 
-```powershell
-# TicoVibes completo, solo para tus equipos con Tailscale, con HTTPS
-tailscale serve --bg --https=443 http://127.0.0.1:8080
+---
 
-# Solo la voz, pública en internet (para Alexa y Siri sin VPN)
-tailscale funnel --bg --https=8443 http://127.0.0.1:8081
+## Parte 2: películas y series con Tailscale
 
-# Ver qué está publicado
-tailscale funnel status
-```
+1. Instala Tailscale en la PC (https://tailscale.com/download/windows) e inicia sesión.
+2. Instala Tailscale con **la misma cuenta** en cada aparato donde quieras ver video fuera de casa:
+   iPhone/iPad/Mac (App Store), Android (Google Play), Fire TV (Amazon Appstore).
+3. En https://login.tailscale.com/admin/dns activa **MagicDNS** y **HTTPS Certificates**.
+4. En la PC, PowerShell como administrador:
 
-La primera vez que uses `funnel`, Tailscale abre una página para autorizarlo en tu red: acepta.
-Con `--bg` queda encendido aunque reinicies la PC.
+   ```powershell
+   tailscale serve --bg --https=443 http://127.0.0.1:8080
+   ```
 
-Para apagar el acceso público en cualquier momento:
+   Ahora `https://mi-pc.tu-red.ts.net` (el nombre sale en la consola de Tailscale) abre TicoVibes
+   completo, solo para tus equipos. Pon esa dirección en `privateUrl` de `config.json`.
 
-```powershell
-tailscale funnel --bg --https=8443 off
-```
+5. Si antes habías encendido Funnel (versión anterior de esta guía), apágalo:
 
-## 4. Probar
+   ```powershell
+   tailscale funnel --bg --https=8443 off
+   ```
 
-- Desde el iPhone **con datos móviles** y Tailscale encendido, abre `https://mi-pc.tu-red.ts.net`.
-  Debe pedir la contraseña y mostrar TicoVibes. Con HTTPS ya puedes "Añadir a pantalla de inicio" como app.
-- Con Tailscale **apagado**, `https://mi-pc.tu-red.ts.net` no debe abrir (es privado).
-- La voz, desde cualquier lado (cambia el token):
+En las apps (Fire TV, Android, iPhone) usa la IP de la casa cuando estés en casa y la dirección
+`.ts.net` cuando estés fuera. Si solo necesitas música fuera, usa `https://ticovibes.hernashic.com`
+y no hace falta Tailscale.
 
-  ```
-  curl -H "Authorization: Bearer TU-TOKEN" "https://mi-pc.tu-red.ts.net:8443/api/voice/search?q=shrek"
-  ```
+---
 
-## Qué queda expuesto y qué no
+## Si algo no funciona
 
-| Desde internet                         | Respuesta                                  |
-|----------------------------------------|--------------------------------------------|
-| `https://mi-pc…ts.net:8443/`           | 404, no hay sitio                          |
-| `/api/library`, `/api/fs`, bibliotecas | 404, no existen en el puerto de voz        |
-| `/api/voice/*` sin token               | 401                                        |
-| `/s/…` con firma alterada o vencida    | 403                                        |
-
-Si la PC está apagada o dormida, nada funciona desde fuera. En Windows conviene
-desactivar la suspensión (Configuración → Sistema → Inicio/apagado y suspensión).
+- La PC tiene que estar encendida y sin suspensión (Configuración → Sistema → Inicio/apagado y suspensión).
+- `Get-Service cloudflared` debe decir *Running*. En Cloudflare, el túnel debe verse **Healthy**.
+- Si el dominio abre TicoVibes con Películas y Series, la ruta apunta al 8080: cámbiala a `http://127.0.0.1:8081`.

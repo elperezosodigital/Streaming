@@ -22,7 +22,7 @@ const { Hls, playlist } = require('./hls');
 function loadConfig() {
   const file = process.env.CONFIG || path.join(__dirname, '..', 'config.json');
   let cfg = {};
-  if (fs.existsSync(file)) cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (fs.existsSync(file)) cfg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); // el Bloc de notas a veces agrega BOM
   const list = (v) => (v ? v.split(',').map((s) => s.trim()).filter(Boolean) : null);
   const root = path.join(__dirname, '..');
   return {
@@ -33,11 +33,14 @@ function loadConfig() {
     showDirs: list(process.env.SHOW_DIRS) || cfg.showDirs || [],
     musicDirs: list(process.env.MUSIC_DIRS) || cfg.musicDirs || [],
     password: process.env.PASSWORD || cfg.password || '',
-    // Voz (Siri/Alexa): token secreto, puerto aparte que solo atiende voz (para Tailscale Funnel)
-    // y dirección pública con la que se arman los enlaces firmados.
+    // Voz (Siri/Alexa): token secreto.
     voiceToken: process.env.VOICE_TOKEN || cfg.voiceToken || '',
-    voicePort: Number(process.env.VOICE_PORT || cfg.voicePort || 0),
+    // Puerto público (para Cloudflare Tunnel): solo música, login y voz. Nada de video ni administración.
+    // "voicePort" es el nombre anterior y sigue sirviendo.
+    publicPort: Number(process.env.PUBLIC_PORT || cfg.publicPort || process.env.VOICE_PORT || cfg.voicePort || 0),
+    // Dirección pública (ej. https://musica.midominio.com) y privada para video (ej. https://mi-pc.tu-red.ts.net).
     publicUrl: process.env.PUBLIC_URL || cfg.publicUrl || '',
+    privateUrl: process.env.PRIVATE_URL || cfg.privateUrl || '',
     // Perfil cuyo "Continuar viendo" usa la voz cuando el reproductor no dice quién es (por defecto, el administrador).
     voiceUser: process.env.VOICE_USER || cfg.voiceUser || '',
     // Tarjeta gráfica para convertir: "auto", "none", "h264_nvenc", "h264_qsv" o "h264_amf".
@@ -152,6 +155,21 @@ function loginResponse(res, req, user, token) {
   return sendJSON(res, 200, { token, user: users.public(user) });
 }
 
+// Bloqueo de PIN: 5 fallos seguidos desde la misma IP la bloquean 15 minutos.
+// Detrás de Cloudflare la IP real viene en CF-Connecting-IP (solo se le cree en conexiones locales, que es el túnel).
+const loginFails = new Map();
+function clientKey(req) {
+  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  return (local && req.headers['cf-connecting-ip']) || req.socket.remoteAddress || '?';
+}
+function noteLoginFail(who) {
+  const f = loginFails.get(who) || { count: 0, until: 0 };
+  f.count += 1;
+  if (f.count >= 5) { f.until = Date.now() + 15 * 60 * 1000; f.count = 0; }
+  loginFails.set(who, f);
+  if (loginFails.size > 5000) loginFails.clear();
+}
+
 // Rutas que funcionan sin haber entrado.
 async function handlePublic(req, res, url) {
   const p = url.pathname;
@@ -180,13 +198,20 @@ async function handlePublic(req, res, url) {
     return res.end(data), true;
   }
   if (p === '/api/login' && req.method === 'POST') {
+    const who = clientKey(req);
+    const lock = loginFails.get(who);
+    if (lock && lock.until > Date.now()) {
+      return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
+    }
     const body = await readBody(req);
     const user = body.userId ? users.get(body.userId) : users.findByName(body.name);
     const token = user && users.login(user.id, body.pin ?? body.password ?? '', body.device);
     if (!token) {
+      noteLoginFail(who);
       await new Promise((r) => setTimeout(r, 400)); // frena intentos repetidos
       return sendJSON(res, 401, { error: 'PIN incorrecto' }), true;
     }
+    loginFails.delete(who);
     return loginResponse(res, req, user, token), true;
   }
   if (p === '/api/logout' && req.method === 'POST') {
@@ -406,15 +431,50 @@ function streamFile(item, req, res) {
 }
 
 // ---------- Rutas ----------
-async function handle(req, res) {
+// ---------- Puerto público (Cloudflare): solo música ----------
+// Lista cerrada de lo que se puede pedir desde internet. Todo lo demás responde 404,
+// aunque quien pregunte sea el administrador.
+function publicAllowed(req, p) {
+  const m = req.method;
+  if (p.startsWith('/api/voice/') || p.startsWith('/s/')) return true; // traen su propio secreto
+  if (p === '/api/setup') return m === 'GET'; // crear el primer administrador solo desde casa
+  if (p === '/api/users' || p === '/api/login' || p === '/api/logout') return true;
+  if (p === '/api/me' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
+  const id = /^\/(?:stream|art|api\/info|api\/progress)\/([a-f0-9]{16})$/.exec(p);
+  if (id) {
+    const item = library.items.get(id[1]);
+    return !!item && item.kind === 'audio';
+  }
+  if (/^\/api\/users\/[a-f0-9]{12}\/avatar$/.test(p)) return m === 'GET'; // foto en "¿Quién está viendo?"
+  if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/')) return false;
+  if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // películas y APK: solo en casa/Tailscale
+  return m === 'GET'; // la página web y sus archivos
+}
+
+async function handle(req, res, { publicMode = false } = {}) {
   const url = new URL(req.url, 'http://localhost');
-  // La voz usa su propio token y los enlaces firmados no llevan contraseña.
-  if (await voice.route(req, res, url)) return;
   const p = url.pathname;
+  if (publicMode && !publicAllowed(req, p)) return sendJSON(res, 404, { error: 'No disponible desde internet', publicMode: true });
+  // La voz usa su propio token y los enlaces firmados no llevan contraseña.
+  if (await voice.route(req, res, url, { publicMode })) return;
   trackActivity(p, res);
   if (await handlePublic(req, res, url)) return;
   const user = currentUser(req, url);
   if (!user) return sendJSON(res, 401, { error: 'Elige tu usuario para entrar', needsLogin: true, needsSetup: users.needsSetup });
+  if (publicMode && p === '/api/library') {
+    // Desde internet solo se ve la música.
+    const all = library.toJSON();
+    return sendJSON(res, 200, { ...all, items: all.items.filter((i) => i.kind === 'audio'), shows: [],
+      ffmpeg: ffmpegAvailable, publicMode: true, onlineStatus: online.status, tagStatus: meta.status,
+      libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false } });
+  }
+  if (publicMode && p === '/api/progress' && req.method === 'GET') {
+    const mine = meta.progressFor(user.id);
+    return sendJSON(res, 200, Object.fromEntries(Object.entries(mine).filter(([id]) => {
+      const it = library.items.get(id);
+      return it && it.kind === 'audio';
+    })));
+  }
   if (needsAdmin(p, req.method) && !user.admin) return sendJSON(res, 403, { error: 'Solo el administrador puede hacer esto' });
 
   // ----- Mi usuario -----
@@ -743,6 +803,7 @@ const voice = createVoice({
   token: config.voiceToken,
   secret: config.voiceToken ? crypto.createHash('sha256').update('firma:' + config.voiceToken).digest('hex') : '',
   publicUrl: config.publicUrl,
+  privateUrl: config.privateUrl,
   streamItem,
   progressOf: (id, userId) => (userId ? meta.progressFor(userId)[id] : null),
   defaultUser: () => {
@@ -753,12 +814,6 @@ const voice = createVoice({
   },
 });
 
-// Puerto solo-voz: es lo único que se publica a internet (Tailscale Funnel) para Alexa.
-async function handleVoiceOnly(req, res) {
-  const url = new URL(req.url, 'http://localhost');
-  if (await voice.route(req, res, url)) return;
-  sendJSON(res, 404, { error: 'No encontrado' });
-}
 
 async function main() {
   ffmpegAvailable = await hasFfmpeg();
@@ -785,15 +840,16 @@ async function main() {
     console.log(`TicoVibes listo: abre http://localhost:${config.port} en tu navegador`);
   });
 
-  if (config.voicePort) {
+  if (config.publicPort) {
     http.createServer((req, res) => {
-      handleVoiceOnly(req, res).catch((err) => {
+      handle(req, res, { publicMode: true }).catch((err) => {
         console.error(err);
         if (!res.headersSent) sendJSON(res, 500, { error: 'Error interno' });
         else res.end();
       });
-    }).listen(config.voicePort, '127.0.0.1', () => {
-      console.log(`Voz (Siri/Alexa) en http://127.0.0.1:${config.voicePort} ${config.voiceToken ? '' : '(falta voiceToken: apagada)'}`);
+    }).listen(config.publicPort, '127.0.0.1', () => {
+      console.log(`Puerto público (música y voz, para Cloudflare) en http://127.0.0.1:${config.publicPort}` +
+        (config.voiceToken ? '' : ' (falta voiceToken: la voz está apagada)'));
     });
   }
 }

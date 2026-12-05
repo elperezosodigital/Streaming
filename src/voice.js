@@ -3,15 +3,18 @@
 //
 // Rutas (todas bajo /api/voice/, protegidas con un token propio):
 //   GET  /api/voice/search?q=shrek            -> mejores coincidencias
-//   POST /api/voice/play     {q|id, device?}  -> busca y manda "reproducir" a un reproductor
+//   POST /api/voice/play     {q|id, device?, here?} -> busca y manda "reproducir" a un reproductor
+//                                              (here: la música se queda en quien pregunta, ej. el Echo)
 //   POST /api/voice/control  {action, device?} pause | resume | stop | next | previous
 //   GET  /api/voice/devices                   -> reproductores conectados ahora
 //   GET  /api/voice/link/:id                  -> enlace firmado y temporal al archivo
+//   GET  /api/voice/next/:id                  -> siguiente canción del álbum (cola de Alexa)
 // Reproductores:
 //   GET  /api/remote/events?device=Sala       -> órdenes en vivo (Server-Sent Events)
 //                                              (usa la autenticación normal del sitio)
-// Enlaces firmados (Alexa y Echo Show no pueden mandar contraseña):
-//   GET  /s/:id?exp=...&sig=...               -> igual que /stream/:id, sin contraseña
+// Enlaces firmados (Alexa no puede mandar contraseña):
+//   GET  /s/:id?exp=...&sig=...               -> igual que /stream/:id, sin contraseña.
+//   Por la dirección pública (Cloudflare) solo sirven canciones; los de video llevan la privada.
 'use strict';
 
 const crypto = require('crypto');
@@ -132,7 +135,7 @@ function nextEpisode(items, showId, progressOf) {
   return { item: eps[Math.min(lastDone + 1, eps.length - 1)], t: 0 };
 }
 
-function createVoice({ library, token, secret, streamItem, publicUrl, progressOf = () => null, defaultUser = () => null }) {
+function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl, progressOf = () => null, defaultUser = () => null }) {
   const signKey = secret || crypto.randomBytes(32).toString('hex');
   const players = new Map(); // nombre -> Set de respuestas SSE abiertas
   const lastPlayed = new Map(); // nombre -> id
@@ -163,6 +166,19 @@ function createVoice({ library, token, secret, streamItem, publicUrl, progressOf
     if (!exp || exp < Date.now() / 1000) return false;
     const want = crypto.createHmac('sha256', signKey).update(`${id}.${exp}`).digest('base64url');
     return safeEqual(sig, want);
+  }
+
+  // Música: por la dirección pública (Cloudflare). Video: solo por la privada (Tailscale/casa).
+  function linkFor(req, item) {
+    const path = sign(item.id);
+    if (item.kind === 'video' && privateUrl) return privateUrl.replace(/\/$/, '') + path;
+    if (item.kind === 'video') {
+      const proto = req.headers['x-forwarded-proto'] || 'http';
+      return `${proto}://${req.headers.host}${path}`;
+    }
+    // Alexa solo reproduce MP3/AAC: lo demás (flac, ogg, Atmos) va como copia AAC estéreo.
+    const alexaOk = ['mp3', 'm4a', 'aac', 'mp4'].includes(String(item.ext || '').toLowerCase()) && !item.atmos;
+    return absolute(req, path) + (alexaOk ? '' : '&stereo=1');
   }
 
   function absolute(req, path) {
@@ -217,13 +233,15 @@ function createVoice({ library, token, secret, streamItem, publicUrl, progressOf
   }
 
   // Devuelve true si atendió la petición.
-  async function route(req, res, url) {
+  // publicMode: la petición llegó por la dirección pública, donde solo se sirve música.
+  async function route(req, res, url, { publicMode = false } = {}) {
     const p = url.pathname;
 
     let m = /^\/s\/([a-f0-9]{16})$/.exec(p);
     if (m) {
       const item = library.items.get(m[1]);
       if (!item || !signatureOk(m[1], url)) { send(res, 403, { error: 'Enlace vencido o inválido' }); return true; }
+      if (publicMode && item.kind !== 'audio') { send(res, 403, { error: 'El video solo se ve por Tailscale o en casa' }); return true; }
       await streamItem(item, req, res, url);
       return true;
     }
@@ -251,7 +269,21 @@ function createVoice({ library, token, secret, streamItem, publicUrl, progressOf
     if (m && req.method === 'GET') {
       const item = library.items.get(m[1]);
       if (!item) { send(res, 404, { error: 'No existe' }); return true; }
-      send(res, 200, { ...pub(item), url: absolute(req, sign(item.id)), mime: item.needsTranscode ? 'video/mp4' : item.mime });
+      send(res, 200, { ...pub(item), url: linkFor(req, item), mime: item.needsTranscode ? 'video/mp4' : item.mime });
+      return true;
+    }
+
+    // Siguiente canción del mismo álbum/carpeta (para la cola de Alexa).
+    m = /^\/api\/voice\/next\/([a-f0-9]{16})$/.exec(p);
+    if (m && req.method === 'GET') {
+      const cur = library.items.get(m[1]);
+      if (!cur || cur.kind !== 'audio') { send(res, 404, { error: 'No existe' }); return true; }
+      const album = items.filter((i) => i.kind === 'audio' && i.folder === cur.folder)
+        .sort((a, b) => ((a.disc || 0) - (b.disc || 0)) || ((a.track || 0) - (b.track || 0)) ||
+          String(a.file).localeCompare(String(b.file), 'es', { numeric: true }));
+      const next = album[album.findIndex((i) => i.id === cur.id) + 1];
+      if (!next) { send(res, 404, { error: 'Fin del álbum' }); return true; }
+      send(res, 200, { ...pub(next), url: linkFor(req, next), mime: next.mime });
       return true;
     }
 
@@ -285,8 +317,10 @@ function createVoice({ library, token, secret, streamItem, publicUrl, progressOf
         }
       }
       if (!item) { send(res, 404, { error: 'No encontré nada con ese nombre', speech: `No encontré ${body.q || 'eso'} en tu biblioteca.` }); return true; }
-      const link = absolute(req, sign(item.id));
-      const device = pickDevice(body.device);
+      const link = linkFor(req, item);
+      // Alexa pide "aquí" para la música: suena en el Echo salvo que se nombre un reproductor.
+      const keepHere = body.here && item.kind === 'audio' && !body.device;
+      const device = keepHere ? null : pickDevice(body.device);
       let sentTo = null;
       if (device && body.device !== 'none') {
         broadcast(device, { action: 'play', id: item.id, title: item.title, t });

@@ -257,6 +257,10 @@ async function load() {
   state.libraryCount = lib.libraryCount;
   state.optimized = lib.optimized || {};
   state.encoder = lib.encoder;
+  // Por el dominio público (Cloudflare) solo hay música: el video se ve en casa o por Tailscale.
+  state.publicMode = !!lib.publicMode;
+  for (const v of ['peliculas', 'series']) document.querySelector(`.tab[data-view="${v}"]`).hidden = state.publicMode;
+  if (state.publicMode && !['musica', 'perfil'].includes(route().view)) { location.hash = '#/musica'; return; }
   state.requestsPending = lib.requestsPending || 0;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
   if (!lib.libraryCount && lib.me.isAdmin && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
@@ -375,6 +379,7 @@ function route() {
 
 function render() {
   const { view, arg, sub } = route();
+  if (state.publicMode && !['musica', 'perfil'].includes(view)) { location.hash = '#/musica'; return; }
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   const main = $('#view');
   main.replaceChildren();

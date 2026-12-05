@@ -127,12 +127,13 @@ Copia `config.example.json` a `config.json` si quieres cambiar algo:
 
 También sirven las variables de entorno `PORT`, `PASSWORD`, `DATA_DIR` y `HWACCEL`.
 
-Para Siri y Alexa: `voiceToken`, `voicePort` y `publicUrl` (o `VOICE_TOKEN`, `VOICE_PORT`, `PUBLIC_URL`).
+Para fuera de casa, Siri y Alexa: `voiceToken`, `publicPort`, `publicUrl` y `privateUrl`
+(o `VOICE_TOKEN`, `PUBLIC_PORT`, `PUBLIC_URL`, `PRIVATE_URL`).
 
 ## Desde fuera de casa, Siri y Alexa
 
-- [Acceso externo con Tailscale](docs/acceso-externo.md): HTTPS privado para tus equipos y
-  solo la voz pública, con token.
+- [Acceso externo](docs/acceso-externo.md): música y voz por Cloudflare Tunnel
+  (`scripts\windows\cloudflare.ps1`), películas y series solo por Tailscale.
 - [Atajos de Siri](siri/README.md) para iPhone, iPad y Mac.
 - [Skill de Alexa](alexa/README.md) propia, privada y gratis.
 - En cualquier reproductor, el botón **📡** le pone nombre ("Sala") para recibir órdenes de voz.

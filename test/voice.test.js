@@ -35,18 +35,21 @@ before(async () => {
   put('Series/Lost (2004)/Season 01/Lost S01E01 Piloto.mp4');
   put('Series/Lost (2004)/Season 01/Lost S01E02.mp4');
   put('Series/Lost (2004)/Season 02/Lost S02E01.mp4');
+  put('Musica/Malpais/Uno/01 Contramarea.mp3', Buffer.alloc(300, 2));
+  put('Musica/Malpais/Uno/02 Historia de un amor.mp3', Buffer.alloc(300, 3));
+  put('Musica/Malpais/Uno/03 Rapsodia.flac', Buffer.alloc(300, 4));
 
   server = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
     env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', CONFIG: '/nonexistent', PASSWORD,
-      VOICE_TOKEN: TOKEN, VOICE_PORT: String(VPORT), PUBLIC_URL: '',
+      VOICE_TOKEN: TOKEN, PUBLIC_PORT: String(VPORT), PUBLIC_URL: '', PRIVATE_URL: '',
       DATA_DIR: path.join(root, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe',
-      MOVIE_DIRS: path.join(root, 'Peliculas'), SHOW_DIRS: path.join(root, 'Series'), MUSIC_DIRS: '' },
+      MOVIE_DIRS: path.join(root, 'Peliculas'), SHOW_DIRS: path.join(root, 'Series'), MUSIC_DIRS: path.join(root, 'Musica') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   let out = '';
   await new Promise((resolve) => server.stdout.on('data', (d) => {
     out += d;
-    if (out.includes('listo') && out.includes('Voz')) resolve();
+    if (out.includes('listo') && out.includes('Puerto público')) resolve();
   }));
   // Primer arranque: se crea el administrador (con PIN) que usarán los reproductores.
   const r = await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Hernan', pin: '1234' }) });
@@ -106,15 +109,40 @@ test('la voz pide token y no acepta la contraseña del sitio', async () => {
   assert.ok(!JSON.stringify(results).includes(root), 'no debe exponer rutas');
 });
 
-test('el puerto solo-voz no sirve el sitio ni la biblioteca', async () => {
-  assert.strictEqual((await fetch(`${vbase}/`, { headers: basic })).status, 404);
-  assert.strictEqual((await fetch(`${vbase}/api/library`, { headers: basic })).status, 404);
-  assert.strictEqual((await fetch(`${vbase}/api/voice/search?q=lost`, { headers: bearer })).status, 200);
+async function lib(b) {
+  return (await fetch(`${b}/api/library`, { headers: basic })).json();
+}
+
+test('puerto público: la página y la música sí; video y administración no', async () => {
+  assert.strictEqual((await fetch(`${vbase}/`)).status, 200);
+  assert.strictEqual((await fetch(`${vbase}/api/library`)).status, 401);
+  const pub = await lib(vbase);
+  assert.ok(pub.publicMode);
+  assert.ok(pub.items.length >= 3 && pub.items.every((i) => i.kind === 'audio'), 'solo música');
+  assert.deepStrictEqual(pub.shows, []);
+  assert.strictEqual(pub.me.isAdmin, false);
+
+  const all = await lib(base);
+  const movie = all.items.find((i) => i.kind === 'video');
+  const song = all.items.find((i) => i.kind === 'audio');
+  assert.strictEqual((await fetch(`${vbase}/stream/${movie.id}`, { headers: basic })).status, 404);
+  assert.strictEqual((await fetch(`${vbase}/art/${movie.id}`, { headers: basic })).status, 404);
+  assert.strictEqual((await fetch(`${vbase}/hls/${movie.id}/720/index.m3u8`, { headers: basic })).status, 404);
+  assert.strictEqual((await fetch(`${vbase}/stream/${song.id}`, { headers: basic })).status, 200);
+  // El administrador tampoco administra desde internet.
+  for (const pth of ['/api/libraries', '/api/fs', '/api/admin/users', '/api/rescan', '/api/metadata', '/api/requests',
+    `/download/${movie.id}`, `/api/download/${movie.id}/status`, '/app/android.apk', '/api/status']) {
+    assert.strictEqual((await fetch(`${vbase}${pth}`, { headers: basic })).status, 404, pth);
+  }
+  const setup = await fetch(`${vbase}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.strictEqual(setup.status, 404);
+  // En casa todo sigue igual.
+  assert.strictEqual((await fetch(`${base}/api/libraries`, { headers: basic })).status, 200);
 });
 
-test('enlace firmado: reproduce sin contraseña, y uno alterado se rechaza', async () => {
-  const { results } = await (await fetch(`${vbase}/api/voice/search?q=shrek`, { headers: bearer })).json();
-  const link = await (await fetch(`${vbase}/api/voice/link/${results[0].id}`, { headers: bearer })).json();
+test('enlace firmado: la música funciona por internet; el video solo en casa', async () => {
+  const song = (await (await fetch(`${vbase}/api/voice/search?q=contramarea`, { headers: bearer })).json()).results[0];
+  const link = await (await fetch(`${vbase}/api/voice/link/${song.id}`, { headers: bearer })).json();
   const u = new URL(link.url);
   const ok = await fetch(`${vbase}${u.pathname}${u.search}`, { headers: { Range: 'bytes=0-9' } });
   assert.strictEqual(ok.status, 206);
@@ -123,6 +151,29 @@ test('enlace firmado: reproduce sin contraseña, y uno alterado se rechaza', asy
   assert.strictEqual(bad.status, 403);
   const expired = await fetch(`${vbase}${u.pathname}?exp=1&sig=${u.searchParams.get('sig')}`);
   assert.strictEqual(expired.status, 403);
+
+  const movie = (await (await fetch(`${vbase}/api/voice/search?q=shrek`, { headers: bearer })).json()).results[0];
+  const vlink = new URL((await (await fetch(`${vbase}/api/voice/link/${movie.id}`, { headers: bearer })).json()).url);
+  assert.strictEqual((await fetch(`${vbase}${vlink.pathname}${vlink.search}`)).status, 403);
+  assert.strictEqual((await fetch(`${base}${vlink.pathname}${vlink.search}`, { headers: { Range: 'bytes=0-9' } })).status, 206);
+});
+
+test('flac para Alexa se pide como copia AAC estéreo', async () => {
+  const song = (await (await fetch(`${vbase}/api/voice/search?q=rapsodia`, { headers: bearer })).json()).results[0];
+  const link = await (await fetch(`${vbase}/api/voice/link/${song.id}`, { headers: bearer })).json();
+  assert.match(link.url, /&stereo=1$/);
+});
+
+test('PIN: 5 intentos fallidos bloquean por un rato', async () => {
+  const users = await (await fetch(`${vbase}/api/users`)).json();
+  const login = (pin) => fetch(`${vbase}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.9' },
+    body: JSON.stringify({ userId: users[0].id, pin }) });
+  for (let i = 0; i < 5; i++) assert.strictEqual((await login('0000')).status, 401);
+  assert.strictEqual((await login('1234')).status, 429, 'bloqueado aunque ahora acierte');
+  // Otra IP no queda bloqueada.
+  const other = await fetch(`${vbase}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.7' },
+    body: JSON.stringify({ userId: users[0].id, pin: '1234' }) });
+  assert.strictEqual(other.status, 200);
 });
 
 // Abre un reproductor "Sala" escuchando órdenes y devuelve los mensajes que recibe.
@@ -191,29 +242,47 @@ test('si no encuentra nada lo dice en voz', async () => {
 });
 
 // ---------- Skill de Alexa contra el servidor real ----------
-function alexa(intent, slots = {}, video = false) {
+function alexa(intent, slots = {}, { audio = true, player } = {}) {
   process.env.TICOVIBES_URL = vbase;
   process.env.VOICE_TOKEN = TOKEN;
   const { handler } = require('../alexa/lambda/index.js');
   const s = Object.fromEntries(Object.entries(slots).map(([k, v]) => [k, { name: k, value: v }]));
+  const request = typeof intent === 'string' ? { type: 'IntentRequest', intent: { name: intent, slots: s } } : intent;
   return handler({
     session: { application: { applicationId: 'x' } },
-    context: { System: { device: { supportedInterfaces: video ? { VideoApp: {} } : {} } } },
-    request: { type: 'IntentRequest', intent: { name: intent, slots: s } },
+    context: { System: { device: { supportedInterfaces: audio ? { AudioPlayer: {} } : {} } }, AudioPlayer: player || {} },
+    request,
   });
 }
 
-test('Alexa: en un Echo Show sin reproductores abre el video ahí mismo', async () => {
-  const r = await alexa('PonerIntent', { consulta: 'shrek dos' }, true);
+test('Alexa: la música suena en el mismo Echo y encola la siguiente del álbum', async () => {
+  const r = await alexa('PonerIntent', { consulta: 'contramarea' });
   const d = r.response.directives[0];
-  assert.strictEqual(d.type, 'VideoApp.Launch');
-  assert.match(d.videoItem.source, /^http:\/\/127\.0\.0\.1:\d+\/s\/[a-f0-9]{16}\?exp=/);
-  assert.strictEqual(d.videoItem.metadata.title, 'Shrek 2');
+  assert.strictEqual(d.type, 'AudioPlayer.Play');
+  assert.strictEqual(d.audioItem.metadata.title, 'Contramarea');
+  assert.match(d.audioItem.stream.url, /^http:\/\/127\.0\.0\.1:\d+\/s\/[a-f0-9]{16}\?exp=/);
+  const audio = await fetch(d.audioItem.stream.url, { headers: { Range: 'bytes=0-4' } });
+  assert.strictEqual(audio.status, 206);
+
+  const near = await alexa({ type: 'AudioPlayer.PlaybackNearlyFinished', token: d.audioItem.stream.token });
+  const q = near.response.directives[0];
+  assert.strictEqual(q.playBehavior, 'ENQUEUE');
+  assert.strictEqual(q.audioItem.metadata.title, 'Historia de un amor');
+  assert.strictEqual(q.audioItem.stream.expectedPreviousToken, d.audioItem.stream.token);
+
+  const playing = { token: d.audioItem.stream.token, playerActivity: 'PLAYING', offsetInMilliseconds: 42000 };
+  const pause = await alexa('AMAZON.PauseIntent', {}, { player: playing });
+  assert.strictEqual(pause.response.directives[0].type, 'AudioPlayer.Stop');
+  const resume = await alexa('AMAZON.ResumeIntent', {}, { player: { ...playing, playerActivity: 'STOPPED' } });
+  assert.strictEqual(resume.response.directives[0].audioItem.stream.offsetInMilliseconds, 42000);
+  const next = await alexa('AMAZON.NextIntent', {}, { player: playing });
+  assert.strictEqual(next.response.directives[0].audioItem.metadata.title, 'Historia de un amor');
 });
 
-test('Alexa: en un Echo sin pantalla avisa que no hay reproductor', async () => {
+test('Alexa: el video no se abre en el Echo; pide abrir un reproductor', async () => {
   const r = await alexa('PonerIntent', { consulta: 'shrek' });
-  assert.match(r.response.outputSpeech.text, /no hay ningún reproductor/);
+  assert.ok(!r.response.directives, 'sin VideoApp ni audio');
+  assert.match(r.response.outputSpeech.text, /abre TicoVibes en la tele/);
   const nada = await alexa('PonerIntent', { consulta: 'titanic' });
   assert.match(nada.response.outputSpeech.text, /No encontré titanic/);
 });
@@ -227,5 +296,9 @@ test('Alexa: manda la orden al reproductor conectado', async () => {
   const p = await alexa('AMAZON.PauseIntent', { dispositivo: 'sala' });
   assert.strictEqual(p.response.outputSpeech.text, 'Pausado.');
   assert.strictEqual((await player.next(3)).action, 'pause');
+  // "pon música de Malpaís en la sala" también va a la tele, no al Echo.
+  const m = await alexa('PonerIntent', { consulta: 'contramarea en la sala' });
+  assert.match(m.response.outputSpeech.text, /en Sala/);
+  assert.strictEqual((await player.next(4)).action, 'play');
   player.req.destroy();
 });
