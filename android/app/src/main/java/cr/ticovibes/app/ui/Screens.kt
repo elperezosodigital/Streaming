@@ -30,6 +30,7 @@ import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Prefs
 import cr.ticovibes.app.data.Show
+import kotlinx.coroutines.launch
 
 enum class Tab(val label: String, val icon: ImageVector) {
     Inicio("Inicio", Icons.Filled.Home),
@@ -37,6 +38,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
     Series("Series", Icons.Filled.Tv),
     Musica("Música", Icons.Filled.MusicNote),
     Buscar("Buscar", Icons.Filled.Search),
+    Descargas("Descargas", Icons.Filled.DownloadForOffline),
     Ajustes("Ajustes", Icons.Filled.Settings),
 }
 
@@ -47,6 +49,9 @@ interface Nav {
     fun openAlbum(folder: String)
     fun openArtist(name: String)
     fun play(queue: List<MediaItem>, index: Int, resume: Boolean)
+    /** Descargar para ver sin conexión (en video pregunta la calidad). */
+    fun download(items: List<MediaItem>)
+    fun retry(d: cr.ticovibes.app.Download)
 }
 
 /** Pestaña de texto con una raya roja debajo cuando está elegida (sin forma de pastilla). */
@@ -102,6 +107,8 @@ fun HomeScreen(
     onDeviceName: (String) -> Unit,
     onTheme: (TicoPalette) -> Unit,
     onSwitchUser: () -> Unit,
+    offline: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
 ) {
     val firstTab = remember { FocusRequester() }
     LaunchedEffect(isTv) { if (isTv) runCatching { firstTab.requestFocus() } }
@@ -127,17 +134,30 @@ fun HomeScreen(
             }
         }
 
+        if (offline) {
+            Row(Modifier.fillMaxWidth().background(CR.AzulPanel).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.CloudOff, null, tint = CR.Texto2, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Sin conexión: solo se ven tus descargas.", color = CR.Texto2, modifier = Modifier.weight(1f))
+                TvButton("Reintentar", Icons.Filled.Refresh, primary = false, onClick = onReload)
+            }
+        }
         Box(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
             when {
-                tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onRescan, onChangeServer, onDeviceName, onTheme, onSwitchUser)
+                tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onRescan, onChangeServer, onDeviceName, onTheme, onSwitchUser, onCheckUpdate)
                 library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 library == null -> ErrorBox(error ?: "No se pudo cargar la biblioteca", onReload)
                 else -> when (tab) {
                     Tab.Inicio -> HomeTab(library, api, prefs, refreshTick, nav)
                     Tab.Peliculas -> MovieGrid(library.movies.sortedBy { it.title.lowercase() }, api, prefs, nav)
                     Tab.Series -> SeriesGrid(library, api, nav)
-                    Tab.Musica -> MusicTab(library, api, nav)
+                    Tab.Musica -> MusicTab(library, api, nav, prefs.isAdmin)
                     Tab.Buscar -> SearchTab(library, api, nav)
+                    Tab.Descargas -> DownloadsTab(api, nav) { d ->
+                        val item = library.byId(d.id) ?: MediaItem.fromJson(d.item)
+                        val q = queueFor(library, item).filter { x -> cr.ticovibes.app.Downloads.localFile(x.id) != null }.ifEmpty { listOf(item) }
+                        nav.play(q, q.indexOf(item).coerceAtLeast(0), true)
+                    }
                     Tab.Ajustes -> Unit
                 }
             }
@@ -277,15 +297,43 @@ private fun SearchTab(library: Library, api: Api, nav: Nav) {
 private fun SettingsTab(
     library: Library?, api: Api, prefs: Prefs, onRescan: () -> Unit, onChangeServer: () -> Unit,
     onDeviceName: (String) -> Unit, onTheme: (TicoPalette) -> Unit, onSwitchUser: () -> Unit,
+    onCheckUpdate: () -> Unit = {},
 ) {
     var device by remember { mutableStateOf(prefs.deviceName) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp)) {
         if (prefs.isLoggedIn) {
             SectionTitle("Usuario")
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val scope = rememberCoroutineScope()
+            var avatar by remember { mutableStateOf(prefs.avatar) }
+            var photoMsg by remember { mutableStateOf<String?>(null) }
+            val me = cr.ticovibes.app.data.UserProfile(prefs.userId, prefs.userName, null, null, prefs.isAdmin, false, avatar.ifBlank { null })
+            // Elegir foto de la galería (en Fire TV normalmente no hay galería: se cambia desde la web o el celular).
+            val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+                if (uri != null) scope.launch {
+                    photoMsg = "Subiendo foto…"
+                    runCatching { api.uploadAvatar(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cropAvatar(ctx, uri) }) }
+                        .onSuccess { u -> avatar = u.avatar ?: ""; prefs.avatar = avatar; photoMsg = null }
+                        .onFailure { photoMsg = "No se pudo subir la foto: ${it.message}" }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(me, api, 56.dp)
+                Spacer(Modifier.width(14.dp))
                 Text(prefs.userName + if (prefs.isAdmin) "  (administrador)" else "", Modifier.padding(end = 16.dp))
                 TvButton("Cambiar de usuario", Icons.Filled.People, primary = false, onClick = onSwitchUser)
             }
+            Spacer(Modifier.height(10.dp))
+            Row {
+                TvButton(if (avatar.isBlank()) "Poner foto" else "Cambiar foto", Icons.Filled.AddAPhoto, primary = false) { picker.launch("image/*") }
+                if (avatar.isNotBlank()) {
+                    Spacer(Modifier.width(12.dp))
+                    TvButton("Quitar foto", Icons.Filled.Delete, primary = false) {
+                        scope.launch { runCatching { api.deleteAvatar() }.onSuccess { avatar = ""; prefs.avatar = "" } }
+                    }
+                }
+            }
+            photoMsg?.let { Text(it, color = CR.Texto2) }
         }
         SectionTitle("Tema")
         Text("Cada usuario elige el suyo.", color = CR.Texto2)
@@ -314,7 +362,10 @@ private fun SettingsTab(
             TvButton(if (device.isBlank()) "Apagar" else "Guardar", Icons.Filled.RecordVoiceOver, primary = false) { onDeviceName(device.trim()) }
         }
         Spacer(Modifier.height(24.dp))
-        Text("TicoVibes 0.1 · Hecho con orgullo tico 🇨🇷", color = CR.Texto2)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("TicoVibes ${cr.ticovibes.app.Updater.currentName} · Hecho con orgullo tico 🇨🇷", color = CR.Texto2, modifier = Modifier.padding(end = 16.dp))
+            TvButton("Buscar actualización", Icons.Filled.SystemUpdate, primary = false, onClick = onCheckUpdate)
+        }
     }
 }
 
@@ -344,8 +395,12 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
                     }
                     Spacer(Modifier.width(12.dp))
                     TvButton("Desde el inicio", Icons.Filled.Replay, primary = false) { nav.play(listOf(item), 0, false) }
+                    Spacer(Modifier.width(12.dp))
+                    DownloadButton(item, nav)
                 } else {
                     TvButton("Reproducir", Icons.Filled.PlayArrow, modifier = Modifier.focusRequester(focus)) { nav.play(listOf(item), 0, false) }
+                    Spacer(Modifier.width(12.dp))
+                    DownloadButton(item, nav)
                 }
             }
         }
@@ -394,10 +449,15 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
                 }
             }
             Spacer(Modifier.height(10.dp))
+            val pending = shown.filter { e -> cr.ticovibes.app.Downloads.list.none { it.id == e.id && it.state != "error" } }
+            if (pending.isNotEmpty()) {
+                TvButton(if (seasons.size > 1) "Descargar temporada" else "Descargar todo", Icons.Filled.Download, primary = false) { nav.download(pending) }
+                Spacer(Modifier.height(10.dp))
+            }
         }
         itemsIndexed(shown, key = { _, it -> it.id }) { _, ep ->
             ListRow(ep.title, listOfNotNull(ep.durationSec.takeIf { it > 0 }?.let { "${it / 60} min" }, formatSize(ep.size)).joinToString(" · "),
-                ep.episodeLabel(), prefs.progress(ep.id), prefs.isWatched(ep.id)) {
+                ep.episodeLabel(), prefs.progress(ep.id), prefs.isWatched(ep.id), trailing = { DownloadIcon(ep, nav) }) {
                 nav.play(episodes, episodes.indexOf(ep), true)
             }
         }

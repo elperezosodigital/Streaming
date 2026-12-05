@@ -59,7 +59,7 @@ class MusicService : MediaSessionService() {
             http = factory
             refreshAuth(app)
             return ExoPlayer.Builder(app)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(app, factory))) // también archivos descargados
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)

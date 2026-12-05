@@ -41,6 +41,22 @@ data class MediaItem(
     val isAudio get() = kind == "audio"
     val isEpisode get() = isVideo && series != null
 
+    /** El mismo formato que manda el servidor, para guardar descargas y armar la biblioteca sin conexión. */
+    fun toJson(posterOverride: String? = poster): JSONObject = JSONObject().apply {
+        put("id", id); put("kind", kind); put("title", title); put("folder", folder)
+        put("ext", ext); put("mime", mime); put("size", size); put("mtime", mtime.toDouble())
+        put("needsTranscode", needsTranscode)
+        put("category", if (isAudio) "music" else if (isEpisode) "show" else "movie")
+        series?.let { put("showName", it) }; seriesKey?.let { put("showId", it) }
+        season?.let { put("season", it) }; episode?.let { put("episode", it) }
+        year?.let { put("year", it) }; posterOverride?.let { put("poster", it) }
+        overview?.let { put("plot", it) }; artist?.let { put("artist", it) }; album?.let { put("album", it) }
+        if (durationSec > 0) put("duration", durationSec)
+        put("atmos", atmos); audioCodec?.let { put("audioCodec", it) }
+        put("subtitles", org.json.JSONArray().apply { subtitles.forEach { put(JSONObject().put("lang", it.lang ?: "").put("label", it.label)) } })
+        put("genres", org.json.JSONArray(genres)); rating?.let { put("rating", it) }
+    }
+
     companion object {
         private val SXXEYY = Regex("""[Ss](\d{1,2})\s*[Ee](\d{1,3})""")
         private val NXNN = Regex("""\b(\d{1,2})x(\d{2,3})\b""")

@@ -32,6 +32,18 @@ struct HomeView: View {
                         }
                     }
                 }
+                let downloaded = DownloadManager.shared.done.map(\.item).filter { $0.isVideo }
+                if !downloaded.isEmpty {
+                    Row(title: "Descargado") {
+                        ForEach(downloaded) { item in
+                            Button { app.watching = item } label: {
+                                PosterCard(item: item, title: item.showName ?? item.title,
+                                           subtitle: item.isEpisode ? item.episodeLabel : item.year.map(String.init),
+                                           url: app.api.artURL(item.id), progress: app.fraction(of: item.id))
+                            }
+                        }
+                    }
+                }
                 if !lib.recentMovies.isEmpty {
                     Row(title: "Películas recientes") {
                         ForEach(lib.recentMovies) { m in
@@ -163,6 +175,7 @@ struct MovieDetailView: View {
                         } label: { Label("Desde el principio", systemImage: "arrow.counterclockwise") }
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     }
+                    DownloadButton(item: item)
                     if let plot = item.plot { Text(plot).foregroundStyle(pal.fg.opacity(0.9)) }
                 }
                 .padding(.horizontal)
@@ -247,9 +260,16 @@ struct ShowDetailView: View {
                     }
                 }
 
+                HStack {
+                    Text("\(show.episodes(in: current).count) episodios").font(.subheadline).foregroundStyle(pal.muted)
+                    Spacer()
+                    Text("Descargar temporada").font(.subheadline).foregroundStyle(pal.muted)
+                    DownloadAllButton(items: show.episodes(in: current), asksQuality: true)
+                }
                 LazyVStack(spacing: 14) {
                     ForEach(show.episodes(in: current)) { ep in
                         Button { app.watching = ep } label: { EpisodeRow(episode: ep) }.buttonStyle(.plain)
+                            .contextMenu { downloadMenu(ep) }
                     }
                 }
             }
@@ -289,6 +309,7 @@ struct EpisodeRow: View {
                 if let plot = episode.plot { Text(plot).font(.caption).foregroundStyle(pal.muted).lineLimit(2) }
             }
             Spacer(minLength: 0)
+            DownloadIcon(item: episode)
         }
     }
 }

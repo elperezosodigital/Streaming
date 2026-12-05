@@ -67,8 +67,21 @@ final class VideoModel {
         scheduleHide()
     }
 
+    private(set) var sourceNote: String?
+
     private func load(at seconds: Double) {
-        let url = AppModel.shared.api.videoURL(item, quality: quality)
+        let item = self.item, quality = self.quality
+        let api = AppModel.shared.api
+        let liviana = AppModel.shared.library.livianaReady.contains(item.id)
+        Task {
+            let (url, note) = await api.playbackURL(item, quality: quality, livianaReady: liviana)
+            guard self.item.id == item.id, self.quality == quality else { return }
+            self.sourceNote = note
+            self.play(url, at: seconds)
+        }
+    }
+
+    private func play(_ url: URL, at seconds: Double) {
         let pi = AVPlayerItem(url: url)
         pi.preferredForwardBufferDuration = 30
         failed = nil
@@ -146,6 +159,19 @@ final class VideoModel {
             guard let data = try? await URLSession.shared.data(from: url).0 else { return }
             let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
             if self.subtitleIndex == index { self.cues = WebVTT.parse(text) }
+        }
+    }
+
+    /// Pide a la PC una copia MP4 con el video intacto (minutos, sin reconvertir); la próxima vez se ve directo.
+    func prepareOriginal() {
+        let id = item.id
+        Task {
+            do {
+                let s = try await AppModel.shared.api.prepareDownload(id, quality: "original")
+                sourceNote = s.ready ? "El original ya está listo: elige Original otra vez." : "La PC está preparando el original. En unos minutos se verá sin trabarse."
+            } catch {
+                sourceNote = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 
@@ -304,6 +330,9 @@ struct VideoPlayerView: View {
                         if model.item.isEpisode {
                             Text("\(model.item.episodeLabel) · \(model.item.title)").font(.caption).opacity(0.8).lineLimit(1)
                         }
+                        if let note = model.sourceNote {
+                            Text(note).font(.caption2).opacity(0.75).lineLimit(2)
+                        }
                     }
                     Spacer()
                     AirPlayButton().frame(width: 30, height: 30)
@@ -355,12 +384,23 @@ struct VideoPlayerView: View {
 
     private var menuButton: some View {
         Menu {
+            if LocalFiles.shared.file(for: model.item.id) != nil {
+                Section("Calidad") { Label("Viendo la descarga (sin conexión)", systemImage: "arrow.down.circle.fill") }
+            } else {
             Section("Calidad") {
                 ForEach(VideoQuality.allCases) { q in
                     Button {
                         model.change(quality: q)
                     } label: {
                         if q == model.quality { Label(qualityLabel(q), systemImage: "checkmark") } else { Text(qualityLabel(q)) }
+                    }
+                }
+            }
+            }
+            if !model.item.playsDirectly && LocalFiles.shared.file(for: model.item.id) == nil {
+                Section("Para que no se trabe") {
+                    Button { model.prepareOriginal() } label: {
+                        Label("Preparar el original en la PC (usa espacio en disco)", systemImage: "wand.and.stars")
                     }
                 }
             }
