@@ -26,6 +26,8 @@ struct MusicHomeView: View {
                 if lib.music.isEmpty {
                     Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
                         .foregroundStyle(pal.muted).padding()
+                    NavigationLink { RequestsView() } label: { Label("Pedir música", systemImage: "text.badge.plus") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false)).padding(.horizontal)
                 } else {
                     ForEach(MusicList.allCases.filter { $0 != .atmos || !lib.atmosAlbums.isEmpty }, id: \.self) { list in
                         NavigationLink(value: list) {
@@ -49,6 +51,24 @@ struct MusicHomeView: View {
                     .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     .padding()
 
+                    NavigationLink { RequestsView() } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(pal.accent).frame(width: 30)
+                            Text("Pedidos").font(.title3).foregroundStyle(pal.fg)
+                            Spacer()
+                            if lib.requestsPending > 0 {
+                                Text("\(lib.requestsPending)").font(.caption.weight(.bold)).foregroundStyle(pal.onAccent)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(pal.accent, in: RoundedRectangle(cornerRadius: 4))
+                            }
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal)
+
                     Text("Agregado recientemente").font(.title2.weight(.bold)).foregroundStyle(pal.fg)
                         .padding(.horizontal).padding(.top, 8)
                     AlbumGrid(albums: lib.recentAlbums).padding(.top, 10)
@@ -61,9 +81,9 @@ struct MusicHomeView: View {
         .navigationDestination(for: MusicList.self) { list in
             switch list {
             case .artists: ArtistsView()
-            case .albums: ScrollView { AlbumGrid(albums: lib.albums).padding(.top) }.navigationTitle("Álbumes").ticoScreen()
+            case .albums: AlbumsView(title: "Álbumes", albums: lib.albums, root: false)
             case .songs: SongsView()
-            case .atmos: ScrollView { AlbumGrid(albums: lib.atmosAlbums).padding(.top) }.navigationTitle("Dolby Atmos").ticoScreen()
+            case .atmos: AlbumsView(title: "Dolby Atmos", albums: lib.atmosAlbums, root: false)
             }
         }
     }
@@ -74,7 +94,8 @@ struct AlbumGrid: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], spacing: 18) {
+        // 2 columnas en el iPhone; más en iPad y Mac.
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 230), spacing: 16)], spacing: 18) {
             ForEach(albums) { a in
                 NavigationLink(value: a) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -92,6 +113,18 @@ struct AlbumGrid: View {
             }
         }
         .padding(.horizontal)
+    }
+}
+
+struct AlbumsView: View {
+    let title: String
+    let albums: [Album]
+    var root = true
+    var body: some View {
+        let v = ScrollView { AlbumGrid(albums: albums).padding(.vertical) }
+            .navigationTitle(title)
+            .ticoScreen()
+        if root { v.mediaDestinations() } else { v }
     }
 }
 
@@ -160,10 +193,11 @@ struct SongsView: View {
     }
 }
 
-@ViewBuilder
+@MainActor @ViewBuilder
 func queueMenu(_ s: MediaItem) -> some View {
     Button { AudioPlayer.shared.playNext(s) } label: { Label("Reproducir después", systemImage: "text.insert") }
     Button { AudioPlayer.shared.addToQueue(s) } label: { Label("Agregar a la cola", systemImage: "text.append") }
+    downloadMenu(s)
 }
 
 struct SongRow: View {
@@ -192,6 +226,7 @@ struct SongRow: View {
             }
             Spacer()
             if song.isAtmos { AtmosBadge(compact: true) }
+            DownloadIcon(item: song)
             if let d = song.duration, d > 0 { Text(formatTime(d)).font(.caption.monospacedDigit()).foregroundStyle(pal.muted) }
         }
         .contentShape(Rectangle())
@@ -224,6 +259,7 @@ struct AlbumView: View {
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     Button { AudioPlayer.shared.play(album.tracks, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                    DownloadAllButton(items: album.tracks)
                 }
                 .padding(.vertical, 12)
 
@@ -369,6 +405,7 @@ struct NowPlayingView: View {
             }
             .foregroundStyle(pal.fg)
             .padding(.horizontal, 28)
+            .frame(maxWidth: 620) // en iPad y Mac no se estira de lado a lado
         }
         .presentationDragIndicator(.hidden)
         .onChange(of: player.current == nil) { _, empty in if empty { dismiss() } }

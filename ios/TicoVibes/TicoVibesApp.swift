@@ -4,10 +4,12 @@ import SwiftUI
 @main
 struct TicoVibesApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {
         AudioPlayer.configureSession()
         _ = AudioPlayer.shared // registra los controles de la pantalla de bloqueo
+        _ = DownloadManager.shared // retoma las descargas pendientes
     }
 
     var body: some Scene {

@@ -70,6 +70,23 @@ struct Api {
         let _: UserProfile = try await send("/api/me", method: "PUT", body: ["theme": theme])
     }
 
+    /// Sube la foto de perfil (JPEG). Devuelve el usuario actualizado.
+    func uploadAvatar(_ jpeg: Data) async throws -> UserProfile {
+        let data = try await raw("/api/me/avatar", method: "PUT", body: jpeg, contentType: "image/jpeg")
+        return try JSONDecoder().decode(UserProfile.self, from: data)
+    }
+
+    func removeAvatar() async throws -> UserProfile {
+        let data = try await raw("/api/me/avatar", method: "DELETE")
+        return try JSONDecoder().decode(UserProfile.self, from: data)
+    }
+
+    /// La foto se ve sin sesión (sale en "¿Quién está viendo?").
+    func avatarURL(_ path: String?) -> URL? {
+        guard let path, !path.isEmpty else { return nil }
+        return URL(string: path, relativeTo: baseURL)?.absoluteURL
+    }
+
     func logout() async {
         struct Ok: Codable {}
         let _: Ok? = try? await send("/api/logout", method: "POST", body: [:])
@@ -84,10 +101,59 @@ struct Api {
 
     func progress() async throws -> [String: ServerProgress] { try await get("/api/progress") }
 
-    func saveProgress(id: String, seconds: Double, duration: Double) async {
+    /// Devuelve false si no se pudo (sin conexión): la app lo guarda y lo manda después.
+    @discardableResult
+    func saveProgress(id: String, seconds: Double, duration: Double, updatedAt: Double? = nil) async -> Bool {
         struct Ok: Codable {}
-        let _: Ok? = try? await send("/api/progress/\(id)", method: "POST",
-                                      body: ["t": Int(seconds), "duration": Int(duration)])
+        var body: [String: Any] = ["t": Int(seconds), "duration": Int(duration)]
+        if let updatedAt { body["updatedAt"] = Int64(updatedAt) }
+        do {
+            let _: Ok = try await send("/api/progress/\(id)", method: "POST", body: body)
+            return true
+        } catch ApiError.offline {
+            return false
+        } catch {
+            return true // el servidor contestó (por ejemplo, el archivo ya no existe): no reintentar
+        }
+    }
+
+    // MARK: Pedidos de música
+
+    func requests() async throws -> [MusicRequest] { try await get("/api/requests") }
+
+    func createRequest(kind: String, artist: String, title: String?, note: String?) async throws -> MusicRequest {
+        var body: [String: Any] = ["kind": kind, "artist": artist]
+        if let title, !title.isEmpty { body["title"] = title }
+        if let note, !note.isEmpty { body["note"] = note }
+        return try await send("/api/requests", method: "POST", body: body)
+    }
+
+    func updateRequest(_ id: String, status: String, adminNote: String?) async throws -> MusicRequest {
+        var body: [String: Any] = ["status": status]
+        if let adminNote { body["adminNote"] = adminNote }
+        return try await send("/api/requests/\(id)", method: "PUT", body: body)
+    }
+
+    func deleteRequest(_ id: String) async throws {
+        struct Ok: Codable {}
+        let _: Ok = try await send("/api/requests/\(id)", method: "DELETE", body: [:])
+    }
+
+    // MARK: Descargas
+
+    struct DownloadStatus: Codable {
+        let ready: Bool
+        let progress: Double?
+        let size: Double?
+        let error: String?
+    }
+
+    func prepareDownload(_ id: String, quality: String) async throws -> DownloadStatus {
+        try await send("/api/download/\(id)?q=\(quality)", method: "POST", body: [:])
+    }
+
+    func downloadStatus(_ id: String, quality: String) async throws -> DownloadStatus {
+        try await get("/api/download/\(id)/status?q=\(quality)")
     }
 
     // MARK: Direcciones (con ?token= porque AVPlayer e imágenes no mandan cabeceras)
@@ -102,22 +168,51 @@ struct Api {
     }
 
     func artURL(_ id: String, season: Int? = nil) -> URL {
-        url("/art/\(id)", season.map { [URLQueryItem(name: "season", value: String($0))] } ?? [])
+        if season == nil, LocalFiles.shared.hasArt(id) { return LocalFiles.artURL(id) } // guardada para sin conexión
+        return url("/art/\(id)", season.map { [URLQueryItem(name: "season", value: String($0))] } ?? [])
     }
 
     func backdropURL(_ id: String) -> URL { url("/art/\(id)", [URLQueryItem(name: "type", value: "backdrop")]) }
 
-    func subtitleURL(_ id: String, index: Int) -> URL { url("/api/subs/\(id)/\(index)") }
+    func subtitleURL(_ id: String, index: Int) -> URL {
+        LocalFiles.shared.subtitle(id, index) ?? url("/api/subs/\(id)/\(index)")
+    }
 
     /// Música: el archivo tal cual si el iPhone lo entiende (incluido Dolby Atmos en E-AC-3, que suena
     /// como Audio espacial). Si no (TrueHD en mka, ogg, opus), la copia AAC estéreo del servidor.
     func audioURL(_ item: MediaItem) -> URL {
+        if let local = LocalFiles.shared.file(for: item.id) { return local }
+        return remoteAudioURL(item)
+    }
+
+    func remoteAudioURL(_ item: MediaItem) -> URL {
         item.playsDirectly ? url("/stream/\(item.id)") : url("/stream/\(item.id)", [URLQueryItem(name: "stereo", value: "1")])
+    }
+
+    /// Elige la mejor fuente para ver sin trabar la PC (que no tiene buena tarjeta gráfica):
+    /// 1. el archivo descargado; 2. mp4/mov original tal cual; 3. el "original" ya preparado en la PC
+    /// (MP4 con el video intacto, HEVC/HDR, de /api/download); 4. la versión liviana 1080p ya preparada;
+    /// 5. si nada de eso existe, HLS convertido al vuelo.
+    func playbackURL(_ item: MediaItem, quality: VideoQuality, livianaReady: Bool) async -> (URL, String?) {
+        if let local = LocalFiles.shared.file(for: item.id) { return (local, nil) }
+        if quality == .original && item.playsDirectly { return (url("/stream/\(item.id)"), nil) }
+        if quality == .original, let s = try? await downloadStatus(item.id, quality: "original"), s.ready {
+            return (url("/download/\(item.id)", [URLQueryItem(name: "q", value: "original")]), nil)
+        }
+        if (quality == .original || quality == .q1080) && livianaReady {
+            return (url("/stream/\(item.id)", [URLQueryItem(name: "v", value: "liviana")]),
+                    quality == .original ? "Viendo la versión 1080p preparada en la PC." : nil)
+        }
+        let note = quality == .original && !item.playsDirectly
+            ? "La PC está convirtiendo a 1080p mientras ves. Si se traba, prueba 720p o pide que preparen esta película."
+            : nil
+        return (videoURL(item, quality: quality), note)
     }
 
     /// Video: "Original" va directo si es mp4/mov (el iPhone lee HEVC y HDR); si no, o si se pide
     /// menos calidad, HLS convertido por el servidor.
     func videoURL(_ item: MediaItem, quality: VideoQuality) -> URL {
+        if let local = LocalFiles.shared.file(for: item.id) { return local }
         if quality == .original && item.playsDirectly { return url("/stream/\(item.id)") }
         let q = quality == .original ? "1080" : quality.rawValue
         return url("/hls/\(item.id)/\(q)/index.m3u8")
@@ -134,9 +229,12 @@ struct Api {
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
 
-    private func raw(_ path: String, method: String = "GET", body: Data? = nil, auth: Bool = true) async throws -> Data {
+    private func raw(_ path: String, method: String = "GET", body: Data? = nil, auth: Bool = true,
+                     contentType: String = "application/json") async throws -> Data {
         var c = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-        c.path = (c.path == "/" ? "" : c.path) + path
+        let parts = path.split(separator: "?", maxSplits: 1).map(String.init)
+        c.path = (c.path == "/" ? "" : c.path) + parts[0]
+        if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
         var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : 12)
         req.httpMethod = method
@@ -144,7 +242,7 @@ struct Api {
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.httpBody = body
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         let data: Data, resp: URLResponse
         do { (data, resp) = try await URLSession.shared.data(for: req) }
