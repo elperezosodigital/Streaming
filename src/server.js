@@ -170,6 +170,15 @@ async function handlePublic(req, res, url) {
   if (p === '/api/users' && req.method === 'GET') {
     return sendJSON(res, 200, users.list().map((u) => users.public(u))), true;
   }
+  // La foto de perfil se ve sin entrar (sale en "¿Quién está viendo?").
+  const av = /^\/api\/users\/([a-f0-9]{12})\/avatar$/.exec(p);
+  if (av && req.method === 'GET') {
+    const found = users.avatarFile(av[1]);
+    if (!found) return sendJSON(res, 404, { error: 'Sin foto' }), true;
+    const data = fs.readFileSync(found.file);
+    res.writeHead(200, { 'Content-Type': found.mime, 'Content-Length': data.length, 'Cache-Control': 'private, max-age=604800' });
+    return res.end(data), true;
+  }
   if (p === '/api/login' && req.method === 'POST') {
     const body = await readBody(req);
     const user = body.userId ? users.get(body.userId) : users.findByName(body.name);
@@ -339,6 +348,21 @@ function parentOf(full) {
   return up === full ? '' : up; // '' = volver a la lista de unidades
 }
 
+// Cuerpo binario (fotos), con tope de tamaño.
+function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(Object.assign(new Error('La foto es muy pesada (máximo 5 MB)'), { status: 413 })); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
 function readBody(req) {
   return new Promise((resolve) => {
     let data = '';
@@ -414,6 +438,14 @@ async function handle(req, res) {
       const created = users.create({ name: body.name, password: body.pin || body.password, admin: !!body.isAdmin, theme: body.theme });
       return sendJSON(res, 201, users.public(created));
     } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  // ----- Foto de perfil: la propia, o la de cualquiera si eres administrador -----
+  const pa = p === '/api/me/avatar' ? user.id : (/^\/api\/admin\/users\/([a-f0-9]{12})\/avatar$/.exec(p) || [])[1];
+  if (pa && (req.method === 'PUT' || req.method === 'POST')) {
+    try { return sendJSON(res, 200, users.public(users.setAvatar(pa, await readRaw(req, 5 * 1024 * 1024)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (pa && req.method === 'DELETE') {
+    try { return sendJSON(res, 200, users.public(users.removeAvatar(pa))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   let mu = /^\/api\/admin\/users\/([a-f0-9]{12})$/.exec(p);
   if (mu && req.method === 'PUT') {
