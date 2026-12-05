@@ -28,6 +28,21 @@ en cualquier dispositivo de la casa. Código propio, sin Jellyfin ni Plex.
 - [Node.js](https://nodejs.org) 18 o más nuevo.
 - Opcional: [ffmpeg](https://ffmpeg.org/download.html) para reproducir mkv/avi.
 
+## Instalar en Windows
+
+1. Instala Node.js (versión LTS) desde https://nodejs.org.
+2. Opcional, para mkv/avi: en PowerShell, `winget install Gyan.FFmpeg`.
+3. Descarga este repositorio, copia `config.example.json` a `config.json` y pon tus carpetas.
+   En JSON usa barras normales o dobles: `"D:/Peliculas"` o `"D:\\Peliculas"`.
+4. En esa carpeta, abre PowerShell y ejecuta `npm start`.
+5. La primera vez Windows preguntará por el Firewall: permite el acceso en **redes privadas**
+   para poder entrar desde el celular o la tele.
+
+## En el celular, la tablet o el iPhone
+
+Abre la dirección del servidor en el navegador y elige **Añadir a pantalla de inicio**
+(Safari en iPhone, Chrome en Android). Queda como un ícono más, a pantalla completa.
+
 ## Uso
 
 ```bash
