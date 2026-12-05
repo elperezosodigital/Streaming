@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>TicoVibes</title>
   <link rel="stylesheet" href="/style.css">
+  <!-- Letras de cada tema (si no hay internet, se usan las del sistema) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Oswald:wght@500&family=Fraunces:opsz,wght@9..144,700&family=Nunito:wght@800&family=Baloo+2:wght@700&display=swap">
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/logo.svg">
   <link rel="apple-touch-icon" href="/icon-180.png">
@@ -14,7 +17,7 @@
 </head>
 <body>
   <header>
-    <h1><a href="#/peliculas"><img src="/logo.svg" alt=""><span>Tico<span class="vibes">Vibes</span></span></a></h1>
+    <h1><a href="#/peliculas"><img id="brand-logo" src="/skins/volcan-logo.svg" alt=""><span>Tico<span class="vibes">Vibes</span></span></a></h1>
     <nav>
       <a class="tab" href="#/peliculas" data-view="peliculas">Películas</a>
       <a class="tab" href="#/series" data-view="series">Series</a>
@@ -22,6 +25,7 @@
       <a class="tab" href="#/bibliotecas" data-view="bibliotecas" title="Agregar y escanear bibliotecas">⚙<span class="tab-label"> Bibliotecas</span></a>
     </nav>
     <input id="search" type="search" placeholder="Buscar…" autocomplete="off">
+    <a id="user-chip" class="user-chip" href="#/perfil" title="Mi perfil y tema" hidden></a>
   </header>
 
   <section id="player" hidden>
@@ -47,6 +51,9 @@
   </section>
 
   <main id="view"></main>
+
+  <!-- Elegir usuario / primer arranque -->
+  <section id="login" hidden></section>
 
   <!-- Mini reproductor de música, fijo abajo -->
   <footer id="mini" hidden>

@@ -233,6 +233,8 @@ async function scanMovies(root, out) {
         kind: 'video',
         category: 'movie',
         title: (nfo && nfo.title) || parsed.name,
+        parsedTitle: parsed.name,
+        fromNfo: !!(nfo && nfo.title),
         year: (nfo && nfo.year) || parsed.year,
         plot: nfo ? nfo.plot : null,
         folder: parts.length > (ownFolder ? 1 : 0) ? parts.slice(0, ownFolder ? -1 : undefined).join(' / ') : 'Películas',
@@ -268,6 +270,8 @@ async function scanShows(root, out) {
       out.shows.set(showId, {
         id: showId,
         name: (nfo && nfo.title) || parsed.name,
+        parsedName: parsed.name,
+        fromNfo: !!(nfo && nfo.title),
         year: (nfo && nfo.year) || parsed.year,
         plot: nfo ? nfo.plot : null,
         imageFile: cover ? path.join(showDir, cover) : null,
@@ -303,6 +307,8 @@ async function scanShows(root, out) {
         episode: ep.episode,
         episodeEnd: ep.episodeEnd,
         title: (nfo && nfo.title) || ep.title || epLabel,
+        fromNfo: !!(nfo && nfo.title),
+        titleFromFile: !!ep.title,
         plot: nfo ? nfo.plot : null,
         folder: show.name,
         imageFile: img ? path.join(dir, img) : null,
@@ -334,10 +340,11 @@ async function scanMusic(root, out) {
   });
 }
 
-const PRIVATE = new Set(['file', 'imageFile', 'subFiles', 'seasonImages']);
+const PRIVATE = new Set(['file', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
 function publicCopy(obj) {
   const pub = {};
   for (const [k, v] of Object.entries(obj)) if (!PRIVATE.has(k)) pub[k] = v;
+  if (obj.backdropFile) pub.backdrop = `/art/${obj.id}?type=backdrop`;
   // Nombres alternativos que usa la app de Android/Fire TV.
   if (obj.file) {
     pub.poster = `/art/${obj.id}`;
@@ -433,7 +440,7 @@ class Library {
   toJSON() {
     const shows = [...this.shows.values()].map((s) => ({
       ...publicCopy(s),
-      seasonsWithImage: Object.keys(s.seasonImages).map(Number),
+      seasonsWithImage: [...new Set([...Object.keys(s.seasonImages), ...Object.keys(s.onlineSeasonImages || {})])].map(Number),
     }));
     return { scannedAt: this.scannedAt, items: [...this.items.values()].map(publicCopy), shows };
   }

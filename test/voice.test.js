@@ -15,8 +15,8 @@ const VPORT = PORT + 500;
 const base = `http://127.0.0.1:${PORT}`;
 const vbase = `http://127.0.0.1:${VPORT}`;
 const TOKEN = 'secreto-de-prueba';
-const PASSWORD = 'clave';
-const basic = { Authorization: 'Basic ' + Buffer.from(`yo:${PASSWORD}`).toString('base64') };
+const PASSWORD = '';
+const basic = { Authorization: 'Basic ' + Buffer.from('Hernan:1234').toString('base64') };
 const bearer = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
 let server;
 let root;
@@ -48,6 +48,9 @@ before(async () => {
     out += d;
     if (out.includes('listo') && out.includes('Voz')) resolve();
   }));
+  // Primer arranque: se crea el administrador (con PIN) que usarán los reproductores.
+  const r = await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Hernan', pin: '1234' }) });
+  assert.strictEqual(r.status, 200);
 });
 
 after(() => {
@@ -142,7 +145,7 @@ function openPlayer(name) {
   return { req, next };
 }
 
-test('el reproductor necesita la contraseña del sitio para escuchar órdenes', async () => {
+test('el reproductor necesita haber entrado para escuchar órdenes', async () => {
   assert.strictEqual((await fetch(`${base}/api/remote/events?device=Sala`)).status, 401);
 });
 

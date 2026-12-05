@@ -132,10 +132,11 @@ function nextEpisode(items, showId, progressOf) {
   return { item: eps[Math.min(lastDone + 1, eps.length - 1)], t: 0 };
 }
 
-function createVoice({ library, token, secret, streamItem, publicUrl, progressOf = () => null }) {
+function createVoice({ library, token, secret, streamItem, publicUrl, progressOf = () => null, defaultUser = () => null }) {
   const signKey = secret || crypto.randomBytes(32).toString('hex');
   const players = new Map(); // nombre -> Set de respuestas SSE abiertas
   const lastPlayed = new Map(); // nombre -> id
+  const deviceUser = new Map(); // nombre -> id del perfil que abrió ese reproductor
 
   function safeEqual(a, b) {
     const x = Buffer.from(String(a));
@@ -272,10 +273,13 @@ function createVoice({ library, token, secret, streamItem, publicUrl, progressOf
         item = best && best.item;
         // Pidió la serie, no un capítulo: seguimos donde iba.
         if (item && item.showId && !parseEpisode(body.q)) {
+          // El "Continuar viendo" es del perfil abierto en ese reproductor, o del perfil de voz.
+          const target = pickDevice(body.device);
+          const userId = (target && body.device !== 'none' && deviceUser.get(target)) || defaultUser();
           const q = normalize(body.q).split(' ').filter((w) => !STOP.has(w)).join(' ');
           const show = normalize(item.showName);
           if (show && (show.includes(q) || q.includes(show))) {
-            const next = nextEpisode(items, item.showId, progressOf);
+            const next = nextEpisode(items, item.showId, (id) => progressOf(id, userId));
             if (next) ({ item, t } = next);
           }
         }
@@ -314,18 +318,19 @@ function createVoice({ library, token, secret, streamItem, publicUrl, progressOf
   }
 
   // Un reproductor se suscribe para recibir órdenes. Pasa por la autenticación normal del sitio.
-  function events(req, res, url) {
+  function events(req, res, url, user) {
     const name = (url.searchParams.get('device') || 'Reproductor').slice(0, 40);
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write(`data: ${JSON.stringify({ action: 'hello', device: name })}\n\n`);
     if (!players.has(name)) players.set(name, new Set());
     else { const s = players.get(name); players.delete(name); players.set(name, s); } // pasa a ser el más reciente
     players.get(name).add(res);
+    if (user && user.id) deviceUser.set(name, user.id);
     const ping = setInterval(() => res.write(': ping\n\n'), 25000);
     req.on('close', () => {
       clearInterval(ping);
       const set = players.get(name);
-      if (set) { set.delete(res); if (!set.size) players.delete(name); }
+      if (set) { set.delete(res); if (!set.size) { players.delete(name); deviceUser.delete(name); } }
     });
   }
 

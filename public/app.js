@@ -57,12 +57,118 @@ function activate(node, fn) {
   return node;
 }
 
+// ---------- Usuarios y temas ----------
+const THEMES = [
+  ['volcan', 'Volcán al amanecer', ['#0b1e3f', '#f5a623', '#ce1126', '#002b7f']],
+  ['carreta', 'La rueda de carreta', ['#c8102e', '#f2a541', '#1d4e9e', '#8b5a2b']],
+  ['guaria', 'Guaria Morada', ['#6b2c91', '#c77dff', '#f4eefa', '#2d6a4f']],
+  ['yiguirro', 'El yigüirro que canta', ['#8c6239', '#e8d5b5', '#3e5c3a', '#d98e04']],
+  ['ola', 'La ola del Pacífico', ['#0fa3b1', '#ff6b6b', '#ffd166', '#073b4c']],
+];
+function applyTheme(theme) {
+  const t = THEMES.some(([id]) => id === theme) ? theme : 'volcan';
+  document.documentElement.dataset.theme = t;
+  $('#brand-logo').src = `/skins/${t}-logo.svg`;
+  localStorage.setItem('theme', t); // para la pantalla de entrada antes de saber quién es
+}
+applyTheme(localStorage.getItem('theme'));
+
+function avatar(u, cls = 'avatar') {
+  return el('div', { class: cls, style: `background:${u.color}` }, (u.name || '?').slice(0, 1).toUpperCase());
+}
+
+function showUserChip() {
+  const me = state.me;
+  const chip = $('#user-chip');
+  chip.hidden = !me;
+  if (me) chip.replaceChildren(avatar(me), el('span', { class: 'tab-label' }, me.name));
+  document.querySelector('.tab[data-view="bibliotecas"]').hidden = !(me && me.isAdmin);
+}
+
+// Pantalla para elegir quién eres (como los perfiles de una plataforma de streaming).
+async function showLogin() {
+  const box = $('#login');
+  box.hidden = false;
+  box.replaceChildren();
+  const setup = await fetch('/api/setup').then((r) => r.json()).catch(() => ({}));
+  const brand = el('div', { class: 'brand-big' }, el('img', { src: `/skins/${document.documentElement.dataset.theme}-logo.svg`, alt: '' }),
+    el('h2', {}, 'Tico', el('span', { class: 'vibes', style: 'color:var(--accent)' }, 'Vibes')));
+  if (setup.needsSetup) {
+    const name = el('input', { type: 'text', placeholder: 'Tu nombre', style: 'letter-spacing:0' });
+    const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN o contraseña' });
+    const pin2 = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'Repite el PIN' });
+    const err = el('p', { class: 'error' });
+    const form = el('form', { class: 'login-box' },
+      el('strong', {}, '¡Pura vida! Primero crea tu usuario de administrador'),
+      el('span', { class: 'card-sub' }, 'El administrador agrega las bibliotecas y crea los usuarios de la familia.'),
+      name, pin, pin2, err, el('button', { class: 'primary', type: 'submit' }, 'Crear y entrar'));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (pin.value !== pin2.value) { err.textContent = 'Los PIN no coinciden'; return; }
+      const r = await fetch('/api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.value, pin: pin.value, theme: document.documentElement.dataset.theme }) });
+      const body = await r.json();
+      if (!r.ok) { err.textContent = body.error; return; }
+      box.hidden = true;
+      load();
+    });
+    box.append(brand, form);
+    setTimeout(() => name.focus(), 0);
+    return;
+  }
+  const list = await fetch('/api/users').then((r) => r.json());
+  const profiles = el('div', { class: 'profiles' });
+  const pinArea = el('div');
+  for (const u of list) {
+    profiles.append(el('button', { class: 'profile', type: 'button', onclick: () => pickUser(u, pinArea) },
+      avatar(u), el('span', { class: 'pname' }, u.name), u.hasPin ? el('span', { class: 'lock' }, '🔒 con PIN') : null));
+  }
+  box.append(brand, el('h2', { style: 'font-size:22px' }, '¿Quién está viendo?'), profiles, pinArea);
+  const first = profiles.querySelector('button');
+  if (first) first.focus();
+}
+
+async function pickUser(u, pinArea) {
+  applyTheme(u.theme);
+  const enter = async (pin) => {
+    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: u.id, pin, device: navigator.userAgent.slice(0, 60) }) });
+    if (!r.ok) return false;
+    $('#login').hidden = true;
+    load();
+    return true;
+  };
+  if (!u.hasPin) { await enter(''); return; }
+  const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: `PIN de ${u.name}`, autocomplete: 'current-password' });
+  const err = el('p', { class: 'error' });
+  const form = el('form', { class: 'login-box' }, pin, err, el('button', { class: 'primary', type: 'submit' }, 'Entrar'));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!(await enter(pin.value))) { err.textContent = 'PIN incorrecto'; pin.select(); }
+  });
+  pinArea.replaceChildren(form);
+  pin.focus();
+}
+
+async function logout() {
+  await fetch('/api/logout', { method: 'POST' });
+  closePlayer();
+  state.me = null;
+  showUserChip();
+  showLogin();
+}
+
 // ---------- Datos ----------
 async function load() {
+  const libRes = await fetch('/api/library');
+  if (libRes.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
   const [lib, progress] = await Promise.all([
-    fetch('/api/library').then((r) => r.json()),
+    libRes.json(),
     fetch('/api/progress').then((r) => r.json()).catch(() => ({})),
   ]);
+  state.me = lib.me;
+  applyTheme(lib.me.theme);
+  showUserChip();
   state.items = lib.items;
   state.byId = new Map(lib.items.map((i) => [i.id, i]));
   state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
@@ -73,13 +179,17 @@ async function load() {
   state.optimized = lib.optimized || {};
   state.encoder = lib.encoder;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
-  if (!lib.libraryCount && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
+  if (!lib.libraryCount && lib.me.isAdmin && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
   render();
   // Mientras el servidor lee etiquetas de las canciones, refrescamos cada pocos segundos.
   const t = lib.tagStatus;
+  const o = lib.onlineStatus;
   if (t && t.running) {
     $('#status').textContent = `Leyendo información de archivos: ${t.done} de ${t.total}…`;
     setTimeout(load, 4000);
+  } else if (o && o.running && route().view !== 'bibliotecas') {
+    $('#status').textContent = `Descargando datos de internet: ${o.done} de ${o.total}…`;
+    setTimeout(load, 5000);
   }
 }
 
@@ -124,8 +234,9 @@ function render() {
   main.replaceChildren();
   $('#status').textContent = '';
   const q = state.query.toLowerCase();
-  $('#search').hidden = view === 'bibliotecas';
-  if (view === 'bibliotecas') renderLibraries(main);
+  $('#search').hidden = view === 'bibliotecas' || view === 'perfil';
+  if (view === 'perfil') renderProfile(main);
+  else if (view === 'bibliotecas' && state.me && state.me.isAdmin) renderLibraries(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -159,7 +270,7 @@ function renderMovies(main, q) {
     grid.append(activate(el('div', { class: 'card', title: it.plot || it.title },
       thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge }),
       el('div', { class: 'card-title' }, it.title),
-      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration)].filter(Boolean).join(' · '))),
+      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), it.rating ? `★ ${it.rating}` : ''].filter(Boolean).join(' · '))),
     () => playItem(it, movies)));
   }
   main.append(grid);
@@ -195,10 +306,12 @@ function renderShow(main, showId) {
   let season = state.seasonByShow[showId] ?? (nextUp ? nextUp.season : seasons.find((n) => n > 0) ?? seasons[0]);
 
   main.append(el('a', { class: 'back', href: '#/series' }, '← Series'));
+  if (show.backdrop) main.append(el('div', { class: 'backdrop', style: `background-image:url('${show.backdrop}')` }));
   const head = el('div', { class: 'show-head' }, thumb(`/art/${show.id}`, show.name),
     el('div', {},
       el('h2', {}, show.name),
-      el('div', { class: 'card-sub' }, [show.year, `${seasons.length} temporadas`, `${eps.length} episodios`].filter(Boolean).join(' · ')),
+      el('div', { class: 'card-sub' }, [show.year, `${seasons.length} temporadas`, `${eps.length} episodios`,
+        show.rating ? `★ ${show.rating}` : '', (show.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')),
       show.plot ? el('p', {}, show.plot) : null,
       nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
         `${state.progress[nextUp.id] && !state.progress[nextUp.id].finished ? 'Continuar' : 'Ver'} ${epCode(nextUp)}`) : null));
@@ -411,6 +524,81 @@ function shufflePlay(songs) {
   playItem(songs[Math.floor(Math.random() * songs.length)], songs);
 }
 
+// ---------- Mi perfil: tema y PIN ----------
+function renderProfile(main) {
+  const me = state.me;
+  if (!me) return;
+  main.append(el('div', { class: 'show-head' }, avatar(me, 'avatar big-avatar'),
+    el('div', {}, el('h2', {}, me.name), el('div', { class: 'card-sub' }, me.isAdmin ? 'Administrador' : 'Usuario'),
+      el('div', { class: 'toolbar' }, el('button', { onclick: logout }, 'Cambiar de usuario')))));
+  main.append(el('h2', { class: 'row-title' }, 'Elige tu tema'));
+  const grid = el('div', { class: 'themes' });
+  for (const [id, label, colors] of THEMES) {
+    grid.append(activate(el('div', { class: 'theme-card' + (me.theme === id ? ' on' : ''), 'data-id': id },
+      el('div', { class: 'tc-scene', style: `background-image:url('/skins/${id}-scene.svg')` }, el('img', { src: `/skins/${id}-logo.svg`, alt: '' })),
+      el('div', { class: 'tc-body' }, el('strong', {}, label), me.theme === id ? el('span', { class: 'card-sub' }, ' · el tuyo') : null,
+        el('div', { class: 'tc-sw' }, ...colors.map((c) => el('i', { style: `background:${c}` }))))),
+    async () => {
+      const r = await fetch('/api/me', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ theme: id }) });
+      if (r.ok) { state.me = await r.json(); applyTheme(state.me.theme); render(); }
+    }));
+  }
+  main.append(grid);
+
+  main.append(el('h2', { class: 'row-title' }, me.hasPin ? 'Cambiar PIN' : 'Poner PIN'));
+  const cur = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN actual' });
+  const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: me.isAdmin ? 'PIN nuevo' : 'PIN nuevo (vacío = sin PIN)' });
+  const msg = el('p', { class: 'card-sub' });
+  const form = el('form', { class: 'form' }, me.hasPin ? cur : null, pin, msg,
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Guardar PIN')));
+  form.querySelectorAll('input').forEach((i) => { i.style.width = '100%'; i.style.margin = '4px 0'; i.className = 'pin-input'; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await fetch('/api/me', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: pin.value, currentPin: cur.value }) });
+    const body = await r.json();
+    msg.textContent = r.ok ? 'Listo, PIN guardado.' : body.error;
+    if (r.ok) { state.me = body; cur.value = ''; pin.value = ''; }
+  });
+  main.append(form);
+}
+
+// ---------- Usuarios (solo administrador) ----------
+async function renderUsersAdmin(main) {
+  const list = await fetch('/api/admin/users').then((r) => r.json());
+  const section = el('section', { class: 'users-admin' });
+  section.append(el('h2', { class: 'row-title' }, `Usuarios (${list.length})`),
+    el('p', { class: 'card-sub' }, 'Cada persona tiene su propio "Continuar viendo" y su tema. El PIN es opcional, menos para administradores.'));
+  const themeName = (id) => (THEMES.find(([t]) => t === id) || [, id])[1];
+  const call = async (method, path, body) => {
+    const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    if (!r.ok) alert((await r.json()).error || 'No se pudo');
+    load();
+  };
+  for (const u of list) {
+    section.append(el('div', { class: 'urow' }, avatar(u),
+      el('div', { class: 'uname' }, el('strong', {}, u.name),
+        el('div', { class: 'card-sub' }, [u.isAdmin ? 'Administrador' : 'Usuario', u.hasPin ? 'con PIN' : 'sin PIN', themeName(u.theme)].join(' · '))),
+      el('button', { onclick: () => { const v = prompt(`PIN nuevo para ${u.name}${u.isAdmin ? '' : ' (vacío = sin PIN)'}:`); if (v !== null) call('PUT', `/api/admin/users/${u.id}`, { pin: v }); } }, 'PIN'),
+      el('button', { onclick: () => call('PUT', `/api/admin/users/${u.id}`, { isAdmin: !u.isAdmin }) }, u.isAdmin ? 'Quitar admin' : 'Hacer admin'),
+      u.id === state.me.id ? null : el('button', { onclick: () => { if (confirm(`¿Eliminar a ${u.name}? Se borra su progreso.`)) call('DELETE', `/api/admin/users/${u.id}`); } }, 'Eliminar')));
+  }
+  const name = el('input', { type: 'text', placeholder: 'Nombre' });
+  const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN (opcional)' });
+  const isAdmin = el('input', { type: 'checkbox' });
+  const form = el('form', { class: 'form' }, el('h3', {}, 'Agregar usuario'),
+    el('label', {}, 'Nombre'), name, el('label', {}, 'PIN'), pin,
+    el('label', { class: 'check' }, isAdmin, ' Administrador'),
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Agregar')));
+  pin.style.width = '100%';
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    call('POST', '/api/admin/users', { name: name.value, pin: pin.value, isAdmin: isAdmin.checked });
+  });
+  section.append(form);
+  main.append(section);
+}
+
 // ---------- Bibliotecas ----------
 const TYPE_OPTIONS = [['movies', 'Películas'], ['shows', 'Series'], ['music', 'Música']];
 let libPoll = null;
@@ -429,10 +617,11 @@ async function renderLibraries(main) {
         'y selecciona las carpetas de tus discos. Puedes poner varias carpetas (por ejemplo, de varios SSD) en una misma biblioteca.')));
   }
 
-  const scanning = data.status.scanning || (data.tagStatus && data.tagStatus.running);
+  const scanning = data.status.scanning || (data.tagStatus && data.tagStatus.running) || data.metadata.status.running;
   const statusText = data.status.scanning
     ? `Escaneando ${data.status.library || ''}…`
-    : data.tagStatus && data.tagStatus.running ? `Leyendo información de archivos: ${data.tagStatus.done} de ${data.tagStatus.total}…` : '';
+    : data.tagStatus && data.tagStatus.running ? `Leyendo información de archivos: ${data.tagStatus.done} de ${data.tagStatus.total}…`
+    : data.metadata.status.running ? `Descargando datos de internet: ${data.metadata.status.done} de ${data.metadata.status.total}…` : '';
   main.append(el('div', { class: 'toolbar' },
     el('button', { class: 'primary', onclick: () => main.append(libraryForm()) }, '+ Agregar biblioteca'),
     data.libraries.length ? el('button', { onclick: () => startScan(null) }, 'Escanear todas') : null,
@@ -448,10 +637,13 @@ async function renderLibraries(main) {
       el('ul', { class: 'paths' }, ...lib.paths.map((x) => el('li', {}, x))),
       el('div', { class: 'actions' },
         el('button', { onclick: () => startScan(lib.id) }, 'Escanear'),
+        el('button', { title: 'Volver a descargar pósters y datos de internet', onclick: () => refreshMetadata(lib.id, true) }, 'Actualizar datos'),
         el('button', { onclick: () => main.append(libraryForm(lib)) }, 'Editar'),
         el('button', { onclick: () => removeLibrary(lib) }, 'Eliminar'))));
   }
   main.append(grid);
+  await renderUsersAdmin(main);
+  renderMetadataSettings(main, data.metadata);
   const optimizing = renderOptimize(main);
 
   // Mientras escanea o convierte, refrescamos la pantalla para ver el avance.
@@ -460,6 +652,47 @@ async function renderLibraries(main) {
 }
 
 // ----- Versiones livianas (1080p preparadas por adelantado) -----
+// ----- Metadatos de internet -----
+async function refreshMetadata(libraryId, force) {
+  await fetch('/api/metadata/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ libraryId, force }) });
+  setTimeout(load, 500);
+}
+
+function renderMetadataSettings(main, md) {
+  main.append(el('h2', { class: 'row-title' }, 'Datos de internet'));
+  const key = el('input', { type: 'password', autocomplete: 'off',
+    placeholder: md.tmdbConfigured ? 'Clave guardada ✓ (escribe otra para cambiarla)' : 'Pega aquí tu clave de TMDB' });
+  const lang = el('select', {}, ...[['es-MX', 'Español (Latinoamérica)'], ['es-ES', 'Español (España)'], ['en-US', 'Inglés']]
+    .map(([v, l]) => el('option', { value: v, selected: md.language === v }, l)));
+  const music = el('input', { type: 'checkbox', checked: md.musicMetadata });
+  const msg = el('p', { class: 'card-sub' }, md.status.error ? `⚠ ${md.status.error}` : '');
+  const form = el('form', { class: 'form' },
+    el('p', { class: 'card-sub' },
+      'Como en Jellyfin, TicoVibes puede bajar de internet los pósters, fondos, sinopsis, géneros y nombres de episodios. ',
+      'Lo que ya tengas en tus carpetas (poster.jpg, .nfo) se respeta.'),
+    el('label', {}, 'Clave de TMDB, para películas y series (gratis)'), key,
+    el('p', { class: 'card-sub' }, 'Cómo obtenerla: crea una cuenta en ',
+      el('a', { href: 'https://www.themoviedb.org/signup', target: '_blank', rel: 'noopener' }, 'themoviedb.org'),
+      ', entra a ', el('a', { href: 'https://www.themoviedb.org/settings/api', target: '_blank', rel: 'noopener' }, 'Ajustes → API'),
+      ', pide una clave para uso personal y copia la "Clave de API" o el "Token de acceso de lectura". Pégala solo aquí.'),
+    el('label', {}, 'Idioma de los datos'), lang,
+    el('label', { class: 'check' }, music, ' Bajar portadas de álbumes de MusicBrainz (no necesita clave)'),
+    msg,
+    el('div', { class: 'toolbar' },
+      el('button', { class: 'primary', type: 'submit' }, 'Guardar y descargar'),
+      el('button', { type: 'button', onclick: () => refreshMetadata(null, true) }, 'Volver a descargar todo')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { language: lang.value, musicMetadata: music.checked };
+    if (key.value.trim()) body.tmdbKey = key.value.trim();
+    await fetch('/api/metadata', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    key.value = '';
+    refreshMetadata(null, false);
+  });
+  main.append(form);
+}
+
 const optChecked = new Set(); // se conserva al refrescar la pantalla cada pocos segundos
 function renderOptimize(main) {
   if (!state.ffmpeg) return false;
@@ -729,7 +962,7 @@ async function playItem(it, queue) {
   }
   $('#now-title').textContent = it.showId ? `${it.showName} · ${epCode(it)} · ${it.title}` : it.title;
   $('#now-sub').textContent = isVideo
-    ? [it.year, fmtDuration(it.duration), resolutionLabel(it)].filter(Boolean).join(' · ')
+    ? [it.year, fmtDuration(it.duration), resolutionLabel(it), (it.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')
     : [it.artist, it.album].filter(Boolean).join(' · ') || it.folder;
   $('#now-plot').textContent = it.plot || '';
   $('#now-plot').hidden = !it.plot;
