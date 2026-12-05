@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mi Streaming</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>Mi Streaming</h1>
+    <nav>
+      <button class="tab active" data-kind="video">Videos</button>
+      <button class="tab" data-kind="audio">Música</button>
+    </nav>
+    <input id="search" type="search" placeholder="Buscar…" autocomplete="off">
+    <button id="rescan" title="Volver a escanear las carpetas">Actualizar</button>
+  </header>
+
+  <section id="player" hidden>
+    <div id="now">
+      <div>
+        <div id="now-title"></div>
+        <div id="now-folder"></div>
+      </div>
+      <div id="audio-controls">
+        <button id="prev" title="Anterior">⏮</button>
+        <button id="next" title="Siguiente">⏭</button>
+        <label><input type="checkbox" id="shuffle"> Aleatorio</label>
+      </div>
+    </div>
+    <video id="video" controls playsinline hidden></video>
+    <div id="seek-wrap" hidden>
+      <input id="seek" type="range" min="0" max="0" step="1" value="0">
+      <span id="seek-time">0:00 / 0:00</span>
+    </div>
+    <audio id="audio" controls hidden></audio>
+  </section>
+
+  <main id="list"></main>
+  <p id="status"></p>
+
+  <script src="/app.js"></script>
+</body>
+</html>

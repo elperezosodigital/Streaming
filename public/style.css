@@ -1,0 +1,34 @@
+:root {
+  --bg: #111418; --panel: #1b2027; --line: #2a313b; --text: #e8ecf1;
+  --muted: #8a96a6; --accent: #4fa3ff;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; font: 15px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+header { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { font-size: 18px; margin: 0 12px 0 0; }
+nav { display: flex; gap: 4px; }
+button { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
+button:hover { border-color: var(--accent); }
+.tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+#search { flex: 1; min-width: 160px; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+
+#player { position: sticky; top: 58px; z-index: 1; background: #000; border-bottom: 1px solid var(--line); }
+#now { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 20px; background: var(--panel); }
+#now-title { font-weight: 600; }
+#now-folder { color: var(--muted); font-size: 13px; }
+#audio-controls { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
+video { display: block; width: 100%; max-height: 60vh; background: #000; }
+audio { display: block; width: 100%; }
+#seek-wrap { display: flex; gap: 10px; align-items: center; padding: 6px 20px; background: var(--panel); }
+#seek { flex: 1; }
+#seek-time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+
+main { padding: 8px 20px 40px; }
+.group h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 20px 0 6px; }
+.item { display: flex; justify-content: space-between; gap: 12px; padding: 9px 12px; border-radius: 6px; cursor: pointer; }
+.item:hover { background: var(--panel); }
+.item.playing { background: var(--panel); color: var(--accent); }
+.meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+#status { color: var(--muted); text-align: center; }
