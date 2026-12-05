@@ -1,0 +1,398 @@
+import SwiftUI
+
+// Música con la distribución de Apple Music: Biblioteca (Artistas, Álbumes, Canciones),
+// "Agregado recientemente", álbum con carátula grande y botones Reproducir / Aleatorio,
+// mini reproductor abajo y pantalla grande de "Reproduciendo".
+
+enum MusicList: String, Hashable, CaseIterable {
+    case artists = "Artistas", albums = "Álbumes", songs = "Canciones", atmos = "Dolby Atmos"
+    var icon: String {
+        switch self {
+        case .artists: return "music.mic"
+        case .albums: return "square.stack"
+        case .songs: return "music.note"
+        case .atmos: return "dot.radiowaves.left.and.right"
+        }
+    }
+}
+
+struct MusicHomeView: View {
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let lib = app.library
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if lib.music.isEmpty {
+                    Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
+                        .foregroundStyle(pal.muted).padding()
+                } else {
+                    ForEach(MusicList.allCases.filter { $0 != .atmos || !lib.atmosAlbums.isEmpty }, id: \.self) { list in
+                        NavigationLink(value: list) {
+                            HStack(spacing: 14) {
+                                Image(systemName: list.icon).font(.title3).foregroundStyle(pal.accent).frame(width: 30)
+                                Text(list.rawValue).font(.title3).foregroundStyle(pal.fg)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+                            }
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Divider().overlay(pal.panel).padding(.leading, 44)
+                    }
+                    .padding(.horizontal)
+
+                    Button {
+                        AudioPlayer.shared.play(lib.music, shuffle: true)
+                    } label: { Label("Aleatorio: toda la música", systemImage: "shuffle") }
+                    .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                    .padding()
+
+                    Text("Agregado recientemente").font(.title2.weight(.bold)).foregroundStyle(pal.fg)
+                        .padding(.horizontal).padding(.top, 8)
+                    AlbumGrid(albums: lib.recentAlbums).padding(.top, 10)
+                }
+            }
+        }
+        .navigationTitle("Música")
+        .ticoScreen()
+        .mediaDestinations()
+        .navigationDestination(for: MusicList.self) { list in
+            switch list {
+            case .artists: ArtistsView()
+            case .albums: ScrollView { AlbumGrid(albums: lib.albums).padding(.top) }.navigationTitle("Álbumes").ticoScreen()
+            case .songs: SongsView()
+            case .atmos: ScrollView { AlbumGrid(albums: lib.atmosAlbums).padding(.top) }.navigationTitle("Dolby Atmos").ticoScreen()
+            }
+        }
+    }
+}
+
+struct AlbumGrid: View {
+    let albums: [Album]
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], spacing: 18) {
+            ForEach(albums) { a in
+                NavigationLink(value: a) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ServerImage(url: app.api.artURL(a.cover.id), title: a.title, icon: "music.note")
+                            .aspectRatio(1, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Text(a.title).font(.subheadline).foregroundStyle(pal.fg).lineLimit(1)
+                        HStack(spacing: 5) {
+                            if a.isAtmos { AtmosBadge(compact: true) }
+                            Text(a.artist).font(.subheadline).foregroundStyle(pal.muted).lineLimit(1)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal)
+    }
+}
+
+struct ArtistsView: View {
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        List(app.library.artists, id: \.self) { name in
+            NavigationLink(value: ArtistRef(name: name)) {
+                HStack(spacing: 12) {
+                    let first = app.library.albums(by: name).first
+                    ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
+                        .frame(width: 48, height: 48).clipShape(Circle())
+                    Text(name).foregroundStyle(pal.fg)
+                }
+            }
+            .listRowBackground(pal.bg)
+        }
+        .listStyle(.plain)
+        .navigationTitle("Artistas")
+        .ticoScreen()
+    }
+}
+
+struct ArtistView: View {
+    let name: String
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let albums = app.library.albums(by: name)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Button { AudioPlayer.shared.play(albums.flatMap(\.tracks)) } label: { Label("Reproducir", systemImage: "play.fill") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                    Button { AudioPlayer.shared.play(albums.flatMap(\.tracks), shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                }
+                .padding(.horizontal)
+                AlbumGrid(albums: albums)
+            }
+            .padding(.top)
+        }
+        .navigationTitle(name)
+        .ticoScreen()
+    }
+}
+
+struct SongsView: View {
+    @State private var query = ""
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let songs = app.library.songs.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.songArtist.localizedCaseInsensitiveContains(query) }
+        List {
+            ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+                Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
+                    .listRowBackground(pal.bg)
+                    .contextMenu { queueMenu(s) }
+            }
+        }
+        .listStyle(.plain)
+        .searchable(text: $query, prompt: "Buscar canciones")
+        .navigationTitle("Canciones")
+        .ticoScreen()
+    }
+}
+
+@ViewBuilder
+func queueMenu(_ s: MediaItem) -> some View {
+    Button { AudioPlayer.shared.playNext(s) } label: { Label("Reproducir después", systemImage: "text.insert") }
+    Button { AudioPlayer.shared.addToQueue(s) } label: { Label("Agregar a la cola", systemImage: "text.append") }
+}
+
+struct SongRow: View {
+    let song: MediaItem
+    var number: Int? = nil
+    var showArt = false
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let isCurrent = AudioPlayer.shared.current?.id == song.id
+        HStack(spacing: 12) {
+            if showArt {
+                ServerImage(url: app.api.artURL(song.id), icon: "music.note")
+                    .frame(width: 46, height: 46).clipShape(RoundedRectangle(cornerRadius: 5))
+            } else {
+                Group {
+                    if isCurrent { Image(systemName: "waveform").foregroundStyle(pal.accent) }
+                    else { Text(number.map(String.init) ?? "").foregroundStyle(pal.muted) }
+                }
+                .font(.callout.monospacedDigit()).frame(width: 26)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.title).foregroundStyle(isCurrent ? pal.accent : pal.fg).lineLimit(1)
+                if showArt { Text(song.songArtist).font(.caption).foregroundStyle(pal.muted).lineLimit(1) }
+            }
+            Spacer()
+            if song.isAtmos { AtmosBadge(compact: true) }
+            if let d = song.duration, d > 0 { Text(formatTime(d)).font(.caption.monospacedDigit()).foregroundStyle(pal.muted) }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+struct AlbumView: View {
+    let album: Album
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        ScrollView {
+            VStack(spacing: 6) {
+                ServerImage(url: app.api.artURL(album.cover.id), title: album.title, icon: "music.note")
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 260)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
+                    .padding(.top, 8).padding(.bottom, 10)
+                Text(album.title).font(.title2.weight(.bold)).foregroundStyle(pal.fg).multilineTextAlignment(.center)
+                NavigationLink(value: ArtistRef(name: album.artist)) {
+                    Text(album.artist).font(.title3).foregroundStyle(pal.accent)
+                }
+                Text([album.year.map(String.init), "\(album.tracks.count) canciones", durationText(album.totalSeconds)]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(pal.muted)
+                if album.isAtmos { AtmosBadge().padding(.top, 2) }
+                HStack(spacing: 14) {
+                    Button { AudioPlayer.shared.play(album.tracks) } label: { Label("Reproducir", systemImage: "play.fill") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                    Button { AudioPlayer.shared.play(album.tracks, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                }
+                .padding(.vertical, 12)
+
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(album.tracks.enumerated()), id: \.element.id) { i, t in
+                        Button { AudioPlayer.shared.play(album.tracks, startAt: i) } label: {
+                            SongRow(song: t, number: t.track ?? i + 1).padding(.vertical, 11)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { queueMenu(t) }
+                        Divider().overlay(pal.panel).padding(.leading, 38)
+                    }
+                }
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 20)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .ticoScreen()
+    }
+}
+
+// MARK: Mini reproductor y "Reproduciendo"
+
+struct MiniPlayer: View {
+    var body: some View {
+        let player = AudioPlayer.shared
+        let pal = AppModel.shared.palette
+        if let song = player.current {
+            HStack(spacing: 12) {
+                Group {
+                    if let img = player.artwork { Image(uiImage: img).resizable().scaledToFill() }
+                    else { ZStack { pal.panel; Image(systemName: "music.note").foregroundStyle(pal.muted) } }
+                }
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(song.title).font(.subheadline.weight(.semibold)).foregroundStyle(pal.fg).lineLimit(1)
+                    Text(song.songArtist).font(.caption).foregroundStyle(pal.muted).lineLimit(1)
+                }
+                Spacer()
+                Button { player.togglePlay() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title2)
+                }
+                .frame(width: 40, height: 40)
+                Button { player.next() } label: { Image(systemName: "forward.fill").font(.title3) }
+                    .frame(width: 40, height: 40)
+            }
+            .foregroundStyle(pal.fg)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(pal.fg.opacity(0.08)))
+            .padding(.horizontal, 8).padding(.bottom, 4)
+            .contentShape(Rectangle())
+            .onTapGesture { AppModel.shared.showNowPlaying = true }
+        }
+    }
+}
+
+struct NowPlayingView: View {
+    @State private var scrub: Double?
+    @State private var showQueue = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let player = AudioPlayer.shared
+        let pal = AppModel.shared.palette
+        ZStack {
+            LinearGradient(colors: [color(for: player.current?.albumName ?? "", pal).opacity(0.85), pal.bg],
+                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            VStack(spacing: 22) {
+                Capsule().fill(pal.fg.opacity(0.35)).frame(width: 40, height: 5).padding(.top, 8)
+                if showQueue {
+                    QueueList().transition(.opacity)
+                } else {
+                    Group {
+                        if let img = player.artwork { Image(uiImage: img).resizable().scaledToFit() }
+                        else { ZStack { pal.panel; Image(systemName: "music.note").font(.system(size: 80)).foregroundStyle(pal.muted) }.aspectRatio(1, contentMode: .fit) }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+                    .scaleEffect(player.isPlaying ? 1 : 0.86)
+                    .animation(.spring(duration: 0.4), value: player.isPlaying)
+                    .frame(maxHeight: .infinity)
+                }
+
+                if let song = player.current {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title).font(.title3.weight(.bold)).lineLimit(1)
+                        Text(song.songArtist).font(.title3).foregroundStyle(pal.fg.opacity(0.7)).lineLimit(1)
+                        if song.isAtmos { AtmosBadge().padding(.top, 4) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                VStack(spacing: 4) {
+                    Slider(value: Binding(get: { scrub ?? player.position }, set: { scrub = $0 }),
+                           in: 0...max(1, player.duration)) { editing in
+                        if !editing, let s = scrub { player.seek(to: s); scrub = nil }
+                    }
+                    .tint(pal.fg)
+                    HStack {
+                        Text(formatTime(scrub ?? player.position))
+                        Spacer()
+                        Text("-" + formatTime(max(0, player.duration - (scrub ?? player.position))))
+                    }
+                    .font(.caption.monospacedDigit()).foregroundStyle(pal.fg.opacity(0.7))
+                }
+
+                HStack {
+                    Spacer()
+                    Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 34)) }
+                    Spacer()
+                    Button { player.togglePlay() } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 50))
+                    }
+                    .frame(width: 70)
+                    Spacer()
+                    Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 34)) }
+                    Spacer()
+                }
+
+                VolumeSlider().frame(height: 30)
+
+                HStack {
+                    Button { player.toggleShuffle() } label: {
+                        Image(systemName: "shuffle").foregroundStyle(player.shuffled ? pal.accent : pal.fg.opacity(0.7))
+                    }
+                    Spacer()
+                    AirPlayButton(tint: UIColor(pal.fg)).frame(width: 30, height: 30)
+                    Spacer()
+                    Button { player.cycleRepeat() } label: {
+                        Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                            .foregroundStyle(player.repeatMode == .off ? pal.fg.opacity(0.7) : pal.accent)
+                    }
+                    Spacer()
+                    Button { withAnimation { showQueue.toggle() } } label: {
+                        Image(systemName: "list.bullet").foregroundStyle(showQueue ? pal.accent : pal.fg.opacity(0.7))
+                    }
+                }
+                .font(.title3)
+                .padding(.bottom, 10)
+            }
+            .foregroundStyle(pal.fg)
+            .padding(.horizontal, 28)
+        }
+        .presentationDragIndicator(.hidden)
+        .onChange(of: player.current == nil) { _, empty in if empty { dismiss() } }
+    }
+}
+
+struct QueueList: View {
+    var body: some View {
+        let player = AudioPlayer.shared
+        let pal = AppModel.shared.palette
+        VStack(alignment: .leading, spacing: 8) {
+            Text("A continuación").font(.headline)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(player.queue.enumerated()), id: \.offset) { i, s in
+                        if i > player.index {
+                            Button { player.jump(to: i) } label: { SongRow(song: s, showArt: true).padding(.vertical, 6) }
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .foregroundStyle(pal.fg)
+        .frame(maxHeight: .infinity)
+    }
+}

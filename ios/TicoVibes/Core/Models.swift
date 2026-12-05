@@ -1,0 +1,269 @@
+import Foundation
+
+/// Un archivo de la biblioteca, tal como lo devuelve GET /api/library.
+struct MediaItem: Codable, Identifiable, Hashable {
+    let id: String
+    let kind: String            // "video" | "audio"
+    let category: String?       // movie | show | music
+    let title: String
+    let folder: String?
+    let ext: String?
+    let needsTranscode: Bool?
+    let mtime: Double?
+    let year: Int?
+    let plot: String?
+    let duration: Double?
+    let showId: String?
+    let showName: String?
+    let season: Int?
+    let episode: Int?
+    let artist: String?
+    let albumArtist: String?
+    let album: String?
+    let track: Int?
+    let disc: Int?
+    let subtitles: [SubtitleInfo]?
+    let genres: [String]?
+    let rating: Double?
+    let backdrop: String?
+    let width: Int?
+    let height: Int?
+    let hdr: Bool?
+    /// Códec de audio según ffprobe (aac, alac, eac3, truehd…), canales y si es Dolby Atmos.
+    let audioCodec: String?
+    let channels: Int?
+    let atmos: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
+             season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
+             audioCodec, channels, atmos
+    }
+
+    // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
+    // no toda la biblioteca.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = c.lenient(.kind) ?? "video"
+        category = c.lenient(.category)
+        title = c.lenient(.title) ?? "Sin título"
+        folder = c.lenient(.folder)
+        ext = c.lenient(.ext)
+        needsTranscode = c.lenient(.needsTranscode)
+        mtime = c.number(.mtime)
+        year = c.int(.year)
+        plot = c.lenient(.plot)
+        duration = c.number(.duration)
+        showId = c.lenient(.showId)
+        showName = c.lenient(.showName)
+        season = c.int(.season)
+        episode = c.int(.episode)
+        artist = c.lenient(.artist)
+        albumArtist = c.lenient(.albumArtist)
+        album = c.lenient(.album)
+        track = c.int(.track)
+        disc = c.int(.disc)
+        subtitles = c.lenient(.subtitles)
+        genres = c.lenient(.genres)
+        rating = c.number(.rating)
+        backdrop = c.lenient(.backdrop)
+        width = c.int(.width)
+        height = c.int(.height)
+        hdr = c.lenient(.hdr)
+        audioCodec = c.lenient(.audioCodec)
+        channels = c.int(.channels)
+        atmos = c.lenient(.atmos)
+    }
+
+    var isVideo: Bool { kind == "video" }
+    var isAudio: Bool { kind == "audio" }
+    var isEpisode: Bool { isVideo && showId != nil }
+
+    var artistName: String { albumArtist ?? artist ?? folder?.components(separatedBy: " / ").first ?? "Artista desconocido" }
+    var songArtist: String { artist ?? albumArtist ?? artistName }
+    var albumName: String { album ?? folder?.components(separatedBy: " / ").last ?? "Álbum" }
+    /// Clave para agrupar canciones en álbumes.
+    var albumKey: String { "\(artistName.lowercased())|\(albumName.lowercased())" }
+
+    var seconds: Double { duration ?? 0 }
+
+    /// Lo que AVPlayer reproduce tal cual (sin convertir en el servidor).
+    var playsDirectly: Bool {
+        let e = (ext ?? "").lowercased()
+        if isAudio {
+            // E-AC-3 (Dolby Atmos) en m4a/mp4 sí: el iPhone lo da como Audio espacial.
+            // TrueHD, Opus y Vorbis no, ni los contenedores mka/mkv/ec3/ogg.
+            let containerOk = ["mp3", "m4a", "mp4", "aac", "flac", "wav", "aif", "aiff", "alac", "caf"].contains(e)
+            let codec = (audioCodec ?? "").lowercased()
+            let codecOk = codec.isEmpty || ["aac", "alac", "mp3", "flac", "eac3", "ac3"].contains(codec) || codec.hasPrefix("pcm")
+            return containerOk && codecOk
+        }
+        return ["mp4", "m4v", "mov"].contains(e)
+    }
+
+    var isAtmos: Bool { atmos == true }
+
+    var episodeLabel: String {
+        guard let s = season, let e = episode else { return title }
+        return "T\(s) · E\(e)"
+    }
+
+    var resolutionLabel: String? {
+        guard let w = width else { return nil }
+        let base = w >= 3000 ? "4K" : w >= 1800 ? "1080p" : w >= 1200 ? "720p" : "SD"
+        return (hdr ?? false) ? base + " HDR" : base
+    }
+}
+
+struct SubtitleInfo: Codable, Hashable {
+    let lang: String?
+    let label: String?
+}
+
+struct ShowInfo: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let year: Int?
+    let plot: String?
+    let genres: [String]?
+    let rating: Double?
+    let backdrop: String?
+
+    enum CodingKeys: String, CodingKey { case id, name, year, plot, genres, rating, backdrop }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = c.lenient(.name) ?? "Serie"
+        year = c.int(.year)
+        plot = c.lenient(.plot)
+        genres = c.lenient(.genres)
+        rating = c.number(.rating)
+        backdrop = c.lenient(.backdrop)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func lenient<T: Decodable>(_ key: Key) -> T? { (try? decodeIfPresent(T.self, forKey: key)) ?? nil }
+
+    func number(_ key: Key) -> Double? {
+        if let d: Double = lenient(key) { return d }
+        if let s: String = lenient(key) { return Double(s) }
+        return nil
+    }
+
+    func int(_ key: Key) -> Int? {
+        if let i: Int = lenient(key) { return i }
+        if let d: Double = lenient(key) { return Int(d) }
+        if let s: String = lenient(key) { return Int(s.prefix(4)) ?? Int(s) }
+        return nil
+    }
+}
+
+struct LibraryResponse: Codable {
+    let scannedAt: String?
+    let items: [MediaItem]
+    let shows: [ShowInfo]?
+    let ffmpeg: Bool?
+}
+
+struct Show: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let year: Int?
+    let plot: String?
+    let genres: [String]
+    let rating: Double?
+    let episodes: [MediaItem]
+
+    var seasons: [Int] { Array(Set(episodes.compactMap { $0.season })).sorted() }
+    func episodes(in season: Int) -> [MediaItem] { episodes.filter { ($0.season ?? 0) == season } }
+}
+
+struct Album: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let artist: String
+    let year: Int?
+    let tracks: [MediaItem]
+    var cover: MediaItem { tracks[0] }
+    var totalSeconds: Double { tracks.reduce(0) { $0 + $1.seconds } }
+    var isAtmos: Bool { tracks.contains { $0.isAtmos } }
+}
+
+/// La biblioteca ya agrupada para las pantallas.
+struct Library {
+    let items: [MediaItem]
+    let ffmpeg: Bool
+    let movies: [MediaItem]
+    let shows: [Show]
+    let music: [MediaItem]
+    let albums: [Album]
+    let artists: [String]
+    let recentMovies: [MediaItem]
+    let recentAlbums: [Album]
+    let atmosAlbums: [Album]
+    private let byId: [String: MediaItem]
+
+    static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false))
+
+    init(response r: LibraryResponse) {
+        items = r.items
+        ffmpeg = r.ffmpeg ?? false
+        byId = Dictionary(r.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let videos = r.items.filter { $0.isVideo }
+        movies = videos.filter { !$0.isEpisode }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        recentMovies = Array(videos.filter { !$0.isEpisode }.sorted { ($0.mtime ?? 0) > ($1.mtime ?? 0) }.prefix(20))
+
+        let info = Dictionary((r.shows ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        shows = Dictionary(grouping: videos.filter { $0.isEpisode }, by: { $0.showId! })
+            .map { id, eps in
+                let i = info[id]
+                return Show(id: id, name: i?.name ?? eps[0].showName ?? "Serie", year: i?.year, plot: i?.plot,
+                            genres: i?.genres ?? [], rating: i?.rating,
+                            episodes: eps.sorted { (($0.season ?? 0), ($0.episode ?? 0)) < (($1.season ?? 0), ($1.episode ?? 0)) })
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+        music = r.items.filter { $0.isAudio }
+        albums = Dictionary(grouping: music, by: { $0.albumKey })
+            .map { key, tracks in
+                let sorted = tracks.sorted { (($0.disc ?? 1), ($0.track ?? 999), $0.title) < (($1.disc ?? 1), ($1.track ?? 999), $1.title) }
+                return Album(id: key, title: sorted[0].albumName, artist: sorted[0].artistName,
+                             year: sorted.compactMap { $0.year }.first, tracks: sorted)
+            }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        artists = Array(Set(music.map { $0.artistName })).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        atmosAlbums = albums.filter { $0.isAtmos }
+        recentAlbums = Array(albums.sorted { ($0.tracks.map { $0.mtime ?? 0 }.max() ?? 0) > ($1.tracks.map { $0.mtime ?? 0 }.max() ?? 0) }.prefix(12))
+    }
+
+    func item(_ id: String) -> MediaItem? { byId[id] }
+    func show(_ id: String) -> Show? { shows.first { $0.id == id } }
+    func album(_ id: String) -> Album? { albums.first { $0.id == id } }
+    func albums(by artist: String) -> [Album] { albums.filter { $0.artist == artist } }
+    var songs: [MediaItem] { music.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } }
+}
+
+/// Perfil de la pantalla "¿Quién está viendo?".
+struct UserProfile: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let color: String?
+    let theme: String?
+    let isAdmin: Bool?
+    let hasPin: Bool?
+}
+
+struct LoginResponse: Codable {
+    let token: String
+    let user: UserProfile
+}
+
+struct ServerProgress: Codable {
+    let t: Double?
+    let duration: Double?
+    let finished: Bool?
+    let updatedAt: Double?
+}

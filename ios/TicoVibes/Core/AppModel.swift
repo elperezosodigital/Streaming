@@ -1,0 +1,168 @@
+import Foundation
+import Observation
+import SwiftUI
+
+/// Estado de toda la app: servidor, usuario, tema, biblioteca y progreso.
+@MainActor
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+
+    enum Phase { case connect, profiles, ready }
+
+    private let ud = UserDefaults.standard
+    private(set) var connected: Bool { didSet { ud.set(connected, forKey: "connected") } }
+
+    var serverText: String { didSet { ud.set(serverText, forKey: "server") } }
+    private(set) var token: String { didSet { ud.set(token, forKey: "token") } }
+    private(set) var user: UserProfile?
+    var palette: TicoPalette = Themes.volcan
+    var library: Library = .empty
+    var loading = false
+    /// Video abierto en pantalla completa.
+    var watching: MediaItem?
+    /// Pantalla grande de "Reproduciendo" (música).
+    var showNowPlaying = false
+    var errorMessage: String?
+    /// id -> (segundos, duración, terminado, cuándo)
+    private(set) var progress: [String: ServerProgress] = [:]
+    var preferredQuality: VideoQuality {
+        didSet { ud.set(preferredQuality.rawValue, forKey: "quality") }
+    }
+    var cellularQuality: VideoQuality {
+        didSet { ud.set(cellularQuality.rawValue, forKey: "qualityCell") }
+    }
+
+    var phase: Phase {
+        if Api.normalize(serverText) == nil || !connected { return .connect }
+        return token.isEmpty || user == nil ? .profiles : .ready
+    }
+
+    var api: Api { Api(baseURL: Api.normalize(serverText) ?? URL(string: "http://localhost:8080")!, token: token) }
+
+    private init() {
+        serverText = ud.string(forKey: "server") ?? ""
+        connected = ud.bool(forKey: "connected")
+        token = ud.string(forKey: "token") ?? ""
+        preferredQuality = VideoQuality(rawValue: ud.string(forKey: "quality") ?? "") ?? .original
+        cellularQuality = VideoQuality(rawValue: ud.string(forKey: "qualityCell") ?? "") ?? .q720
+        if let data = ud.data(forKey: "user"), let u = try? JSONDecoder().decode(UserProfile.self, from: data) {
+            user = u
+            palette = Themes.byId(ud.string(forKey: "theme_\(u.id)") ?? u.theme)
+        }
+        if let data = try? Data(contentsOf: Self.libraryCache),
+           let r = try? JSONDecoder().decode(LibraryResponse.self, from: data) {
+            library = Library(response: r)
+        }
+        SharedState.defaults?.set(palette.id, forKey: "theme")
+    }
+
+    private static var libraryCache: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("library.json")
+    }
+
+    // MARK: Conexión y cuentas
+
+    func markConnected() { connected = true }
+
+    func changeServer() {
+        connected = false
+        signOutLocally()
+    }
+
+    func signedIn(_ r: LoginResponse) {
+        token = r.token
+        setUser(r.user)
+        Task { await refresh() }
+    }
+
+    private func setUser(_ u: UserProfile) {
+        user = u
+        ud.set(try? JSONEncoder().encode(u), forKey: "user")
+        palette = Themes.byId(ud.string(forKey: "theme_\(u.id)") ?? u.theme)
+        SharedState.defaults?.set(palette.id, forKey: "theme")
+    }
+
+    func choose(theme: TicoPalette) {
+        palette = theme
+        if let u = user { ud.set(theme.id, forKey: "theme_\(u.id)") }
+        SharedState.defaults?.set(theme.id, forKey: "theme")
+        AudioPlayer.shared.publishSnapshot()
+        Task { try? await api.saveTheme(theme.id) }
+    }
+
+    func signOut() {
+        let a = api
+        Task { await a.logout() }
+        AudioPlayer.shared.stop()
+        signOutLocally()
+    }
+
+    private func signOutLocally() {
+        token = ""
+        user = nil
+        progress = [:]
+        ud.removeObject(forKey: "user")
+    }
+
+    // MARK: Datos
+
+    func refresh() async {
+        guard !token.isEmpty else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let (resp, data) = try await api.library()
+            library = Library(response: resp)
+            try? data.write(to: Self.libraryCache, options: .atomic)
+            TicoShortcuts.updateAppShortcutParameters()
+            progress = (try? await api.progress()) ?? progress
+            errorMessage = nil
+        } catch ApiError.unauthorized {
+            signOutLocally()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: Progreso ("Continuar viendo")
+
+    func position(of id: String) -> Double {
+        guard let p = progress[id], p.finished != true else { return 0 }
+        return p.t ?? 0
+    }
+
+    func fraction(of id: String) -> Double {
+        guard let p = progress[id], let d = p.duration, d > 0, p.finished != true else { return 0 }
+        return min(1, (p.t ?? 0) / d)
+    }
+
+    func isWatched(_ id: String) -> Bool { progress[id]?.finished == true }
+
+    func saveProgress(_ item: MediaItem, seconds: Double, duration: Double) {
+        guard duration > 0 else { return }
+        let finished = seconds > duration * 0.95
+        progress[item.id] = ServerProgress(t: finished ? 0 : seconds, duration: duration, finished: finished,
+                                           updatedAt: Date().timeIntervalSince1970 * 1000)
+        let a = api
+        Task { await a.saveProgress(id: item.id, seconds: seconds, duration: duration) }
+    }
+
+    /// Videos a medias, del más reciente al más viejo.
+    var continueWatching: [MediaItem] {
+        progress
+            .filter { $0.value.finished != true && ($0.value.t ?? 0) > 15 }
+            .sorted { ($0.value.updatedAt ?? 0) > ($1.value.updatedAt ?? 0) }
+            .compactMap { library.item($0.key) }
+            .filter { $0.isVideo }
+    }
+
+    /// Siguiente episodio sin ver de una serie (o el primero).
+    func nextEpisode(of show: Show) -> MediaItem? {
+        if let resume = show.episodes.first(where: { position(of: $0.id) > 15 }) { return resume }
+        if let lastSeen = show.episodes.lastIndex(where: { isWatched($0.id) }), lastSeen + 1 < show.episodes.count {
+            return show.episodes[lastSeen + 1]
+        }
+        return show.episodes.first
+    }
+}

@@ -1,0 +1,34 @@
+import AVFoundation
+import SwiftUI
+
+@main
+struct TicoVibesApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        AudioPlayer.configureSession()
+        _ = AudioPlayer.shared // registra los controles de la pantalla de bloqueo
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .preferredColorScheme(.dark)
+                .onOpenURL { url in Deeplink.handle(url) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, AppModel.shared.phase == .ready { Task { await AppModel.shared.refresh() } }
+        }
+    }
+}
+
+/// ticovibes://ahora (widget) y ticovibes://continuar (Siri).
+enum Deeplink {
+    @MainActor static func handle(_ url: URL) {
+        switch url.host {
+        case "ahora": if AudioPlayer.shared.current != nil { AppModel.shared.showNowPlaying = true }
+        case "continuar": if let item = AppModel.shared.continueWatching.first { AppModel.shared.watching = item }
+        default: break
+        }
+    }
+}

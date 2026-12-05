@@ -1,0 +1,166 @@
+// HLS para la app de iPhone (y cualquier reproductor de Apple).
+//
+// El reproductor de iOS (AVPlayer) no lee MKV ni un MP4 "en tubo" sin saber su tamaño, así que para
+// lo que hay que convertir le damos HLS: una lista .m3u8 con trozos de 6 segundos.
+//
+// La lista se arma de una vez con la duración del archivo (tipo VOD), así el iPhone muestra la barra
+// completa y puede saltar a cualquier punto. Los trozos se convierten a pedido: si piden uno que no
+// existe y queda lejos de lo que ffmpeg está haciendo, se reinicia ffmpeg justo en ese trozo.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const { probe, caps, QUALITIES } = require('./transcode');
+
+const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
+const SEG = 6; // segundos por trozo
+const AHEAD = 5; // si el trozo pedido está a menos de esto de lo que ffmpeg hace, se espera
+const IDLE_MS = 90 * 1000; // sin pedidos en este tiempo, se apaga y se borra
+const MAX_JOBS = 3;
+
+function encoderArgs(kbps) {
+  const rate = ['-b:v', `${kbps}k`, '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
+  switch (caps.encoder) {
+    case 'h264_nvenc': return ['-c:v', 'h264_nvenc', '-preset', 'p4', ...rate];
+    case 'h264_qsv': return ['-c:v', 'h264_qsv', '-preset', 'veryfast', ...rate];
+    case 'h264_amf': return ['-c:v', 'h264_amf', '-quality', 'speed', ...rate];
+    case 'h264_videotoolbox': return ['-c:v', 'h264_videotoolbox', '-realtime', '1', ...rate];
+    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22',
+      '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
+  }
+}
+
+// Argumentos de ffmpeg para producir trozos desde el número `start`.
+function buildHlsArgs(item, info, quality, start, dir) {
+  const audioOnly = item.kind === 'audio';
+  const args = ['-hide_banner', '-loglevel', 'error'];
+  if (!audioOnly && caps.hwaccel) args.push('-hwaccel', 'auto');
+  if (start > 0) args.push('-ss', String(start * SEG));
+  args.push('-i', item.file);
+  if (audioOnly) {
+    args.push('-map', '0:a:0', '-vn', '-c:a', 'aac', '-b:a', '256k', '-ac', '2');
+  } else {
+    const q = QUALITIES[quality] || QUALITIES['1080'];
+    const filters = [];
+    if (info.hdr && caps.tonemap) {
+      filters.push('zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709',
+        'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv');
+    }
+    if (info.width && info.width > q.width) filters.push(`scale=${q.width}:-2`);
+    filters.push(caps.encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
+    args.push('-map', '0:v:0', '-map', '0:a:0?', '-vf', filters.join(','), ...encoderArgs(q.bitrate),
+      // Un cuadro clave exacto cada 6 s: así cada trozo dura lo que dice la lista.
+      '-force_key_frames', `expr:gte(t,n_forced*${SEG})`, '-sc_threshold', '0',
+      '-c:a', 'aac', '-b:a', '192k', '-ac', '2');
+  }
+  args.push('-sn', '-f', 'hls', '-hls_time', String(SEG), '-hls_list_size', '0',
+    '-hls_flags', 'temp_file+independent_segments', '-hls_segment_type', 'mpegts',
+    '-start_number', String(start), '-output_ts_offset', String(start * SEG),
+    '-hls_segment_filename', path.join(dir, 'seg-%d.ts'), path.join(dir, 'ffmpeg.m3u8'));
+  return args;
+}
+
+// Lista completa de trozos para una duración en segundos.
+function playlist(duration, query = '') {
+  const count = Math.max(1, Math.ceil(duration / SEG));
+  const lines = ['#EXTM3U', '#EXT-X-VERSION:3', `#EXT-X-TARGETDURATION:${SEG}`, '#EXT-X-MEDIA-SEQUENCE:0',
+    '#EXT-X-PLAYLIST-TYPE:VOD', '#EXT-X-INDEPENDENT-SEGMENTS'];
+  for (let i = 0; i < count; i++) {
+    const len = i === count - 1 ? duration - i * SEG : SEG;
+    lines.push(`#EXTINF:${Math.max(0.1, len).toFixed(3)},`, `seg-${i}.ts${query}`);
+  }
+  lines.push('#EXT-X-ENDLIST', '');
+  return lines.join('\n');
+}
+
+class Hls {
+  constructor(config) {
+    this.root = path.join(config.dataDir, 'hls');
+    this.jobs = new Map(); // clave "id-calidad" -> { proc, start, dir, lastUse }
+    fs.rmSync(this.root, { recursive: true, force: true }); // restos de una corrida anterior
+    this.timer = setInterval(() => this.sweep(), 15000);
+    this.timer.unref();
+  }
+
+  key(item, quality) { return `${item.id}-${item.kind === 'audio' ? 'audio' : quality}`; }
+
+  async duration(item) {
+    if (item.duration) return item.duration;
+    const info = await probe(item.file);
+    return (info && info.duration) || 0;
+  }
+
+  // Devuelve la ruta del trozo cuando esté listo, o null si no se pudo.
+  async segment(item, quality, n) {
+    const key = this.key(item, quality);
+    const dir = path.join(this.root, key);
+    const file = path.join(dir, `seg-${n}.ts`);
+    let job = this.jobs.get(key);
+    if (job) job.lastUse = Date.now();
+    if (fs.existsSync(file)) return file;
+
+    const doing = job && job.alive ? this.produced(job) : -1;
+    if (!job || !job.alive || n < job.start || n > doing + AHEAD) {
+      job = await this.start(item, quality, n, key, dir);
+    }
+    return this.waitFor(file, job);
+  }
+
+  // Último trozo que ffmpeg ya terminó en este trabajo.
+  produced(job) {
+    let n = job.start - 1;
+    while (fs.existsSync(path.join(job.dir, `seg-${n + 1}.ts`))) n++;
+    return n;
+  }
+
+  async start(item, quality, n, key, dir) {
+    this.stop(key);
+    while (this.jobs.size >= MAX_JOBS) {
+      const oldest = [...this.jobs.entries()].sort((a, b) => a[1].lastUse - b[1].lastUse)[0];
+      this.stop(oldest[0], true);
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    const info = (await probe(item.file)) || {};
+    const proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, n, dir), { stdio: ['ignore', 'ignore', 'pipe'] });
+    const job = { proc, start: n, dir, lastUse: Date.now(), alive: true };
+    proc.stderr.on('data', (d) => console.warn(`[hls] ${String(d).trim()}`));
+    proc.on('close', () => { job.alive = false; });
+    proc.on('error', () => { job.alive = false; });
+    this.jobs.set(key, job);
+    return job;
+  }
+
+  waitFor(file, job, timeoutMs = 60000) {
+    return new Promise((resolve) => {
+      const t0 = Date.now();
+      const tick = () => {
+        if (fs.existsSync(file)) return resolve(file);
+        if (Date.now() - t0 > timeoutMs || (!job.alive && !fs.existsSync(file))) return resolve(null);
+        job.lastUse = Date.now();
+        setTimeout(tick, 150);
+      };
+      tick();
+    });
+  }
+
+  stop(key, remove = false) {
+    const job = this.jobs.get(key);
+    if (!job) return;
+    if (job.alive) try { job.proc.kill('SIGKILL'); } catch { /* ya terminó */ }
+    job.alive = false;
+    if (remove) {
+      this.jobs.delete(key);
+      setTimeout(() => fs.rmSync(job.dir, { recursive: true, force: true }), 500);
+    }
+  }
+
+  sweep() {
+    const now = Date.now();
+    for (const [key, job] of this.jobs) if (now - job.lastUse > IDLE_MS) this.stop(key, true);
+  }
+
+  stopAll() { for (const key of [...this.jobs.keys()]) this.stop(key, true); }
+}
+
+module.exports = { Hls, playlist, buildHlsArgs, SEG };
