@@ -189,6 +189,26 @@ struct Api {
         item.playsDirectly ? url("/stream/\(item.id)") : url("/stream/\(item.id)", [URLQueryItem(name: "stereo", value: "1")])
     }
 
+    /// Elige la mejor fuente para ver sin trabar la PC (que no tiene buena tarjeta gráfica):
+    /// 1. el archivo descargado; 2. mp4/mov original tal cual; 3. el "original" ya preparado en la PC
+    /// (MP4 con el video intacto, HEVC/HDR, de /api/download); 4. la versión liviana 1080p ya preparada;
+    /// 5. si nada de eso existe, HLS convertido al vuelo.
+    func playbackURL(_ item: MediaItem, quality: VideoQuality, livianaReady: Bool) async -> (URL, String?) {
+        if let local = LocalFiles.shared.file(for: item.id) { return (local, nil) }
+        if quality == .original && item.playsDirectly { return (url("/stream/\(item.id)"), nil) }
+        if quality == .original, let s = try? await downloadStatus(item.id, quality: "original"), s.ready {
+            return (url("/download/\(item.id)", [URLQueryItem(name: "q", value: "original")]), nil)
+        }
+        if (quality == .original || quality == .q1080) && livianaReady {
+            return (url("/stream/\(item.id)", [URLQueryItem(name: "v", value: "liviana")]),
+                    quality == .original ? "Viendo la versión 1080p preparada en la PC." : nil)
+        }
+        let note = quality == .original && !item.playsDirectly
+            ? "La PC está convirtiendo a 1080p mientras ves. Si se traba, prueba 720p o pide que preparen esta película."
+            : nil
+        return (videoURL(item, quality: quality), note)
+    }
+
     /// Video: "Original" va directo si es mp4/mov (el iPhone lee HEVC y HDR); si no, o si se pide
     /// menos calidad, HLS convertido por el servidor.
     func videoURL(_ item: MediaItem, quality: VideoQuality) -> URL {

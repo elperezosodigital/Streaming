@@ -169,7 +169,11 @@ struct LibraryResponse: Codable {
     let shows: [ShowInfo]?
     let ffmpeg: Bool?
     let requestsPending: Int?
+    /// Versiones livianas (1080p MP4) preparadas en la PC: id -> estado.
+    let optimized: [String: OptimizedJob]?
 }
+
+struct OptimizedJob: Codable { let status: String? }
 
 /// Pedido de música ("¿me agregas este álbum?").
 struct MusicRequest: Codable, Identifiable, Hashable {
@@ -224,14 +228,16 @@ struct Library {
     let recentAlbums: [Album]
     let atmosAlbums: [Album]
     let requestsPending: Int
+    let livianaReady: Set<String>
     private let byId: [String: MediaItem]
 
-    static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil))
+    static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil))
 
     init(response r: LibraryResponse) {
         items = r.items
         ffmpeg = r.ffmpeg ?? false
         requestsPending = r.requestsPending ?? 0
+        livianaReady = Set((r.optimized ?? [:]).filter { $0.value.status == "done" }.keys)
         byId = Dictionary(r.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let videos = r.items.filter { $0.isVideo }
         movies = videos.filter { !$0.isEpisode }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
