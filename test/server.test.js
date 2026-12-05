@@ -167,6 +167,39 @@ test('explorador de carpetas', async () => {
   assert.ok(names.includes('Peliculas') && names.includes('Series'));
 });
 
+test('sigue enlaces y junctions (p. ej. un SSD montado como carpeta)', async () => {
+  // El "disco" vive fuera y se ve como un acceso directo de tipo enlace dentro de otra carpeta.
+  put('DiscoMac/Peliculas/Dune (2021)/Dune (2021).mp4');
+  put('Enlaces/leeme.txt');
+  fs.symlinkSync(path.join(root, 'DiscoMac'), path.join(root, 'Enlaces', 'SSD Mac'), 'junction');
+  fs.symlinkSync(path.join(root, 'Enlaces'), path.join(root, 'DiscoMac', 'bucle'), 'junction');
+  const data = await (await fetch(`${base}/api/fs?path=${encodeURIComponent(path.join(root, 'Enlaces'))}`)).json();
+  assert.deepStrictEqual(data.dirs.map((d) => d.name), ['SSD Mac']);
+
+  const r = await fetch(`${base}/api/libraries`, json('POST', { name: 'SSD Mac', type: 'movies', paths: [path.join(root, 'Enlaces', 'SSD Mac')] }));
+  assert.strictEqual(r.status, 201);
+  const lib = await r.json();
+  await fetch(`${base}/api/libraries/${lib.id}/scan`, { method: 'POST' });
+  assert.ok((await library()).items.some((i) => i.title === 'Dune'));
+  await fetch(`${base}/api/libraries/${lib.id}`, { method: 'DELETE' });
+});
+
+test('estado para la actualización nocturna y APK de Android', async () => {
+  let st = await (await fetch(`${base}/api/status`, { headers: { Authorization: 'x' } })).json();
+  assert.strictEqual(st.watching, 0);
+  let r = await fetch(`${base}/api/app/android`, { headers: { Authorization: 'x' } });
+  assert.strictEqual(r.status, 404);
+  const dir = path.join(root, 'data', 'apps', 'android');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'TicoVibes.apk'), 'APK!');
+  fs.writeFileSync(path.join(dir, 'version.json'), '\uFEFF{"versionCode": 7, "versionName": "1.2.0"}');
+  const info = await (await fetch(`${base}/api/app/android`, { headers: { Authorization: 'x' } })).json();
+  assert.deepStrictEqual(info, { versionCode: 7, versionName: '1.2.0', size: 4, url: '/app/android.apk' });
+  r = await fetch(`${base}/app/android.apk`, { headers: { Authorization: 'x' } });
+  assert.strictEqual(r.headers.get('content-type'), 'application/vnd.android.package-archive');
+  assert.strictEqual(await r.text(), 'APK!');
+});
+
 test('mkv: ?direct=1 manda el original; elegir calidad sin ffmpeg avisa', async () => {
   const ep = (await library()).items.find((i) => i.ext === 'mkv');
   const direct = await fetch(`${base}/stream/${ep.id}?direct=1`, { headers: { Range: 'bytes=0-0' } });

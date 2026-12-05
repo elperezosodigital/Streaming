@@ -1,0 +1,90 @@
+# Actualización nocturna de TicoVibes (la tarea "TicoVibes - Actualizar" la corre a las 4:00 AM).
+# 1. Espera a que nadie esté viendo nada (hasta $EsperaMax minutos; si no, lo deja para otra noche).
+# 2. Baja la app de Android más nueva (GitHub Releases "android-*") a data\apps\android\ para el aviso en la app.
+# 3. Si hay código nuevo, lo baja y reinicia el servidor. data\ y config.json no se tocan.
+param(
+  [string]$Carpeta = 'C:\TicoVibes',
+  [string]$Rama = 'main',
+  [int]$Puerto = 8080,
+  [string]$Git = 'git',
+  [int]$EsperaMax = 120,
+  [int]$Quieto = 300
+)
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$Api = 'https://api.github.com/repos/elperezosodigital/Streaming'
+$log = Join-Path $Carpeta 'logs\actualizar.log'
+New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
+function Log($t) { "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $t" | Tee-Object -FilePath $log -Append }
+function G { & $Git -c "safe.directory=*" -C $Carpeta @args }
+
+# 1. ¿Alguien viendo?
+$inicio = Get-Date
+while ($true) {
+  try { $st = Invoke-RestMethod "http://127.0.0.1:$Puerto/api/status" -TimeoutSec 5 } catch { $st = $null }
+  if (-not $st) { Log 'El servidor no responde; actualizo igual'; break }
+  if ($st.watching -eq 0 -and $st.idleSeconds -ge $Quieto) { break }
+  if (((Get-Date) - $inicio).TotalMinutes -ge $EsperaMax) { Log "Siguen viendo ($($st.watching) reproducción/es); lo dejo para mañana"; exit 0 }
+  Log "Hay alguien viendo ($($st.watching)); espero 5 minutos"
+  Start-Sleep 300
+}
+
+# Carpeta de datos (config.json puede cambiarla).
+$data = Join-Path $Carpeta 'data'
+$cfgFile = Join-Path $Carpeta 'config.json'
+if (Test-Path $cfgFile) {
+  try { $cfg = (Get-Content $cfgFile -Raw) | ConvertFrom-Json; if ($cfg.dataDir) { $data = [IO.Path]::GetFullPath((Join-Path $Carpeta $cfg.dataDir)) } } catch {}
+}
+
+# 2. App de Android.
+try {
+  $rel = Invoke-RestMethod "$Api/releases?per_page=30" -Headers @{ 'User-Agent' = 'TicoVibes' } -TimeoutSec 30 |
+    Where-Object { $_.tag_name -like 'android-*' -and -not $_.draft } | Select-Object -First 1
+  if ($rel) {
+    $apkA = $rel.assets | Where-Object { $_.name -eq 'TicoVibes.apk' } | Select-Object -First 1
+    $verA = $rel.assets | Where-Object { $_.name -eq 'version.json' } | Select-Object -First 1
+    if ($apkA -and $verA) {
+      $nueva = Invoke-RestMethod $verA.browser_download_url -Headers @{ 'User-Agent' = 'TicoVibes' } -TimeoutSec 30
+      $dir = Join-Path $data 'apps\android'
+      $actual = 0
+      try { $actual = [int]((Get-Content (Join-Path $dir 'version.json') -Raw | ConvertFrom-Json).versionCode) } catch {}
+      if ([int]$nueva.versionCode -gt $actual) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $tmp = Join-Path $dir 'TicoVibes.apk.part'
+        Invoke-WebRequest $apkA.browser_download_url -OutFile $tmp -UseBasicParsing -Headers @{ 'User-Agent' = 'TicoVibes' }
+        Move-Item -Force $tmp (Join-Path $dir 'TicoVibes.apk')
+        ($nueva | ConvertTo-Json -Compress) | Set-Content -Encoding ASCII (Join-Path $dir 'version.json')
+        Log "App Android actualizada a $($nueva.versionName) ($($nueva.versionCode))"
+      }
+    }
+  }
+} catch { Log "No se pudo revisar la app de Android: $($_.Exception.Message)" }
+
+# 3. Código del servidor.
+G fetch -q origin $Rama 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0 -and $Rama -ne 'main') {
+  Log "La rama $Rama ya no existe; sigo con main"
+  $Rama = 'main'
+  G fetch -q origin main 2>&1 | Out-Null
+}
+if ($LASTEXITCODE -ne 0) { Log 'No se pudo bajar el código (¿sin internet?)'; exit 1 }
+$antes = (G rev-parse HEAD).Trim()
+$nuevo = (G rev-parse FETCH_HEAD).Trim()
+if ($antes -eq $nuevo) { Log 'El servidor ya está al día'; exit 0 }
+G checkout -q -B $Rama FETCH_HEAD 2>&1 | Out-Null
+G reset -q --hard FETCH_HEAD 2>&1 | Out-Null
+Log "Código actualizado: $(G log -1 --format='%h %s')"
+
+Get-NetTCPConnection -LocalPort $Puerto -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+  $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+  if ($p -and $p.ProcessName -eq 'node') { Stop-Process -Id $p.Id -Force }
+}
+Start-Sleep 3
+Start-ScheduledTask -TaskName 'TicoVibes'
+for ($i = 0; $i -lt 90; $i++) {
+  Start-Sleep 2
+  try { Invoke-RestMethod "http://127.0.0.1:$Puerto/api/status" -TimeoutSec 3 | Out-Null; Log 'Servidor reiniciado'; exit 0 } catch {}
+}
+Log 'El servidor no volvió a responder después de actualizar; revisa logs\ticovibes.log'
+exit 1

@@ -1,0 +1,56 @@
+name: Subir app iPhone a TestFlight
+
+# Se corre a mano: pestaña Actions → "Subir app iPhone a TestFlight" → Run workflow.
+# Necesita (Settings → Secrets and variables → Actions):
+#   Secretos: APPSTORE_KEY_ID, APPSTORE_ISSUER_ID, APPSTORE_KEY (texto completo del .p8), APPLE_TEAM_ID
+#   Variable: BUNDLE_PREFIX (el mismo prefijo del bundle id de la app en App Store Connect, sin ".app")
+on:
+  workflow_dispatch:
+
+jobs:
+  testflight:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+      ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      BUNDLE_PREFIX: ${{ vars.BUNDLE_PREFIX }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Revisar que estén los secretos
+        run: |
+          for v in KEY_ID ISSUER_ID TEAM_ID BUNDLE_PREFIX; do
+            if [ -z "${!v}" ]; then echo "::error::Falta $v (ver ios/README.md, sección TestFlight)"; exit 1; fi
+          done
+      - name: Guardar la clave de App Store Connect
+        env:
+          KEY: ${{ secrets.APPSTORE_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8"
+          echo "KEY_PATH=$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8" >> "$GITHUB_ENV"
+      - name: Archivar (firma automática con la clave)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild archive -project TicoVibes.xcodeproj -scheme TicoVibes -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/TicoVibes.xcarchive \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" BUNDLE_PREFIX="$BUNDLE_PREFIX" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" | tail -20
+      - name: Subir a TestFlight
+        working-directory: ios
+        run: |
+          set -o pipefail
+          cp Config/ExportOptions.plist "$RUNNER_TEMP/ExportOptions.plist"
+          plutil -replace teamID -string "$TEAM_ID" "$RUNNER_TEMP/ExportOptions.plist"
+          xcodebuild -exportArchive -archivePath build/TicoVibes.xcarchive \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath build/export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" | tail -20
+          echo "Listo: la versión ${{ github.run_number }} aparece en App Store Connect → TestFlight en unos 10 a 30 minutos."
+      - name: Borrar la clave
+        if: always()
+        run: rm -f "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8"

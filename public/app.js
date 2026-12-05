@@ -79,7 +79,34 @@ function applyTheme(theme) {
 applyTheme(localStorage.getItem('theme'));
 
 function avatar(u, cls = 'avatar') {
-  return el('div', { class: cls, style: `background:${u.color}` }, (u.name || '?').slice(0, 1).toUpperCase());
+  const initial = (u.name || '?').slice(0, 1).toUpperCase();
+  if (!u.avatar) return el('div', { class: cls, style: `background:${u.color}` }, initial);
+  const box = el('div', { class: `${cls} has-photo`, style: `background:${u.color}` });
+  const img = el('img', { src: u.avatar, alt: '' });
+  img.addEventListener('error', () => { box.classList.remove('has-photo'); box.replaceChildren(initial); });
+  box.append(img);
+  return box;
+}
+
+// Recorta la foto al centro en un cuadrado de 512 px y la sube en JPG (liviana, y sin datos del GPS).
+async function uploadAvatar(file, url) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error('No se pudo leer esa foto. Prueba con una JPG o PNG.'); }
+  const side = Math.min(bmp.width, bmp.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  canvas.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 512, 512);
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.88));
+  const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'No se pudo subir la foto');
+  return data;
+}
+function pickPhoto(onFile) {
+  const input = el('input', { type: 'file', accept: 'image/*', hidden: true });
+  input.addEventListener('change', () => { if (input.files[0]) onFile(input.files[0]); input.remove(); });
+  document.body.append(input);
+  input.click();
 }
 
 function showUserChip() {
@@ -94,6 +121,7 @@ function showUserChip() {
 async function showLogin() {
   const box = $('#login');
   box.hidden = false;
+  box.classList.remove('pin-mode');
   box.replaceChildren();
   const setup = await fetch('/api/setup').then((r) => r.json()).catch(() => ({}));
   const brand = el('div', { class: 'brand-big' }, el('img', { src: themeLogo(document.documentElement.dataset.theme), alt: '' }),
@@ -144,15 +172,61 @@ async function pickUser(u, pinArea) {
     return true;
   };
   if (!u.hasPin) { await enter(''); return; }
-  const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: `PIN de ${u.name}`, autocomplete: 'current-password' });
-  const err = el('p', { class: 'error' });
-  const form = el('form', { class: 'login-box' }, pin, err, el('button', { class: 'primary', type: 'submit' }, 'Entrar'));
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (!(await enter(pin.value))) { err.textContent = 'PIN incorrecto'; pin.select(); }
-  });
-  pinArea.replaceChildren(form);
-  pin.focus();
+  showPinPad(u, enter);
+}
+
+// Teclado de PIN (mismo estilo que la app HRE): logo, "Ingrese su clave", círculos y teclado 3x4.
+function showPinPad(u, enter) {
+  const box = $('#login');
+  box.classList.add('pin-mode');
+  let code = '';
+  let busy = false;
+  const dots = el('div', { class: 'pin-dots', 'aria-live': 'polite' });
+  const msg = el('p', { class: 'pin-msg' });
+  const draw = () => {
+    const n = Math.max(6, code.length);
+    dots.replaceChildren(...Array.from({ length: n }, (_, i) => el('i', { class: i < code.length ? 'on' : '' })));
+    dots.setAttribute('aria-label', `${code.length} dígitos`);
+  };
+  const close = () => { document.removeEventListener('keydown', onKey); box.classList.remove('pin-mode'); };
+  const submit = async () => {
+    if (busy || !code) return;
+    busy = true;
+    const ok = await enter(code);
+    busy = false;
+    if (ok) { close(); return; }
+    code = '';
+    draw();
+    msg.textContent = 'Clave incorrecta';
+    card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+  };
+  const press = (k) => {
+    if (k === 'ok') return submit();
+    msg.textContent = '';
+    if (k === 'del') code = code.slice(0, -1);
+    else if (code.length < 32) code += k;
+    draw();
+  };
+  const onKey = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); press('ok'); }
+    else if (e.key === 'Backspace') { e.preventDefault(); press('del'); }
+    else if (e.key === 'Escape') { close(); showLogin(); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); press(e.key); }
+  };
+  document.addEventListener('keydown', onKey);
+  const key = (k, label, cls = '', aria = label) => el('button', { type: 'button', class: `pin-key ${cls}`, 'aria-label': aria, onclick: () => press(k) }, label);
+  const keys = el('div', { class: 'pin-keys' },
+    ...['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => key(d, d)),
+    key('ok', '✓', 'ok', 'Entrar'), key('0', '0'), key('del', '⌫', '', 'Borrar'));
+  const card = el('div', { class: 'pin-card' },
+    el('button', { type: 'button', class: 'pin-back', onclick: () => { close(); showLogin(); } }, '‹ Perfiles'),
+    el('img', { class: 'pin-logo', src: themeLogo(u.theme), alt: 'TicoVibes' }),
+    el('div', { class: 'pin-user' }, avatar(u, 'avatar pin-avatar'), el('span', {}, u.name)),
+    el('h2', { class: 'pin-title' }, 'Ingrese su clave'),
+    dots, msg, keys,
+    el('div', { class: 'pin-foot' }, 'Desarrollado por El Perezoso Digital'));
+  box.replaceChildren(card);
+  draw();
 }
 
 async function logout() {
@@ -187,19 +261,86 @@ async function load() {
   state.publicMode = !!lib.publicMode;
   for (const v of ['peliculas', 'series']) document.querySelector(`.tab[data-view="${v}"]`).hidden = state.publicMode;
   if (state.publicMode && !['musica', 'perfil'].includes(route().view)) { location.hash = '#/musica'; return; }
+  state.requestsPending = lib.requestsPending || 0;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
   if (!lib.libraryCount && lib.me.isAdmin && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
-  render();
-  // Mientras el servidor lee etiquetas de las canciones, refrescamos cada pocos segundos.
-  const t = lib.tagStatus;
-  const o = lib.onlineStatus;
-  if (t && t.running) {
-    $('#status').textContent = `Leyendo información de archivos: ${t.done} de ${t.total}…`;
-    setTimeout(load, 4000);
-  } else if (o && o.running && route().view !== 'bibliotecas') {
-    $('#status').textContent = `Descargando datos de internet: ${o.done} de ${o.total}…`;
-    setTimeout(load, 5000);
+  const y = window.scrollY;
+  await render();
+  window.scrollTo(0, y);
+  lastSig = jobsSignature(lib);
+  showJobStatus(lib);
+  if (jobsRunning(lib)) schedulePoll();
+}
+
+// ---------- Avance de trabajos en segundo plano (escaneo, etiquetas, datos de internet, versiones livianas) ----------
+// Antes cada avance volvía a dibujar toda la pantalla: subía al inicio y borraba lo que estabas escribiendo.
+// Ahora solo se actualiza el texto del avance, y la pantalla se vuelve a dibujar cuando un trabajo termina
+// (y nunca mientras estás escribiendo o tienes una ventana abierta).
+let pollTimer = null;
+let lastSig = '';
+const optJobs = (lib) => Object.values(lib.optimized || {});
+function jobsRunning(lib) {
+  return !!((lib.scanStatus && lib.scanStatus.scanning) || (lib.tagStatus && lib.tagStatus.running)
+    || (lib.onlineStatus && lib.onlineStatus.running) || optJobs(lib).some((j) => j.status === 'running' || j.status === 'queued'));
+}
+// Lo que cambia la pantalla (no los contadores de avance).
+function jobsSignature(lib) {
+  return JSON.stringify([lib.libraryCount, lib.items.length, !!(lib.scanStatus && lib.scanStatus.scanning),
+    !!(lib.tagStatus && lib.tagStatus.running), !!(lib.onlineStatus && lib.onlineStatus.running),
+    Object.entries(lib.optimized || {}).map(([id, j]) => `${id}:${j.status}`).sort()]);
+}
+function jobStatusText(lib) {
+  const s = lib.scanStatus || {};
+  const t = lib.tagStatus || {};
+  const o = lib.onlineStatus || {};
+  if (s.scanning) return `Escaneando ${s.library || ''}…`;
+  if (t.running) return `Leyendo información de archivos: ${t.done} de ${t.total}…`;
+  if (o.running) return `Descargando datos de internet: ${o.done} de ${o.total}…`;
+  return '';
+}
+function showJobStatus(lib) {
+  const text = jobStatusText(lib);
+  const inLibs = route().view === 'bibliotecas';
+  $('#status').textContent = inLibs ? '' : text;
+  const span = document.querySelector('.scan-status');
+  if (span) span.textContent = text;
+  // Porcentaje de las versiones livianas, en su lugar.
+  document.querySelectorAll('.opt-row[data-group]').forEach((row) => {
+    const g = optGroups.get(row.dataset.group);
+    const st = row.querySelector('.opt-status');
+    if (g && st) st.textContent = groupStatus(g, lib.optimized || {}).text;
+  });
+}
+function isInteracting() {
+  const a = document.activeElement;
+  if (a && a !== document.body && a.matches('input:not([type=checkbox]), select, textarea')) return true;
+  return !!document.querySelector('dialog[open], #view .lib-form');
+}
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, route().view === 'bibliotecas' ? 2000 : 4000);
+}
+async function poll() {
+  pollTimer = null;
+  let lib = null;
+  try { const r = await fetch('/api/library'); if (r.ok) lib = await r.json(); } catch { /* sin conexión: reintenta */ }
+  if (!lib) { pollTimer = setTimeout(poll, 5000); return; }
+  state.items = lib.items;
+  state.byId = new Map(lib.items.map((i) => [i.id, i]));
+  state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
+  state.showById = new Map(lib.shows.map((x) => [x.id, x]));
+  state.libraryCount = lib.libraryCount;
+  state.optimized = lib.optimized || {};
+  const sig = jobsSignature(lib);
+  if (sig !== lastSig && !isInteracting()) {
+    lastSig = sig;
+    const y = window.scrollY;
+    await render();
+    window.scrollTo(0, y);
   }
+  showJobStatus(lib);
+  // Sigue mientras haya trabajo o quede un cambio sin mostrar (porque estabas escribiendo).
+  if (jobsRunning(lib) || sig !== lastSig) schedulePoll();
 }
 
 function episodesOf(showId) {
@@ -246,7 +387,7 @@ function render() {
   const q = state.query.toLowerCase();
   $('#search').hidden = view === 'bibliotecas' || view === 'perfil';
   if (view === 'perfil') renderProfile(main);
-  else if (view === 'bibliotecas' && state.me && state.me.isAdmin) renderLibraries(main);
+  else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -411,6 +552,7 @@ function renderMusic(main, q, sub, arg) {
   const side = el('aside', { class: 'music-side' });
   const links = [['recientes', 'Recientes', '🕒'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
   if (albums.some((a) => a.atmos)) links.push(['atmos', 'Dolby Atmos', '🎧']);
+  links.push(['pedidos', state.requestsPending ? `Pedidos (${state.requestsPending})` : 'Pedidos', '📝']);
   const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : (sub || 'recientes');
   side.append(el('div', { class: 'side-title' }, 'Biblioteca'));
   for (const [k, label, icon] of links) {
@@ -421,6 +563,7 @@ function renderMusic(main, q, sub, arg) {
   wrap.append(side, body);
   main.append(wrap);
 
+  if (sub === 'pedidos') return renderRequests(body);
   if (!albums.length) {
     body.append(el('p', { class: 'card-sub' }, 'No hay música. Agrega una biblioteca de Música en ⚙ Bibliotecas.'));
     return;
@@ -478,6 +621,86 @@ function renderMusic(main, q, sub, arg) {
   albums.sort((a, b) => b.added - a.added).slice(0, 60).forEach((al) => grid.append(albumCard(al)));
   body.append(grid);
   void qs;
+}
+
+// ---------- Pedidos de música ----------
+const REQ_KINDS = [['album', 'Álbum'], ['cancion', 'Canción'], ['artista', 'Artista']];
+const REQ_STATUS = { pendiente: 'Pendiente', agregado: 'Agregado ✓', rechazado: 'Rechazado' };
+
+async function renderRequests(body) {
+  const admin = state.me && state.me.isAdmin;
+  body.append(el('h2', { class: 'music-h' }, 'Pedidos'),
+    el('p', { class: 'card-sub' }, admin
+      ? 'Lo que la familia quiere escuchar. Cuando agregues la música a la biblioteca, márcalo como agregado.'
+      : '¿Falta algo? Pide un álbum, una canción o un artista y aquí verás cuando esté agregado.'));
+
+  // Formulario para pedir
+  const kind = el('select', {}, ...REQ_KINDS.map(([v, l]) => el('option', { value: v }, l)));
+  const artist = el('input', { type: 'text', placeholder: 'Ej.: Debi Nova', maxlength: 120 });
+  const title = el('input', { type: 'text', placeholder: 'Ej.: Gran Ola', maxlength: 160 });
+  const titleLabel = el('label', {}, 'Nombre del álbum');
+  const note = el('input', { type: 'text', placeholder: 'Opcional: versión, año, en Dolby Atmos…', maxlength: 500 });
+  const err = el('p', { class: 'error' });
+  const syncKind = () => {
+    titleLabel.textContent = kind.value === 'cancion' ? 'Nombre de la canción' : 'Nombre del álbum';
+    title.hidden = titleLabel.hidden = kind.value === 'artista';
+  };
+  kind.addEventListener('change', syncKind);
+  const form = el('form', { class: 'form req-form' }, el('h3', {}, 'Hacer un pedido'),
+    el('label', {}, '¿Qué quieres pedir?'), kind, el('label', {}, 'Artista'), artist, titleLabel, title,
+    el('label', {}, 'Nota'), note, err,
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Enviar pedido')));
+  form.querySelectorAll('input, select').forEach((i) => { i.style.width = '100%'; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await fetch('/api/requests', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: kind.value, artist: artist.value, title: title.value, note: note.value }) });
+    const data = await r.json();
+    if (!r.ok) { err.textContent = data.error; return; }
+    location.hash = '#/musica/pedidos';
+    render();
+  });
+  body.append(form);
+  syncKind();
+
+  const list = await fetch('/api/requests').then((r) => r.json()).catch(() => []);
+  if (route().sub !== 'pedidos') return;
+  const call = async (method, id, data) => {
+    const r = await fetch(`/api/requests/${id}`, { method, headers: { 'Content-Type': 'application/json' }, body: data ? JSON.stringify(data) : undefined });
+    if (!r.ok) alert((await r.json()).error || 'No se pudo');
+    if (admin) load(); else render();
+  };
+  const sections = admin
+    ? [['Pendientes', list.filter((x) => x.status === 'pendiente')], ['Atendidos', list.filter((x) => x.status !== 'pendiente')]]
+    : [['Mis pedidos', list]];
+  for (const [label, rows] of sections) {
+    body.append(el('h3', { class: 'music-h3' }, `${label} (${rows.length})`));
+    if (!rows.length) { body.append(el('p', { class: 'card-sub' }, admin && label === 'Pendientes' ? 'No hay pedidos pendientes. ¡Pura vida!' : 'Todavía no hay pedidos.')); continue; }
+    const box = el('div', { class: 'req-list' });
+    for (const x of rows) {
+      const what = x.kind === 'artista' ? x.artist : [x.title, x.artist].filter(Boolean).join(' — ');
+      const kindLabel = (REQ_KINDS.find(([v]) => v === x.kind) || [, ''])[1];
+      const meta = [kindLabel, admin ? `pedido por ${x.userName}` : null, new Date(x.createdAt).toLocaleDateString('es-CR')].filter(Boolean).join(' · ');
+      const actions = el('div', { class: 'req-actions' });
+      if (admin) {
+        if (x.status !== 'agregado') actions.append(el('button', { class: 'primary', onclick: () => call('PUT', x.id, { status: 'agregado' }) }, 'Agregado'));
+        if (x.status !== 'rechazado') actions.append(el('button', { onclick: () => {
+          const why = prompt('¿Por qué no se puede agregar? (opcional, lo verá el usuario)', x.adminNote || '');
+          if (why !== null) call('PUT', x.id, { status: 'rechazado', adminNote: why });
+        } }, 'Rechazar'));
+        if (x.status !== 'pendiente') actions.append(el('button', { onclick: () => call('PUT', x.id, { status: 'pendiente' }) }, 'Volver a pendiente'));
+      }
+      if (admin || x.status === 'pendiente') actions.append(el('button', { onclick: () => { if (confirm('¿Borrar este pedido?')) call('DELETE', x.id); } }, 'Borrar'));
+      box.append(el('div', { class: `req-row ${x.status}` },
+        el('div', { class: 'req-main' },
+          el('div', { class: 'req-what' }, what, el('span', { class: `req-status ${x.status}` }, REQ_STATUS[x.status] || x.status)),
+          el('div', { class: 'card-sub' }, meta),
+          x.note ? el('div', { class: 'req-note' }, `“${x.note}”`) : null,
+          x.adminNote ? el('div', { class: 'req-note admin' }, `Respuesta: ${x.adminNote}`) : null),
+        actions));
+    }
+    body.append(box);
+  }
 }
 
 function renderMusicSearch(body, albums, q) {
@@ -552,9 +775,21 @@ function shufflePlay(songs) {
 function renderProfile(main) {
   const me = state.me;
   if (!me) return;
+  const photoMsg = el('p', { class: 'error' });
+  const savePhoto = async (action) => {
+    try {
+      state.me = await action();
+      showUserChip();
+      render();
+    } catch (e) { photoMsg.textContent = e.message; }
+  };
   main.append(el('div', { class: 'show-head' }, avatar(me, 'avatar big-avatar'),
     el('div', {}, el('h2', {}, me.name), el('div', { class: 'card-sub' }, me.isAdmin ? 'Administrador' : 'Usuario'),
-      el('div', { class: 'toolbar' }, el('button', { onclick: logout }, 'Cambiar de usuario')))));
+      el('div', { class: 'toolbar' },
+        el('button', { onclick: () => pickPhoto((f) => savePhoto(() => uploadAvatar(f, '/api/me/avatar'))) }, me.avatar ? 'Cambiar foto' : 'Poner foto'),
+        me.avatar ? el('button', { onclick: () => savePhoto(async () => (await fetch('/api/me/avatar', { method: 'DELETE' })).json()) }, 'Quitar foto') : null,
+        el('button', { onclick: logout }, 'Cambiar de usuario')),
+      photoMsg)));
   main.append(el('h2', { class: 'row-title' }, 'Elige tu tema'));
   const grid = el('div', { class: 'themes' });
   for (const [id, label, colors] of THEMES) {
@@ -603,6 +838,7 @@ async function renderUsersAdmin(main) {
     section.append(el('div', { class: 'urow' }, avatar(u),
       el('div', { class: 'uname' }, el('strong', {}, u.name),
         el('div', { class: 'card-sub' }, [u.isAdmin ? 'Administrador' : 'Usuario', u.hasPin ? 'con PIN' : 'sin PIN', themeName(u.theme)].join(' · '))),
+      el('button', { onclick: () => pickPhoto(async (f) => { try { await uploadAvatar(f, `/api/admin/users/${u.id}/avatar`); } catch (e) { alert(e.message); } load(); }) }, 'Foto'),
       el('button', { onclick: () => { const v = prompt(`PIN nuevo para ${u.name}${u.isAdmin ? '' : ' (vacío = sin PIN)'}:`); if (v !== null) call('PUT', `/api/admin/users/${u.id}`, { pin: v }); } }, 'PIN'),
       el('button', { onclick: () => call('PUT', `/api/admin/users/${u.id}`, { isAdmin: !u.isAdmin }) }, u.isAdmin ? 'Quitar admin' : 'Hacer admin'),
       u.id === state.me.id ? null : el('button', { onclick: () => { if (confirm(`¿Eliminar a ${u.name}? Se borra su progreso.`)) call('DELETE', `/api/admin/users/${u.id}`); } }, 'Eliminar')));
@@ -625,7 +861,6 @@ async function renderUsersAdmin(main) {
 
 // ---------- Bibliotecas ----------
 const TYPE_OPTIONS = [['movies', 'Películas'], ['shows', 'Series'], ['music', 'Música']];
-let libPoll = null;
 
 async function renderLibraries(main) {
   const data = await fetch('/api/libraries').then((r) => r.json());
@@ -670,9 +905,8 @@ async function renderLibraries(main) {
   renderMetadataSettings(main, data.metadata);
   const optimizing = renderOptimize(main);
 
-  // Mientras escanea o convierte, refrescamos la pantalla para ver el avance.
-  clearTimeout(libPoll);
-  if (scanning || optimizing) libPoll = setTimeout(() => { if (route().view === 'bibliotecas') { load(); } }, 2000);
+  // Mientras escanea o convierte, el avance se actualiza solo (ver poll()).
+  if ((scanning || optimizing) && !pollTimer) schedulePoll();
 }
 
 // ----- Versiones livianas (1080p preparadas por adelantado) -----
@@ -680,7 +914,8 @@ async function renderLibraries(main) {
 async function refreshMetadata(libraryId, force) {
   await fetch('/api/metadata/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ libraryId, force }) });
-  setTimeout(load, 500);
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, 500);
 }
 
 function renderMetadataSettings(main, md) {
@@ -718,10 +953,25 @@ function renderMetadataSettings(main, md) {
 }
 
 const optChecked = new Set(); // se conserva al refrescar la pantalla cada pocos segundos
+const optGroups = new Map();
+function groupStatus(g, optimized) {
+  const jobs = g.items.map((it) => optimized[it.id]).filter(Boolean);
+  const done = jobs.filter((j) => j.status === 'done').length;
+  const run = jobs.find((j) => j.status === 'running');
+  const queued = jobs.filter((j) => j.status === 'queued').length;
+  const errors = jobs.filter((j) => j.status === 'error');
+  const gb = jobs.reduce((n, j) => n + (j.size || 0), 0) / 1e9;
+  let text = '';
+  if (run) text = `Convirtiendo… ${Math.round((run.progress || 0) * 100)}%`;
+  else if (queued) text = 'En cola';
+  else if (errors.length) text = `Error: ${errors[0].error || 'no se pudo convertir'}`;
+  if (done) text = [text, `${done}/${g.items.length} lista${g.items.length > 1 ? 's' : ''} (${gb.toFixed(1)} GB)`].filter(Boolean).join(' · ');
+  return { jobs, done, run, queued, errors, text };
+}
+
 function renderOptimize(main) {
   if (!state.ffmpeg) return false;
   const big = (it) => it.kind === 'video' && it.width > 1920 * 1.05;
-  const jobOf = (it) => state.optimized[it.id];
   const groups = [];
   for (const m of state.items.filter((i) => i.category === 'movie' && big(i)).sort((a, b) => cmp(a.title, b.title))) {
     groups.push({ id: m.id, title: m.title, sub: [m.year, resolutionLabel(m), m.hdr ? 'HDR' : ''].filter(Boolean).join(' · '), items: [m] });
@@ -738,24 +988,16 @@ function renderOptimize(main) {
   const box = el('div', { class: 'opt-list' });
   const checks = [];
   let running = false;
+  optGroups.clear();
   for (const g of groups) {
-    const jobs = g.items.map(jobOf).filter(Boolean);
-    const done = jobs.filter((j) => j.status === 'done').length;
-    const run = jobs.find((j) => j.status === 'running');
-    const queued = jobs.filter((j) => j.status === 'queued').length;
-    const errors = jobs.filter((j) => j.status === 'error');
+    optGroups.set(g.id, g);
+    const { jobs, done, run, queued, errors, text: status } = groupStatus(g, state.optimized);
     if (run || queued) running = true;
-    const gb = jobs.reduce((n, j) => n + (j.size || 0), 0) / 1e9;
-    let status = '';
-    if (run) status = `Convirtiendo… ${Math.round((run.progress || 0) * 100)}%`;
-    else if (queued) status = 'En cola';
-    else if (errors.length) status = `Error: ${errors[0].error || 'no se pudo convertir'}`;
-    if (done) status = [status, `${done}/${g.items.length} lista${g.items.length > 1 ? 's' : ''} (${gb.toFixed(1)} GB)`].filter(Boolean).join(' · ');
     const all = done === g.items.length;
     const cb = el('input', { type: 'checkbox', disabled: all || !!run || !!queued, checked: optChecked.has(g.id),
       onchange: (e) => { if (e.target.checked) optChecked.add(g.id); else optChecked.delete(g.id); } });
     if (!cb.disabled) checks.push({ cb, id: g.id });
-    box.append(el('label', { class: 'opt-row' }, cb,
+    box.append(el('label', { class: 'opt-row', 'data-group': g.id }, cb,
       el('span', { class: 'opt-title' }, g.title, el('div', { class: 'card-sub' }, g.sub)),
       el('span', { class: 'opt-status' + (errors.length && !done ? ' error' : '') }, status),
       jobs.length ? el('button', { type: 'button', onclick: async (e) => {
@@ -780,7 +1022,8 @@ function renderOptimize(main) {
 
 async function startScan(id) {
   await fetch(id ? `/api/libraries/${id}/scan?background=1` : '/api/rescan?background=1', { method: 'POST' });
-  setTimeout(load, 300);
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, 300);
 }
 
 async function removeLibrary(lib) {
@@ -790,7 +1033,7 @@ async function removeLibrary(lib) {
 }
 
 function libraryForm(lib) {
-  document.querySelectorAll('.form').forEach((f) => f.remove());
+  document.querySelectorAll('.lib-form').forEach((f) => f.remove());
   const paths = lib ? [...lib.paths] : [];
   const name = el('input', { type: 'text', value: lib ? lib.name : '', placeholder: 'Ej.: Películas, Series, Música' });
   const type = el('select', {}, ...TYPE_OPTIONS.map(([v, l]) => el('option', { value: v, selected: lib && lib.type === v }, l)));
@@ -802,7 +1045,7 @@ function libraryForm(lib) {
     if (!paths.length) folders.append(el('div', { class: 'card-sub' }, 'Todavía no hay carpetas.'));
   };
   drawFolders();
-  const form = el('form', { class: 'form' },
+  const form = el('form', { class: 'form lib-form' },
     el('h3', {}, lib ? `Editar "${lib.name}"` : 'Nueva biblioteca'),
     el('label', {}, 'Nombre'), name,
     el('label', {}, 'Tipo de contenido'), type,

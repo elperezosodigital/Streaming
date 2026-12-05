@@ -33,11 +33,12 @@ struct MediaItem: Codable, Identifiable, Hashable {
     let audioCodec: String?
     let channels: Int?
     let atmos: Bool?
+    let size: Double?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
              season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
-             audioCodec, channels, atmos
+             audioCodec, channels, atmos, size
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -74,6 +75,7 @@ struct MediaItem: Codable, Identifiable, Hashable {
         audioCodec = c.lenient(.audioCodec)
         channels = c.int(.channels)
         atmos = c.lenient(.atmos)
+        size = c.number(.size)
     }
 
     var isVideo: Bool { kind == "video" }
@@ -166,6 +168,27 @@ struct LibraryResponse: Codable {
     let items: [MediaItem]
     let shows: [ShowInfo]?
     let ffmpeg: Bool?
+    let requestsPending: Int?
+    /// Versiones livianas (1080p MP4) preparadas en la PC: id -> estado.
+    let optimized: [String: OptimizedJob]?
+}
+
+struct OptimizedJob: Codable { let status: String? }
+
+/// Pedido de música ("¿me agregas este álbum?").
+struct MusicRequest: Codable, Identifiable, Hashable {
+    let id: String
+    let userId: String?
+    let userName: String?
+    let kind: String          // album | cancion | artista
+    let artist: String
+    let title: String?
+    let note: String?
+    let status: String        // pendiente | agregado | rechazado
+    let adminNote: String?
+    let createdAt: Double?
+
+    var kindLabel: String { kind == "album" ? "Álbum" : kind == "cancion" ? "Canción" : "Artista" }
 }
 
 struct Show: Identifiable, Hashable {
@@ -204,13 +227,17 @@ struct Library {
     let recentMovies: [MediaItem]
     let recentAlbums: [Album]
     let atmosAlbums: [Album]
+    let requestsPending: Int
+    let livianaReady: Set<String>
     private let byId: [String: MediaItem]
 
-    static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false))
+    static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil))
 
     init(response r: LibraryResponse) {
         items = r.items
         ffmpeg = r.ffmpeg ?? false
+        requestsPending = r.requestsPending ?? 0
+        livianaReady = Set((r.optimized ?? [:]).filter { $0.value.status == "done" }.keys)
         byId = Dictionary(r.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let videos = r.items.filter { $0.isVideo }
         movies = videos.filter { !$0.isEpisode }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -254,6 +281,8 @@ struct UserProfile: Codable, Identifiable, Hashable {
     let theme: String?
     let isAdmin: Bool?
     let hasPin: Bool?
+    /// Foto de perfil: ruta relativa (/api/users/<id>/avatar?v=…) o nil.
+    let avatar: String?
 }
 
 struct LoginResponse: Codable {

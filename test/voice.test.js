@@ -130,7 +130,8 @@ test('puerto público: la página y la música sí; video y administración no',
   assert.strictEqual((await fetch(`${vbase}/hls/${movie.id}/720/index.m3u8`, { headers: basic })).status, 404);
   assert.strictEqual((await fetch(`${vbase}/stream/${song.id}`, { headers: basic })).status, 200);
   // El administrador tampoco administra desde internet.
-  for (const pth of ['/api/libraries', '/api/fs', '/api/admin/users', '/api/rescan', '/api/metadata']) {
+  for (const pth of ['/api/libraries', '/api/fs', '/api/admin/users', '/api/rescan', '/api/metadata', '/api/requests',
+    `/download/${movie.id}`, `/api/download/${movie.id}/status`, '/app/android.apk', '/api/status']) {
     assert.strictEqual((await fetch(`${vbase}${pth}`, { headers: basic })).status, 404, pth);
   }
   const setup = await fetch(`${vbase}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });

@@ -52,6 +52,27 @@ after(async () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('Quick Sync de punta a punta: 4K HDR se achica y pasa a SDR en la GPU; si no, camino normal', () => {
+  const { buildHlsArgs } = require('../src/hls');
+  const { caps } = require('../src/transcode');
+  const saved = { ...caps };
+  try {
+    Object.assign(caps, { encoder: 'h264_qsv', hwaccel: true, tonemap: true, qsvFull: true, qsvTonemap: true });
+    const item = { kind: 'video', file: 'x.mkv' };
+    const hdr = { video: 'hevc', width: 3840, hdr: true };
+    let a = buildHlsArgs(item, hdr, '1080', 0, '/tmp/x').join(' ');
+    assert.match(a, /-hwaccel qsv -hwaccel_output_format qsv/);
+    assert.match(a, /vpp_qsv=w=1920:format=nv12:tonemap=1/);
+    assert.doesNotMatch(a, /zscale/);
+    a = buildHlsArgs(item, hdr, '1080', 0, '/tmp/x', true).join(' ');
+    assert.match(a, /-hwaccel auto/);
+    assert.match(a, /scale=1920:-2,zscale/, 'en el camino normal se achica antes del tonemap');
+    caps.qsvTonemap = false;
+    assert.doesNotMatch(buildHlsArgs(item, hdr, '1080', 0, '/tmp/x').join(' '), /vpp_qsv/);
+    assert.match(buildHlsArgs(item, { video: 'hevc', width: 1280 }, '1080', 0, '/tmp/x').join(' '), /vpp_qsv=w=1280:format=nv12 /);
+  } finally { Object.assign(caps, saved); }
+});
+
 test('sin token no hay HLS', { skip: !hasFfmpeg }, async () => {
   const r = await fetch(`${base}/hls/${movieId}/720/index.m3u8`);
   assert.strictEqual(r.status, 401);

@@ -14,11 +14,14 @@ data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean
 class AuthException(val needsLogin: Boolean = false) : Exception("Contraseña incorrecta")
 
 /** Perfil para la pantalla "¿Quién está viendo?". */
-data class UserProfile(val id: String, val name: String, val color: String?, val theme: String?, val isAdmin: Boolean, val hasPin: Boolean) {
+data class UserProfile(
+    val id: String, val name: String, val color: String?, val theme: String?, val isAdmin: Boolean, val hasPin: Boolean,
+    val avatar: String? = null, // ruta relativa /api/users/<id>/avatar?v=…, pública
+) {
     companion object {
         fun fromJson(o: JSONObject) = UserProfile(
             o.getString("id"), o.optString("name"), o.optStringOrNull("color"), o.optStringOrNull("theme"),
-            o.optBoolean("isAdmin"), o.optBoolean("hasPin"),
+            o.optBoolean("isAdmin"), o.optBoolean("hasPin"), o.optStringOrNull("avatar"),
         )
     }
 }
@@ -75,6 +78,23 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     suspend fun saveTheme(theme: String) { request("/api/me", "PUT", JSONObject().put("theme", theme)) }
 
+    /** Sube la foto de perfil (JPEG ya recortado). Devuelve el usuario actualizado. */
+    suspend fun uploadAvatar(jpeg: ByteArray): UserProfile = withContext(Dispatchers.IO) {
+        val conn = URL("$baseUrl/api/me/avatar").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "PUT"; conn.doOutput = true
+            conn.connectTimeout = 8000; conn.readTimeout = 30000
+            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            conn.setRequestProperty("Content-Type", "image/jpeg")
+            conn.outputStream.use { it.write(jpeg) }
+            val code = conn.responseCode
+            if (code !in 200..299) throw Exception("El servidor respondió $code")
+            UserProfile.fromJson(JSONObject(conn.inputStream.bufferedReader().use { it.readText() }))
+        } finally { conn.disconnect() }
+    }
+
+    suspend fun deleteAvatar() { request("/api/me/avatar", "DELETE") }
+
     suspend fun logout() { runCatching { request("/api/logout", "POST") } }
 
     val headers: Map<String, String> get() = authHeader?.let { mapOf("Authorization" to it) } ?: emptyMap()
@@ -99,13 +119,13 @@ class Api(serverUrl: String, private val password: String, private val token: St
         }
     }
 
-    fun posterUrl(item: MediaItem): String? = item.poster?.let { if (it.startsWith("http")) it else baseUrl + it }
+    fun posterUrl(item: MediaItem): String? = item.poster?.let { if (it.startsWith("http") || it.startsWith("file:")) it else baseUrl + it }
 
     /** Para imágenes que carga el sistema (notificación) sin poder mandar headers. */
     fun withToken(url: String): String =
         if (token.isEmpty()) url else url + (if ('?' in url) "&" else "?") + "token=" + java.net.URLEncoder.encode(token, "UTF-8")
 
-    fun absolute(path: String?): String? = path?.let { if (it.startsWith("http")) it else baseUrl + it }
+    fun absolute(path: String?): String? = path?.let { if (it.startsWith("http") || it.startsWith("file:")) it else baseUrl + it }
 
     /** Póster de una serie (el servidor usa el del primer episodio si no hay). */
     fun showPosterUrl(showId: String): String = "$baseUrl/art/$showId"
@@ -124,7 +144,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
     }
 
     /** Guarda el minuto en el servidor para seguir en otro dispositivo. Bloquea: llamar fuera del hilo principal. */
-    fun saveProgressBlocking(id: String, seconds: Long, durationSec: Long) {
+    fun saveProgressBlocking(id: String, seconds: Long, durationSec: Long, updatedAt: Long? = null): Boolean =
         runCatching {
             val conn = URL("$baseUrl/api/progress/$id").openConnection() as HttpURLConnection
             try {
@@ -134,11 +154,74 @@ class Api(serverUrl: String, private val password: String, private val token: St
                 conn.doOutput = true
                 authHeader?.let { conn.setRequestProperty("Authorization", it) }
                 conn.setRequestProperty("Content-Type", "application/json")
-                conn.outputStream.use { it.write("""{"t":$seconds,"duration":$durationSec}""".toByteArray()) }
-                conn.responseCode
+                val body = JSONObject().put("t", seconds).put("duration", durationSec)
+                updatedAt?.let { body.put("updatedAt", it) }
+                conn.outputStream.use { it.write(body.toString().toByteArray()) }
+                conn.responseCode in 200..299
             } finally {
                 conn.disconnect()
             }
+        }.getOrDefault(false)
+
+    // ---------- Pedidos de música ----------
+
+    data class MusicRequest(
+        val id: String, val userName: String, val kind: String, val artist: String, val title: String,
+        val note: String?, val status: String, val adminNote: String?, val createdAt: Long,
+    )
+
+    suspend fun requests(): List<MusicRequest> {
+        val arr = org.json.JSONArray(request("/api/requests", "GET"))
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            MusicRequest(o.optString("id"), o.optString("userName"), o.optString("kind"), o.optString("artist"), o.optString("title"),
+                o.optStringOrNull("note"), o.optString("status", "pendiente"), o.optStringOrNull("adminNote"), o.optLong("createdAt"))
+        }.sortedByDescending { it.createdAt }
+    }
+
+    suspend fun createRequest(kind: String, artist: String, title: String, note: String) {
+        request("/api/requests", "POST", JSONObject().put("kind", kind).put("artist", artist).put("title", title).put("note", note))
+    }
+
+    suspend fun updateRequest(id: String, status: String, adminNote: String = "") {
+        request("/api/requests/$id", "PUT", JSONObject().put("status", status).put("adminNote", adminNote))
+    }
+
+    suspend fun deleteRequest(id: String) { request("/api/requests/$id", "DELETE") }
+
+    // ---------- Descargas (contrato acordado con el servidor) ----------
+
+    /** Pide al servidor que prepare el MP4 para descargar. q = original|1080|720|480. */
+    fun downloadStartBlocking(id: String, q: String): String? = httpBlocking("$baseUrl/api/download/$id?q=$q", "POST").let { (code, body) ->
+        when (code) { in 200..299, 202 -> null; else -> errorMessage(body) ?: "El servidor respondió $code" }
+    }
+
+    data class DownloadStatus(val ready: Boolean, val progress: Double, val size: Long, val error: String?)
+
+    fun downloadStatusBlocking(id: String, q: String): DownloadStatus {
+        val (code, body) = httpBlocking("$baseUrl/api/download/$id/status?q=$q", "GET")
+        if (code !in 200..299) return DownloadStatus(false, 0.0, 0, errorMessage(body) ?: "El servidor respondió $code")
+        val o = JSONObject(body)
+        return DownloadStatus(o.optBoolean("ready"), o.optDouble("progress", 0.0), o.optLong("size"), o.optStringOrNull("error"))
+    }
+
+    fun downloadFileUrl(id: String, q: String) = "$baseUrl/download/$id?q=$q"
+
+    private fun errorMessage(body: String): String? = runCatching { JSONObject(body).optStringOrNull("error") }.getOrNull()
+
+    private fun httpBlocking(url: String, method: String): Pair<Int, String> {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        return try {
+            conn.requestMethod = method
+            conn.connectTimeout = 8000
+            conn.readTimeout = 30000
+            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            if (method == "POST") { conn.doOutput = true; conn.outputStream.close() }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            code to (stream?.bufferedReader()?.use { it.readText() } ?: "")
+        } finally {
+            conn.disconnect()
         }
     }
 
