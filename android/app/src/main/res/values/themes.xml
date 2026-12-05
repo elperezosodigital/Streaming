@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.TicoVibes" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/cr_azul_noche</item>
+        <item name="android:statusBarColor">@color/cr_azul_noche</item>
+        <item name="android:navigationBarColor">@color/cr_azul_noche</item>
+    </style>
+    <style name="Theme.TicoVibes.Player" parent="Theme.TicoVibes">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>
