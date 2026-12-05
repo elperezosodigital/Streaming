@@ -33,6 +33,16 @@ jobs:
           mkdir -p Payload
           cp -R build-device/Build/Products/Release-iphoneos/TicoVibes.app Payload/
           zip -qry TicoVibes-sin-firmar.ipa Payload
+      - name: Revisar el paquete (widget, Siri, segundo plano)
+        working-directory: ios
+        run: |
+          APP=Payload/TicoVibes.app
+          echo "Avisos del compilador:"; grep -E "warning:" build.log | sed 's|.*/ios/||' | sort -u | head -40 || true
+          test -d $APP/PlugIns/TicoWidgetExtension.appex && echo "Widget incluido"
+          test -d $APP/Metadata.appintents && echo "Frases de Siri incluidas"
+          plutil -extract UIBackgroundModes json -o - $APP/Info.plist
+          plutil -extract TicoAppGroup raw -o - $APP/Info.plist
+          plutil -extract TicoAppGroup raw -o - $APP/PlugIns/TicoWidgetExtension.appex/Info.plist
       - uses: actions/upload-artifact@v4
         with:
           name: TicoVibes-ipa-sin-firmar
