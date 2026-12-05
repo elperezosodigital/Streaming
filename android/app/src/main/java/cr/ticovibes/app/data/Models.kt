@@ -1,0 +1,190 @@
+package cr.ticovibes.app.data
+
+import org.json.JSONObject
+
+/**
+ * Un archivo de la biblioteca, tal como lo devuelve GET /api/library.
+ *
+ * Campos del servidor: id, kind, category (movie|show|music), title, folder, ext, mime, size, mtime,
+ * needsTranscode, year, plot, duration, subtitles[], y en series showId, showName, season, episode;
+ * en música artist y album. Si falta algún dato de serie (servidor viejo), se deduce del nombre.
+ */
+data class MediaItem(
+    val id: String,
+    val kind: String, // "video" | "audio"
+    val title: String,
+    val folder: String,
+    val ext: String,
+    val mime: String,
+    val size: Long,
+    val mtime: Long,
+    val needsTranscode: Boolean,
+    val series: String?,      // nombre de la serie
+    val seriesKey: String?,   // showId del servidor (o el nombre si no viene)
+    val season: Int?,
+    val episode: Int?,
+    val year: Int?,
+    val poster: String?,
+    val overview: String?,
+    val artist: String? = null,
+    val album: String? = null,
+    val durationSec: Long = 0,
+    val subtitles: List<Subtitle> = emptyList(),
+    val genres: List<String> = emptyList(),
+    val rating: Double? = null,
+    val backdrop: String? = null,
+    val audioCodec: String? = null,
+    val channels: Int? = null,
+    val atmos: Boolean = false,
+) {
+    val isVideo get() = kind == "video"
+    val isAudio get() = kind == "audio"
+    val isEpisode get() = isVideo && series != null
+
+    companion object {
+        private val SXXEYY = Regex("""[Ss](\d{1,2})\s*[Ee](\d{1,3})""")
+        private val NXNN = Regex("""\b(\d{1,2})x(\d{2,3})\b""")
+        private val SEASON_DIR = Regex("""(?i)^(temporada|season|t|s)\s*(\d{1,2})$""")
+        private val YEAR = Regex("""[(\[ ]((19|20)\d{2})[)\] ]?""")
+
+        fun fromJson(o: JSONObject): MediaItem {
+            val title = o.optString("title")
+            val folder = o.optString("folder")
+            val kind = o.optString("kind", "video")
+            val showId = o.optStringOrNull("showId")
+            var series = o.optStringOrNull("showName") ?: o.optStringOrNull("series")
+            var season = o.optIntOrNull("season")
+            var episode = o.optIntOrNull("episode")
+
+            // Deducción por nombre si el servidor no manda metadatos de serie.
+            if (series == null && kind == "video" && o.optString("category") != "movie") {
+                val m = SXXEYY.find(title) ?: NXNN.find(title)
+                val parts = folder.split(" / ").map { it.trim() }.filter { it.isNotEmpty() }
+                val seasonIdx = parts.indexOfFirst { SEASON_DIR.matches(it) }
+                if (m != null || seasonIdx >= 0) {
+                    series = when {
+                        seasonIdx > 0 -> parts[seasonIdx - 1]
+                        parts.isNotEmpty() && seasonIdx != 0 -> parts.first()
+                        m != null -> title.substring(0, m.range.first).trim(' ', '-', '.')
+                        else -> null
+                    }?.ifBlank { null }
+                    season = season ?: m?.groupValues?.get(1)?.toIntOrNull()
+                        ?: parts.getOrNull(seasonIdx)?.let { SEASON_DIR.find(it)?.groupValues?.get(2)?.toIntOrNull() }
+                    episode = episode ?: m?.groupValues?.get(2)?.toIntOrNull()
+                }
+            }
+
+            return MediaItem(
+                id = o.getString("id"),
+                kind = kind,
+                title = title,
+                folder = folder,
+                ext = o.optString("ext"),
+                mime = o.optString("mime"),
+                size = o.optLong("size"),
+                mtime = o.optDouble("mtime", 0.0).toLong(),
+                needsTranscode = o.optBoolean("needsTranscode"),
+                series = series,
+                seriesKey = showId ?: series,
+                season = season,
+                episode = episode,
+                year = o.optIntOrNull("year") ?: YEAR.find(title)?.groupValues?.get(1)?.toIntOrNull(),
+                // El servidor sirve carátulas en /art/:id (404 si no hay).
+                poster = o.optStringOrNull("poster") ?: "/art/${o.getString("id")}",
+                overview = o.optStringOrNull("plot") ?: o.optStringOrNull("overview"),
+                artist = o.optStringOrNull("albumArtist") ?: o.optStringOrNull("artist"),
+                album = o.optStringOrNull("album"),
+                durationSec = o.optLong("duration", 0L),
+                subtitles = o.optJSONArray("subtitles")?.let { a ->
+                    (0 until a.length()).map { i ->
+                        val so = a.getJSONObject(i)
+                        Subtitle(i, so.optStringOrNull("lang"), so.optString("label", "Subtítulo ${i + 1}"))
+                    }
+                } ?: emptyList(),
+                genres = o.genres(),
+                rating = o.optDouble("rating").takeIf { !it.isNaN() && it > 0 },
+                backdrop = o.optStringOrNull("backdrop"),
+                audioCodec = o.optStringOrNull("audioCodec"),
+                channels = o.optIntOrNull("channels"),
+                atmos = o.optBoolean("atmos"),
+            )
+        }
+    }
+}
+
+data class Subtitle(val index: Int, val lang: String?, val label: String)
+
+/** Datos de una serie (lista "shows" del servidor). */
+data class Show(
+    val id: String,
+    val name: String,
+    val year: Int?,
+    val plot: String?,
+    val episodes: List<MediaItem>,
+    val genres: List<String> = emptyList(),
+    val rating: Double? = null,
+    val backdrop: String? = null,
+)
+
+data class Library(
+    val scannedAt: String?,
+    val items: List<MediaItem>,
+    val ffmpeg: Boolean,
+    private val showInfo: Map<String, JSONObject> = emptyMap(),
+) {
+    val videos by lazy { items.filter { it.isVideo } }
+    val movies by lazy { videos.filter { !it.isEpisode } }
+    val episodes by lazy { videos.filter { it.isEpisode } }
+    val music by lazy { items.filter { it.isAudio } }
+    val recent by lazy { videos.sortedByDescending { it.mtime }.take(30) }
+
+    /** Series por id, ordenadas por nombre, con episodios en orden de temporada y capítulo. */
+    val series: Map<String, Show> by lazy {
+        episodes.groupBy { it.seriesKey!! }
+            .map { (key, eps) ->
+                val info = showInfo[key]
+                key to Show(
+                    id = key,
+                    name = info?.optStringOrNull("name") ?: eps.first().series!!,
+                    year = info?.optIntOrNull("year"),
+                    plot = info?.optStringOrNull("plot"),
+                    episodes = eps.sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }, { it.title })),
+                    genres = info?.genres() ?: emptyList(),
+                    rating = info?.optDouble("rating")?.takeIf { !it.isNaN() && it > 0 },
+                    backdrop = info?.optStringOrNull("backdrop"),
+                )
+            }
+            .sortedBy { it.second.name.lowercase() }
+            .toMap(LinkedHashMap())
+    }
+
+    /** Música agrupada por carpeta (Artista / Álbum). */
+    val albums: Map<String, List<MediaItem>> by lazy {
+        music.groupBy { it.folder }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
+    }
+
+    fun byId(id: String) = items.firstOrNull { it.id == id }
+
+    companion object {
+        fun fromJson(o: JSONObject): Library {
+            val arr = o.optJSONArray("items")
+            val list = buildList {
+                if (arr != null) for (i in 0 until arr.length()) add(MediaItem.fromJson(arr.getJSONObject(i)))
+            }
+            val shows = o.optJSONArray("shows")
+            val info = buildMap {
+                if (shows != null) for (i in 0 until shows.length()) shows.getJSONObject(i).let { put(it.optString("id"), it) }
+            }
+            return Library(o.optStringOrNull("scannedAt"), list, o.optBoolean("ffmpeg"), info)
+        }
+    }
+}
+
+internal fun JSONObject.optStringOrNull(key: String): String? =
+    if (has(key) && !isNull(key)) optString(key).ifBlank { null } else null
+
+internal fun JSONObject.genres(): List<String> =
+    optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
+
+internal fun JSONObject.optIntOrNull(key: String): Int? =
+    if (has(key) && !isNull(key)) optInt(key) else null

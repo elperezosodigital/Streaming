@@ -1,0 +1,316 @@
+package cr.ticovibes.app
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import cr.ticovibes.app.ui.NowPlaying
+import cr.ticovibes.app.ui.TicoTheme
+import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.ui.PlayerView
+import cr.ticovibes.app.data.Prefs
+import org.json.JSONArray
+import java.util.concurrent.Executors
+import org.json.JSONObject
+import cr.ticovibes.app.data.MediaItem as Item
+
+/**
+ * Reproductor a pantalla completa con ExoPlayer (Media3).
+ * - Lee MP4/MKV/WebM directo del servidor con Range (adelantar/retroceder sin esperar).
+ * - Recuerda dónde quedaste y sigue con el próximo episodio o canción.
+ * - Control remoto: OK muestra controles, ◀ ▶ saltan 10 s, botones multimedia funcionan.
+ * - MediaSession: Fire TV / Alexa pueden pausar y reanudar.
+ */
+@OptIn(UnstableApi::class)
+class PlayerActivity : ComponentActivity() {
+
+    private lateinit var prefs: Prefs
+    private lateinit var player: ExoPlayer
+    private var view: PlayerView? = null
+    private var session: MediaSession? = null
+    private lateinit var queue: List<QueueEntry>
+    private val handler = Handler(Looper.getMainLooper())
+    private val fellBack = mutableSetOf<String>()
+
+    /** Lo mínimo de cada archivo que el reproductor necesita. */
+    data class QueueEntry(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val needsTranscode: Boolean,
+        val audio: Boolean,
+        val subs: List<Pair<String?, String>> = emptyList(), // (idioma, nombre)
+        val audioCodec: String? = null,
+        val atmos: Boolean = false,
+    )
+
+    private val io = Executors.newSingleThreadExecutor()
+
+    private val saver = object : Runnable {
+        override fun run() { savePosition(); handler.postDelayed(this, 10_000) }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        prefs = Prefs(this)
+        cr.ticovibes.app.ui.Themes.current = cr.ticovibes.app.ui.Themes.byId(prefs.theme)
+        queue = parseQueue(intent.getStringExtra(EXTRA_QUEUE) ?: "[]")
+
+        // Volver a "Reproduciendo" desde la notificación o el mini reproductor.
+        if (intent.getBooleanExtra(EXTRA_ATTACH, false)) {
+            val p = MusicService.instance
+            if (p == null || p.mediaItemCount == 0) { finish(); return }
+            showMusic(p); return
+        }
+        if (queue.isEmpty()) { finish(); return }
+        if (queue.all { it.audio }) { startMusic(); return }
+        MusicService.pause() // un video pausa la música
+        val start = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(queue.indices)
+        val resume = intent.getBooleanExtra(EXTRA_RESUME, true)
+        val api = prefs.api()
+
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent("TicoVibes-Android")
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(api.headers)
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+
+        view = PlayerView(this).apply {
+            player = this@PlayerActivity.player
+            keepScreenOn = true
+            setShowNextButton(queue.size > 1)
+            setShowPreviousButton(queue.size > 1)
+            setShowSubtitleButton(true)
+            defaultArtwork = ContextCompat.getDrawable(this@PlayerActivity, R.drawable.tv_banner)
+            controllerShowTimeoutMs = 4000
+        }
+        setContentView(view!!)
+
+        val startSeconds = intent.getLongExtra(EXTRA_START_SECONDS, 0L)
+        val startMs = when {
+            startSeconds > 0 -> startSeconds * 1000
+            resume -> prefs.position(queue[start].id)
+            else -> 0L
+        }
+        player.setMediaItems(queue.map { mediaItemFor(it, direct = true) }, start, startMs)
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Al pasar al siguiente episodio, retomar donde quedó si lo había empezado.
+                val id = mediaItem?.mediaId ?: return
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    val p = prefs.position(id)
+                    if (p > 0) player.seekTo(p)
+                }
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) { savePosition(); finish() }
+            }
+
+            override fun onPlayerError(error: PlaybackException) = handleError(error)
+        })
+        session = MediaSession.Builder(this, player).build()
+        RemoteControl.player = player
+        RemoteControl.playerActivity = this
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    private var musicMode = false
+
+    /** Música: usa el reproductor del servicio para que siga sonando fuera de la app. */
+    private fun startMusic() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        val p = MusicService.player(this)
+        MusicService.refreshAuth(this)
+        val start = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(queue.indices)
+        p.setMediaItems(queue.map { mediaItemFor(it, direct = true) }, start, 0L)
+        p.prepare()
+        p.play()
+        showMusic(p)
+    }
+
+    private fun showMusic(p: ExoPlayer) {
+        musicMode = true
+        player = p
+        ContextCompat.startForegroundService(this, Intent(this, MusicService::class.java))
+        RemoteControl.player = p
+        RemoteControl.playerActivity = this
+        setContent { TicoTheme { NowPlaying(p, prefs.api()) { finish() } } }
+    }
+
+    private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem {
+        val api = prefs.api()
+        val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
+            e.needsTranscode, null, null, null, null, null, null, null)
+        // Subtítulos .srt/.vtt que el servidor encuentra junto al video (convertidos a WebVTT).
+        // En la versión convertida al vuelo el video arranca en "startSeconds", así que se desplazan.
+        val subs = e.subs.mapIndexed { i, (lang, label) ->
+            val url = api.subtitleUrl(e.id, i) + if (!direct && startSeconds > 0) "?offset=$startSeconds" else ""
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+                .setMimeType(MimeTypes.TEXT_VTT)
+                .setLanguage(lang)
+                .setLabel(label)
+                .build()
+        }
+        // Música: si el aparato no puede con Atmos/TrueHD/AC-3, el servidor manda AAC estéreo.
+        val url = if (e.audio && !AudioSupport.canPlay(this, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
+            else api.streamUrl(item, direct, startSeconds)
+        return MediaItem.Builder()
+            .setMediaId(e.id)
+            .setUri(Uri.parse(url))
+            .setSubtitleConfigurations(subs)
+            .setMediaMetadata(
+                MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
+                    .setExtras(Bundle().apply { putBoolean("atmos", e.atmos) })
+                    .setArtworkUri(Uri.parse(api.withToken("${api.baseUrl}/art/${e.id}"))).build()
+            )
+            .build()
+    }
+
+    /**
+     * Si el dispositivo no puede leer el MKV original (p. ej. audio DTS), se pide al servidor
+     * la versión convertida por ffmpeg desde el mismo minuto.
+     */
+    private fun handleError(error: PlaybackException) {
+        val idx = player.currentMediaItemIndex
+        val e = queue.getOrNull(idx)
+        if (e != null && e.needsTranscode && fellBack.add(e.id)) {
+            val sec = player.currentPosition / 1000
+            Toast.makeText(this, "Convirtiendo en el servidor…", Toast.LENGTH_SHORT).show()
+            player.replaceMediaItem(idx, mediaItemFor(e, direct = false, startSeconds = sec))
+            player.seekTo(idx, C.TIME_UNSET)
+            player.prepare()
+            player.play()
+            return
+        }
+        Toast.makeText(this, "No se pudo reproducir: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Con los controles ocultos, ◀ ▶ del control remoto saltan 10 segundos.
+        val v = view ?: return super.dispatchKeyEvent(event) // música: la maneja Compose
+        if (event.action == KeyEvent.ACTION_DOWN && !v.isControllerFullyVisible) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> { player.seekBack(); v.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { player.seekForward(); v.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { v.showController(); return true }
+            }
+        }
+        return v.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+    }
+
+    private fun savePosition() {
+        if (!::player.isInitialized) return
+        val id = player.currentMediaItem?.mediaId ?: return
+        val entry = queue.firstOrNull { it.id == id } ?: return
+        if (entry.audio) return // en música no se guarda progreso
+        // En la versión convertida al vuelo la posición es relativa al punto de inicio; no se guarda.
+        if (id in fellBack) return
+        val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        val pos = player.currentPosition
+        if (pos < 5_000) return
+        prefs.savePosition(id, pos, dur)
+        // También en el servidor, para seguir viendo en otro dispositivo.
+        val api = prefs.api()
+        io.execute { api.saveProgressBlocking(id, pos / 1000, dur / 1000) }
+    }
+
+    override fun onStart() { super.onStart(); handler.post(saver) }
+
+    override fun onStop() {
+        super.onStop()
+        handler.removeCallbacks(saver)
+        savePosition()
+        if (::player.isInitialized && !musicMode) player.pause()
+    }
+
+    override fun onDestroy() {
+        if (RemoteControl.playerActivity === this) { RemoteControl.player = null; RemoteControl.playerActivity = null }
+        session?.release()
+        // La música no se detiene al cerrar la pantalla: el servicio la sigue tocando.
+        if (::player.isInitialized && !musicMode) player.release()
+        io.shutdown()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val EXTRA_QUEUE = "queue"
+        private const val EXTRA_INDEX = "index"
+        private const val EXTRA_RESUME = "resume"
+        const val EXTRA_START_SECONDS = "startSeconds"
+        private const val EXTRA_ATTACH = "attach"
+
+        fun attachIntent(ctx: Context): Intent =
+            Intent(ctx, PlayerActivity::class.java).putExtra(EXTRA_ATTACH, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+        fun intent(ctx: Context, items: List<Item>, index: Int, resume: Boolean): Intent {
+            val arr = JSONArray()
+            items.forEach {
+                arr.put(JSONObject()
+                    .put("id", it.id)
+                    .put("title", it.title)
+                    .put("subtitle", it.series ?: it.folder)
+                    .put("nt", it.needsTranscode)
+                    .put("audio", it.isAudio)
+                    .put("codec", it.audioCodec ?: "")
+                    .put("atmos", it.atmos)
+                    .put("subs", JSONArray().apply {
+                        it.subtitles.forEach { s -> put(JSONObject().put("lang", s.lang ?: "").put("label", s.label)) }
+                    }))
+            }
+            return Intent(ctx, PlayerActivity::class.java)
+                .putExtra(EXTRA_QUEUE, arr.toString())
+                .putExtra(EXTRA_INDEX, index)
+                .putExtra(EXTRA_RESUME, resume)
+        }
+
+        private fun parseQueue(json: String): List<QueueEntry> {
+            val arr = JSONArray(json)
+            return (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                val subs = o.optJSONArray("subs")
+                QueueEntry(
+                    o.getString("id"), o.optString("title"), o.optString("subtitle"), o.optBoolean("nt"), o.optBoolean("audio"),
+                    (0 until (subs?.length() ?: 0)).map { i ->
+                        val so = subs!!.getJSONObject(i)
+                        so.optString("lang").ifBlank { null } to so.optString("label")
+                    },
+                    o.optString("codec").ifBlank { null },
+                    o.optBoolean("atmos"),
+                )
+            }
+        }
+    }
+}

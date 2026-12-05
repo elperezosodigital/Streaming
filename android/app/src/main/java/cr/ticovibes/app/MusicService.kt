@@ -1,0 +1,93 @@
+package cr.ticovibes.app
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import cr.ticovibes.app.data.Prefs
+
+/**
+ * Música en segundo plano: el reproductor vive aquí y no en la pantalla, así sigue sonando
+ * al salir de la app o apagar la pantalla, con controles en la notificación y en la pantalla de bloqueo.
+ */
+@OptIn(UnstableApi::class)
+class MusicService : MediaSessionService() {
+    private var session: MediaSession? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val open = PendingIntent.getActivity(
+            this, 0, PlayerActivity.attachIntent(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        session = MediaSession.Builder(this, player(this)).setId("musica").setSessionActivity(open).build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val p = instance
+        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
+    }
+
+    override fun onDestroy() {
+        session?.release(); session = null
+        instance?.release(); instance = null
+        super.onDestroy()
+    }
+
+    companion object {
+        @Volatile var instance: ExoPlayer? = null
+            private set
+        private var http: DefaultHttpDataSource.Factory? = null
+
+        /** Reproductor de música compartido (uno solo para toda la app). */
+        fun player(context: Context): ExoPlayer {
+            instance?.let { return it }
+            val app = context.applicationContext
+            val factory = DefaultHttpDataSource.Factory().setUserAgent("TicoVibes-Android").setAllowCrossProtocolRedirects(true)
+            http = factory
+            refreshAuth(app)
+            return ExoPlayer.Builder(app)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .build()
+                .also { p ->
+                    instance = p
+                    // Si el aparato no logra tocar el original (Atmos, TrueHD…), probar la copia estéreo.
+                    p.addListener(object : Player.Listener {
+                        override fun onPlayerError(error: PlaybackException) {
+                            val idx = p.currentMediaItemIndex
+                            val item = p.currentMediaItem ?: return
+                            val uri = item.localConfiguration?.uri?.toString() ?: return
+                            if ("stereo=1" in uri || "/stream/" !in uri) return
+                            val stereo = uri.substringBefore('?') + "?stereo=1"
+                            p.replaceMediaItem(idx, item.buildUpon().setUri(stereo).build())
+                            p.seekTo(idx, 0)
+                            p.prepare()
+                            p.play()
+                        }
+                    })
+                }
+        }
+
+        /** Al cambiar de usuario cambia el token: se actualiza antes de cada lista nueva. */
+        fun refreshAuth(context: Context) {
+            http?.setDefaultRequestProperties(Prefs(context.applicationContext).api().headers)
+        }
+
+        fun pause() { instance?.pause() }
+    }
+}

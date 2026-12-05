@@ -1,0 +1,6 @@
+<resources>
+    <color name="cr_azul">#FF002B7F</color>
+    <color name="cr_azul_noche">#FF00143D</color>
+    <color name="cr_rojo">#FFCE1126</color>
+    <color name="cr_blanco">#FFFFFFFF</color>
+</resources>

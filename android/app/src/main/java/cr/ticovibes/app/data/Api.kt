@@ -1,0 +1,190 @@
+package cr.ticovibes.app.data
+
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+class NotFoundException : Exception("No existe")
+
+data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean, val updatedAt: Long)
+
+class AuthException(val needsLogin: Boolean = false) : Exception("Contraseña incorrecta")
+
+/** Perfil para la pantalla "¿Quién está viendo?". */
+data class UserProfile(val id: String, val name: String, val color: String?, val theme: String?, val isAdmin: Boolean, val hasPin: Boolean) {
+    companion object {
+        fun fromJson(o: JSONObject) = UserProfile(
+            o.getString("id"), o.optString("name"), o.optStringOrNull("color"), o.optStringOrNull("theme"),
+            o.optBoolean("isAdmin"), o.optBoolean("hasPin"),
+        )
+    }
+}
+
+data class Login(val token: String, val user: UserProfile)
+
+/** Qué tipo de servidor es: con usuarios, recién instalado (sin usuarios) o viejo (sin cuentas). */
+sealed interface ServerKind {
+    data class Profiles(val users: List<UserProfile>) : ServerKind
+    data object NeedsSetup : ServerKind
+    data object Legacy : ServerKind
+}
+
+/** Cliente del servidor TicoVibes (src/server.js). */
+class Api(serverUrl: String, private val password: String, private val token: String = "") {
+
+    val baseUrl: String = normalize(serverUrl)
+
+    /** El servidor solo revisa la contraseña de Basic auth; el usuario puede ser cualquiera. */
+    val authHeader: String? = when {
+        token.isNotEmpty() -> "Bearer $token"
+        password.isNotEmpty() -> "Basic " + Base64.encodeToString("ticovibes:$password".toByteArray(), Base64.NO_WRAP)
+        else -> null
+    }
+
+    // ---------- Usuarios ----------
+
+    suspend fun serverKind(): ServerKind {
+        val setup = runCatching { JSONObject(request("/api/setup", "GET", auth = false)) }.getOrNull()
+        if (setup?.optBoolean("needsSetup") == true) return ServerKind.NeedsSetup
+        return try {
+            val arr = org.json.JSONArray(request("/api/users", "GET", auth = false))
+            ServerKind.Profiles((0 until arr.length()).map { UserProfile.fromJson(arr.getJSONObject(it)) })
+        } catch (e: NotFoundException) {
+            ServerKind.Legacy
+        } catch (e: AuthException) {
+            ServerKind.Legacy // servidor viejo con contraseña única
+        }
+    }
+
+    suspend fun login(userId: String, pin: String): Login {
+        val body = JSONObject().put("userId", userId).put("pin", pin).put("device", "App Android")
+        val o = JSONObject(request("/api/login", "POST", body, auth = false))
+        return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
+    }
+
+    suspend fun setup(name: String, pin: String): Login {
+        val r = JSONObject(request("/api/setup", "POST", JSONObject().put("name", name).put("pin", pin).put("device", "App Android"), auth = false))
+        if (r.has("token")) return Login(r.getString("token"), UserProfile.fromJson(r.getJSONObject("user")))
+        val users = (serverKind() as? ServerKind.Profiles)?.users.orEmpty()
+        val me = users.firstOrNull { it.name == name } ?: users.first()
+        return login(me.id, pin)
+    }
+
+    suspend fun saveTheme(theme: String) { request("/api/me", "PUT", JSONObject().put("theme", theme)) }
+
+    suspend fun logout() { runCatching { request("/api/logout", "POST") } }
+
+    val headers: Map<String, String> get() = authHeader?.let { mapOf("Authorization" to it) } ?: emptyMap()
+
+    suspend fun library(): Library = Library.fromJson(getJson("/api/library"))
+
+    suspend fun rescan() { request("/api/rescan", "POST") }
+
+    /** Duración en segundos (requiere ffmpeg en el servidor), o null. */
+    suspend fun duration(id: String): Double? =
+        runCatching { getJson("/api/info/$id").optDouble("duration").takeIf { !it.isNaN() } }.getOrNull()
+
+    /**
+     * URL para reproducir. La app usa ExoPlayer, que lee MKV directo sin convertir.
+     * SUPOSICIÓN: el servidor acepta ?direct=1 para mandar el archivo original con Range aunque sea
+     * mkv/avi. Si no lo soporta, igual responde con la versión convertida por ffmpeg.
+     */
+    fun streamUrl(item: MediaItem, direct: Boolean = true, startSeconds: Long = 0): String = buildString {
+        append("$baseUrl/stream/${item.id}")
+        if (item.needsTranscode) {
+            if (direct) append("?direct=1") else if (startSeconds > 0) append("?t=$startSeconds")
+        }
+    }
+
+    fun posterUrl(item: MediaItem): String? = item.poster?.let { if (it.startsWith("http")) it else baseUrl + it }
+
+    /** Para imágenes que carga el sistema (notificación) sin poder mandar headers. */
+    fun withToken(url: String): String =
+        if (token.isEmpty()) url else url + (if ('?' in url) "&" else "?") + "token=" + java.net.URLEncoder.encode(token, "UTF-8")
+
+    fun absolute(path: String?): String? = path?.let { if (it.startsWith("http")) it else baseUrl + it }
+
+    /** Póster de una serie (el servidor usa el del primer episodio si no hay). */
+    fun showPosterUrl(showId: String): String = "$baseUrl/art/$showId"
+
+    /** Subtítulo convertido a WebVTT por el servidor. */
+    fun subtitleUrl(itemId: String, index: Int): String = "$baseUrl/api/subs/$itemId/$index"
+
+    /** Progreso guardado en el servidor: id -> (segundos, duración, terminado, cuándo). */
+    suspend fun progress(): Map<String, ServerProgress> {
+        val o = getJson("/api/progress")
+        return o.keys().asSequence().associateWith { id ->
+            val p = o.getJSONObject(id)
+            ServerProgress(p.optDouble("t", 0.0).toLong(), p.optDouble("duration", 0.0).toLong(),
+                p.optBoolean("finished"), p.optLong("updatedAt"))
+        }
+    }
+
+    /** Guarda el minuto en el servidor para seguir en otro dispositivo. Bloquea: llamar fuera del hilo principal. */
+    fun saveProgressBlocking(id: String, seconds: Long, durationSec: Long) {
+        runCatching {
+            val conn = URL("$baseUrl/api/progress/$id").openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                conn.doOutput = true
+                authHeader?.let { conn.setRequestProperty("Authorization", it) }
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write("""{"t":$seconds,"duration":$durationSec}""".toByteArray()) }
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    private suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
+
+    private suspend fun request(path: String, method: String, body: JSONObject? = null, auth: Boolean = true): String = withContext(Dispatchers.IO) {
+        val conn = URL(baseUrl + path).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 6000
+            conn.readTimeout = 60000
+            if (auth) authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            conn.setRequestProperty("Accept", "application/json")
+            if (method == "POST" || method == "PUT") {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { out -> body?.let { out.write(it.toString().toByteArray()) } }
+            }
+            when (val code = conn.responseCode) {
+                401 -> {
+                    val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                    throw AuthException(err?.contains("needsLogin") == true || token.isNotEmpty())
+                }
+                404 -> throw NotFoundException()
+                in 200..299 -> conn.inputStream.bufferedReader().use { it.readText() }
+                else -> throw Exception("El servidor respondió $code")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_PORT = 8080
+
+        /** "192.168.1.10" -> "http://192.168.1.10:8080" */
+        fun normalize(input: String): String {
+            var s = input.trim().trimEnd('/')
+            if (!s.startsWith("http://") && !s.startsWith("https://")) s = "http://$s"
+            val hostPart = s.substringAfter("://").substringBefore('/')
+            if (!hostPart.contains(':')) {
+                val scheme = s.substringBefore("://")
+                val rest = s.substringAfter("://").substringAfter('/', "")
+                s = "$scheme://$hostPart:$DEFAULT_PORT" + if (rest.isNotEmpty()) "/$rest" else ""
+            }
+            return s
+        }
+    }
+}
