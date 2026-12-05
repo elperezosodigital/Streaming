@@ -66,8 +66,8 @@ const THEMES = [
   ['ola', 'La ola del Pacífico', ['#0fa3b1', '#ff6b6b', '#ffd166', '#073b4c']],
 ];
 // Temas con imágenes realistas (las demás usan los dibujos SVG de public/skins/).
-const PHOTO_THEMES = new Set(['carreta']);
-const PHOTO_LOGOS = new Set(['carreta', 'volcan']);
+const PHOTO_THEMES = new Set(['volcan', 'carreta', 'guaria', 'yiguirro', 'ola']);
+const PHOTO_LOGOS = PHOTO_THEMES;
 const themeLogo = (t) => (PHOTO_LOGOS.has(t) ? `/skins/${t}/logo.webp` : `/skins/${t}-logo.svg`);
 const themeCard = (t) => (PHOTO_THEMES.has(t) ? `/skins/${t}/tarjeta.webp` : `/skins/${t}-scene.svg`);
 function applyTheme(theme) {
