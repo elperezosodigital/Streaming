@@ -22,6 +22,7 @@ import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Login
 import cr.ticovibes.app.data.Prefs
+import cr.ticovibes.app.data.Route
 import cr.ticovibes.app.data.ServerKind
 import cr.ticovibes.app.data.UserProfile
 import cr.ticovibes.app.ui.*
@@ -98,7 +99,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             TicoTheme {
                 Surface(Modifier.fillMaxSize(), color = CR.AzulNoche) {
-                    val api = remember(prefs.server, prefs.password, prefs.token, stack.size, stack.lastOrNull()) { prefs.api() }
+                    val api = remember(prefs.server, prefs.password, prefs.token, Route.away, stack.size, stack.lastOrNull()) { prefs.api() }
                     BackHandler(enabled = stack.size > 1) { stack.removeAt(stack.lastIndex) }
                     BackHandler(enabled = stack.size == 1 && stack.last() == Screen.Home && tab != Tab.Inicio) { tab = Tab.Inicio }
 
@@ -159,6 +160,12 @@ class MainActivity : ComponentActivity() {
         pendingApk?.let { apk -> if (Updater.ensurePermissionQuiet(this)) { pendingApk = null; Updater.install(this, apk) } }
         refreshTick++ // al volver del reproductor, actualizar "Continuar viendo" y barras de progreso
         if (library != null) syncProgress()
+        // ¿Saliste de la casa o volviste? Cambiar de dirección y recargar.
+        if (library != null && prefs.isConfigured) lifecycleScope.launch {
+            val before = Route.away
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.pickRoute() }
+            if (Route.away != before) reload()
+        }
     }
 
     /** Trae lo que se vio en otros dispositivos (web, Mac, iPhone…). */
@@ -172,6 +179,8 @@ class MainActivity : ComponentActivity() {
         loading = true; error = null
         lifecycleScope.launch {
             try {
+                // ¿En casa o afuera? Fuera de casa se usa la dirección de internet (solo música).
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.pickRoute() }
                 val api = prefs.api()
                 library = api.library()
                 offline = false
@@ -233,7 +242,10 @@ class MainActivity : ComponentActivity() {
     /** Pregunta al servidor qué perfiles hay (o si hay que crear el primero). */
     private fun chooseProfile() {
         lifecycleScope.launch {
-            try { showServer(prefs.api().serverKind()) }
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.pickRoute() }
+                showServer(prefs.api().serverKind())
+            }
             catch (e: Exception) {
                 error = "No se pudo conectar con el servidor (${prefs.server})."
                 stack.clear(); stack.add(Screen.Connect)

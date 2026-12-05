@@ -173,7 +173,8 @@ function noteLoginFail(who) {
 // Rutas que funcionan sin haber entrado.
 async function handlePublic(req, res, url) {
   const p = url.pathname;
-  if (p === '/api/setup' && req.method === 'GET') return sendJSON(res, 200, { needsSetup: users.needsSetup }), true;
+  // publicUrl: las apps lo guardan para cambiarse solas a internet (solo música) cuando no encuentran la casa.
+  if (p === '/api/setup' && req.method === 'GET') return sendJSON(res, 200, config.publicUrl ? { needsSetup: users.needsSetup, publicUrl: config.publicUrl } : { needsSetup: users.needsSetup }), true;
   if (p === '/api/setup' && req.method === 'POST') {
     if (!users.needsSetup) return sendJSON(res, 409, { error: 'Ya hay usuarios creados' }), true;
     const body = await readBody(req);
@@ -448,6 +449,7 @@ function publicAllowed(req, p) {
   if (p === '/api/setup') return m === 'GET'; // crear el primer administrador solo desde casa
   if (p === '/api/users' || p === '/api/login' || p === '/api/logout') return true;
   if (p === '/api/me' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
+  if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos de música
   const id = /^\/(?:stream|art|api\/info|api\/progress)\/([a-f0-9]{16})$/.exec(p);
   if (id) {
     const item = library.items.get(id[1]);

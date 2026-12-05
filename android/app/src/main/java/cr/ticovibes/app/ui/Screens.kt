@@ -29,6 +29,7 @@ import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Prefs
+import cr.ticovibes.app.data.Route
 import cr.ticovibes.app.data.Show
 import kotlinx.coroutines.launch
 
@@ -140,6 +141,13 @@ fun HomeScreen(
                 Spacer(Modifier.width(8.dp))
                 Text("Sin conexión: solo se ven tus descargas.", color = CR.Texto2, modifier = Modifier.weight(1f))
                 TvButton("Reintentar", Icons.Filled.Refresh, primary = false, onClick = onReload)
+            }
+        }
+        if (!offline && Route.away) {
+            Row(Modifier.fillMaxWidth().background(CR.AzulPanel).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.MusicNote, null, tint = CR.Texto2, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Fuera de casa: solo música. Las películas y series se ven en casa.", color = CR.Texto2, modifier = Modifier.weight(1f))
             }
         }
         Box(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {

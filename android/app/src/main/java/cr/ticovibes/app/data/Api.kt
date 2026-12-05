@@ -257,12 +257,27 @@ class Api(serverUrl: String, private val password: String, private val token: St
     companion object {
         const val DEFAULT_PORT = 8080
 
+        /**
+         * ¿Responde TicoVibes en esta dirección? Devuelve su publicUrl (o "" si no tiene),
+         * o null si no contesta en [timeoutMs]. Sirve para saber si estamos en casa.
+         */
+        fun probe(serverUrl: String, timeoutMs: Int = 2500): String? = runCatching {
+            val conn = URL(normalize(serverUrl) + "/api/setup").openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = timeoutMs; conn.readTimeout = timeoutMs
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                if (o.isNull("publicUrl")) "" else o.optString("publicUrl", "")
+            } finally { conn.disconnect() }
+        }.getOrNull()
+
         /** "192.168.1.10" -> "http://192.168.1.10:8080" */
         fun normalize(input: String): String {
             var s = input.trim().trimEnd('/')
             if (!s.startsWith("http://") && !s.startsWith("https://")) s = "http://$s"
             val hostPart = s.substringAfter("://").substringBefore('/')
-            if (!hostPart.contains(':')) {
+            // Sin puerto y por http: el de TicoVibes. Por https (Cloudflare/Tailscale) se deja el 443.
+            if (!hostPart.contains(':') && s.startsWith("http://")) {
                 val scheme = s.substringBefore("://")
                 val rest = s.substringAfter("://").substringAfter('/', "")
                 s = "$scheme://$hostPart:$DEFAULT_PORT" + if (rest.isNotEmpty()) "/$rest" else ""

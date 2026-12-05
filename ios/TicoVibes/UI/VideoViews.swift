@@ -15,6 +15,12 @@ struct HomeView: View {
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(pal.panel, in: RoundedRectangle(cornerRadius: 8))
                 }
+                if app.away && app.errorMessage == nil {
+                    Label("Fuera de casa: solo música. Las películas y series se ven en casa.", systemImage: "music.note")
+                        .font(.callout).foregroundStyle(pal.fg)
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(pal.panel, in: RoundedRectangle(cornerRadius: 8))
+                }
                 if lib.items.isEmpty && !app.loading {
                     Text("Todavía no hay nada en tu biblioteca. Agrega carpetas desde el panel de Bibliotecas en la PC.")
                         .foregroundStyle(pal.muted)
