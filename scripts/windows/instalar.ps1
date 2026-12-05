@@ -1,0 +1,133 @@
+# Instala TicoVibes en una PC Windows y lo deja arrancando solo con Windows.
+# Uso (PowerShell como administrador):
+#   powershell -ExecutionPolicy Bypass -File instalar.ps1
+#   o, sin descargar nada antes:
+#   irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar.ps1 | iex
+#
+# Qué hace (se puede volver a ejecutar sin problema; también sirve para actualizar):
+#   1. Instala con winget lo que falte: Node.js LTS, ffmpeg y Git.
+#   2. Descarga o actualiza el código en C:\TicoVibes (sus datos en data\ no se tocan).
+#   3. Crea la tarea programada "TicoVibes" que lo arranca al encender la PC, aunque nadie inicie sesión.
+#   4. Abre el puerto 8080 en el Firewall SOLO para la red local (perfil Privado, subred local).
+#   5. Arranca el servidor y prueba que responda.
+# No pide ni guarda claves: la clave de TMDB y el PIN de administrador se ponen en la página.
+
+param(
+  [string]$Carpeta = 'C:\TicoVibes',
+  [string]$Rama = $(if ($env:TICOVIBES_RAMA) { $env:TICOVIBES_RAMA } else { 'main' }),
+  [int]$Puerto = 8080
+)
+$ErrorActionPreference = 'Stop'
+$Repo = 'https://github.com/elperezosodigital/Streaming.git'
+function Paso($t) { Write-Host "`n==> $t" -ForegroundColor Cyan }
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { throw 'Abre PowerShell como administrador (clic derecho > Ejecutar como administrador) y vuelve a intentarlo.' }
+
+function Refrescar-Path {
+  $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+}
+function Buscar($exe, $extra) {
+  Refrescar-Path
+  $c = Get-Command $exe -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($c) { return $c.Source }
+  foreach ($d in $extra) {
+    if (Test-Path $d) {
+      $f = Get-ChildItem -Path $d -Recurse -Filter $exe -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($f) { return $f.FullName }
+    }
+  }
+  return $null
+}
+function Winget($id) {
+  if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "No está winget. Instala 'App Installer' desde Microsoft Store, o instala $id a mano." }
+  winget install --id $id -e --scope machine --accept-source-agreements --accept-package-agreements --silent
+  if ($LASTEXITCODE -ne 0) { winget install --id $id -e --accept-source-agreements --accept-package-agreements --silent }
+}
+
+Paso 'Node.js'
+$node = Buscar 'node.exe' @("$env:ProgramFiles\nodejs")
+$ver = if ($node) { [int]((& $node -v).TrimStart('v').Split('.')[0]) } else { 0 }
+if ($ver -lt 18) { Winget 'OpenJS.NodeJS.LTS'; $node = Buscar 'node.exe' @("$env:ProgramFiles\nodejs") }
+if (-not $node) { throw 'No se encontró node.exe después de instalarlo.' }
+Write-Host "Node $(& $node -v) en $node"
+
+Paso 'ffmpeg'
+$ffDirs = @("$env:ProgramFiles\WinGet", "$env:LOCALAPPDATA\Microsoft\WinGet", 'C:\ffmpeg')
+$ffmpeg = Buscar 'ffmpeg.exe' $ffDirs
+if (-not $ffmpeg) { Winget 'Gyan.FFmpeg'; $ffmpeg = Buscar 'ffmpeg.exe' $ffDirs }
+if (-not $ffmpeg) { throw 'No se encontró ffmpeg.exe después de instalarlo.' }
+# Si es un acceso directo de winget, usamos el ejecutable real (la tarea corre como SYSTEM).
+$real = (Get-Item $ffmpeg).Target; if ($real) { $ffmpeg = @($real)[0] }
+$ffprobe = Join-Path (Split-Path $ffmpeg) 'ffprobe.exe'
+Write-Host ((& $ffmpeg -version | Select-Object -First 1))
+
+Paso 'Git'
+$git = Buscar 'git.exe' @("$env:ProgramFiles\Git\cmd")
+if (-not $git) { Winget 'Git.Git'; $git = Buscar 'git.exe' @("$env:ProgramFiles\Git\cmd") }
+if (-not $git) { throw 'No se encontró git.exe después de instalarlo.' }
+
+Paso "Código en $Carpeta (rama $Rama)"
+New-Item -ItemType Directory -Force -Path $Carpeta | Out-Null
+Push-Location $Carpeta
+try {
+  & $git config --global --add safe.directory ($Carpeta -replace '\\', '/') 2>$null
+  if (-not (Test-Path '.git')) { & $git init -q; & $git remote add origin $Repo }
+  & $git fetch -q origin $Rama
+  if ($LASTEXITCODE -ne 0) { throw "No se pudo bajar la rama $Rama." }
+  & $git checkout -q -B $Rama FETCH_HEAD
+  & $git reset -q --hard FETCH_HEAD   # solo afecta archivos del programa; data\ y config.json no están en git
+  Write-Host "Versión: $(& $git log -1 --format='%h %s')"
+} finally { Pop-Location }
+
+Paso 'Arranque con Windows'
+$logs = Join-Path $Carpeta 'logs'; New-Item -ItemType Directory -Force -Path $logs | Out-Null
+$cmd = Join-Path $Carpeta 'iniciar-ticovibes.cmd'
+@"
+@echo off
+rem Generado por scripts\windows\instalar.ps1
+cd /d "$Carpeta"
+set "FFMPEG_PATH=$ffmpeg"
+set "FFPROBE_PATH=$ffprobe"
+set "PORT=$Puerto"
+"$node" src\server.js >> "$logs\ticovibes.log" 2>&1
+"@ | Set-Content -Encoding ASCII $cmd
+$accion = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$cmd`"" -WorkingDirectory $Carpeta
+$cuando = New-ScheduledTaskTrigger -AtStartup
+$quien = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+$ajustes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
+Stop-ScheduledTask -TaskName 'TicoVibes' -ErrorAction SilentlyContinue
+Register-ScheduledTask -TaskName 'TicoVibes' -Action $accion -Trigger $cuando -Principal $quien -Settings $ajustes -Description 'Servidor de streaming TicoVibes' -Force | Out-Null
+# Cierra un servidor viejo que siga usando el puerto.
+Get-NetTCPConnection -LocalPort $Puerto -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+  $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+  if ($p -and $p.ProcessName -eq 'node') { Stop-Process -Id $p.Id -Force }
+}
+Start-ScheduledTask -TaskName 'TicoVibes'
+
+Paso 'Firewall (solo red local)'
+Get-NetFirewallRule -DisplayName 'TicoVibes*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+New-NetFirewallRule -DisplayName "TicoVibes (red local, TCP $Puerto)" -Direction Inbound -Action Allow -Protocol TCP `
+  -LocalPort $Puerto -Profile Private -RemoteAddress LocalSubnet | Out-Null
+$redes = Get-NetConnectionProfile
+$redes | ForEach-Object { Write-Host "Red '$($_.Name)' ($($_.InterfaceAlias)): $($_.NetworkCategory)" }
+if ($redes | Where-Object { $_.NetworkCategory -eq 'Public' }) {
+  Write-Warning "Hay una red marcada como Pública: desde ella no se podrá entrar. Si es la red de tu casa, cámbiala a Privada en Configuración > Red e Internet."
+}
+
+Paso 'Prueba'
+$ok = $false
+for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+  Start-Sleep 1
+  try { $r = Invoke-WebRequest -UseBasicParsing "http://localhost:$Puerto/" -TimeoutSec 3; $ok = $r.StatusCode -eq 200 } catch {}
+}
+$ips = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' }
+if ($ok) {
+  Write-Host "`nTicoVibes está funcionando." -ForegroundColor Green
+  Write-Host "En esta PC:        http://localhost:$Puerto"
+  $ips | ForEach-Object { Write-Host "Desde la casa:     http://$($_.IPAddress):$Puerto   ($($_.InterfaceAlias))" }
+} else {
+  Write-Warning "El servidor no respondió. Revisa $logs\ticovibes.log"
+  Get-Content "$logs\ticovibes.log" -Tail 20 -ErrorAction SilentlyContinue
+  exit 1
+}

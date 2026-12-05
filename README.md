@@ -65,6 +65,19 @@ va en la carpeta `data/`. Tus archivos nunca se modifican.
 
 ## Instalar en Windows
 
+**Instalación automática (recomendada).** Abre PowerShell *como administrador* y pega:
+
+```powershell
+irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar.ps1 | iex
+```
+
+Instala lo que falte (Node.js LTS, ffmpeg y Git), deja el programa en `C:\TicoVibes`, crea la tarea
+programada *TicoVibes* que lo arranca al encender la PC (aunque nadie inicie sesión), abre el puerto 8080
+solo para la red de la casa y al final muestra la dirección para entrar. Volver a ejecutarlo actualiza
+el programa sin tocar `data\`. El registro queda en `C:\TicoVibes\logs\ticovibes.log`.
+
+**Instalación a mano:**
+
 1. Instala Node.js (versión LTS) desde https://nodejs.org.
 2. Recomendado, para mkv/avi y miniaturas: en PowerShell, `winget install Gyan.FFmpeg`.
 3. Descarga este repositorio y, en esa carpeta, abre PowerShell y ejecuta `npm start`.

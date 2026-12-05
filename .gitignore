@@ -4,3 +4,5 @@ data/
 .DS_Store
 alexa/lambda/config.js
 apk/
+logs/
+iniciar-ticovibes.cmd
