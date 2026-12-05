@@ -79,7 +79,34 @@ function applyTheme(theme) {
 applyTheme(localStorage.getItem('theme'));
 
 function avatar(u, cls = 'avatar') {
-  return el('div', { class: cls, style: `background:${u.color}` }, (u.name || '?').slice(0, 1).toUpperCase());
+  const initial = (u.name || '?').slice(0, 1).toUpperCase();
+  if (!u.avatar) return el('div', { class: cls, style: `background:${u.color}` }, initial);
+  const box = el('div', { class: `${cls} has-photo`, style: `background:${u.color}` });
+  const img = el('img', { src: u.avatar, alt: '' });
+  img.addEventListener('error', () => { box.classList.remove('has-photo'); box.replaceChildren(initial); });
+  box.append(img);
+  return box;
+}
+
+// Recorta la foto al centro en un cuadrado de 512 px y la sube en JPG (liviana, y sin datos del GPS).
+async function uploadAvatar(file, url) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error('No se pudo leer esa foto. Prueba con una JPG o PNG.'); }
+  const side = Math.min(bmp.width, bmp.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  canvas.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 512, 512);
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.88));
+  const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'No se pudo subir la foto');
+  return data;
+}
+function pickPhoto(onFile) {
+  const input = el('input', { type: 'file', accept: 'image/*', hidden: true });
+  input.addEventListener('change', () => { if (input.files[0]) onFile(input.files[0]); input.remove(); });
+  document.body.append(input);
+  input.click();
 }
 
 function showUserChip() {
@@ -194,7 +221,7 @@ function showPinPad(u, enter) {
   const card = el('div', { class: 'pin-card' },
     el('button', { type: 'button', class: 'pin-back', onclick: () => { close(); showLogin(); } }, '‹ Perfiles'),
     el('img', { class: 'pin-logo', src: themeLogo(u.theme), alt: 'TicoVibes' }),
-    el('div', { class: 'pin-user' }, u.name),
+    el('div', { class: 'pin-user' }, avatar(u, 'avatar pin-avatar'), el('span', {}, u.name)),
     el('h2', { class: 'pin-title' }, 'Ingrese su clave'),
     dots, msg, keys,
     el('div', { class: 'pin-foot' }, 'Desarrollado por El Perezoso Digital'));
@@ -230,6 +257,7 @@ async function load() {
   state.libraryCount = lib.libraryCount;
   state.optimized = lib.optimized || {};
   state.encoder = lib.encoder;
+  state.requestsPending = lib.requestsPending || 0;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
   if (!lib.libraryCount && lib.me.isAdmin && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
   const y = window.scrollY;
@@ -519,6 +547,7 @@ function renderMusic(main, q, sub, arg) {
   const side = el('aside', { class: 'music-side' });
   const links = [['recientes', 'Recientes', '🕒'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
   if (albums.some((a) => a.atmos)) links.push(['atmos', 'Dolby Atmos', '🎧']);
+  links.push(['pedidos', state.requestsPending ? `Pedidos (${state.requestsPending})` : 'Pedidos', '📝']);
   const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : (sub || 'recientes');
   side.append(el('div', { class: 'side-title' }, 'Biblioteca'));
   for (const [k, label, icon] of links) {
@@ -529,6 +558,7 @@ function renderMusic(main, q, sub, arg) {
   wrap.append(side, body);
   main.append(wrap);
 
+  if (sub === 'pedidos') return renderRequests(body);
   if (!albums.length) {
     body.append(el('p', { class: 'card-sub' }, 'No hay música. Agrega una biblioteca de Música en ⚙ Bibliotecas.'));
     return;
@@ -586,6 +616,86 @@ function renderMusic(main, q, sub, arg) {
   albums.sort((a, b) => b.added - a.added).slice(0, 60).forEach((al) => grid.append(albumCard(al)));
   body.append(grid);
   void qs;
+}
+
+// ---------- Pedidos de música ----------
+const REQ_KINDS = [['album', 'Álbum'], ['cancion', 'Canción'], ['artista', 'Artista']];
+const REQ_STATUS = { pendiente: 'Pendiente', agregado: 'Agregado ✓', rechazado: 'Rechazado' };
+
+async function renderRequests(body) {
+  const admin = state.me && state.me.isAdmin;
+  body.append(el('h2', { class: 'music-h' }, 'Pedidos'),
+    el('p', { class: 'card-sub' }, admin
+      ? 'Lo que la familia quiere escuchar. Cuando agregues la música a la biblioteca, márcalo como agregado.'
+      : '¿Falta algo? Pide un álbum, una canción o un artista y aquí verás cuando esté agregado.'));
+
+  // Formulario para pedir
+  const kind = el('select', {}, ...REQ_KINDS.map(([v, l]) => el('option', { value: v }, l)));
+  const artist = el('input', { type: 'text', placeholder: 'Ej.: Debi Nova', maxlength: 120 });
+  const title = el('input', { type: 'text', placeholder: 'Ej.: Gran Ola', maxlength: 160 });
+  const titleLabel = el('label', {}, 'Nombre del álbum');
+  const note = el('input', { type: 'text', placeholder: 'Opcional: versión, año, en Dolby Atmos…', maxlength: 500 });
+  const err = el('p', { class: 'error' });
+  const syncKind = () => {
+    titleLabel.textContent = kind.value === 'cancion' ? 'Nombre de la canción' : 'Nombre del álbum';
+    title.hidden = titleLabel.hidden = kind.value === 'artista';
+  };
+  kind.addEventListener('change', syncKind);
+  const form = el('form', { class: 'form req-form' }, el('h3', {}, 'Hacer un pedido'),
+    el('label', {}, '¿Qué quieres pedir?'), kind, el('label', {}, 'Artista'), artist, titleLabel, title,
+    el('label', {}, 'Nota'), note, err,
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Enviar pedido')));
+  form.querySelectorAll('input, select').forEach((i) => { i.style.width = '100%'; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await fetch('/api/requests', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: kind.value, artist: artist.value, title: title.value, note: note.value }) });
+    const data = await r.json();
+    if (!r.ok) { err.textContent = data.error; return; }
+    location.hash = '#/musica/pedidos';
+    render();
+  });
+  body.append(form);
+  syncKind();
+
+  const list = await fetch('/api/requests').then((r) => r.json()).catch(() => []);
+  if (route().sub !== 'pedidos') return;
+  const call = async (method, id, data) => {
+    const r = await fetch(`/api/requests/${id}`, { method, headers: { 'Content-Type': 'application/json' }, body: data ? JSON.stringify(data) : undefined });
+    if (!r.ok) alert((await r.json()).error || 'No se pudo');
+    if (admin) load(); else render();
+  };
+  const sections = admin
+    ? [['Pendientes', list.filter((x) => x.status === 'pendiente')], ['Atendidos', list.filter((x) => x.status !== 'pendiente')]]
+    : [['Mis pedidos', list]];
+  for (const [label, rows] of sections) {
+    body.append(el('h3', { class: 'music-h3' }, `${label} (${rows.length})`));
+    if (!rows.length) { body.append(el('p', { class: 'card-sub' }, admin && label === 'Pendientes' ? 'No hay pedidos pendientes. ¡Pura vida!' : 'Todavía no hay pedidos.')); continue; }
+    const box = el('div', { class: 'req-list' });
+    for (const x of rows) {
+      const what = x.kind === 'artista' ? x.artist : [x.title, x.artist].filter(Boolean).join(' — ');
+      const kindLabel = (REQ_KINDS.find(([v]) => v === x.kind) || [, ''])[1];
+      const meta = [kindLabel, admin ? `pedido por ${x.userName}` : null, new Date(x.createdAt).toLocaleDateString('es-CR')].filter(Boolean).join(' · ');
+      const actions = el('div', { class: 'req-actions' });
+      if (admin) {
+        if (x.status !== 'agregado') actions.append(el('button', { class: 'primary', onclick: () => call('PUT', x.id, { status: 'agregado' }) }, 'Agregado'));
+        if (x.status !== 'rechazado') actions.append(el('button', { onclick: () => {
+          const why = prompt('¿Por qué no se puede agregar? (opcional, lo verá el usuario)', x.adminNote || '');
+          if (why !== null) call('PUT', x.id, { status: 'rechazado', adminNote: why });
+        } }, 'Rechazar'));
+        if (x.status !== 'pendiente') actions.append(el('button', { onclick: () => call('PUT', x.id, { status: 'pendiente' }) }, 'Volver a pendiente'));
+      }
+      if (admin || x.status === 'pendiente') actions.append(el('button', { onclick: () => { if (confirm('¿Borrar este pedido?')) call('DELETE', x.id); } }, 'Borrar'));
+      box.append(el('div', { class: `req-row ${x.status}` },
+        el('div', { class: 'req-main' },
+          el('div', { class: 'req-what' }, what, el('span', { class: `req-status ${x.status}` }, REQ_STATUS[x.status] || x.status)),
+          el('div', { class: 'card-sub' }, meta),
+          x.note ? el('div', { class: 'req-note' }, `“${x.note}”`) : null,
+          x.adminNote ? el('div', { class: 'req-note admin' }, `Respuesta: ${x.adminNote}`) : null),
+        actions));
+    }
+    body.append(box);
+  }
 }
 
 function renderMusicSearch(body, albums, q) {
@@ -660,9 +770,21 @@ function shufflePlay(songs) {
 function renderProfile(main) {
   const me = state.me;
   if (!me) return;
+  const photoMsg = el('p', { class: 'error' });
+  const savePhoto = async (action) => {
+    try {
+      state.me = await action();
+      showUserChip();
+      render();
+    } catch (e) { photoMsg.textContent = e.message; }
+  };
   main.append(el('div', { class: 'show-head' }, avatar(me, 'avatar big-avatar'),
     el('div', {}, el('h2', {}, me.name), el('div', { class: 'card-sub' }, me.isAdmin ? 'Administrador' : 'Usuario'),
-      el('div', { class: 'toolbar' }, el('button', { onclick: logout }, 'Cambiar de usuario')))));
+      el('div', { class: 'toolbar' },
+        el('button', { onclick: () => pickPhoto((f) => savePhoto(() => uploadAvatar(f, '/api/me/avatar'))) }, me.avatar ? 'Cambiar foto' : 'Poner foto'),
+        me.avatar ? el('button', { onclick: () => savePhoto(async () => (await fetch('/api/me/avatar', { method: 'DELETE' })).json()) }, 'Quitar foto') : null,
+        el('button', { onclick: logout }, 'Cambiar de usuario')),
+      photoMsg)));
   main.append(el('h2', { class: 'row-title' }, 'Elige tu tema'));
   const grid = el('div', { class: 'themes' });
   for (const [id, label, colors] of THEMES) {
@@ -711,6 +833,7 @@ async function renderUsersAdmin(main) {
     section.append(el('div', { class: 'urow' }, avatar(u),
       el('div', { class: 'uname' }, el('strong', {}, u.name),
         el('div', { class: 'card-sub' }, [u.isAdmin ? 'Administrador' : 'Usuario', u.hasPin ? 'con PIN' : 'sin PIN', themeName(u.theme)].join(' · '))),
+      el('button', { onclick: () => pickPhoto(async (f) => { try { await uploadAvatar(f, `/api/admin/users/${u.id}/avatar`); } catch (e) { alert(e.message); } load(); }) }, 'Foto'),
       el('button', { onclick: () => { const v = prompt(`PIN nuevo para ${u.name}${u.isAdmin ? '' : ' (vacío = sin PIN)'}:`); if (v !== null) call('PUT', `/api/admin/users/${u.id}`, { pin: v }); } }, 'PIN'),
       el('button', { onclick: () => call('PUT', `/api/admin/users/${u.id}`, { isAdmin: !u.isAdmin }) }, u.isAdmin ? 'Quitar admin' : 'Hacer admin'),
       u.id === state.me.id ? null : el('button', { onclick: () => { if (confirm(`¿Eliminar a ${u.name}? Se borra su progreso.`)) call('DELETE', `/api/admin/users/${u.id}`); } }, 'Eliminar')));

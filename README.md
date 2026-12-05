@@ -21,6 +21,12 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
   TicoVibes aparece *¿Quién está viendo?* y cada quien entra con su perfil (el PIN es opcional,
   menos para administradores). Solo los administradores ven ⚙ *Bibliotecas*, donde también se
   agregan, quitan y hacen administradores a los usuarios.
+- **Pedidos de música**: en *Música → Pedidos* cualquiera pide un álbum, canción o artista (con una
+  nota). El administrador ve todos los pedidos y los marca como agregados o rechazados; cada usuario ve
+  el estado de los suyos.
+- **Descargas para ver sin conexión** (apps): las películas y episodios se preparan como MP4 completo
+  por calidad, de a uno y con prioridad baja (`data/downloads/`, se borran solos si nadie los usa en 30
+  días). Solo en la casa o por Tailscale, no por Cloudflare.
 - **5 temas**: Volcán al amanecer, La rueda de carreta, Guaria Morada, El yigüirro que canta y La ola
   del Pacífico. Cada usuario elige el suyo en su perfil (tocando su nombre arriba a la derecha).
 - **Continuar viendo**: cada usuario tiene el suyo, guardado en el servidor, así que puedes
@@ -64,6 +70,33 @@ Todo lo que el programa guarda (bibliotecas, miniaturas, etiquetas leídas, minu
 va en la carpeta `data/`. Tus archivos nunca se modifican.
 
 ## Instalar en Windows
+
+**Instalación automática (recomendada).** Abre PowerShell *como administrador* y pega:
+
+```powershell
+irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar.ps1 | iex
+```
+
+Instala lo que falte (Node.js LTS, ffmpeg y Git), deja el programa en `C:\TicoVibes`, crea la tarea
+programada *TicoVibes* que lo arranca al encender la PC (aunque nadie inicie sesión), abre el puerto 8080
+solo para la red de la casa y al final muestra la dirección para entrar. Volver a ejecutarlo actualiza
+el programa sin tocar `data\`. El registro queda en `C:\TicoVibes\logs\ticovibes.log`.
+Además deja la tarea *TicoVibes - Actualizar*, que cada noche a las 4:00 AM baja la versión nueva (si nadie
+está viendo nada; si hay alguien, espera hasta 2 horas) y la app de Android más reciente
+(registro en `logs\actualizar.log`).
+
+**SSD con formato Mac (APFS) leído a través de WSL.** Si el disco se monta en WSL con `apfs-fuse` (y se ve
+como `\\wsl.localhost\Ubuntu\mnt\mac`), instala así para que TicoVibes corra con tu usuario y monte el disco
+solo al iniciar sesión (solo lee el disco):
+
+```powershell
+$env:TICOVIBES_SSD_MAC='1'; irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar.ps1 | iex
+```
+
+Opcionales: `TICOVIBES_WSL_DISTRO` (por defecto `Ubuntu`) y `TICOVIBES_WSL_PUNTO` (por defecto `/mnt/mac`). Para que
+arranque solo después de un reinicio, activa el inicio de sesión automático de Windows.
+
+**Instalación a mano:**
 
 1. Instala Node.js (versión LTS) desde https://nodejs.org.
 2. Recomendado, para mkv/avi y miniaturas: en PowerShell, `winget install Gyan.FFmpeg`.
@@ -110,10 +143,22 @@ Para Siri y Alexa: `voiceToken`, `voicePort` y `publicUrl` (o `VOICE_TOKEN`, `VO
 - `POST /api/login` con `{userId, pin}` devuelve `{token, user}`. El token va en
   `Authorization: Bearer <token>` (o `?token=` en `/stream` y `/art`). También sirve Basic con
   `nombre:PIN`.
+- Foto de perfil: `PUT /api/me/avatar` con la imagen (JPG/PNG/WebP, máx. 5 MB) como cuerpo, `DELETE /api/me/avatar`;
+  el admin usa `/api/admin/users/:id/avatar`. Cada usuario trae `avatar` (URL o null), que se ve sin sesión.
 - `GET/PUT /api/me` (tema y PIN), `/api/progress` es por usuario, `POST /api/logout`.
 - Cada elemento trae `audioCodec`, `channels` y `atmos`. Para Atmos pide `/stream/:id` normal (va
   tal cual); `?stereo=1` solo para reproductores que no decodifican E-AC-3/TrueHD.
 - Sin sesión, la API responde 401 con `{needsLogin: true}`.
+- Pedidos: `GET /api/requests` (el admin ve todos), `POST /api/requests` `{kind: album|cancion|artista,
+  artist, title, note}`, `PUT /api/requests/:id` `{status: pendiente|agregado|rechazado, adminNote}` (admin),
+  `DELETE /api/requests/:id` (el dueño mientras está pendiente, o el admin).
+- Descargas de video: `POST /api/download/:id?q=original|2160|1080|720|480` empieza a prepararla,
+  `GET /api/download/:id/status?q=` da `{ready, status, progress, size, error}` y `GET /download/:id?q=`
+  la envía (409 si no está lista; 403 si llega por Cloudflare). La música se baja de `/stream/:id`.
+- `POST /api/progress/:id` acepta `updatedAt` (ms) para el progreso visto sin conexión.
+- `GET /api/app/android` (sin sesión) da `{versionCode, versionName, size, url}` de la app Android más nueva
+  y `GET /app/android.apk` la descarga (sale de `data/apps/android/TicoVibes.apk` + `version.json`).
+- `GET /api/status` (solo desde la misma PC) da `{watching, idleSeconds}` para la actualización nocturna.
 
 ## Pruebas
 

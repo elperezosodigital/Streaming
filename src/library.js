@@ -165,7 +165,9 @@ async function readNfo(file) {
 }
 
 // Recorre una carpeta y llama a onDir(dir, archivos, rutaRelativa) por cada carpeta.
-async function walk(root, onDir, dir = root) {
+async function walk(root, onDir, dir = root, seen = new Set()) {
+  // Evita vueltas infinitas si un enlace apunta a una carpeta de más arriba.
+  try { const real = await fs.realpath(dir); if (seen.has(real)) return; seen.add(real); } catch {}
   let entries;
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
@@ -178,8 +180,13 @@ async function walk(root, onDir, dir = root) {
     if (entry.name.startsWith('.') || entry.name.startsWith('@') || entry.name === '$RECYCLE.BIN' ||
         entry.name === 'System Volume Information') continue;
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) await walk(root, onDir, full);
-    else if (entry.isFile()) files.push(entry.name);
+    let kind = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : null;
+    if (!kind && entry.isSymbolicLink()) {
+      // Enlace simbólico o junction (p. ej. un SSD montado como carpeta): seguimos a donde apunta.
+      try { const st = await fs.stat(full); kind = st.isDirectory() ? 'dir' : st.isFile() ? 'file' : null; } catch {}
+    }
+    if (kind === 'dir') await walk(root, onDir, full, seen);
+    else if (kind === 'file') files.push(entry.name);
   }
   const rel = path.relative(root, dir);
   await onDir(dir, files, rel ? rel.split(path.sep) : []);
