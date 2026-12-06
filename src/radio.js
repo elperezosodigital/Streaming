@@ -255,7 +255,10 @@ class Radio {
     const ctrl = new AbortController();
     req.on('close', () => ctrl.abort());
     let src;
-    try { src = await this.open(s.url, { signal: ctrl.signal }); }
+    // Las apps (ExoPlayer, AVPlayer) piden el título de la canción dentro de la señal ("Icy-MetaData: 1"):
+    // se pasa tal cual. Los navegadores no lo piden y reciben audio limpio.
+    const icy = req.headers['icy-metadata'] === '1';
+    try { src = await this.open(s.url, { signal: ctrl.signal, icy }); }
     catch (e) {
       if (ctrl.signal.aborted) return res.end();
       res.writeHead(e.status || 502, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -264,7 +267,10 @@ class Radio {
     if (src.hls) return this.streamHls(src.hls, s, req, res);
     let type = src.type.split(';')[0].trim();
     if (!/^(audio|video)\//.test(type) && type !== 'application/ogg') type = 'audio/mpeg';
-    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' });
+    const headers = { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };
+    const metaint = src.res.headers['icy-metaint'];
+    if (icy && metaint) headers['icy-metaint'] = metaint;
+    res.writeHead(200, headers);
     if (req.method === 'HEAD') { ctrl.abort(); return res.end(); }
     src.res.pipe(res);
     src.res.on('error', () => res.end());

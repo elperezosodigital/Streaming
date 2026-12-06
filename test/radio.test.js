@@ -143,6 +143,10 @@ test('suena, trae logo y qué está sonando', async () => {
   const res = await fetch(`${base}/radio/${stationId}?token=${token}`);
   assert.strictEqual(res.status, 200);
   assert.deepStrictEqual(Buffer.from(await res.arrayBuffer()), AUDIO);
+  // Las apps piden el título dentro de la señal y lo reciben; la web no.
+  const icy = await fetch(`${base}/radio/${stationId}`, auth({ headers: { 'Icy-MetaData': '1' } }));
+  assert.strictEqual(icy.headers.get('icy-metaint'), '16');
+  assert.ok(Buffer.from(await icy.arrayBuffer()).toString('latin1').includes('Contigo'));
   const logo = await fetch(`${base}/api/radio/${stationId}/logo`, auth());
   assert.strictEqual(logo.headers.get('content-type'), 'image/png');
   assert.strictEqual(await logo.text(), 'PNG');

@@ -281,6 +281,8 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
     val artist = remember(tick) { player.mediaMetadata.artist?.toString() ?: "" }
     val playing = remember(tick) { player.isPlaying }
     val atmos = remember(tick) { player.mediaMetadata.extras?.getBoolean("atmos") == true }
+    val radio = remember(tick) { player.isRadio() }
+    val station = remember(tick) { player.currentMediaItem?.mediaMetadata }
     if (id == null) return
     Row(
         modifier.fillMaxWidth().padding(8.dp)
@@ -289,12 +291,13 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Poster(title, "${api.baseUrl}/art/$id", api, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)), Icons.Filled.MusicNote)
+        if (radio) StationLogo(station?.title?.toString() ?: "", station?.extras?.getString("logo"), api, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)))
+        else Poster(title, "${api.baseUrl}/art/$id", api, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)), Icons.Filled.MusicNote)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (radio) station?.title?.toString() ?: title else title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(artist, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
+                Text(if (radio) "● En vivo · " + (liveLine(player.mediaMetadata, station) ?: "") else artist, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
                 if (atmos) { Spacer(Modifier.width(6.dp)); AtmosBadge() }
             }
         }
