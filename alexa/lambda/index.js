@@ -6,12 +6,12 @@
 // - Películas y series: se mandan a un reproductor de TicoVibes abierto (Fire TV, navegador).
 //   El video nunca pasa por internet público.
 //
-// No necesita librerías: solo Node.js 18+ (fetch incluido).
+// No necesita librerías: funciona con Node.js 16 (el de Alexa-hosted) o más nuevo.
 'use strict';
 
 // Datos en config.js (Alexa-hosted) o en variables de entorno (Lambda propia).
 const config = (() => {
-  try { return require('./config'); } catch {
+  try { return require('./config'); } catch (e) {
     return { serverUrl: process.env.TICOVIBES_URL || '', token: process.env.VOICE_TOKEN || '', skillId: process.env.SKILL_ID || '' };
   }
 })();
@@ -26,22 +26,32 @@ function say(text, { end = true, reprompt, directives } = {}) {
 }
 const empty = () => ({ version: '1.0', response: {} });
 
-async function api(path, body) {
-  const url = config.serverUrl.replace(/\/$/, '') + path;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 6000); // Alexa espera máximo ~8 s
-  try {
-    const res = await fetch(url, {
+// Alexa-hosted corre Node.js 16, que no trae fetch: usamos https/http de Node.
+function api(path, body) {
+  const url = new URL(config.serverUrl.replace(/\/$/, '') + path);
+  const lib = url.protocol === 'http:' ? require('http') : require('https');
+  const payload = body ? JSON.stringify(body) : null;
+  return new Promise((resolve, reject) => {
+    const req = lib.request(url, {
       method: body ? 'POST' : 'GET',
-      headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: ctrl.signal,
+      headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json',
+        ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {}) },
+      timeout: 6000, // Alexa espera máximo ~8 s
+    }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => {
+        let data = {};
+        try { data = JSON.parse(text); } catch (e) { /* respuesta sin JSON */ }
+        resolve({ status: res.statusCode, data });
+      });
     });
-    const data = await res.json().catch(() => ({}));
-    return { status: res.status, data };
-  } finally {
-    clearTimeout(timer);
-  }
+    req.on('timeout', () => { const e = new Error('Tiempo agotado'); e.name = 'AbortError'; req.destroy(e); });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
 }
 
 function slot(request, name) {
