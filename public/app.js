@@ -835,6 +835,40 @@ function renderProfile(main) {
     if (r.ok) { state.me = body; cur.value = ''; pin.value = ''; }
   });
   main.append(form);
+  renderAlexaLink(main);
+}
+
+// Alexa: cada persona une su Echo a su perfil diciéndole un código de 4 números.
+async function renderAlexaLink(main) {
+  const info = await fetch('/api/me/alexa').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!info || !info.enabled) return;
+  const box = el('section', { class: 'alexa-link' });
+  const status = el('p', { class: 'card-sub' });
+  const codeArea = el('div');
+  const showStatus = (n) => {
+    status.textContent = n ? `Tienes ${n === 1 ? 'un dispositivo Alexa vinculado' : `${n} dispositivos Alexa vinculados`} a tu perfil.`
+      : 'Ningún dispositivo Alexa usa tu perfil todavía.';
+    unlink.hidden = !n;
+  };
+  const unlink = el('button', { onclick: async () => {
+    if (!confirm('¿Desvincular tus dispositivos Alexa?')) return;
+    const r = await fetch('/api/me/alexa', { method: 'DELETE' });
+    if (r.ok) showStatus(0);
+  } }, 'Desvincular');
+  const getCode = el('button', { class: 'primary', onclick: async () => {
+    const r = await fetch('/api/me/alexa', { method: 'POST' });
+    if (!r.ok) return;
+    const { code } = await r.json();
+    codeArea.replaceChildren(
+      el('div', { class: 'alexa-code' }, code.split('').join(' ')),
+      el('p', {}, 'Dile a tu Echo: ', el('strong', {}, `"Alexa, pídele a tico vibes vincular el código ${code}"`)),
+      el('p', { class: 'card-sub' }, 'El código sirve 10 minutos y una sola vez.'));
+  } }, 'Vincular Alexa');
+  showStatus(info.linked);
+  box.append(el('h2', { class: 'row-title' }, 'Alexa'),
+    el('p', { class: 'card-sub' }, 'Vincula tu Echo para que use tu perfil: al pedirle una serie, sigue donde tú ibas.'),
+    status, el('div', { class: 'toolbar' }, getCode, unlink), codeArea);
+  main.append(box);
 }
 
 // ---------- Usuarios (solo administrador) ----------

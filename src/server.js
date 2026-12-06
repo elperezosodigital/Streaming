@@ -543,7 +543,7 @@ function publicAllowed(req, p) {
   if (p === '/apps' || p === '/apps/' || p === '/tv' || p === '/app/android.apk' || p === '/api/app/android') return m === 'GET' || m === 'HEAD';
   if (p === '/api/setup') return m === 'GET'; // crear el primer administrador solo desde casa
   if (p === '/api/users' || p === '/api/login' || p === '/api/logout') return true;
-  if (p === '/api/me' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
+  if (p === '/api/me' || p === '/api/me/alexa' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
   if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos de música
   const id = /^\/(?:stream|art|api\/info|api\/progress)\/([a-f0-9]{16})$/.exec(p);
   if (id) {
@@ -584,6 +584,11 @@ async function handle(req, res, { publicMode = false } = {}) {
 
   // ----- Mi usuario -----
   if (p === '/api/me' && req.method === 'GET') return sendJSON(res, 200, users.public(user));
+  if (p === '/api/me/alexa') {
+    if (req.method === 'POST') return sendJSON(res, 200, { code: newAlexaCode(user.id), expiresIn: 600, linked: alexaLinksOf(user.id).length });
+    if (req.method === 'DELETE') { for (const k of alexaLinksOf(user.id)) alexaLinks.delete(k); return sendJSON(res, 200, { linked: 0 }); }
+    if (req.method === 'GET') return sendJSON(res, 200, { linked: alexaLinksOf(user.id).length, enabled: !!config.voiceToken });
+  }
   if (p === '/api/me' && req.method === 'PUT') {
     const body = await readBody(req);
     const changes = {};
@@ -913,6 +918,22 @@ async function streamItem(item, req, res, url) {
   return streamFile(item, req, res);
 }
 
+// Alexa por usuario: cada Echo (usuario de Alexa) se une a un perfil con un código de 4 números
+// que la persona saca en su perfil y le dice a Alexa. Así su "continuar viendo" es el suyo.
+const alexaLinks = new JsonStore(path.join(config.dataDir, 'alexa.json')); // usuario de Alexa -> { userId, at }
+const alexaCodes = new Map(); // código -> { userId, exp }
+function newAlexaCode(userId) {
+  const now = Date.now();
+  for (const [c, v] of alexaCodes) if (v.exp < now || v.userId === userId) alexaCodes.delete(c);
+  let code;
+  do { code = String(crypto.randomInt(0, 10000)).padStart(4, '0'); } while (alexaCodes.has(code));
+  alexaCodes.set(code, { userId, exp: now + 10 * 60 * 1000 });
+  return code;
+}
+function alexaLinksOf(userId) {
+  return Object.entries(alexaLinks.all()).filter(([, v]) => v.userId === userId).map(([k]) => k);
+}
+
 const voice = createVoice({
   library,
   token: config.voiceToken,
@@ -921,6 +942,19 @@ const voice = createVoice({
   privateUrl: config.privateUrl,
   streamItem,
   progressOf: (id, userId) => (userId ? meta.progressFor(userId)[id] : null),
+  alexaUser: (alexaId) => {
+    const link = alexaId && alexaLinks.get(alexaId);
+    return link && users.get(link.userId) ? link.userId : null;
+  },
+  linkAlexa: (code, alexaId) => {
+    const c = alexaCodes.get(code);
+    if (!c || c.exp < Date.now()) return null;
+    const user = users.get(c.userId);
+    if (!user) return null;
+    alexaCodes.delete(code);
+    alexaLinks.set(alexaId, { userId: user.id, at: Date.now() });
+    return user;
+  },
   defaultUser: () => {
     const list = users.list();
     const want = config.voiceUser.toLowerCase();

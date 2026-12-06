@@ -68,6 +68,19 @@ function supportsAudio(event) {
     event.context.System.device.supportedInterfaces) || {};
   return !!ifaces.AudioPlayer;
 }
+// Quién habla: la cuenta de Alexa del Echo (cada casa/persona tiene la suya).
+function alexaUser(event) {
+  return (event.context && event.context.System && event.context.System.user && event.context.System.user.userId) ||
+    (event.session && event.session.user && event.session.user.userId) || '';
+}
+
+async function link(event, code) {
+  if (!code) return say('Dime el código de cuatro números que sale en tu perfil de TicoVibes.', { end: false, reprompt: '¿Cuál es el código?' });
+  const { status, data } = await api('/api/voice/link-account', { code, alexaUser: alexaUser(event) });
+  if (status === 200 || status === 404) return say(data.speech || 'No pude vincular.');
+  return say('No pude hablar con TicoVibes.');
+}
+
 // ¿Está sonando (o en pausa) música de TicoVibes en este Echo?
 function echoHasMusic(event) {
   const a = audioState(event);
@@ -88,7 +101,7 @@ function playDirective(song, behavior = 'REPLACE_ALL', offset = 0, previousToken
 async function play(event, query) {
   if (!query) return say('¿Qué quieres escuchar o ver?', { end: false, reprompt: 'Dime una canción, álbum, película o serie.' });
 
-  const { status, data } = await api('/api/voice/play', { q: query, here: supportsAudio(event) });
+  const { status, data } = await api('/api/voice/play', { q: query, here: supportsAudio(event), alexaUser: alexaUser(event) });
   if (status === 404) return say(data.speech || `No encontré ${query}.`);
   if (status !== 200) return say('No pude hablar con TicoVibes. Revisa que el servidor esté encendido.');
 
@@ -176,6 +189,7 @@ exports.handler = async (event) => {
       case 'AMAZON.PreviousIntent': return await control(event, 'previous', device);
       case 'DetenerIntent': return await control(event, 'stop', device);
       case 'DispositivosIntent': return await devices();
+      case 'VincularIntent': return await link(event, slot(request, 'codigo'));
       case 'AMAZON.HelpIntent':
         return say('Puedes decir: pon música de Malpaís; pon Lost temporada dos capítulo tres en la sala; pausa; ' +
           'siguiente; o qué pantallas están conectadas. ¿Qué quieres?', { end: false, reprompt: '¿Qué quieres escuchar o ver?' });
