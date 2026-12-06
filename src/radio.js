@@ -1,0 +1,308 @@
+// Radio en vivo: emisoras de internet que el administrador agrega (buscándolas en Radio Browser,
+// un directorio gratis y sin clave, o pegando el enlace). TicoVibes no guarda nada: pasa la señal
+// en vivo a la web y a las apps. Así funciona igual en casa, por Tailscale o por Cloudflare, y
+// las apps no tienen que lidiar con emisoras http, listas .pls/.m3u ni HLS.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const http = require('http');
+const https = require('https');
+const net = require('net');
+const tls = require('tls');
+const { Duplex } = require('stream');
+const { JsonStore } = require('./store');
+
+// Radio Browser tiene varios espejos; si uno no contesta se prueba el siguiente.
+const MIRRORS = (process.env.RADIO_BROWSER_URL || 'https://de1.api.radio-browser.info,https://fi1.api.radio-browser.info,https://de2.api.radio-browser.info')
+  .split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
+const USER_AGENT = 'TicoVibes/0.5 (servidor personal de streaming)';
+const clip = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
+const isHttp = (u) => /^https?:\/\//i.test(String(u || ''));
+const isPlaylist = (u, type = '') => /\.(pls|m3u)(\?|$)/i.test(u) || /audio\/(x-)?(scpls|mpegurl)|audio\/x-pn-realaudio/i.test(type);
+const isHls = (u, type = '') => /\.m3u8(\?|$)/i.test(u) || /application\/(vnd\.apple\.mpegurl|x-mpegurl)/i.test(type);
+
+function err(message, status = 400) { return Object.assign(new Error(message), { status }); }
+
+
+// Las emisoras Shoutcast viejas contestan "ICY 200 OK" en vez de "HTTP/1.0 200 OK", y Node lo rechaza.
+// Este socket cambia esa primera palabra para que el resto se lea como HTTP normal.
+function icySocket(u) {
+  const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const raw = u.protocol === 'https:' ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host }) : net.connect({ host, port });
+  let first = true;
+  const d = new Duplex({
+    read() { raw.resume(); },
+    write(chunk, enc, cb) { raw.write(chunk, enc, cb); },
+    final(cb) { raw.end(); cb(); },
+    destroy(e, cb) { raw.destroy(); cb(e); },
+  });
+  raw.on('data', (c) => {
+    if (first) { first = false; if (c.subarray(0, 4).toString() === 'ICY ') c = Buffer.concat([Buffer.from('HTTP/1.0 '), c.subarray(4)]); }
+    if (!d.push(c)) raw.pause();
+  });
+  raw.on('end', () => d.push(null));
+  raw.on('error', (e) => d.destroy(e));
+  raw.on('close', () => d.destroy());
+  for (const k of ['setTimeout', 'setNoDelay', 'setKeepAlive', 'ref', 'unref']) d[k] = (...a) => (raw[k] && raw[k](...a), d);
+  return d;
+}
+
+// GET que sigue redirecciones y acepta servidores ICY. Devuelve la respuesta (un stream) con .url.
+function get(url, { headers = {}, signal, redirects = 5 } = {}) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(url); } catch { return reject(err('Enlace no válido', 502)); }
+    if (!/^https?:$/.test(u.protocol)) return reject(err('Enlace no válido', 502));
+    const mod = u.protocol === 'https:' ? https : http;
+    const req = mod.request(u, { method: 'GET', headers: { 'User-Agent': USER_AGENT, ...headers }, signal,
+      createConnection: () => icySocket(u) }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
+        res.resume();
+        return resolve(get(new URL(res.headers.location, u).href, { headers, signal, redirects: redirects - 1 }));
+      }
+      res.url = u.href;
+      resolve(res);
+    });
+    req.on('error', (e) => reject(signal && signal.aborted ? e : err(e.message, 502)));
+    req.setTimeout(10000, () => req.destroy(new Error('la emisora no contesta')));
+    req.end();
+  });
+}
+const readText = (res, max = 65536) => new Promise((resolve, reject) => {
+  let out = '';
+  res.setEncoding('utf8');
+  res.on('data', (c) => { out += c; if (out.length > max) res.destroy(); });
+  res.on('end', () => resolve(out));
+  res.on('close', () => resolve(out));
+  res.on('error', reject);
+});
+
+// Primer enlace http(s) dentro de una lista .pls o .m3u.
+function firstUrlIn(text) {
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^(?:File\d+=)?\s*(https?:\/\/\S+)/i.exec(line.trim());
+    if (m) return m[1];
+  }
+  return null;
+}
+
+// "StreamTitle='Artista - Canción';" -> "Artista - Canción"
+function parseIcyTitle(block) {
+  const m = /StreamTitle='(.*?)';/s.exec(block);
+  const title = m ? m[1].trim() : '';
+  return title && title !== '-' ? title : null;
+}
+
+// Lo que se guarda de una emisora de Radio Browser.
+function fromDirectory(s) {
+  return {
+    name: clip(s.name, 120),
+    url: s.url_resolved || s.url,
+    homepage: isHttp(s.homepage) ? s.homepage : null,
+    logoUrl: isHttp(s.favicon) ? s.favicon : null,
+    country: clip(s.countrycode, 4).toUpperCase() || null,
+    tags: clip(s.tags, 200).split(',').map((t) => t.trim()).filter(Boolean).slice(0, 6),
+    codec: clip(s.codec, 20) || null,
+    bitrate: Number(s.bitrate) || null,
+    directoryId: s.stationuuid || null,
+  };
+}
+
+class Radio {
+  constructor({ dataDir, ffmpegPath } = {}) {
+    this.store = new JsonStore(path.join(dataDir, 'radio.json'));
+    this.logoDir = path.join(dataDir, 'radio');
+    this.ffmpegPath = ffmpegPath || process.env.FFMPEG_PATH || 'ffmpeg';
+    this.ffmpeg = false; // server.js lo enciende si hay ffmpeg (para emisoras en HLS)
+    this.nowCache = new Map(); // id -> { at, title }
+  }
+
+  list() { return this.store.get('list') || []; }
+  save(list) { this.store.set('list', list); this.store.saveNow(); }
+  get(id) { return this.list().find((s) => s.id === id) || null; }
+
+  // Lo que ven la web y las apps: sin enlaces de afuera (todo pasa por el servidor).
+  public(s) {
+    return { id: s.id, name: s.name, country: s.country, tags: s.tags || [], codec: s.codec, bitrate: s.bitrate,
+      homepage: s.homepage, hasLogo: !!s.logoUrl, stream: `/radio/${s.id}`, logo: s.logoUrl ? `/api/radio/${s.id}/logo` : null };
+  }
+  publicList() { return this.list().map((s) => this.public(s)); }
+
+  add(body = {}) {
+    const st = body.stationuuid ? fromDirectory(body) : {
+      name: clip(body.name, 120), url: clip(body.url, 2000), homepage: isHttp(body.homepage) ? body.homepage : null,
+      logoUrl: isHttp(body.logoUrl) ? body.logoUrl : null, country: clip(body.country, 4).toUpperCase() || null,
+      tags: Array.isArray(body.tags) ? body.tags.map((t) => clip(t, 30)).filter(Boolean).slice(0, 6) : [],
+      codec: clip(body.codec, 20) || null, bitrate: Number(body.bitrate) || null, directoryId: clip(body.directoryId, 64) || null,
+    };
+    if (!st.name) throw err('Escribe el nombre de la emisora');
+    if (!isHttp(st.url)) throw err('El enlace de la emisora debe empezar con http:// o https://');
+    const list = this.list();
+    if (list.some((s) => s.url === st.url)) throw err('Esa emisora ya está en la lista', 409);
+    if (list.length >= 300) throw err('Ya hay demasiadas emisoras');
+    const station = { id: crypto.randomBytes(6).toString('hex'), ...st, addedAt: Date.now() };
+    this.save([...list, station]);
+    return station;
+  }
+
+  update(id, body = {}) {
+    const list = this.list();
+    const s = list.find((x) => x.id === id);
+    if (!s) throw err('No existe esa emisora', 404);
+    if (body.name !== undefined) { const n = clip(body.name, 120); if (!n) throw err('Escribe el nombre de la emisora'); s.name = n; }
+    if (body.url !== undefined) { if (!isHttp(body.url)) throw err('El enlace debe empezar con http:// o https://'); s.url = clip(body.url, 2000); }
+    if (body.logoUrl !== undefined) { s.logoUrl = isHttp(body.logoUrl) ? body.logoUrl : null; this.dropLogo(id); }
+    this.save(list);
+    return s;
+  }
+
+  // Cambia el orden: recibe la lista de ids en el orden nuevo.
+  reorder(ids = []) {
+    const list = this.list();
+    const pos = new Map(ids.map((id, i) => [id, i]));
+    list.sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : 1e9) - (pos.has(b.id) ? pos.get(b.id) : 1e9));
+    this.save(list);
+    return list;
+  }
+
+  remove(id) {
+    const list = this.list();
+    if (!list.some((s) => s.id === id)) throw err('No existe esa emisora', 404);
+    this.save(list.filter((s) => s.id !== id));
+    this.dropLogo(id);
+  }
+
+  dropLogo(id) { try { fs.unlinkSync(path.join(this.logoDir, id)); } catch {} }
+
+  // ---------- Buscar en Radio Browser ----------
+  async search({ q = '', country = '', limit = 40 } = {}) {
+    const params = new URLSearchParams({ hidebroken: 'true', order: 'clickcount', reverse: 'true', limit: String(Math.min(Number(limit) || 40, 100)) });
+    if (q) params.set('name', clip(q, 80));
+    if (country) params.set('countrycode', clip(country, 2).toUpperCase());
+    if (!q && !country) params.set('countrycode', 'CR');
+    let lastErr;
+    for (const mirror of MIRRORS) {
+      try {
+        const res = await fetch(`${mirror}/json/stations/search?${params}`, {
+          headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const added = new Set(this.list().map((s) => s.url));
+        return (await res.json()).filter((s) => isHttp(s.url_resolved || s.url)).map((s) => {
+          const st = fromDirectory(s);
+          return { ...st, added: added.has(st.url) };
+        });
+      } catch (e) { lastErr = e; }
+    }
+    throw err(`No se pudo consultar el directorio de emisoras (${lastErr ? lastErr.message : 'sin respuesta'})`, 502);
+  }
+
+  // ---------- Logo (se baja una vez y se guarda) ----------
+  async logo(id) {
+    const s = this.get(id);
+    if (!s || !s.logoUrl) return null;
+    const file = path.join(this.logoDir, id);
+    if (fs.existsSync(file)) return file;
+    try {
+      const res = await get(s.logoUrl, { signal: AbortSignal.timeout(8000) });
+      const type = res.headers['content-type'] || '';
+      if (res.statusCode !== 200 || !/^image\//.test(type)) { res.destroy(); return null; }
+      const chunks = [];
+      let size = 0;
+      for await (const c of res) { size += c.length; if (size > 2 * 1024 * 1024) { res.destroy(); return null; } chunks.push(c); }
+      fs.mkdirSync(this.logoDir, { recursive: true });
+      fs.writeFileSync(file + '.type', type);
+      fs.writeFileSync(file, Buffer.concat(chunks));
+      return file;
+    } catch { return null; }
+  }
+  logoType(file) { try { return fs.readFileSync(file + '.type', 'utf8'); } catch { return 'image/png'; } }
+
+  // ---------- Señal en vivo ----------
+  // Abre la emisora (siguiendo listas .pls/.m3u) y devuelve la respuesta de la fuente.
+  async open(url, { depth = 0, signal, icy = false } = {}) {
+    const res = await get(url, { headers: { 'Icy-MetaData': icy ? '1' : '0' }, signal });
+    if (res.statusCode >= 400) { res.destroy(); throw err(`La emisora respondió ${res.statusCode}`, 502); }
+    const type = res.headers['content-type'] || '';
+    if (isHls(url, type) || isHls(res.url, type)) { res.destroy(); return { hls: res.url }; }
+    if (isPlaylist(url, type) && depth < 3) {
+      const next = firstUrlIn(await readText(res));
+      if (!next) throw err('La lista de la emisora no trae ningún enlace', 502);
+      return this.open(next, { depth: depth + 1, signal, icy });
+    }
+    return { res, type };
+  }
+
+  async stream(id, req, res) {
+    const s = this.get(id);
+    if (!s) return res.writeHead(404, { 'Content-Type': 'application/json' }), res.end('{"error":"No existe esa emisora"}');
+    const ctrl = new AbortController();
+    req.on('close', () => ctrl.abort());
+    let src;
+    try { src = await this.open(s.url, { signal: ctrl.signal }); }
+    catch (e) {
+      if (ctrl.signal.aborted) return res.end();
+      res.writeHead(e.status || 502, { 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ error: `No se pudo sintonizar ${s.name}: ${e.message}` }));
+    }
+    if (src.hls) return this.streamHls(src.hls, s, req, res);
+    let type = src.type.split(';')[0].trim();
+    if (!/^(audio|video)\//.test(type) && type !== 'application/ogg') type = 'audio/mpeg';
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' });
+    if (req.method === 'HEAD') { ctrl.abort(); return res.end(); }
+    src.res.pipe(res);
+    src.res.on('error', () => res.end());
+    res.on('close', () => ctrl.abort());
+  }
+
+  // Emisoras en HLS (.m3u8): ffmpeg las une en un solo chorro AAC que entiende cualquier reproductor.
+  streamHls(url, s, req, res) {
+    if (!this.ffmpeg) {
+      res.writeHead(415, { 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ error: `${s.name} transmite en HLS y eso necesita ffmpeg en el servidor` }));
+    }
+    res.writeHead(200, { 'Content-Type': 'audio/aac', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+    if (req.method === 'HEAD') return res.end();
+    const ff = spawn(this.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-user_agent', USER_AGENT,
+      '-i', url, '-vn', '-c:a', 'aac', '-b:a', '160k', '-f', 'adts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    ff.stdout.pipe(res);
+    ff.on('close', () => res.end());
+    req.on('close', () => ff.kill('SIGKILL'));
+  }
+
+  // ---------- Qué está sonando (título ICY que mandan muchas emisoras) ----------
+  async nowPlaying(id) {
+    const s = this.get(id);
+    if (!s) throw err('No existe esa emisora', 404);
+    const cached = this.nowCache.get(id);
+    if (cached && Date.now() - cached.at < 15000) return { title: cached.title };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    let title = null;
+    try {
+      const src = await this.open(s.url, { signal: ctrl.signal, icy: true });
+      const metaint = src.res ? Number(src.res.headers['icy-metaint']) : 0;
+      if (metaint > 0 && metaint < 1e6) {
+        title = await new Promise((resolve) => {
+          let buf = Buffer.alloc(0);
+          src.res.on('data', (c) => {
+            buf = Buffer.concat([buf, c]);
+            if (buf.length <= metaint) return;
+            const len = buf[metaint] * 16;
+            if (!len) return resolve(null);
+            if (buf.length >= metaint + 1 + len) resolve(parseIcyTitle(buf.subarray(metaint + 1, metaint + 1 + len).toString('utf8')));
+          });
+          src.res.on('close', () => resolve(null));
+          src.res.on('error', () => resolve(null));
+        });
+      }
+    } catch {} finally { clearTimeout(timer); ctrl.abort(); }
+    this.nowCache.set(id, { at: Date.now(), title });
+    return { title };
+  }
+}
+
+module.exports = { Radio, firstUrlIn, parseIcyTitle, fromDirectory };
