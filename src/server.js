@@ -6,7 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
-const { Library, TYPE_LABELS } = require('./library');
+const { Library, TYPE_LABELS, idFor } = require('./library');
+const { planRelocation, buildIdMap, migrateData } = require('./relocate');
 const { JsonStore } = require('./store');
 const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo } = require('./transcode');
 const { Meta } = require('./meta');
@@ -358,6 +359,47 @@ function saveLibraries(list) {
   library.setLibraries(list);
 }
 
+// "Cambiar ruta de un disco": estado del último cambio, para mostrarlo en la pantalla de Bibliotecas.
+let relocation = null;
+
+function startRelocation(body) {
+  if (relocation && relocation.running) return { status: 409, error: 'Ya se está cambiando una ruta' };
+  if (library.status.scanning) return { status: 409, error: 'Espera a que termine el escaneo' };
+  const plan = planRelocation(libStore.get('list'), body.from, body.to);
+  if (plan.error) return { status: 400, error: plan.error };
+  for (const { newPath } of plan.pairs) {
+    try {
+      if (!fs.statSync(newPath).isDirectory()) return { status: 400, error: `No es una carpeta: ${newPath}` };
+    } catch {
+      return { status: 400, error: `No se encuentra la carpeta: ${newPath}` };
+    }
+  }
+  if (!plan.alreadyChanged) saveLibraries(plan.libraries);
+  const from = String(body.from).trim();
+  const to = String(body.to).trim();
+  relocation = { running: true, from, to, folders: plan.pairs.length, startedAt: Date.now() };
+  console.log(`[cambiar ruta] ${from} -> ${to} (${plan.pairs.length} carpetas)`);
+  library.scan(null, {
+    beforeDone: (lib) => {
+      try {
+        const map = buildIdMap(lib, plan.pairs, idFor);
+        const counts = migrateData(map, { meta, online, optimizer, downloads, dataDir: config.dataDir, idFor });
+        relocation = { ...relocation, ...counts, running: false, doneAt: Date.now() };
+        console.log(`[cambiar ruta] Listo: ${counts.files} archivos, ${counts.matched} con datos guardados, ` +
+          `${counts.progress} avances de usuarios pasados al id nuevo`);
+      } catch (err) {
+        console.error('[cambiar ruta]', err);
+        relocation = { ...relocation, running: false, error: err.message };
+      }
+    },
+  }).catch((err) => {
+    relocation = { ...relocation, running: false, error: err.message };
+  }).finally(() => {
+    if (relocation.running) relocation = { ...relocation, running: false, error: 'No se terminó de escanear' };
+  });
+  return { status: 202, folders: plan.pairs.length, alreadyChanged: !!plan.alreadyChanged };
+}
+
 // ?background=1 responde enseguida y escanea en segundo plano (la pantalla consulta el avance).
 async function runScan(libId, url, res) {
   const job = library.scan(libId);
@@ -579,7 +621,7 @@ async function handle(req, res, { publicMode = false } = {}) {
 
   // ----- Bibliotecas (pantalla de administración) -----
   if (p === '/api/libraries' && req.method === 'GET') {
-    return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status,
+    return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status, relocation,
       metadata: { ...online.publicSettings(), status: online.status }, types: TYPE_LABELS });
   }
   if (p === '/api/libraries' && req.method === 'POST') {
@@ -590,6 +632,11 @@ async function handle(req, res, { publicMode = false } = {}) {
     saveLibraries([...libStore.get('list'), lib]);
     library.scan(lib.id).catch((e) => console.error(e)); // se escanea sola al crearla
     return sendJSON(res, 201, lib);
+  }
+  if (p === '/api/libraries/relocate' && req.method === 'POST') {
+    const out = startRelocation(await readBody(req));
+    if (out.error) return sendJSON(res, out.status, { error: out.error });
+    return sendJSON(res, 202, { started: true, folders: out.folders, alreadyChanged: out.alreadyChanged });
   }
   let m = /^\/api\/libraries\/([a-f0-9]{12})(\/scan)?$/.exec(p);
   if (m) {

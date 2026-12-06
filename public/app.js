@@ -899,7 +899,9 @@ async function renderLibraries(main) {
   main.append(el('div', { class: 'toolbar' },
     el('button', { class: 'primary', onclick: () => main.append(libraryForm()) }, '+ Agregar biblioteca'),
     data.libraries.length ? el('button', { onclick: () => startScan(null) }, 'Escanear todas') : null,
+    data.libraries.length ? el('button', { title: 'Por ejemplo, si un disco cambió de letra', onclick: () => main.append(relocateForm(data)) }, 'Cambiar ruta de un disco') : null,
     el('span', { class: 'scan-status' }, statusText)));
+  if (data.relocation) main.append(relocationNotice(data.relocation));
 
   const grid = el('div', { class: 'libs' });
   for (const lib of data.libraries) {
@@ -1033,6 +1035,61 @@ function renderOptimize(main) {
     } }, 'Preparar las marcadas')));
   }
   return running;
+}
+
+// ----- Cambiar la ruta de un disco (p. ej. C:\SSD-Mac -> T:\) sin perder progreso ni datos -----
+function relocationNotice(r) {
+  let text;
+  if (r.running) text = `Cambiando ${r.from} por ${r.to}: escaneando y pasando el progreso…`;
+  else if (r.error) text = `⚠ No se pudo terminar el cambio de ${r.from} a ${r.to}: ${r.error}`;
+  else if (!r.files) text = `⚠ Se cambió ${r.from} por ${r.to}, pero no se encontró ningún archivo en la ruta nueva. Revisa que el disco esté conectado y que la ruta sea la correcta.`;
+  else {
+    text = `✓ Listo: ${r.from} ahora es ${r.to}. ${r.files} archivos revisados; ${r.matched} tenían datos guardados ` +
+      `(${r.progress} avances de usuarios, ${r.optimized} versiones livianas) y ya los tienen con la ruta nueva.`;
+    if (!r.matched) text += ' Ojo: ninguno tenía datos guardados. ¿La ruta vieja está escrita igual que antes?';
+  }
+  return el('div', { class: 'welcome' }, el('p', {}, text));
+}
+
+function relocateForm(data) {
+  document.querySelectorAll('.lib-form').forEach((f) => f.remove());
+  const all = [...new Set(data.libraries.flatMap((l) => l.paths))].sort();
+  const from = el('input', { type: 'text', list: 'reloc-paths', placeholder: 'Ej.: C:\\SSD-Mac' });
+  const to = el('input', { type: 'text', placeholder: 'Ej.: T:\\' });
+  const error = el('p', { class: 'error' });
+  const form = el('form', { class: 'form lib-form' },
+    el('h3', {}, 'Cambiar ruta de un disco'),
+    el('p', { class: 'card-sub' },
+      'Úsalo cuando un disco cambia de letra o de carpeta (por ejemplo, el SSD Mac pasa de C:\\SSD-Mac a T:\\). ',
+      'Se cambia en todas las bibliotecas y se conserva el progreso de cada usuario, los datos de internet y las versiones livianas. ',
+      'No uses "Editar" para esto: así se pierde el progreso.'),
+    el('label', {}, 'Ruta vieja (como aparece hoy en tus bibliotecas)'), from,
+    el('datalist', { id: 'reloc-paths' }, ...all.map((x) => el('option', { value: x }))),
+    el('label', {}, 'Ruta nueva'), to,
+    el('button', { type: 'button', onclick: async () => { const dir = await pickFolder(); if (dir) to.value = dir; } }, 'Buscar carpeta nueva…'),
+    error,
+    el('div', { class: 'toolbar' },
+      el('button', { class: 'primary', type: 'submit' }, 'Cambiar y escanear'),
+      el('button', { type: 'button', onclick: () => form.remove() }, 'Cancelar')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    error.textContent = '';
+    const res = await fetch('/api/libraries/relocate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: from.value, to: to.value }) });
+    const body = await res.json();
+    if (!res.ok) { error.textContent = body.error || 'No se pudo cambiar'; return; }
+    form.remove();
+    // Esperar a que termine y recargar todo (el progreso ya viene con los id nuevos).
+    const wait = async () => {
+      const d = await fetch('/api/libraries').then((r) => r.json()).catch(() => null);
+      if (d && d.relocation && d.relocation.running) { setTimeout(wait, 2000); return; }
+      load();
+    };
+    load();
+    setTimeout(wait, 1000);
+  });
+  setTimeout(() => { form.scrollIntoView({ behavior: 'smooth' }); from.focus(); }, 0);
+  return form;
 }
 
 async function startScan(id) {
