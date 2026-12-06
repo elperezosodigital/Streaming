@@ -33,7 +33,9 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 const cmp = (a, b) => String(a).localeCompare(String(b), 'es', { numeric: true, sensitivity: 'base' });
-const matches = (q, ...fields) => !q || fields.some((f) => f && String(f).toLowerCase().includes(q));
+// Búsqueda sin importar mayúsculas ni tildes ("cancion" encuentra "Canción").
+const fold = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const matches = (q, ...fields) => !q || fields.some((f) => f != null && fold(f).includes(fold(q)));
 const epCode = (it) => (it.episode != null ? `T${it.season}:E${it.episode}${it.episodeEnd ? `-${it.episodeEnd}` : ''}` : `T${it.season}`);
 
 function thumb(src, label, { progress, badge } = {}) {
@@ -386,6 +388,7 @@ function render() {
   $('#status').textContent = '';
   const q = state.query.toLowerCase();
   $('#search').hidden = view === 'bibliotecas' || view === 'perfil';
+  $('#search').placeholder = view === 'musica' ? 'Buscar artistas, álbumes o canciones…' : 'Buscar…';
   if (view === 'perfil') renderProfile(main);
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'series' && arg) renderShow(main, arg);
@@ -581,13 +584,7 @@ function renderMusic(main, q, sub, arg) {
       byArtist.get(al.artist).push(al);
     }
     const list = el('div', { class: 'artist-list' });
-    for (const [name, als] of [...byArtist].sort((a, b) => cmp(a[0], b[0]))) {
-      list.append(activate(el('div', { class: 'artist-row' },
-        el('div', { class: 'artist-avatar' }, el('img', { src: als[0].cover, alt: '', loading: 'lazy', onerror: (e) => e.target.remove() }),
-          el('span', {}, name.slice(0, 1).toUpperCase())),
-        el('div', {}, el('div', { class: 'card-title' }, name), el('div', { class: 'card-sub' }, `${als.length} ${als.length === 1 ? 'álbum' : 'álbumes'}`))),
-      () => { location.hash = `#/musica/artista/${encodeURIComponent(name)}`; }));
-    }
+    for (const [name, als] of [...byArtist].sort((a, b) => cmp(a[0], b[0]))) list.append(artistRow(name, als));
     body.append(list);
     return;
   }
@@ -703,11 +700,29 @@ async function renderRequests(body) {
   }
 }
 
+function artistRow(name, als) {
+  return activate(el('div', { class: 'artist-row' },
+    el('div', { class: 'artist-avatar' }, el('img', { src: als[0].cover, alt: '', loading: 'lazy', onerror: (e) => e.target.remove() }),
+      el('span', {}, name.slice(0, 1).toUpperCase())),
+    el('div', {}, el('div', { class: 'card-title' }, name), el('div', { class: 'card-sub' }, `${als.length} ${als.length === 1 ? 'álbum' : 'álbumes'}`))),
+  () => { location.hash = `#/musica/artista/${encodeURIComponent(name)}`; });
+}
+
+// Resultados como en Apple Music: Artistas, Álbumes y Canciones.
 function renderMusicSearch(body, albums, q) {
   const ql = q.toLowerCase();
+  const byArtist = new Map();
+  for (const al of albums) if (matches(ql, al.artist)) (byArtist.get(al.artist) || byArtist.set(al.artist, []).get(al.artist)).push(al);
+  const hitArtists = [...byArtist].sort((a, b) => cmp(a[0], b[0]));
   const hitAlbums = albums.filter((a) => matches(ql, a.title, a.artist));
   const hitSongs = albums.flatMap((a) => a.songs).filter((s) => matches(ql, s.title, s.artist, s.album));
   body.append(el('h2', { class: 'music-h' }, `Resultados para “${q}”`));
+  if (hitArtists.length) {
+    body.append(el('h3', { class: 'music-h3' }, 'Artistas'));
+    const list = el('div', { class: 'artist-list' });
+    hitArtists.slice(0, 12).forEach(([name, als]) => list.append(artistRow(name, als)));
+    body.append(list);
+  }
   if (hitAlbums.length) {
     body.append(el('h3', { class: 'music-h3' }, 'Álbumes'));
     const grid = el('div', { class: 'grid square' });

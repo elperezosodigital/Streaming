@@ -2,6 +2,9 @@ package cr.ticovibes.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,7 +39,7 @@ import cr.ticovibes.app.data.MediaItem
 fun MediaItem.artistName(): String = artist ?: folder.split(" / ").first()
 fun albumTitle(folder: String, tracks: List<MediaItem>): String = tracks.first().album ?: folder.substringAfterLast(" / ")
 
-private enum class MusicView(val label: String) { Albumes("Álbumes"), Artistas("Artistas"), Canciones("Canciones"), Atmos("Dolby Atmos"), Pedidos("Pedidos") }
+private enum class MusicView(val label: String) { Buscar("Buscar"), Albumes("Álbumes"), Artistas("Artistas"), Canciones("Canciones"), Atmos("Dolby Atmos"), Pedidos("Pedidos") }
 
 /** Etiqueta "Dolby Atmos" (rectángulo pequeño, sin forma de pastilla). */
 @Composable
@@ -50,32 +54,21 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false) {
     // Sin música todavía se abre en Pedidos, para pedir lo que se quiere agregar.
     var view by remember { mutableStateOf(if (library.albums.isEmpty()) MusicView.Pedidos else MusicView.Albumes) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(start = 4.dp, bottom = 6.dp)) {
+        Row(Modifier.padding(start = 4.dp, bottom = 6.dp).horizontalScroll(rememberScrollState())) {
             val hasAtmos = remember(library) { library.music.any { it.atmos } }
-            MusicView.entries.filter { it != MusicView.Atmos || hasAtmos }.forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
+            MusicView.entries.filter { it != MusicView.Atmos || hasAtmos }.forEach { v ->
+                UnderlineTab(v.label, v == view, icon = if (v == MusicView.Buscar) Icons.Filled.Search else null) { view = v }
+            }
         }
         when (view) {
+            MusicView.Buscar -> MusicSearch(library, api, nav)
             MusicView.Albumes -> AlbumGrid(library.albums.entries.toList(), api, nav)
             MusicView.Pedidos -> RequestsView(api, isAdmin)
             MusicView.Atmos -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             MusicView.Artistas -> {
                 val artists = remember(library) { library.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
                 LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
-                    itemsIndexed(artists.keys.toList(), key = { _, it -> it }) { _, name ->
-                        Row(
-                            Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { nav.openArtist(name) }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.size(48.dp).clip(CircleShape).background(colorFor(name)), Alignment.Center) {
-                                Text(name.take(1).uppercase(), fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Icon(Icons.Filled.ChevronRight, null, tint = CR.Texto2)
-                        }
-                        HorizontalDivider(Modifier.padding(start = 70.dp), color = CR.AzulPanel)
-                    }
+                    itemsIndexed(artists.keys.toList(), key = { _, it -> it }) { _, name -> ArtistRow(name, nav) }
                 }
             }
             MusicView.Canciones -> {
@@ -88,6 +81,82 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false) {
             }
         }
     }
+}
+
+/** Para buscar sin importar mayúsculas ni tildes ("cancion" encuentra "Canción"). */
+private fun plain(s: String?): String =
+    java.text.Normalizer.normalize(s ?: "", java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
+
+/** Buscador de Música, como en Apple Music: resultados en Artistas, Álbumes y Canciones. */
+@Composable
+private fun MusicSearch(library: Library, api: Api, nav: Nav) {
+    var q by rememberSaveable { mutableStateOf("") }
+    val n = plain(q.trim())
+    val artists = remember(n, library) {
+        if (n.isEmpty()) emptyList()
+        else library.music.map { it.artistName() }.distinct().filter { plain(it).contains(n) }
+            .sortedWith(String.CASE_INSENSITIVE_ORDER).take(8)
+    }
+    val albums = remember(n, library) {
+        if (n.isEmpty()) emptyList()
+        else library.albums.entries.filter { (folder, t) -> plain(albumTitle(folder, t)).contains(n) || plain(t.first().artistName()).contains(n) }
+            .sortedBy { (folder, t) -> albumTitle(folder, t).lowercase() }.take(12)
+    }
+    val songs = remember(n, library) {
+        if (n.isEmpty()) emptyList()
+        else library.music.filter { plain(it.title).contains(n) || plain(it.artistName()).contains(n) || plain(it.album).contains(n) }
+            .sortedBy { it.title.lowercase() }.take(60)
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+        item {
+            OutlinedTextField(q, { q = it }, placeholder = { Text("Artistas, álbumes o canciones") }, singleLine = true,
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(6.dp))
+        }
+        if (n.isNotEmpty() && artists.isEmpty() && albums.isEmpty() && songs.isEmpty()) {
+            item { Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp)) }
+        }
+        if (artists.isNotEmpty()) {
+            item { SectionTitle("Artistas") }
+            itemsIndexed(artists, key = { _, it -> "a:$it" }) { _, name -> ArtistRow(name, nav) }
+        }
+        if (albums.isNotEmpty()) {
+            item { SectionTitle("Álbumes") }
+            item {
+                LazyRow {
+                    itemsIndexed(albums, key = { _, it -> it.key }) { _, (folder, tracks) ->
+                        MediaCard(albumTitle(folder, tracks), tracks.first().artistName(), api.posterUrl(tracks.first()), api,
+                            width = 160.dp, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }
+                    }
+                }
+            }
+        }
+        if (songs.isNotEmpty()) {
+            item { SectionTitle("Canciones") }
+            itemsIndexed(songs, key = { _, it -> "s:${it.id}" }) { i, t ->
+                SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(songs, i, false) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistRow(name: String, nav: Nav) {
+    Row(
+        Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { nav.openArtist(name) }
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(48.dp).clip(CircleShape).background(colorFor(name)), Alignment.Center) {
+            Text(name.take(1).uppercase(), fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(14.dp))
+        Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Filled.ChevronRight, null, tint = CR.Texto2)
+    }
+    HorizontalDivider(Modifier.padding(start = 70.dp), color = CR.AzulPanel)
 }
 
 @Composable

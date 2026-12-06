@@ -282,6 +282,7 @@ private fun SearchTab(library: Library, api: Api, nav: Nav) {
         val n = q.trim().lowercase()
         if (n.length < 2) emptyList() else library.items.filter {
             it.title.lowercase().contains(n) || it.folder.lowercase().contains(n) || (it.series?.lowercase()?.contains(n) == true)
+                || (it.artist?.lowercase()?.contains(n) == true) || (it.album?.lowercase()?.contains(n) == true)
         }.take(100)
     }
     Column(Modifier.fillMaxSize()) {
