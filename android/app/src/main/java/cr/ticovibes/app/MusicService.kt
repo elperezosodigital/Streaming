@@ -1,6 +1,7 @@
 package cr.ticovibes.app
 
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.OptIn
@@ -12,8 +13,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import cr.ticovibes.app.data.Prefs
 
 /**
@@ -41,6 +45,7 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        controller?.let { MediaController.releaseFuture(it) }; controller = null
         session?.release(); session = null
         instance?.release(); instance = null
         super.onDestroy()
@@ -50,6 +55,21 @@ class MusicService : MediaSessionService() {
         @Volatile var instance: ExoPlayer? = null
             private set
         private var http: DefaultHttpDataSource.Factory? = null
+        private var controller: ListenableFuture<MediaController>? = null
+
+        /**
+         * Enlaza la app con el servicio por medio de un MediaController. Así Media3 decide cuándo
+         * ponerse en primer plano (al sonar) y nunca se pasa el plazo de 5 s de startForegroundService.
+         */
+        fun connect(context: Context) {
+            val app = context.applicationContext
+            val current = controller
+            if (current != null && !current.isCancelled) {
+                val ok = runCatching { current.isDone && current.get().isConnected }.getOrDefault(!current.isDone)
+                if (ok) return
+            }
+            controller = MediaController.Builder(app, SessionToken(app, ComponentName(app, MusicService::class.java))).buildAsync()
+        }
 
         /** Reproductor de música compartido (uno solo para toda la app). */
         fun player(context: Context): ExoPlayer {

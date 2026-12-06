@@ -164,7 +164,10 @@ class PlayerActivity : ComponentActivity() {
     private fun showMusic(p: ExoPlayer) {
         musicMode = true
         player = p
-        ContextCompat.startForegroundService(this, Intent(this, MusicService::class.java))
+        // Conectarse a la sesión (no startForegroundService): Media3 pone el servicio en primer plano
+        // cuando empieza a sonar. Con startForegroundService, si el audio tarda en cargar, Android
+        // cierra la app a los 5 segundos (pasaba en Fire TV).
+        MusicService.connect(this)
         RemoteControl.player = p
         RemoteControl.playerActivity = this
         setContent { TicoTheme { NowPlaying(p, prefs.api()) { finish() } } }
