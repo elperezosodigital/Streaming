@@ -79,6 +79,17 @@ test('la canción trae códec y canales; el archivo va tal cual', { skip: !hasFf
   assert.equal(body.length, s.size, 'se envía el archivo original, sin convertir');
 });
 
+test('Alexa (?stereo=1&alexa=1) recibe MP3 en vivo si la copia todavía no existe', { skip: !hasFfmpeg && 'sin ffmpeg' }, async () => {
+  const s = await song();
+  const r = await get(`/stream/${s.id}?stereo=1&alexa=1`);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'audio/mpeg');
+  const file = path.join(root, 'alexa.mp3');
+  fs.writeFileSync(file, Buffer.from(await r.arrayBuffer()));
+  const info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,channels', '-of', 'json', file]));
+  assert.deepEqual(info.streams[0], { codec_name: 'mp3', channels: 2 });
+});
+
 test('?stereo=1 da una copia AAC estéreo que se puede adelantar', { skip: !hasFfmpeg && 'sin ffmpeg' }, async () => {
   const s = await song();
   const r = await get(`/stream/${s.id}?stereo=1`);

@@ -178,7 +178,7 @@ function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl
     }
     // Alexa solo reproduce MP3/AAC: lo demás (flac, ogg, Atmos) va como copia AAC estéreo.
     const alexaOk = ['mp3', 'm4a', 'aac', 'mp4'].includes(String(item.ext || '').toLowerCase()) && !item.atmos;
-    return absolute(req, path) + (alexaOk ? '' : '&stereo=1');
+    return absolute(req, path) + (alexaOk ? '' : '&stereo=1&alexa=1');
   }
 
   function absolute(req, path) {
