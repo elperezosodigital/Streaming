@@ -114,6 +114,27 @@
           ]
         },
         {
+          "name": "VincularIntent",
+          "slots": [
+            {
+              "name": "codigo",
+              "type": "AMAZON.NUMBER"
+            }
+          ],
+          "samples": [
+            "vincular {codigo}",
+            "vincular el código {codigo}",
+            "vincular con el código {codigo}",
+            "vincula el código {codigo}",
+            "vincula mi cuenta con el código {codigo}",
+            "vincular mi cuenta",
+            "vincular",
+            "mi código es {codigo}",
+            "el código es {codigo}",
+            "código {codigo}"
+          ]
+        },
+        {
           "name": "AMAZON.PauseIntent",
           "samples": []
         },

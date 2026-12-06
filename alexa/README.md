@@ -42,6 +42,16 @@ Qué pasa con cada pedido:
 
 Opcional y más seguro: copia el **Skill ID** (amzn1.ask.skill…) y ponlo en `skillId` de `config.js`.
 
+## Otras personas (familia) y su propio perfil
+
+- **Usar la skill en el Echo de otra persona:** consola de Alexa → **Distribution** → llena la ficha básica →
+  **Availability → Beta Test** → agrega el correo de su cuenta de Amazon. Le llega una invitación para activarla.
+  Hasta 500 personas; el beta dura 90 días y se renueva.
+- **Que cada Echo use su perfil:** la persona entra a TicoVibes → **Perfil → Alexa → Vincular Alexa** y le dice
+  a su Echo: "Alexa, pídele a tico vibes vincular el código 1234". El código sirve 10 minutos y una vez.
+  Desde ahí "pon Lost" sigue donde va esa persona. Un Echo sin vincular usa el perfil de `voiceUser`.
+  Los vínculos se guardan en `data/alexa.json`.
+
 ## Si algo no funciona
 
 - "No pude hablar con TicoVibes": la PC está apagada, TicoVibes no corre, o el túnel está caído
