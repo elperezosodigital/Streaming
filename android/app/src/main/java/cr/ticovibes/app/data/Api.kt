@@ -258,7 +258,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
         const val DEFAULT_PORT = 8080
 
         /** Lo que contesta /api/setup: las otras direcciones que anuncia el servidor. */
-        data class Probe(val publicUrl: String, val privateUrl: String)
+        data class Probe(val publicUrl: String, val privateUrl: String, val lanUrls: List<String> = emptyList())
 
         /** ¿Responde TicoVibes en esta dirección antes de [timeoutMs]? null = no contesta. */
         fun probe(serverUrl: String, timeoutMs: Int = 2500): Probe? = runCatching {
@@ -267,8 +267,10 @@ class Api(serverUrl: String, private val password: String, private val token: St
                 conn.connectTimeout = timeoutMs; conn.readTimeout = timeoutMs
                 if (conn.responseCode !in 200..299) return@runCatching null
                 val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val lan = o.optJSONArray("lanUrls")
                 Probe(if (o.isNull("publicUrl")) "" else o.optString("publicUrl", ""),
-                      if (o.isNull("privateUrl")) "" else o.optString("privateUrl", ""))
+                      if (o.isNull("privateUrl")) "" else o.optString("privateUrl", ""),
+                      (0 until (lan?.length() ?: 0)).map { lan!!.optString(it) }.filter { it.isNotBlank() })
             } finally { conn.disconnect() }
         }.getOrNull()
 

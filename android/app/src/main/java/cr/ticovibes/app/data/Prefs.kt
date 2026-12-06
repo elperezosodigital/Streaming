@@ -55,25 +55,44 @@ class Prefs(context: Context) {
     /** La dirección que se usa ahora (elegida por [pickRoute]). */
     val activeServer get() = Route.active.ifBlank { server }
 
+    /** Direcciones de la casa (Wi-Fi/cable) que anuncia el servidor: se prueban primero. */
+    var lanServers: List<String>
+        get() = (sp.getString("lanServers", "") ?: "").split('\n').filter { it.isNotBlank() }
+        set(v) = sp.edit().putString("lanServers", v.distinct().take(3).joinToString("\n")).apply()
+
+    /** Guarda lo que anuncia el servidor; true si apareció una dirección de la casa nueva. */
+    private fun learn(info: Api.Probe): Boolean {
+        if (info.publicUrl.isNotBlank()) awayServer = Api.normalize(info.publicUrl)
+        if (info.privateUrl.isNotBlank()) rememberServer(info.privateUrl)
+        val lan = info.lanUrls.map { Api.normalize(it) }
+        val nueva = lan.any { it !in lanServers }
+        if (lan.isNotEmpty()) lanServers = lan
+        return nueva
+    }
+
     /**
-     * Elige por dónde hablar con el servidor: prueba a la vez todas las direcciones conocidas
-     * (casa, Tailscale…) y usa la primera de la lista que conteste; si ninguna, la de internet
-     * (solo música). Las direcciones que anuncia el servidor se guardan para la próxima vez.
+     * Elige por dónde hablar con el servidor: prueba a la vez la casa (lo que anuncia el servidor),
+     * la dirección de Ajustes y las demás conocidas (Tailscale…), y usa la primera de la lista que
+     * conteste; si ninguna, la de internet (solo música). Si el servidor anuncia una dirección de la
+     * casa que no se había probado, se prueba enseguida otra vez.
      */
-    suspend fun pickRoute() = coroutineScope {
+    suspend fun pickRoute(): Unit = coroutineScope {
         if (server.isBlank()) return@coroutineScope
-        val list = (listOf(Api.normalize(server)) + knownServers).distinct().filter { it != awayServer }
-        val answers = list.map { url -> async(Dispatchers.IO) { url to Api.probe(url) } }.awaitAll()
-        val hit = answers.firstOrNull { it.second != null }
-        if (hit != null) {
-            val info = hit.second!!
-            if (info.publicUrl.isNotBlank()) awayServer = Api.normalize(info.publicUrl)
-            if (info.privateUrl.isNotBlank()) rememberServer(info.privateUrl)
-            Route.active = hit.first; Route.away = hit.first == awayServer
-        } else if (awayServer.isNotBlank() && withContext(Dispatchers.IO) { Api.probe(awayServer, 6000) } != null) {
-            Route.active = awayServer; Route.away = true
-        } else {
-            Route.active = ""; Route.away = false // sin conexión: se verá lo descargado
+        repeat(2) {
+            val list = (lanServers + Api.normalize(server) + knownServers).distinct().filter { it != awayServer }
+            val answers = list.map { url -> async(Dispatchers.IO) { url to Api.probe(url) } }.awaitAll()
+            val hit = answers.firstOrNull { it.second != null }
+            if (hit != null) {
+                val nueva = learn(hit.second!!)
+                Route.active = hit.first; Route.away = hit.first == awayServer
+                if (!nueva || hit.first in lanServers) return@coroutineScope
+            } else {
+                val out = awayServer.takeIf { it.isNotBlank() }?.let { a -> withContext(Dispatchers.IO) { Api.probe(a, 6000) }?.let { a to it } }
+                if (out == null) { Route.active = ""; Route.away = false; return@coroutineScope } // sin conexión: lo descargado
+                val nueva = learn(out.second)
+                Route.active = out.first; Route.away = true
+                if (!nueva) return@coroutineScope
+            }
         }
     }
 

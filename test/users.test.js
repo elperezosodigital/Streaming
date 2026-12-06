@@ -51,7 +51,7 @@ let hijoToken;
 let hijo;
 
 test('primer arranque: hay que crear el administrador', async () => {
-  assert.deepStrictEqual((await call('GET', '/api/setup')).data, { needsSetup: true });
+  assert.strictEqual((await call('GET', '/api/setup')).data.needsSetup, true);
   assert.strictEqual((await call('GET', '/api/library')).status, 401);
   assert.strictEqual((await call('POST', '/api/setup', { body: { name: 'Hernan' } })).status, 400, 'el admin necesita PIN');
   const r = await call('POST', '/api/setup', { body: { name: 'Hernan', pin: '2468' } });

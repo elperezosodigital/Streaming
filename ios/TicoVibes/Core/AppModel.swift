@@ -57,32 +57,53 @@ final class AppModel {
         knownServers = Array(([u] + knownServers.filter { $0 != u }).prefix(8))
     }
 
-    /// Elige por dónde hablar con el servidor: prueba a la vez todas las direcciones conocidas
-    /// (casa, Tailscale…) y usa la primera de la lista que conteste; si ninguna, la de internet
-    /// (solo música). Guarda las direcciones que anuncia el servidor. Devuelve true si cambió.
+    /// Direcciones de la casa (Wi-Fi/cable) que anuncia el servidor: se prueban primero.
+    private(set) var lanServers: [String] { didSet { ud.set(lanServers, forKey: "lanServers") } }
+
+    /// Guarda lo que anuncia el servidor; true si apareció una dirección de la casa nueva.
+    private func learn(_ info: Api.Probe) -> Bool {
+        if let pub = info.publicUrl, !pub.isEmpty { awayText = pub }
+        if let priv = info.privateUrl, !priv.isEmpty { rememberServer(priv) }
+        let lan = (info.lanUrls ?? []).compactMap { Api.normalize($0)?.absoluteString }
+        let nueva = lan.contains { !lanServers.contains($0) }
+        if !lan.isEmpty { lanServers = Array(lan.prefix(3)) }
+        return nueva
+    }
+
+    /// Elige por dónde hablar con el servidor: prueba a la vez la casa (lo que anuncia el servidor),
+    /// la dirección escrita y las demás conocidas (Tailscale…), y usa la primera de la lista que
+    /// conteste; si ninguna, la de internet (solo música). Si el servidor anuncia una dirección de la
+    /// casa que no se había probado, se prueba enseguida otra vez. Devuelve true si cambió.
     @discardableResult
     func pickRoute() async -> Bool {
         guard let home = Api.normalize(serverText) else { return false }
         let before = activeURL
-        let awayURL = Api.normalize(awayText)
-        var list: [URL] = [home]
-        for k in knownServers { if let u = URL(string: k), !list.contains(u) { list.append(u) } }
-        list.removeAll { $0 == awayURL }
-        let answers = await withTaskGroup(of: (Int, Api.Probe?).self) { g in
-            for (i, u) in list.enumerated() { g.addTask { (i, await Api.probe(u)) } }
-            var r = [Int: Api.Probe]()
-            for await (i, p) in g { if let p { r[i] = p } }
-            return r
-        }
-        if let i = answers.keys.min(), let info = answers[i] {
-            if let pub = info.publicUrl, !pub.isEmpty { awayText = pub }
-            if let priv = info.privateUrl, !priv.isEmpty { rememberServer(priv) }
-            activeURL = list[i]
-            away = list[i] == Api.normalize(awayText)
-        } else if let out = awayURL, await Api.probe(out, timeout: 6) != nil {
-            activeURL = out; away = true
-        } else {
-            activeURL = nil; away = false // sin conexión: se ve lo descargado
+        for _ in 0..<2 {
+            let awayURL = Api.normalize(awayText)
+            var list: [URL] = []
+            for k in lanServers + [home.absoluteString] + knownServers {
+                if let u = URL(string: k), !list.contains(u), u != awayURL { list.append(u) }
+            }
+            let probes = list
+            let answers = await withTaskGroup(of: (Int, Api.Probe?).self) { g in
+                for (i, u) in probes.enumerated() { g.addTask { (i, await Api.probe(u)) } }
+                var r = [Int: Api.Probe]()
+                for await (i, p) in g { if let p { r[i] = p } }
+                return r
+            }
+            if let i = answers.keys.min(), let info = answers[i] {
+                let nueva = learn(info)
+                activeURL = list[i]
+                away = list[i] == Api.normalize(awayText)
+                if !nueva || lanServers.contains(list[i].absoluteString) { break }
+            } else if let out = awayURL, let info = await Api.probe(out, timeout: 6) {
+                let nueva = learn(info)
+                activeURL = out; away = true
+                if !nueva { break }
+            } else {
+                activeURL = nil; away = false // sin conexión: se ve lo descargado
+                break
+            }
         }
         return activeURL != before
     }
@@ -93,6 +114,7 @@ final class AppModel {
         token = ud.string(forKey: "token") ?? ""
         awayText = ud.string(forKey: "awayServer") ?? ""
         knownServers = ud.stringArray(forKey: "knownServers") ?? []
+        lanServers = ud.stringArray(forKey: "lanServers") ?? []
         preferredQuality = VideoQuality(rawValue: ud.string(forKey: "quality") ?? "") ?? .original
         cellularQuality = VideoQuality(rawValue: ud.string(forKey: "qualityCell") ?? "") ?? .q720
         if let data = ud.data(forKey: "user"), let u = try? JSONDecoder().decode(UserProfile.self, from: data) {
