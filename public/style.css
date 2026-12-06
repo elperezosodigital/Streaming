@@ -366,3 +366,27 @@ dialog h3 { margin: 0 0 8px; }
 .pin-avatar { width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff; font-size: 18px; flex: none; }
 
 .alexa-code { font-size: 2.6rem; font-weight: 700; letter-spacing: .2em; margin: 12px 0 4px; font-variant-numeric: tabular-nums; }
+
+/* ---------- Radio ---------- */
+.station { position: relative; }
+.station .thumb img { object-fit: contain; background: #fff; padding: 10%; box-sizing: border-box; }
+.station.playing .card-title { color: var(--accent); }
+.station-remove { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; padding: 0; border-radius: 4px; background: rgba(0,0,0,.6); color: #fff; opacity: 0; transition: opacity .15s; }
+.station:hover .station-remove, .station:focus-within .station-remove { opacity: 1; }
+#mini.live .mini-progress, #mini.live #m-shuffle, #mini.live #m-repeat { display: none !important; }
+.mini-live { font-size: 12px; font-weight: 700; letter-spacing: .08em; color: var(--accent); display: flex; align-items: center; gap: 6px; }
+.mini-live[hidden] { display: none; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: #e0242c; animation: live-pulse 1.4s infinite; }
+@keyframes live-pulse { 50% { opacity: .3; } }
+.radio-dialog { width: min(680px, 94vw); }
+.radio-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+.radio-tab { background: none; border-radius: 0; padding: 8px 12px; color: var(--muted); border-bottom: 2px solid transparent; }
+.radio-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.radio-results { max-height: 60vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.radio-row { display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 10px; padding: 6px; border-radius: 6px; background: var(--panel2); }
+.radio-row img { width: 44px; height: 44px; object-fit: contain; background: #fff; border-radius: 4px; }
+.radio-row-text { min-width: 0; }
+.radio-row-text .card-title { margin: 0; }
+.radio-hint { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 4px; }
+.radio-search { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; }
+.radio-manual { display: flex; flex-direction: column; gap: 8px; }

@@ -17,6 +17,8 @@ final class AudioPlayer {
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
     private(set) var artwork: UIImage?
+    /// Radio: la canción que está sonando, si la emisora la manda dentro de la señal (ICY).
+    private(set) var liveTitle: String?
     var shuffled = false
     var repeatMode: RepeatMode = .off
 
@@ -31,6 +33,18 @@ final class AudioPlayer {
     @ObservationIgnored private var statusObserver: NSKeyValueObservation?
     @ObservationIgnored private var original: [MediaItem] = []
     @ObservationIgnored private var lastSnapshot: NowPlayingSnapshot?
+    @ObservationIgnored private var failObserver: NSObjectProtocol?
+    @ObservationIgnored private var radioRetries = 0
+    @ObservationIgnored private lazy var icy = IcyReader { [weak self] title in
+        MainActor.assumeIsolated {
+            guard let self, self.current?.isRadio == true, self.liveTitle != title else { return }
+            self.liveTitle = title
+            self.updateNowPlaying()
+            self.publishSnapshot()
+        }
+    }
+
+    var isRadio: Bool { current?.isRadio == true }
 
     private init() {
         player.automaticallyWaitsToMinimizeStalling = true
@@ -44,7 +58,9 @@ final class AudioPlayer {
         }
         statusObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
             let playing = p.timeControlStatus != .paused
+            let reallyPlaying = p.timeControlStatus == .playing
             Task { @MainActor in
+                if reallyPlaying { self?.radioRetries = 0 }
                 guard let self, self.isPlaying != playing else { return }
                 self.isPlaying = playing
                 self.updateNowPlaying()
@@ -122,12 +138,14 @@ final class AudioPlayer {
 
     func next() {
         guard !queue.isEmpty else { return }
+        if isRadio { index = (index + 1) % queue.count; loadCurrent(autoplay: true); return }
         if index + 1 < queue.count { index += 1 } else if repeatMode == .all { index = 0 } else { pause(); seek(to: 0); return }
         loadCurrent(autoplay: true)
     }
 
     func previous() {
         guard !queue.isEmpty else { return }
+        if isRadio { index = (index - 1 + queue.count) % queue.count; loadCurrent(autoplay: true); return }
         if position > 3 || index == 0 { seek(to: 0); return }
         index -= 1
         loadCurrent(autoplay: true)
@@ -172,16 +190,25 @@ final class AudioPlayer {
         Self.configureSession()
         try? AVAudioSession.sharedInstance().setActive(true)
         let api = AppModel.shared.api
-        let playerItem = AVPlayerItem(url: api.audioURL(item))
+        let playerItem = AVPlayerItem(url: item.isRadio ? api.radioURL(item) : api.audioURL(item))
         // Deja que iOS dé el Dolby Atmos (multicanal) como Audio espacial con AirPods, HomePod o Apple TV.
         playerItem.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
+        liveTitle = nil
+        if item.isRadio { icy.attach(to: playerItem) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem,
                                                              queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                if self.isRadio { self.retryRadio(); return }
                 if self.repeatMode == .one { self.seek(to: 0); self.player.play() } else { self.next() }
             }
+        }
+        // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
+        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem,
+                                                              queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if self?.isRadio == true { self?.retryRadio() } }
         }
         player.replaceCurrentItem(with: playerItem)
         position = 0
@@ -191,8 +218,10 @@ final class AudioPlayer {
         updateNowPlaying()
         publishSnapshot()
         let id = item.id
+        let artURL = item.isRadio ? api.radioLogoURL(item) : api.artURL(id)
         Task {
-            let data = try? await URLSession.shared.data(from: api.artURL(id)).0
+            var data: Data?
+            if let artURL { data = try? await URLSession.shared.data(from: artURL).0 }
             guard self.current?.id == id else { return }
             if let data, let img = UIImage(data: data) {
                 self.artwork = img
@@ -205,10 +234,33 @@ final class AudioPlayer {
         }
     }
 
+    private func retryRadio() {
+        guard isRadio, radioRetries < 3 else { radioRetries = 0; pause(); return }
+        radioRetries += 1
+        let id = current?.id
+        Task {
+            try? await Task.sleep(for: .seconds(2 * radioRetries))
+            if self.current?.id == id { self.loadCurrent(autoplay: true) }
+        }
+    }
+
     // MARK: Pantalla de bloqueo y Centro de control
 
     private func updateNowPlaying() {
         guard let item = current else { return }
+        if item.isRadio {
+            var info: [String: Any] = [
+                MPMediaItemPropertyTitle: liveTitle ?? item.title,
+                MPMediaItemPropertyArtist: liveTitle == nil ? item.songArtist : item.title,
+                MPNowPlayingInfoPropertyIsLiveStream: true,
+                MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+                MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            ]
+            if let img = artwork { info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img } }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+            return
+        }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: item.title,
             MPMediaItemPropertyArtist: item.songArtist,
@@ -246,7 +298,8 @@ final class AudioPlayer {
     func publishSnapshot(force: Bool = false) {
         let snap: NowPlayingSnapshot
         if let item = current {
-            snap = NowPlayingSnapshot(title: item.title, artist: item.songArtist, album: item.albumName, isPlaying: isPlaying,
+            snap = NowPlayingSnapshot(title: item.title, artist: item.isRadio ? (liveTitle ?? item.songArtist) : item.songArtist,
+                                      album: item.albumName, isPlaying: isPlaying,
                                       hasArtwork: artwork != nil, themeId: AppModel.shared.palette.id, updatedAt: Date())
         } else {
             snap = .empty
@@ -262,5 +315,25 @@ final class AudioPlayer {
     private func reloadWidgets() {
         WidgetCenter.shared.reloadAllTimelines()
         ControlCenter.shared.reloadAllControls()
+    }
+}
+
+/// Lee el título de la canción que mandan las emisoras dentro de la señal (metadatos ICY "StreamTitle").
+final class IcyReader: NSObject, AVPlayerItemMetadataOutputPushDelegate {
+    private let onTitle: (String?) -> Void
+    init(onTitle: @escaping (String?) -> Void) { self.onTitle = onTitle }
+
+    func attach(to item: AVPlayerItem) {
+        let out = AVPlayerItemMetadataOutput(identifiers: nil)
+        out.setDelegate(self, queue: .main)
+        item.add(out)
+    }
+
+    func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup],
+                        from track: AVPlayerItemTrack?) {
+        let items = groups.flatMap(\.items)
+        let title = items.first { $0.identifier == .icyMetadataStreamTitle || $0.commonKey == .commonKeyTitle }?.stringValue?
+            .trimmingCharacters(in: .whitespaces)
+        onTitle(title?.isEmpty == false && title != "-" ? title : nil)
     }
 }

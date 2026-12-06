@@ -18,6 +18,7 @@ const { Users } = require('./users');
 const { Requests } = require('./requests');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
+const { Radio } = require('./radio');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -72,6 +73,7 @@ const online = new Online(config);
 const users = new Users(config);
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const hls = new Hls(config);
+const radio = new Radio({ dataDir: config.dataDir });
 {
   const admin = users.list().find((u) => u.admin);
   if (admin) meta.migrateProgress(admin.id);
@@ -270,7 +272,7 @@ async function handlePublic(req, res, url) {
     return streamFile({ file: path.join(ANDROID_DIR, 'TicoVibes.apk'), size: info.size, mime: 'application/vnd.android.package-archive' }, req, res), true;
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/')) {
     serveStatic(p, res);
     return true;
   }
@@ -308,6 +310,9 @@ function needsAdmin(p, method) {
   if (p.startsWith('/api/admin/')) return true;
   if (p.startsWith('/api/libraries') || p === '/api/rescan' || p === '/api/fs') return true;
   if (p.startsWith('/api/metadata')) return true;
+  // Radio: todos escuchan; solo el administrador agrega, cambia o busca emisoras.
+  if (p.startsWith('/api/radio') && !/^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p) && method !== 'GET') return true;
+  if (p === '/api/radio/search' || p === '/api/radio/catalog') return true;
   if (p.startsWith('/api/optimize') && method !== 'GET') return true;
   return false;
 }
@@ -545,13 +550,15 @@ function publicAllowed(req, p) {
   if (p === '/api/users' || p === '/api/login' || p === '/api/logout') return true;
   if (p === '/api/me' || p === '/api/me/alexa' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
   if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos de música
+  // Radio en vivo: escuchar sí; agregar o buscar emisoras solo desde casa.
+  if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p)) return m === 'GET' || m === 'HEAD';
   const id = /^\/(?:stream|art|api\/info|api\/progress)\/([a-f0-9]{16})$/.exec(p);
   if (id) {
     const item = library.items.get(id[1]);
     return !!item && item.kind === 'audio';
   }
   if (/^\/api\/users\/[a-f0-9]{12}\/avatar$/.test(p)) return m === 'GET'; // foto en "¿Quién está viendo?"
-  if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/')) return false;
+  if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/') || p.startsWith('/radio/')) return false;
   if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // descargas de películas: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos
 }
@@ -839,6 +846,39 @@ async function handle(req, res, { publicMode = false } = {}) {
     try { requests.remove(user, m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
 
+  // ----- Radio en vivo -----
+  if (p === '/api/radio' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.publicList() });
+  if (p === '/api/radio' && req.method === 'POST') {
+    try { return sendJSON(res, 201, radio.public(radio.add(await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (p === '/api/radio/order' && req.method === 'PUT') {
+    radio.reorder((await readBody(req)).ids);
+    return sendJSON(res, 200, { stations: radio.publicList() });
+  }
+  if (p === '/api/radio/catalog' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.catalog() });
+  if (p === '/api/radio/search' && req.method === 'GET') {
+    try {
+      return sendJSON(res, 200, { results: await radio.search({ q: url.searchParams.get('q') || '', country: url.searchParams.get('country') || '' }) });
+    } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
+  }
+  m = /^\/api\/radio\/([a-f0-9]{12})(?:\/(logo|now))?$/.exec(p);
+  if (m && m[2] === 'logo') {
+    const file = await radio.logo(m[1]);
+    if (!file) return sendJSON(res, 404, { error: 'Sin logo' });
+    return serveFile(file, req, res, { 'Content-Type': radio.logoType(file), 'Cache-Control': 'max-age=86400' });
+  }
+  if (m && m[2] === 'now') {
+    try { return sendJSON(res, 200, await radio.nowPlaying(m[1])); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
+  }
+  if (m && req.method === 'PUT') {
+    try { return sendJSON(res, 200, radio.public(radio.update(m[1], await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (m && req.method === 'DELETE') {
+    try { radio.remove(m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  m = /^\/radio\/([a-f0-9]{12})$/.exec(p);
+  if (m) return radio.stream(m[1], req, res);
+
   if (p === '/api/progress' && req.method === 'GET') return sendJSON(res, 200, meta.progressFor(user.id));
   m = /^\/api\/progress\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
@@ -971,6 +1011,7 @@ async function main() {
     await detectCapabilities(config.hwaccel);
     optimizer.enabled = true;
     downloads.enabled = true;
+    radio.ffmpeg = true;
     downloads.next();
     console.log(`ffmpeg encontrado. Conversión con: ${caps.encoderLabel}${caps.decoder ? `, decodifica en la GPU (${caps.decoder})` : caps.hwaccel ? ', decodifica con el procesador' : ''}${caps.tonemap ? ', HDR a SDR disponible' : ''}${caps.qsvFull ? `, Quick Sync de punta a punta${caps.qsvTonemap ? ' (HDR en la GPU)' : ''}` : ''}.`);
   } else {

@@ -28,6 +28,11 @@ data class UserProfile(
 
 data class Login(val token: String, val user: UserProfile)
 
+/** Emisora de radio en vivo. */
+data class Station(val id: String, val name: String, val tags: List<String>, val logo: String?, val stream: String) {
+    val tagline: String get() = tags.take(3).joinToString(" · ").ifEmpty { "Radio en vivo" }
+}
+
 /** Qué tipo de servidor es: con usuarios, recién instalado (sin usuarios) o viejo (sin cuentas). */
 sealed interface ServerKind {
     data class Profiles(val users: List<UserProfile>) : ServerKind
@@ -162,6 +167,19 @@ class Api(serverUrl: String, private val password: String, private val token: St
                 conn.disconnect()
             }
         }.getOrDefault(false)
+
+    // ---------- Radio en vivo ----------
+
+    /** Emisoras que el administrador agregó. La señal pasa por el servidor (/radio/:id). */
+    suspend fun radio(): List<Station> {
+        val arr = getJson("/api/radio").optJSONArray("stations") ?: return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val tags = o.optJSONArray("tags")
+            Station(o.getString("id"), o.optString("name"), (0 until (tags?.length() ?: 0)).map { tags!!.getString(it) },
+                absolute(o.optStringOrNull("logo")), baseUrl + o.optString("stream", "/radio/" + o.getString("id")))
+        }
+    }
 
     // ---------- Pedidos de música ----------
 

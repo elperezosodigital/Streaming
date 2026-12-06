@@ -1,0 +1,982 @@
+[
+ {
+  "name": "CRC 103.1 (Cientotres)",
+  "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/CRC_103_1AAC.aac",
+  "homepage": "https://www.crc.cr/crc103-1/",
+  "logoUrl": "https://mmo.aiircdn.com/943/63d062c743beb.png",
+  "country": "CR",
+  "tags": [
+   "éxitos",
+   "urbana"
+  ]
+ },
+ {
+  "name": "Azul 99.9 FM",
+  "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/CRC_999AAC.aac",
+  "homepage": "https://www.crc.cr/crc999/",
+  "logoUrl": "https://mmo.aiircdn.com/943/63d062c6d0e2c.png",
+  "country": "CR",
+  "tags": [
+   "baladas",
+   "romántica"
+  ]
+ },
+ {
+  "name": "Nueve Cuatro Siete 94.7 FM",
+  "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/CRC_947AAC.aac",
+  "homepage": "https://www.crc.cr/crc947/",
+  "logoUrl": "https://mmo.aiircdn.com/943/63d062c76c332.png",
+  "country": "CR",
+  "tags": [
+   "inglés",
+   "éxitos"
+  ]
+ },
+ {
+  "name": "Nuevecinconueve 95.9 FM",
+  "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/CRC_959AAC.aac",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/2/27702.v11.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "CRC 89.1 Radio",
+  "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/CRC_89_1AAC.aac",
+  "homepage": "https://www.crc.cr/crc891/",
+  "logoUrl": "https://mmo.aiircdn.com/943/63d05efc1bbc6.png",
+  "country": "CR",
+  "tags": [
+   "noticias",
+   "deportes"
+  ]
+ },
+ {
+  "name": "Bésame 89.9 FM",
+  "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/BESAME_CR.mp3",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/27699.v11.png",
+  "country": "CR",
+  "tags": [
+   "baladas",
+   "romántica"
+  ]
+ },
+ {
+  "name": "Los 40 104.3 FM",
+  "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/LOS_40_CR.mp3",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/8/27638.v17.png",
+  "country": "CR",
+  "tags": [
+   "éxitos",
+   "pop"
+  ]
+ },
+ {
+  "name": "La Caliente 90.7 FM",
+  "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/LA_CALIENTE_CR.mp3",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/2/27442.v18.png",
+  "country": "CR",
+  "tags": [
+   "tropical",
+   "urbana"
+  ]
+ },
+ {
+  "name": "Radio Disney Costa Rica",
+  "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/DISNEY_CRI_SJ_ADP.m3u8",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/3/64933.v6.png",
+  "country": "CR",
+  "tags": [
+   "pop",
+   "juvenil"
+  ]
+ },
+ {
+  "name": "Teletica Radio 91.5 FM",
+  "url": "https://g2qd375ol7an-hls-live.5centscdn.com/Radio/eae835e83c0494a376229f254f7d3392.sdp/chunks.m3u8",
+  "homepage": "https://www.teletica.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/6/118726.v3.png",
+  "country": "CR",
+  "tags": [
+   "noticias",
+   "pop"
+  ]
+ },
+ {
+  "name": "Teletica Radio Classics",
+  "url": "https://zkpywb8qybeg-hls-live.5centscdn.com/TeleticaRadio/d35b51b639528d580362ca7042de6a0e.sdp/playlist.m3u8",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/3/119913.v2.png",
+  "country": "CR",
+  "tags": [
+   "clásicos"
+  ]
+ },
+ {
+  "name": "Radio Monumental 93.5 FM / 670 AM",
+  "url": "https://ddycmnicl95kp.cloudfront.net/live/zbzsy31mnb4q/master.m3u8",
+  "homepage": "https://www.monumental.co.cr/",
+  "logoUrl": "https://www.monumental.co.cr/wp-content/themes/ned-radio/assets/images/icons/apple-touch-icon.png",
+  "country": "CR",
+  "tags": [
+   "noticias",
+   "deportes"
+  ]
+ },
+ {
+  "name": "Best FM 103.5",
+  "url": "https://ddycmnicl95kp.cloudfront.net/live/rxexk8vkksd5/master.m3u8",
+  "homepage": null,
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "80s",
+   "90s",
+   "clásicos"
+  ]
+ },
+ {
+  "name": "Exa FM",
+  "url": "https://d2qsan2ut81n2k.cloudfront.net/live/f8e910c4-1dfa-48bf-95e9-345d1a2f7097/ts:abr.m3u8",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/7/7827.v17.png",
+  "country": "CR",
+  "tags": [
+   "éxitos",
+   "pop"
+  ]
+ },
+ {
+  "name": "Zeta FM",
+  "url": "https://ddycmnicl95kp.cloudfront.net/live/g8hyucsfmkh9/master.m3u8",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/6/118686.v6.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Radio Columbia 98.7 FM",
+  "url": "https://s2.radio.co/s83b86382e/listen",
+  "homepage": "https://www.columbia.co.cr/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/7/27417.v13.png",
+  "country": "CR",
+  "tags": [
+   "noticias",
+   "deportes"
+  ]
+ },
+ {
+  "name": "Columbia Estéreo 92.7 FM",
+  "url": "https://s5.radio.co/sca838cc60/listen",
+  "homepage": "https://columbiaestereo.com/",
+  "logoUrl": "https://columbiaestereo.com/wp-content/uploads/2022/09/fndo-rosa-05-2-768x244.png",
+  "country": "CR",
+  "tags": [
+   "baladas",
+   "romántica"
+  ]
+ },
+ {
+  "name": "La Mejor 99.1",
+  "url": "https://alba-cr-lamejor-lamejor.stream.mediatiquestream.com/index.m3u8",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/1/82911.v7.png",
+  "country": "CR",
+  "tags": [
+   "tropical"
+  ]
+ },
+ {
+  "name": "Momentos Reloj",
+  "url": "https://alba-cr-momentosreloj-momentosreloj.stream.mediatiquestream.com/index.m3u8",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/8/118688.v4.png",
+  "country": "CR",
+  "tags": [
+   "clásicos"
+  ]
+ },
+ {
+  "name": "Actual FM 107.1",
+  "url": "https://sa1.azulstream.com/listen/actualfm/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/2/27412.v7.png",
+  "country": "CR",
+  "tags": [
+   "éxitos"
+  ]
+ },
+ {
+  "name": "Radio Dos 99.5 FM",
+  "url": "https://s5.radio.co/sd515b7b34/listen",
+  "homepage": "https://radiodos.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/27559.v8.png",
+  "country": "CR",
+  "tags": [
+   "rock",
+   "clásicos"
+  ]
+ },
+ {
+  "name": "Radio Musical 97.5 FM",
+  "url": "https://live.turadio.stream:7005/stream",
+  "homepage": "https://radiomusical.com/",
+  "logoUrl": "https://radiomusical.com/wp-content/uploads/2020/11/logo-musical.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Radio Hit 104.7 FM",
+  "url": "https://live.turadio.stream:7004/stream",
+  "homepage": "https://1047hit.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/5/27395.v9.png",
+  "country": "CR",
+  "tags": [
+   "éxitos"
+  ]
+ },
+ {
+  "name": "Radio Sinfonola 90.3 FM",
+  "url": "https://live.turadio.stream:9972/;",
+  "homepage": "https://radiosinfonola.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/6/118746.v5.png",
+  "country": "CR",
+  "tags": [
+   "clásicos",
+   "latina"
+  ]
+ },
+ {
+  "name": "Radio Stereo Visión 98.3 FM",
+  "url": "https://live.turadio.stream:7009/stream",
+  "homepage": "http://www.estereovision.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/2/127882.v3.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Pura Vida 106.3 FM",
+  "url": "https://live.turadio.stream:7008/;",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/118689.v5.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Radio San Carlos 1430 AM",
+  "url": "https://live.turadio.stream:7010/;",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/7/118747.v4.png",
+  "country": "CR",
+  "tags": [
+   "regional"
+  ]
+ },
+ {
+  "name": "Urbano 106 (105.9 FM)",
+  "url": "https://usa18.fastcast4u.com/proxy/rmoohhrw?mp=/1",
+  "homepage": "https://www.urbano106.com/",
+  "logoUrl": "https://i0.wp.com/www.urbano106.com/wp-content/uploads/2018/10/LOGO-PARA-WEBS.png",
+  "country": "CR",
+  "tags": [
+   "urbana",
+   "reggae"
+  ]
+ },
+ {
+  "name": "Amor FM 93.9",
+  "url": "https://player.hostingtico.com/proxy/8094",
+  "homepage": "https://www.amorfmcr.com/",
+  "logoUrl": "https://www.amorfmcr.com/wp-content/uploads/2020/12/cropped-Logo-Amor-FM.png",
+  "country": "CR",
+  "tags": [
+   "baladas",
+   "romántica"
+  ]
+ },
+ {
+  "name": "Radio Omega 105.1 FM",
+  "url": "https://centova.hostingtico.com:7008/;",
+  "homepage": "http://www.radioomega.fm/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/27439.v5.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "IQ Radio 105.5 FM",
+  "url": "http://rtvhd.net:9942/;",
+  "homepage": "http://www.iqmedios.com/",
+  "logoUrl": "https://cdn-radiotime-logos.tunein.com/s50287q.png",
+  "country": "CR",
+  "tags": [
+   "rock",
+   "alternativa"
+  ]
+ },
+ {
+  "name": "Super Radio 102.3 FM",
+  "url": "http://superradio.rtvhd.net:8010/stream/1/",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/27579.v7.png",
+  "country": "CR",
+  "tags": [
+   "jazz",
+   "rock"
+  ]
+ },
+ {
+  "name": "Radio Unción 106.7 FM",
+  "url": "http://radiouncion.rtvhd.net:9946/;",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/8/27578.v4.png",
+  "country": "CR",
+  "tags": [
+   "cristiana"
+  ]
+ },
+ {
+  "name": "Jazz 95.5 FM",
+  "url": "https://streaming.radio.co/s36bd2a451/listen",
+  "homepage": "https://955jazz.com/",
+  "logoUrl": "https://955jazz.com/wp-content/uploads/2022/08/Logo-Jazz.png",
+  "country": "CR",
+  "tags": [
+   "jazz"
+  ]
+ },
+ {
+  "name": "Planet 107.5 FM",
+  "url": "https://stream20.usastreams.com/8094/stream",
+  "homepage": "https://planet1075.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/4/75914.v6.png",
+  "country": "CR",
+  "tags": [
+   "rock"
+  ]
+ },
+ {
+  "name": "Radio 107.5 Real Rock",
+  "url": "http://65.60.45.74:8400/;stream/1;",
+  "homepage": "http://www.radio1075.com/",
+  "logoUrl": "http://www.radio1075.com/assets/img/basic/logo2.png",
+  "country": "CR",
+  "tags": [
+   "rock"
+  ]
+ },
+ {
+  "name": "Elite Radio 88.5 FM",
+  "url": "https://stream20.usastreams.com/8008/stream",
+  "homepage": "https://eliteradiocr.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/7/119357.v1.png",
+  "country": "CR",
+  "tags": [
+   "romántica"
+  ]
+ },
+ {
+  "name": "Radio Fides 93.1 FM",
+  "url": "https://stream20.usastreams.com/8004/;",
+  "homepage": "https://radiofides.co.cr/",
+  "logoUrl": "https://radiofides.co.cr/wp-content/uploads/2026/08/cropped-icono-web-fides-192x192.png",
+  "country": "CR",
+  "tags": [
+   "católica"
+  ]
+ },
+ {
+  "name": "Radio María 100.7 FM",
+  "url": "http://dreamsiteradiocp2.com:8044/stream",
+  "homepage": "http://www.radiomaria.cr/",
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "católica"
+  ]
+ },
+ {
+  "name": "Faro del Caribe 97.1 FM / 1080 AM",
+  "url": "https://sp.unoredcdn.net/8032/stream",
+  "homepage": "https://www.farodelcaribe.org/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/0/27560.v8.png",
+  "country": "CR",
+  "tags": [
+   "cristiana"
+  ]
+ },
+ {
+  "name": "Radio Universidad 96.7 FM (UCR)",
+  "url": "https://r90.letio.com/io/?gs=8120&gsm=8120&type=live.m3u8",
+  "homepage": "https://radios.ucr.ac.cr/",
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "cultural",
+   "noticias"
+  ]
+ },
+ {
+  "name": "Radio U 101.9 FM (UCR)",
+  "url": "https://r90.letio.com/io/?gs=8126&gsm=8126&type=live.m3u8",
+  "homepage": "https://radios.ucr.ac.cr/",
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "alternativa",
+   "juvenil"
+  ]
+ },
+ {
+  "name": "Radio 870 AM (UCR)",
+  "url": "https://r90.letio.com/io/?gs=8124&gsm=8124&type=live.m3u8",
+  "homepage": "https://radios.ucr.ac.cr/",
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "cultural",
+   "AM"
+  ]
+ },
+ {
+  "name": "Radio Nacional 101.5 FM",
+  "url": "http://54.39.98.208:8000/crr",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/5/27945.v9.png",
+  "country": "CR",
+  "tags": [
+   "cultural",
+   "noticias"
+  ]
+ },
+ {
+  "name": "Colosal Stereo 88.3 FM",
+  "url": "https://5eac7b031d945.streamlock.net/canal3/canal3/playlist.m3u8",
+  "homepage": "https://colosalstereo.com/",
+  "logoUrl": "https://colosalstereo.com/IMG/BotonRadio.png",
+  "country": "CR",
+  "tags": [
+   "tropical",
+   "latina"
+  ]
+ },
+ {
+  "name": "Radio Centro 96.3 FM",
+  "url": "https://radio.standishco.com:8200/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/7/27967.v5.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Radio 88 Stereo 88.7 FM",
+  "url": "https://stream.zeno.fm/q7s0apzt1p8uv",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/2/28002.v7.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Radio Casino 98.3 FM",
+  "url": "https://host.rowrigo.com/radio/8090/radiocasino",
+  "homepage": "https://radiocasino.net/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/5/27705.v6.png",
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Limón"
+  ]
+ },
+ {
+  "name": "Onda Brava 104.1 FM (Liberia)",
+  "url": "https://cast4.my-control-panel.com/proxy/ondabra3/stream",
+  "homepage": null,
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Guanacaste"
+  ]
+ },
+ {
+  "name": "Guanacaste FM 106.1",
+  "url": "https://stream10.usastreams.com/8008/guanacastefm",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/81549.v22.png",
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Guanacaste"
+  ]
+ },
+ {
+  "name": "Zoom Radio 91.9 FM",
+  "url": "http://190.0.226.17:8000/stream/1/",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/3/118803.v5.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "FM Globo 100.3",
+  "url": "http://stream.fmglobocr.com:8000/radio.mp3",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/27649.v12.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Stereo Vida 102.1 FM",
+  "url": "https://stream.zeno.fm/5et6h417m5zuv",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/99299.v6.png",
+  "country": "CR",
+  "tags": [
+   "cristiana"
+  ]
+ },
+ {
+  "name": "Life FM 89.5",
+  "url": "https://radio.zarza.com/proxy/life?mp=/stream",
+  "homepage": "https://lifemedios.com/",
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "cristiana"
+  ]
+ },
+ {
+  "name": "Control Music 88.2 FM",
+  "url": "https://stream.zenolive.com/47m7nuzbrfeuv",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/3/27403.v5.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Radio BestMusic 90.1 FM",
+  "url": "https://radioscanal10.radiosportstv.online/8150/stream",
+  "homepage": null,
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Radio Legend 107.7 FM",
+  "url": "http://82.145.41.50:13472/;",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/2/82352.v32.png",
+  "country": "CR",
+  "tags": [
+   "clásicos"
+  ]
+ },
+ {
+  "name": "Radio Turrialba 107.7",
+  "url": "https://stream.zeno.fm/4nmxaa0n9bhvv",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/3/119063.v1.png",
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Turrialba"
+  ]
+ },
+ {
+  "name": "Pococí FM 88.1",
+  "url": "https://host.rowrigo.com/radio/8040/radio.mp3",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/1/119061.v1.png",
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Limón"
+  ]
+ },
+ {
+  "name": "Francismar 87.9 FM",
+  "url": "https://www.radiofrancismar.com/radio/",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/0/159620.v3.png",
+  "country": "CR",
+  "tags": [
+   "regional"
+  ]
+ },
+ {
+  "name": "BBN Radio 910 AM",
+  "url": "https://streams.radiomast.io/844b0a81-f4b9-485e-adaa-aab8d3ea9f7f",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/4/32384.v6.png",
+  "country": "CR",
+  "tags": [
+   "cristiana"
+  ]
+ },
+ {
+  "name": "Radio Sonora 700 AM",
+  "url": "https://stream20.usastreams.com/8022/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/2/118802.v3.png",
+  "country": "CR",
+  "tags": [
+   "noticias"
+  ]
+ },
+ {
+  "name": "Radio La Gigante 800 AM",
+  "url": "https://radiolatina.info:10989/;",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/6/27566.v5.png",
+  "country": "CR",
+  "tags": [
+   "noticias"
+  ]
+ },
+ {
+  "name": "Cristal 980 AM",
+  "url": "https://d2rmd2tzik5zvz.cloudfront.net/planchaton.m3u8",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/4/118984.v3.png",
+  "country": "CR",
+  "tags": [
+   "AM"
+  ]
+ },
+ {
+  "name": "Radio Metrópoli 1020 AM",
+  "url": "https://centova.hostingtico.com:7004/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/1/119351.v4.png",
+  "country": "CR",
+  "tags": [
+   "AM"
+  ]
+ },
+ {
+  "name": "Radio Sideral 1340 AM",
+  "url": "http://cdn4.onstream.audio:9125/sideral",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/2/119442.v3.png",
+  "country": "CR",
+  "tags": [
+   "AM"
+  ]
+ },
+ {
+  "name": "Radio Paraíso 530 AM",
+  "url": "https://centova.hostingtico.com:7050/stream/1/",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/0/119220.v6.png",
+  "country": "CR",
+  "tags": [
+   "AM"
+  ]
+ },
+ {
+  "name": "Radio Nostalgias",
+  "url": "https://guri.tepuyserver.net/8084/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/7/92757.v11.png",
+  "country": "CR",
+  "tags": [
+   "clásicos"
+  ]
+ },
+ {
+  "name": "Radio Zona Latina",
+  "url": "https://guri.tepuyserver.net/8068/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/4/88074.v20.png",
+  "country": "CR",
+  "tags": [
+   "latina"
+  ]
+ },
+ {
+  "name": "506 La Radio Interactiva",
+  "url": "https://guri.tepuyserver.net/8072/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/79859.v34.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "La Mega",
+  "url": "https://laradio.stream/proxy/lamega/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/8/92528.v6.png",
+  "country": "CR",
+  "tags": [
+   "música"
+  ]
+ },
+ {
+  "name": "Radio Sinaí",
+  "url": "https://centova12.instainternet.com/proxy/sinaicr/stream;",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/27999.v7.png",
+  "country": "CR",
+  "tags": [
+   "cristiana"
+  ]
+ },
+ {
+  "name": "Radio Mil Recuerdos Stereo",
+  "url": "https://sechin.grupocentroserver.com/radio/8060/radio.mp3",
+  "homepage": "https://www.radiomilrecuerdos.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/4/109904.v7.png",
+  "country": "CR",
+  "tags": [
+   "clásicos"
+  ]
+ },
+ {
+  "name": "Radio Bahía Puntarenense",
+  "url": "https://s40.myradiostream.com/20178/;",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/4/27594.v7.png",
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Puntarenas"
+  ]
+ },
+ {
+  "name": "Radio Puntarenas 91.9 FM",
+  "url": "https://host.rowrigo.com:8010/radiopuntarenas",
+  "homepage": null,
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Puntarenas"
+  ]
+ },
+ {
+  "name": "Radio Malpaís",
+  "url": "https://stm1.hostingtico.com:8006/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/1/119131.v2.png",
+  "country": "CR",
+  "tags": [
+   "regional"
+  ]
+ },
+ {
+  "name": "Radio Diriá",
+  "url": "https://stream.zeno.fm/xk0xpwtc4ttvv.mp3",
+  "homepage": "https://radiodiria.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/1/27701.v16.png",
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Guanacaste"
+  ]
+ },
+ {
+  "name": "Radio Nosara",
+  "url": "https://sonicpanel.zonaradio.net/8038/stream",
+  "homepage": "https://www.radiotvnosara.online/",
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Guanacaste"
+  ]
+ },
+ {
+  "name": "Radio Santa Cruz Estéreo",
+  "url": "https://dattavolt.com/8356/stream/1/",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/1/127871.v1.png",
+  "country": "CR",
+  "tags": [
+   "regional",
+   "Guanacaste"
+  ]
+ },
+ {
+  "name": "Radio Cultural de Turrialba",
+  "url": "https://host.rowrigo.com:8150/radioculturalturrialba",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/27549.v10.png",
+  "country": "CR",
+  "tags": [
+   "cultural",
+   "regional"
+  ]
+ },
+ {
+  "name": "Radio Cultural Pérez Zeledón",
+  "url": "https://stream.zeno.fm/lpqpfx592t2uv",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/1/27951.v5.png",
+  "country": "CR",
+  "tags": [
+   "cultural",
+   "regional"
+  ]
+ },
+ {
+  "name": "Radio Cultural de Puriscal",
+  "url": "https://stream.zeno.fm/ucos1vhzikbtv",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/7/27957.v14.png",
+  "country": "CR",
+  "tags": [
+   "cultural",
+   "regional"
+  ]
+ },
+ {
+  "name": "Radio Cultural Tilarán",
+  "url": "https://stream.zeno.fm/4he9aae3mv8uv",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/8/119888.v3.png",
+  "country": "CR",
+  "tags": [
+   "cultural",
+   "regional"
+  ]
+ },
+ {
+  "name": "Radio Cultural Siquirres",
+  "url": "https://papayin-rowrigos.radioca.st/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/1/119681.v2.png",
+  "country": "CR",
+  "tags": [
+   "cultural",
+   "regional"
+  ]
+ },
+ {
+  "name": "Radio Cultural Maleku",
+  "url": "https://stream.zeno.fm/btufrmu8cm0uv",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/4/119974.v3.png",
+  "country": "CR",
+  "tags": [
+   "cultural",
+   "regional"
+  ]
+ },
+ {
+  "name": "Radio Bijagua",
+  "url": "https://host.rowrigo.com/radio/8170/radiobijagua",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/9/111639.v2.png",
+  "country": "CR",
+  "tags": [
+   "regional"
+  ]
+ },
+ {
+  "name": "Guatuso Radio",
+  "url": "https://centova01.logicahost.com.br:20001/stream",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/0/119070.v4.png",
+  "country": "CR",
+  "tags": [
+   "regional"
+  ]
+ },
+ {
+  "name": "Classics Pop & Rock",
+  "url": "https://c9.radioboss.fm:18035/stream",
+  "homepage": "https://www.classicspoprock.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/3/27703.v15.png",
+  "country": "CR",
+  "tags": [
+   "rock",
+   "clásicos",
+   "web"
+  ]
+ },
+ {
+  "name": "Tiquicia Rock",
+  "url": "https://usa19.fastcast4u.com:5860/;",
+  "homepage": "https://tiquiciarock.com/",
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/6/132896.v1.png",
+  "country": "CR",
+  "tags": [
+   "rock",
+   "web"
+  ]
+ },
+ {
+  "name": "Mundo Rock Radio",
+  "url": "https://as100.globalhost1.com/8046/stream",
+  "homepage": "https://radio.mundorockcr.com/",
+  "logoUrl": null,
+  "country": "CR",
+  "tags": [
+   "rock",
+   "web"
+  ]
+ },
+ {
+  "name": "Clásicos de Costa Rica",
+  "url": "https://phoebe.streamerr.co:2100/;",
+  "homepage": null,
+  "logoUrl": "https://cdn.onlineradiobox.com/img/l/2/93512.v3.png",
+  "country": "CR",
+  "tags": [
+   "clásicos",
+   "web"
+  ]
+ },
+ {
+  "name": "Radio Frecuencia Tierra",
+  "url": "http://68.235.35.243:9008/stream",
+  "homepage": "http://www.frecuenciatierra.com/",
+  "logoUrl": "https://www.frecuenciatierra.com/wp-content/uploads/2012/11/cropped-cuadrado-125-x-1251-180x180.png",
+  "country": "CR",
+  "tags": [
+   "regional",
+   "web"
+  ]
+ },
+ {
+  "name": "Visiticas (infantil)",
+  "url": "https://radio.triptica.com/listen/visiticas/visiticas.aac",
+  "homepage": "https://visiticas.com/",
+  "logoUrl": "https://visiticas.com/images/visiticas-logo-600.png",
+  "country": "CR",
+  "tags": [
+   "infantil",
+   "navidad",
+   "web"
+  ]
+ }
+]

@@ -38,6 +38,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
     Peliculas("Películas", Icons.Filled.Movie),
     Series("Series", Icons.Filled.Tv),
     Musica("Música", Icons.Filled.MusicNote),
+    Radio("Radio", Icons.Filled.Radio),
     Buscar("Buscar", Icons.Filled.Search),
     Descargas("Descargas", Icons.Filled.DownloadForOffline),
     Ajustes("Ajustes", Icons.Filled.Settings),
@@ -160,6 +161,7 @@ fun HomeScreen(
                     Tab.Peliculas -> MovieGrid(library.movies.sortedBy { it.title.lowercase() }, api, prefs, nav)
                     Tab.Series -> SeriesGrid(library, api, nav)
                     Tab.Musica -> MusicTab(library, api, nav, prefs.isAdmin)
+                    Tab.Radio -> RadioTab(api)
                     Tab.Buscar -> SearchTab(library, api, nav)
                     Tab.Descargas -> DownloadsTab(api, nav) { d ->
                         val item = library.byId(d.id) ?: MediaItem.fromJson(d.item)
