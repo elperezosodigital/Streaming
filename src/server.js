@@ -330,7 +330,7 @@ function serveFile(file, req, res, extraHeaders = {}) {
     const etag = `"${st.size}-${Math.round(st.mtimeMs)}"`;
     if (req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, ETag: etag, ...extraHeaders });
-    fs.createReadStream(file).pipe(res);
+    pipeFile(file, res);
   });
 }
 
@@ -476,7 +476,34 @@ function readBody(req) {
 }
 
 // Streaming con soporte de "Range": permite adelantar/retroceder sin descargar todo.
+// Si el archivo ya no está donde la biblioteca lo vio (lo movieron, borraron o el disco no está),
+// se responde 404 en vez de dejar que el error tumbe todo el servidor. Prueba también la ruta con
+// la ñ/tildes en la otra forma Unicode (los nombres copiados desde un Mac vienen "descompuestos").
+function existingPath(file) {
+  for (const f of [file, file.normalize('NFC'), file.normalize('NFD')]) {
+    try { if (fs.statSync(f).isFile()) return f; } catch {}
+  }
+  return null;
+}
+
+function pipeFile(file, res, opts) {
+  const stream = fs.createReadStream(file, opts);
+  stream.on('error', (e) => {
+    console.error(`No se pudo leer ${file}: ${e.message}`);
+    if (!res.headersSent) sendJSON(res, 404, { error: 'El archivo ya no está en el disco' });
+    else res.destroy();
+  });
+  stream.pipe(res);
+  return stream;
+}
+
 function streamFile(item, req, res) {
+  const file = existingPath(item.file);
+  if (!file) {
+    console.error(`Falta el archivo: ${item.file}`);
+    return sendJSON(res, 404, { error: 'El archivo ya no está en el disco. Vuelve a escanear la biblioteca.' });
+  }
+  item = { ...item, file };
   const size = item.size;
   const range = req.headers.range;
   const headers = { 'Content-Type': item.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
@@ -484,7 +511,9 @@ function streamFile(item, req, res) {
   if (!range) {
     res.writeHead(200, { ...headers, 'Content-Length': size });
     if (req.method === 'HEAD') return res.end();
-    return fs.createReadStream(item.file).pipe(res);
+    const stream = pipeFile(item.file, res);
+    req.on('close', () => stream.destroy());
+    return;
   }
 
   const m = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -499,8 +528,7 @@ function streamFile(item, req, res) {
 
   res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
   if (req.method === 'HEAD') return res.end();
-  const stream = fs.createReadStream(item.file, { start, end });
-  stream.pipe(res);
+  const stream = pipeFile(item.file, res, { start, end });
   req.on('close', () => stream.destroy());
 }
 
