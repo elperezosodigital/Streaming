@@ -94,3 +94,21 @@ test('un MKV se ve en el iPhone como HLS, y se puede saltar al final', { skip: !
   assert.strictEqual(first.status, 200);
   assert.ok((await first.arrayBuffer()).byteLength > 10000);
 });
+
+test('GPU: se decodifica con lo que se probó (D3D11 primero en Windows), nunca con "-hwaccel auto"', () => {
+  const { buildHlsArgs } = require('../src/hls');
+  const { caps, buildArgs, decoderCandidates } = require('../src/transcode');
+  assert.deepEqual(decoderCandidates('h264_qsv', 'win32'), ['d3d11va', 'dxva2']);
+  assert.deepEqual(decoderCandidates('h264_nvenc', 'win32'), ['cuda', 'd3d11va', 'dxva2']);
+  const saved = { ...caps };
+  try {
+    const item = { kind: 'video', file: 'T:\\Movies\\Venom.mkv', title: 'Venom' };
+    const hevc = { video: 'hevc', width: 3840, hdr: true };
+    Object.assign(caps, { encoder: 'h264_qsv', hwaccel: true, decoder: 'd3d11va', qsvFull: false });
+    assert.match(buildHlsArgs(item, hevc, '720', 0, '/tmp/x').join(' '), /-hwaccel d3d11va /);
+    assert.match(buildArgs(item.file, hevc, 0, '720').join(' '), /-hwaccel d3d11va /);
+    caps.decoder = null; // ninguna forma de decodificar en la GPU funcionó: con el procesador, sin errores
+    assert.doesNotMatch(buildHlsArgs(item, hevc, '720', 0, '/tmp/x').join(' '), /-hwaccel/);
+    assert.doesNotMatch(buildArgs(item.file, hevc, 0, '720').join(' '), /-hwaccel/);
+  } finally { Object.assign(caps, saved); }
+});
