@@ -189,6 +189,13 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     suspend fun deleteRequest(id: String) { request("/api/requests/$id", "DELETE") }
 
+    // Alexa: vincular un Echo a este perfil con un código de 4 números.
+    data class AlexaStatus(val linked: Int, val enabled: Boolean, val code: String?)
+    private fun alexa(j: JSONObject) = AlexaStatus(j.optInt("linked"), j.optBoolean("enabled", true), j.optString("code").ifBlank { null })
+    suspend fun alexaStatus() = alexa(getJson("/api/me/alexa"))
+    suspend fun alexaCode() = alexa(JSONObject(request("/api/me/alexa", "POST")))
+    suspend fun alexaUnlink() = alexa(JSONObject(request("/api/me/alexa", "DELETE")))
+
     // ---------- Descargas (contrato acordado con el servidor) ----------
 
     /** Pide al servidor que prepare el MP4 para descargar. q = original|1080|720|480. */

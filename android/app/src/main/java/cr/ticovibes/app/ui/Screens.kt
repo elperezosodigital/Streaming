@@ -362,7 +362,8 @@ private fun SettingsTab(
             TvButton("Cambiar servidor", Icons.Filled.Dns, primary = false, onClick = onChangeServer)
         }
         SectionTitle("Siri y Alexa")
-        Text("Ponle un nombre a este aparato (por ejemplo Sala o Cuarto) y di: \"Alexa, pídele a TicoVibes que ponga Shrek en la Sala\".", color = CR.Texto2)
+        if (prefs.isLoggedIn) AlexaLink(api)
+        Text("Ponle un nombre a este aparato (por ejemplo Sala o Cuarto) y di: \"Alexa, pídele a tico vibes que ponga Shrek en la Sala\".", color = CR.Texto2)
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(device, { device = it.take(40) }, label = { Text("Nombre de este aparato") }, singleLine = true,
@@ -376,6 +377,54 @@ private fun SettingsTab(
             TvButton("Buscar actualización", Icons.Filled.SystemUpdate, primary = false, onClick = onCheckUpdate)
         }
     }
+}
+
+/** Alexa: dice si este perfil ya tiene un Echo vinculado y, si no, cómo vincularlo con un código. */
+@Composable
+private fun AlexaLink(api: Api) {
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf<Api.AlexaStatus?>(null) }
+    var code by remember { mutableStateOf<String?>(null) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    fun load() = scope.launch {
+        runCatching { api.alexaStatus() }.onSuccess { s ->
+            if ((status?.linked ?: 0) < s.linked) code = null
+            status = s
+        }
+    }
+    LaunchedEffect(Unit) { load() }
+    val s = status ?: return
+    if (!s.enabled) return
+    if (s.linked > 0) {
+        Text(if (s.linked == 1) "✓ Tienes un Echo vinculado a tu perfil." else "✓ Tienes ${s.linked} Echo vinculados a tu perfil.", fontWeight = FontWeight.Bold)
+        Text("Cuando le pides una serie a Alexa, sigue donde tú ibas.", color = CR.Texto2)
+    } else {
+        Text("Ningún Echo usa tu perfil todavía. Para vincularlo:", fontWeight = FontWeight.Bold)
+        Text("1. Toca \"Sacar código\".\n2. Dile a tu Echo: \"Alexa, pídele a tico vibes vincular el código …\"\n3. El código sirve 10 minutos y una sola vez.", color = CR.Texto2)
+    }
+    code?.let {
+        Spacer(Modifier.height(8.dp))
+        Text(it.toList().joinToString(" "), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+        Text("\"Alexa, pídele a tico vibes vincular el código $it\"", fontWeight = FontWeight.SemiBold)
+    }
+    Spacer(Modifier.height(8.dp))
+    Row {
+        TvButton(if (s.linked > 0) "Vincular otro Echo" else "Sacar código", Icons.Filled.RecordVoiceOver, primary = s.linked == 0) {
+            scope.launch { runCatching { api.alexaCode() }.onSuccess { code = it.code; msg = null }.onFailure { msg = "No se pudo: ${it.message}" } }
+        }
+        if (code != null) {
+            Spacer(Modifier.width(12.dp))
+            TvButton("Ya se lo dije: revisar", Icons.Filled.Refresh, primary = false) { load() }
+        }
+        if (s.linked > 0) {
+            Spacer(Modifier.width(12.dp))
+            TvButton("Desvincular", Icons.Filled.Delete, primary = false) {
+                scope.launch { runCatching { api.alexaUnlink() }.onSuccess { status = it.copy(enabled = true); code = null } }
+            }
+        }
+    }
+    msg?.let { Text(it, color = CR.Dorado) }
+    Spacer(Modifier.height(14.dp))
 }
 
 // ---------- Detalle ----------
