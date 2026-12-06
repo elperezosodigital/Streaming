@@ -260,13 +260,17 @@ class Api(serverUrl: String, private val password: String, private val token: St
         /** Lo que contesta /api/setup: las otras direcciones que anuncia el servidor. */
         data class Probe(val publicUrl: String, val privateUrl: String, val lanUrls: List<String> = emptyList())
 
-        /** ¿Responde TicoVibes en esta dirección antes de [timeoutMs]? null = no contesta. */
-        fun probe(serverUrl: String, timeoutMs: Int = 2500): Probe? = runCatching {
+        /**
+         * ¿Responde TicoVibes en esta dirección antes de [timeoutMs]? null = no contesta.
+         * [strict]: exigir que sea TicoVibes (al buscar en la red de la casa).
+         */
+        fun probe(serverUrl: String, timeoutMs: Int = 2500, strict: Boolean = false): Probe? = runCatching {
             val conn = URL(normalize(serverUrl) + "/api/setup").openConnection() as HttpURLConnection
             try {
                 conn.connectTimeout = timeoutMs; conn.readTimeout = timeoutMs
                 if (conn.responseCode !in 200..299) return@runCatching null
                 val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                if (strict && !o.has("needsSetup")) return@runCatching null
                 val lan = o.optJSONArray("lanUrls")
                 Probe(if (o.isNull("publicUrl")) "" else o.optString("publicUrl", ""),
                       if (o.isNull("privateUrl")) "" else o.optString("privateUrl", ""),

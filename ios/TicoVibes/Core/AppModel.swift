@@ -60,14 +60,27 @@ final class AppModel {
     /// Direcciones de la casa (Wi-Fi/cable) que anuncia el servidor: se prueban primero.
     private(set) var lanServers: [String] { didSet { ud.set(lanServers, forKey: "lanServers") } }
 
-    /// Guarda lo que anuncia el servidor; true si apareció una dirección de la casa nueva.
+    /// Guarda lo que anuncia el servidor; true si apareció una dirección nueva (de la casa o de
+    /// Tailscale) que hay que probar: así, si el servidor se muda, la app la encuentra sola.
     private func learn(_ info: Api.Probe) -> Bool {
         if let pub = info.publicUrl, !pub.isEmpty { awayText = pub }
-        if let priv = info.privateUrl, !priv.isEmpty { rememberServer(priv) }
+        var privNueva = false
+        if let priv = info.privateUrl, !priv.isEmpty, let u = Api.normalize(priv)?.absoluteString {
+            privNueva = !knownServers.contains(u) && u != Api.normalize(awayText)?.absoluteString
+            rememberServer(priv)
+        }
         let lan = (info.lanUrls ?? []).compactMap { Api.normalize($0)?.absoluteString }
         let nueva = lan.contains { !lanServers.contains($0) }
         if !lan.isEmpty { lanServers = Array(lan.prefix(3)) }
-        return nueva
+        return nueva || privNueva
+    }
+
+    /// La dirección escrita ya no contesta pero otra con todo el contenido sí (p. ej. el servidor
+    /// se mudó de PC): se guarda la nueva como dirección escrita y se olvida la vieja.
+    private func adoptServer(_ nueva: URL, old: URL) {
+        guard nueva != old, nueva != Api.normalize(awayText) else { return }
+        serverText = nueva.absoluteString
+        knownServers = [nueva.absoluteString] + knownServers.filter { $0 != old.absoluteString && $0 != nueva.absoluteString }
     }
 
     /// Elige por dónde hablar con el servidor: prueba a la vez la casa (lo que anuncia el servidor),
@@ -95,6 +108,7 @@ final class AppModel {
                 let nueva = learn(info)
                 activeURL = list[i]
                 away = list[i] == Api.normalize(awayText)
+                if let w = list.firstIndex(of: home), answers[w] == nil { adoptServer(list[i], old: home) }
                 if !nueva || lanServers.contains(list[i].absoluteString) { break }
             } else if let out = awayURL, let info = await Api.probe(out, timeout: 6) {
                 let nueva = learn(info)
