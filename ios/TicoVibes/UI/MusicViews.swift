@@ -17,13 +17,17 @@ enum MusicList: String, Hashable, CaseIterable {
 }
 
 struct MusicHomeView: View {
+    @State private var query = ""
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         let lib = app.library
+        let q = query.trimmingCharacters(in: .whitespaces)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if lib.music.isEmpty {
+                if !q.isEmpty {
+                    MusicSearchResults(query: q)
+                } else if lib.music.isEmpty {
                     Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
                         .foregroundStyle(pal.muted).padding()
                     NavigationLink { RequestsView() } label: { Label("Pedir música", systemImage: "text.badge.plus") }
@@ -75,6 +79,7 @@ struct MusicHomeView: View {
                 }
             }
         }
+        .searchable(text: $query, prompt: "Artistas, álbumes o canciones")
         .navigationTitle("Música")
         .ticoScreen()
         .mediaDestinations()
@@ -86,6 +91,71 @@ struct MusicHomeView: View {
             case .atmos: AlbumsView(title: "Dolby Atmos", albums: lib.atmosAlbums, root: false)
             }
         }
+    }
+}
+
+/// Resultados del buscador de Música, como en Apple Music: Artistas, Álbumes y Canciones.
+/// No distingue mayúsculas ni tildes ("cancion" encuentra "Canción").
+struct MusicSearchResults: View {
+    let query: String
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let lib = app.library
+        let hit: (String) -> Bool = { $0.localizedStandardContains(query) }
+        let artists = Array(lib.artists.filter(hit).prefix(8))
+        let albums = Array(lib.albums.filter { hit($0.title) || hit($0.artist) }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }.prefix(12))
+        let songs = Array(lib.songs.filter { hit($0.title) || hit($0.songArtist) || hit($0.albumName) }.prefix(60))
+        VStack(alignment: .leading, spacing: 0) {
+            if artists.isEmpty && albums.isEmpty && songs.isEmpty {
+                Text("Nada coincide con “\(query)”.").foregroundStyle(pal.muted).padding()
+            }
+            if !artists.isEmpty {
+                sectionTitle("Artistas", pal)
+                ForEach(artists, id: \.self) { name in
+                    NavigationLink(value: ArtistRef(name: name)) {
+                        HStack(spacing: 12) {
+                            let first = lib.albums(by: name).first
+                            ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
+                                .frame(width: 48, height: 48).clipShape(Circle())
+                            Text(name).foregroundStyle(pal.fg).lineLimit(1)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal)
+                    Divider().overlay(pal.panel).padding(.leading, 76)
+                }
+            }
+            if !albums.isEmpty {
+                sectionTitle("Álbumes", pal)
+                AlbumGrid(albums: albums)
+            }
+            if !songs.isEmpty {
+                sectionTitle("Canciones", pal)
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+                        Button { AudioPlayer.shared.play(songs, startAt: i) } label: {
+                            SongRow(song: s, showArt: true).padding(.vertical, 6)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { queueMenu(s) }
+                        Divider().overlay(pal.panel).padding(.leading, 58)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+        .padding(.bottom, 20)
+    }
+
+    private func sectionTitle(_ text: String, _ pal: TicoPalette) -> some View {
+        Text(text).font(.title2.weight(.bold)).foregroundStyle(pal.fg)
+            .padding(.horizontal).padding(.top, 16).padding(.bottom, 8)
     }
 }
 
