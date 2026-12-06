@@ -146,6 +146,22 @@ struct Api {
         }
     }
 
+    // MARK: Radio en vivo
+
+    func radio() async throws -> [Station] {
+        struct R: Codable { let stations: [Station] }
+        let r: R = try await get("/api/radio")
+        return r.stations
+    }
+
+    /// Señal de la emisora (pasa por el servidor, así funciona en casa, por Tailscale o por internet).
+    func radioURL(_ item: MediaItem) -> URL { url("/radio/\(item.stationId)") }
+
+    func radioLogoURL(_ item: MediaItem) -> URL? {
+        guard let logo = item.backdrop, !logo.isEmpty else { return nil }
+        return logo.hasPrefix("http") ? URL(string: logo) : url(logo)
+    }
+
     // MARK: Pedidos de música
 
     func requests() async throws -> [MusicRequest] { try await get("/api/requests") }

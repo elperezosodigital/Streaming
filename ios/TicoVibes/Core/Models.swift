@@ -175,6 +175,33 @@ struct LibraryResponse: Codable {
 
 struct OptimizedJob: Codable { let status: String? }
 
+/// Emisora de radio en vivo (la agrega el administrador en la web). La señal pasa por el servidor.
+struct Station: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let tags: [String]?
+    let logo: String?       // /api/radio/<id>/logo
+    let stream: String?     // /radio/<id>
+
+    var tagline: String {
+        let t = (tags ?? []).prefix(3).joined(separator: " · ")
+        return t.isEmpty ? "Radio en vivo" : t
+    }
+}
+
+extension MediaItem {
+    /// Una emisora como elemento de la cola del reproductor de música (kind "radio").
+    init(station s: Station) {
+        id = "radio:" + s.id; kind = "radio"; category = nil; title = s.name; folder = nil; ext = nil
+        needsTranscode = nil; mtime = nil; year = nil; plot = nil; duration = nil; showId = nil; showName = nil
+        season = nil; episode = nil; artist = s.tagline; albumArtist = nil; album = "Radio en vivo"; track = nil; disc = nil
+        subtitles = nil; genres = s.tags; rating = nil; backdrop = s.logo; width = nil; height = nil; hdr = nil
+        audioCodec = nil; channels = nil; atmos = nil; size = nil
+    }
+    var isRadio: Bool { kind == "radio" }
+    var stationId: String { id.hasPrefix("radio:") ? String(id.dropFirst(6)) : id }
+}
+
 /// Pedido de música ("¿me agregas este álbum?").
 struct MusicRequest: Codable, Identifiable, Hashable {
     let id: String

@@ -25,6 +25,21 @@ struct MusicHomeView: View {
         let q = query.trimmingCharacters(in: .whitespaces)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if q.isEmpty {
+                    NavigationLink { RadioView() } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "radio").font(.title3).foregroundStyle(pal.accent).frame(width: 30)
+                            Text("Radio en vivo").font(.title3).foregroundStyle(pal.fg)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+                        }
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal)
+                    Divider().overlay(pal.panel).padding(.leading, 60)
+                }
                 if !q.isEmpty {
                     MusicSearchResults(query: q)
                 } else if lib.music.isEmpty {
@@ -361,14 +376,18 @@ struct MiniPlayer: View {
         if let song = player.current {
             HStack(spacing: 12) {
                 Group {
-                    if let img = player.artwork { Image(uiImage: img).resizable().scaledToFill() }
-                    else { ZStack { pal.panel; Image(systemName: "music.note").foregroundStyle(pal.muted) } }
+                    if let img = player.artwork {
+                        if song.isRadio { ZStack { Color.white; Image(uiImage: img).resizable().scaledToFit().padding(3) } }
+                        else { Image(uiImage: img).resizable().scaledToFill() }
+                    }
+                    else { ZStack { pal.panel; Image(systemName: song.isRadio ? "radio" : "music.note").foregroundStyle(pal.muted) } }
                 }
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(song.title).font(.subheadline.weight(.semibold)).foregroundStyle(pal.fg).lineLimit(1)
-                    Text(song.songArtist).font(.caption).foregroundStyle(pal.muted).lineLimit(1)
+                    Text(song.isRadio ? "● En vivo · " + (player.liveTitle ?? song.songArtist) : song.songArtist)
+                        .font(.caption).foregroundStyle(pal.muted).lineLimit(1)
                 }
                 Spacer()
                 Button { player.togglePlay() } label: {
@@ -406,8 +425,11 @@ struct NowPlayingView: View {
                     QueueList().transition(.opacity)
                 } else {
                     Group {
-                        if let img = player.artwork { Image(uiImage: img).resizable().scaledToFit() }
-                        else { ZStack { pal.panel; Image(systemName: "music.note").font(.system(size: 80)).foregroundStyle(pal.muted) }.aspectRatio(1, contentMode: .fit) }
+                        if let img = player.artwork {
+                            if player.isRadio { ZStack { Color.white; Image(uiImage: img).resizable().scaledToFit().padding(30) }.aspectRatio(1, contentMode: .fit) }
+                            else { Image(uiImage: img).resizable().scaledToFit() }
+                        }
+                        else { ZStack { pal.panel; Image(systemName: player.isRadio ? "radio" : "music.note").font(.system(size: 80)).foregroundStyle(pal.muted) }.aspectRatio(1, contentMode: .fit) }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
@@ -419,12 +441,21 @@ struct NowPlayingView: View {
                 if let song = player.current {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title).font(.title3.weight(.bold)).lineLimit(1)
-                        Text(song.songArtist).font(.title3).foregroundStyle(pal.fg.opacity(0.7)).lineLimit(1)
+                        Text(song.isRadio ? (player.liveTitle ?? song.songArtist) : song.songArtist)
+                            .font(.title3).foregroundStyle(pal.fg.opacity(0.7)).lineLimit(song.isRadio ? 2 : 1)
                         if song.isAtmos { AtmosBadge().padding(.top, 4) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                if player.isRadio {
+                    HStack(spacing: 8) {
+                        Circle().fill(.red).frame(width: 9, height: 9).opacity(player.isPlaying ? 1 : 0.4)
+                        Text(player.isPlaying ? "EN VIVO" : "EN PAUSA").font(.footnote.weight(.bold)).foregroundStyle(pal.fg.opacity(0.8))
+                        Spacer()
+                    }
+                    .frame(height: 44)
+                } else {
                 VStack(spacing: 4) {
                     Slider(value: Binding(get: { scrub ?? player.position }, set: { scrub = $0 }),
                            in: 0...max(1, player.duration)) { editing in
@@ -437,6 +468,7 @@ struct NowPlayingView: View {
                         Text("-" + formatTime(max(0, player.duration - (scrub ?? player.position))))
                     }
                     .font(.caption.monospacedDigit()).foregroundStyle(pal.fg.opacity(0.7))
+                }
                 }
 
                 HStack {
@@ -455,6 +487,11 @@ struct NowPlayingView: View {
                 VolumeSlider().frame(height: 30)
 
                 HStack {
+                    if player.isRadio {
+                        Spacer()
+                        AirPlayButton(tint: UIColor(pal.fg)).frame(width: 30, height: 30)
+                        Spacer()
+                    } else {
                     Button { player.toggleShuffle() } label: {
                         Image(systemName: "shuffle").foregroundStyle(player.shuffled ? pal.accent : pal.fg.opacity(0.7))
                     }
@@ -468,6 +505,7 @@ struct NowPlayingView: View {
                     Spacer()
                     Button { withAnimation { showQueue.toggle() } } label: {
                         Image(systemName: "list.bullet").foregroundStyle(showQueue ? pal.accent : pal.fg.opacity(0.7))
+                    }
                     }
                 }
                 .font(.title3)

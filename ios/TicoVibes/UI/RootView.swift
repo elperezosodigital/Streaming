@@ -29,6 +29,10 @@ struct MainTabs: View {
             // En iPad y Mac: barra lateral con la biblioteca de música, como Apple Music.
             // En el iPhone estas no salen en la barra de abajo (están dentro de Música).
             TabSection("Biblioteca") {
+                Tab("Radio", systemImage: "radio", value: 16) {
+                    NavigationStack { RadioView() }.withMiniPlayer()
+                }
+                .defaultVisibility(.hidden, for: .tabBar)
                 Tab("Artistas", systemImage: "music.mic", value: 10) {
                     NavigationStack { ArtistsView().mediaDestinations() }.withMiniPlayer()
                 }
