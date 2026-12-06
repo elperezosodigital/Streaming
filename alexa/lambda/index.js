@@ -31,11 +31,12 @@ function api(path, body) {
   const url = new URL(config.serverUrl.replace(/\/$/, '') + path);
   const lib = url.protocol === 'http:' ? require('http') : require('https');
   const payload = body ? JSON.stringify(body) : null;
+  const headers = { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' };
+  if (payload) headers['Content-Length'] = Buffer.byteLength(payload);
   return new Promise((resolve, reject) => {
     const req = lib.request(url, {
       method: body ? 'POST' : 'GET',
-      headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json',
-        ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {}) },
+      headers,
       timeout: 6000, // Alexa espera máximo ~8 s
     }, (res) => {
       let text = '';
