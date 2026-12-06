@@ -191,7 +191,7 @@ test('enlace firmado: la música funciona por internet; el video solo en casa', 
 test('flac para Alexa se pide como copia AAC estéreo', async () => {
   const song = (await (await fetch(`${vbase}/api/voice/search?q=rapsodia`, { headers: bearer })).json()).results[0];
   const link = await (await fetch(`${vbase}/api/voice/link/${song.id}`, { headers: bearer })).json();
-  assert.match(link.url, /&stereo=1$/);
+  assert.match(link.url, /&stereo=1&alexa=1$/);
 });
 
 test('PIN: 5 intentos fallidos bloquean por un rato', async () => {

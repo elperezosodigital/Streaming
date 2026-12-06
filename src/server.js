@@ -9,7 +9,7 @@ const os = require('os');
 const { Library, TYPE_LABELS, idFor } = require('./library');
 const { planRelocation, buildIdMap, migrateData } = require('./relocate');
 const { JsonStore } = require('./store');
-const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo } = require('./transcode');
+const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo, streamLiveMp3 } = require('./transcode');
 const { Meta } = require('./meta');
 const { createVoice } = require('./voice');
 const { Optimizer } = require('./optimize');
@@ -859,6 +859,11 @@ async function streamItem(item, req, res, url) {
     const out = path.join(config.dataDir, 'stereo', `${item.id}.m4a`);
     let fresh = false;
     try { fresh = fs.statSync(out).mtimeMs >= item.mtime; } catch {}
+    if (!fresh && url.searchParams.get('alexa')) {
+      // Alexa: suena ya en MP3 en vivo; la copia AAC queda lista para la próxima vez.
+      makeStereo(item.file, out).catch((e) => console.error('Copia estéreo:', e.message));
+      return streamLiveMp3(item.file, req, res);
+    }
     if (!fresh) {
       try { await makeStereo(item.file, out); } catch (e) { return sendJSON(res, 500, { error: `No se pudo convertir: ${e.message}` }); }
     }

@@ -256,4 +256,17 @@ function makeStereo(file, out) {
   return job;
 }
 
-module.exports = { hasFfmpeg, probe, isAtmos, makeStereo, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, buildArgs, caps, QUALITIES };
+// MP3 en vivo para Alexa: empieza a sonar enseguida mientras la copia AAC se hace aparte.
+// (Alexa espera pocos segundos; convertir la canción entera antes de mandar nada no le da tiempo.)
+function streamLiveMp3(file, req, res) {
+  res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
+  if (req.method === 'HEAD') return res.end();
+  const ff = spawn(FFMPEG, ['-v', 'error', '-i', file, '-map', '0:a:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '256k', '-ac', '2',
+    '-ar', '44100', '-f', 'mp3', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  ff.stdout.pipe(res);
+  ff.on('error', () => res.end());
+  ff.on('close', () => res.end());
+  req.on('close', () => { try { ff.kill('SIGKILL'); } catch {} });
+}
+
+module.exports = { hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, buildArgs, caps, QUALITIES };
