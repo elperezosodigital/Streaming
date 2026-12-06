@@ -49,7 +49,7 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
 - **Versiones livianas**: en ⚙ *Bibliotecas* se marcan películas o series en 4K y TicoVibes les
   prepara una versión 1080p por adelantado, de a una y con prioridad baja. Ideal para una PC sin
   buena tarjeta gráfica: después se reproducen sin convertir nada. Se guardan en `data/optimized/`.
-- **Radio en vivo**: sección *Radio* en la web y en las apps. Arranca con 88 emisoras de Costa Rica
+- **Radio en vivo**: sección *Radio* en la web y en las apps. Arranca con 93 emisoras de Costa Rica
   (`src/radio-cr.json`); el administrador agrega más desde *Radio → Agregar emisoras*: la lista de
   Costa Rica, una búsqueda en Radio Browser (directorio gratis, sin clave) o pegando el enlace de la
   señal (también .pls, .m3u y .m3u8). La señal pasa por el servidor, así suena igual en casa, por
