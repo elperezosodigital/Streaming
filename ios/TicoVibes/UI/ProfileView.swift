@@ -74,6 +74,8 @@ struct ProfileView: View {
             }
             .listRowBackground(pal.panel)
 
+            AlexaSection().listRowBackground(pal.panel)
+
             Section {
                 Button("Cambiar de usuario") { app.signOut() }
                 Button("Cambiar de servidor") { app.changeServer() }
@@ -82,6 +84,84 @@ struct ProfileView: View {
         }
         .navigationTitle(app.user?.name ?? "Perfil")
         .ticoScreen()
+    }
+}
+
+/// Alexa: dice si este perfil ya tiene un Echo vinculado y, si no, cómo hacerlo con un código.
+struct AlexaSection: View {
+    @State private var status: Api.AlexaStatus?
+    @State private var code: String?
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        Group {
+            if let status, status.enabled != false {
+                Section {
+                    if status.linked > 0 {
+                        Label(status.linked == 1 ? "Tienes un Echo vinculado a tu perfil." : "Tienes \(status.linked) Echo vinculados a tu perfil.",
+                              systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(pal.fg)
+                        Text("Cuando le pides una serie, sigue donde tú ibas.").font(.callout).foregroundStyle(pal.muted)
+                    } else {
+                        Text("Ningún Echo usa tu perfil todavía. Vincúlalo para que Alexa siga tus series donde tú ibas.")
+                            .font(.callout).foregroundStyle(pal.fg)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("1. Toca “Sacar código”.")
+                            Text("2. Dile a tu Echo: “Alexa, pídele a tico vibes vincular el código …”")
+                            Text("3. El código sirve 10 minutos y una sola vez.")
+                        }
+                        .font(.callout).foregroundStyle(pal.muted)
+                    }
+                    if let code {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(code.map(String.init).joined(separator: " "))
+                                .font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
+                                .foregroundStyle(pal.fg)
+                            Text("“Alexa, pídele a tico vibes vincular el código \(code)”")
+                                .font(.callout.weight(.semibold)).foregroundStyle(pal.fg)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    Button(status.linked > 0 ? "Vincular otro Echo" : "Sacar código") { Task { await getCode() } }
+                        .foregroundStyle(pal.accent).disabled(busy)
+                    if code != nil {
+                        Button("Ya se lo dije: revisar") { Task { await load() } }.foregroundStyle(pal.accent)
+                    }
+                    if status.linked > 0 {
+                        Button("Desvincular", role: .destructive) { Task { await unlink() } }
+                    }
+                    if let error { Text(error).font(.caption).foregroundStyle(Color(hex: 0xFF6B6B)) }
+                } header: {
+                    Text("Alexa")
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            let s = try await AppModel.shared.api.alexaStatus()
+            if let old = status, s.linked > old.linked { code = nil }
+            status = s; error = nil
+        } catch { /* servidor viejo sin Alexa: la sección no aparece */ }
+    }
+
+    private func getCode() async {
+        busy = true
+        defer { busy = false }
+        do {
+            let s = try await AppModel.shared.api.alexaCode()
+            code = s.code; error = nil
+        } catch {
+            self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    private func unlink() async {
+        if let s = try? await AppModel.shared.api.alexaUnlink() { status?.linked = s.linked; code = nil }
     }
 }
 

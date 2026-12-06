@@ -150,6 +150,13 @@ struct Api {
 
     func requests() async throws -> [MusicRequest] { try await get("/api/requests") }
 
+    // MARK: Alexa (vincular un Echo a este perfil)
+
+    struct AlexaStatus: Codable { var linked: Int; var enabled: Bool?; var code: String?; var expiresIn: Int? }
+    func alexaStatus() async throws -> AlexaStatus { try await get("/api/me/alexa") }
+    func alexaCode() async throws -> AlexaStatus { try await send("/api/me/alexa", method: "POST", body: [:]) }
+    func alexaUnlink() async throws -> AlexaStatus { try await send("/api/me/alexa", method: "DELETE", body: [:]) }
+
     func createRequest(kind: String, artist: String, title: String?, note: String?) async throws -> MusicRequest {
         var body: [String: Any] = ["kind": kind, "artist": artist]
         if let title, !title.isEmpty { body["title"] = title }
