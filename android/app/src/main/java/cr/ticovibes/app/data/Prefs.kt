@@ -61,7 +61,7 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putString("lanServers", v.distinct().take(3).joinToString("\n")).apply()
 
     /** Guarda lo que anuncia el servidor; true si apareció una dirección de la casa nueva. */
-    private fun learn(info: Api.Probe): Boolean {
+    private fun learn(info: Api.Companion.Probe): Boolean {
         if (info.publicUrl.isNotBlank()) awayServer = Api.normalize(info.publicUrl)
         if (info.privateUrl.isNotBlank()) rememberServer(info.privateUrl)
         val lan = info.lanUrls.map { Api.normalize(it) }
