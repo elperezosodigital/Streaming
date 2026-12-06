@@ -120,7 +120,18 @@ const HW_ENCODERS = [
   { name: 'h264_amf', label: 'AMD (AMF)' },
   { name: 'h264_videotoolbox', label: 'Apple (VideoToolbox)' },
 ];
-const caps = { encoder: 'libx264', encoderLabel: 'Procesador (libx264)', hwaccel: false, tonemap: false, qsvFull: false, qsvTonemap: false };
+// decoder: con qué se decodifica en la GPU ('d3d11va', 'dxva2', 'cuda'…) o null = con el procesador.
+const caps = { encoder: 'libx264', encoderLabel: 'Procesador (libx264)', hwaccel: false, decoder: null, tonemap: false, qsvFull: false,
+  qsvTonemap: false };
+
+// Formas de decodificar en la GPU, de la mejor a la peor, según el sistema. En Windows va primero
+// D3D11: TicoVibes corre como SYSTEM, sin escritorio, y ahí DXVA2 (Direct3D 9) suele fallar con
+// "Failed to create Direct3D device" (pasa sobre todo en PCs sin monitor), mientras D3D11 sí funciona.
+function decoderCandidates(encoder, platform = process.platform) {
+  if (platform === 'win32') return encoder === 'h264_nvenc' ? ['cuda', 'd3d11va', 'dxva2'] : ['d3d11va', 'dxva2'];
+  if (platform === 'darwin') return ['videotoolbox'];
+  return encoder === 'h264_nvenc' ? ['cuda', 'vaapi'] : ['vaapi', 'cuda'];
+}
 
 function run(args) {
   return new Promise((resolve) => execFile(FFMPEG, args, { timeout: 15000 }, (err, stdout) => resolve(err ? null : stdout)));
@@ -140,6 +151,15 @@ async function detectCapabilities(pref = 'auto') {
       caps.encoderLabel = enc.label;
       caps.hwaccel = true;
       break;
+    }
+  }
+  // Decodificar en la GPU: se prueba de verdad cada forma (crear el dispositivo) en vez de "-hwaccel auto",
+  // que en Windows prueba DXVA2 primero y llena el registro de errores cuando no se puede.
+  if (caps.hwaccel) {
+    for (const dev of decoderCandidates(caps.encoder)) {
+      const ok = await run(['-hide_banner', '-loglevel', 'error', '-init_hw_device', `${dev}=gpu`, '-f', 'lavfi',
+        '-i', 'color=black:s=64x64:d=0.1', '-frames:v', '1', '-f', 'null', '-']);
+      if (ok !== null) { caps.decoder = dev; break; }
     }
   }
   if (caps.encoder === 'h264_qsv') {
@@ -176,7 +196,7 @@ function buildArgs(file, info, startSeconds, quality) {
 
   const args = ['-hide_banner', '-loglevel', 'error'];
   // Decodificar en la GPU alivia mucho el 4K HEVC; si falla, ffmpeg sigue con el procesador.
-  if (!copyVideo && caps.hwaccel) args.push('-hwaccel', 'auto');
+  if (!copyVideo && caps.decoder) args.push('-hwaccel', caps.decoder);
   if (startSeconds > 0) args.push('-ss', String(startSeconds));
   args.push('-i', file, '-map', '0:v:0', '-map', '0:a:0?');
 
@@ -249,4 +269,4 @@ function streamLiveMp3(file, req, res) {
   req.on('close', () => { try { ff.kill('SIGKILL'); } catch {} });
 }
 
-module.exports = { hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, buildArgs, caps, QUALITIES };
+module.exports = { hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, buildArgs, caps, QUALITIES };
