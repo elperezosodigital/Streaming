@@ -18,6 +18,8 @@ const { JsonStore } = require('./store');
 // Radio Browser tiene varios espejos; si uno no contesta se prueba el siguiente.
 const MIRRORS = (process.env.RADIO_BROWSER_URL || 'https://de1.api.radio-browser.info,https://fi1.api.radio-browser.info,https://de2.api.radio-browser.info')
   .split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
+// Emisoras de Costa Rica revisadas (Radio Browser y Online Radio Box, diciembre 2026).
+const CATALOG = require('./radio-cr.json');
 const USER_AGENT = 'TicoVibes/0.5 (servidor personal de streaming)';
 const clip = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
 const isHttp = (u) => /^https?:\/\//i.test(String(u || ''));
@@ -119,6 +121,17 @@ class Radio {
     this.ffmpegPath = ffmpegPath || process.env.FFMPEG_PATH || 'ffmpeg';
     this.ffmpeg = false; // server.js lo enciende si hay ffmpeg (para emisoras en HLS)
     this.nowCache = new Map(); // id -> { at, title }
+    // Primera vez: arranca con las emisoras de Costa Rica ya puestas (el admin quita las que no quiera).
+    if (!this.store.get('list')) {
+      const now = Date.now();
+      this.save(CATALOG.map((c, i) => ({ id: crypto.randomBytes(6).toString('hex'), ...c, codec: null, bitrate: null, directoryId: null, addedAt: now + i })));
+    }
+  }
+
+  // Lista de emisoras de Costa Rica que trae TicoVibes, marcando las que ya están.
+  catalog() {
+    const added = new Set(this.list().map((s) => s.url));
+    return CATALOG.map((c) => ({ ...c, added: added.has(c.url) }));
   }
 
   list() { return this.store.get('list') || []; }

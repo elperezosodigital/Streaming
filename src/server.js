@@ -312,7 +312,7 @@ function needsAdmin(p, method) {
   if (p.startsWith('/api/metadata')) return true;
   // Radio: todos escuchan; solo el administrador agrega, cambia o busca emisoras.
   if (p.startsWith('/api/radio') && !/^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p) && method !== 'GET') return true;
-  if (p === '/api/radio/search') return true;
+  if (p === '/api/radio/search' || p === '/api/radio/catalog') return true;
   if (p.startsWith('/api/optimize') && method !== 'GET') return true;
   return false;
 }
@@ -855,6 +855,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     radio.reorder((await readBody(req)).ids);
     return sendJSON(res, 200, { stations: radio.publicList() });
   }
+  if (p === '/api/radio/catalog' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.catalog() });
   if (p === '/api/radio/search' && req.method === 'GET') {
     try {
       return sendJSON(res, 200, { results: await radio.search({ q: url.searchParams.get('q') || '', country: url.searchParams.get('country') || '' }) });

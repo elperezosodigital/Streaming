@@ -93,6 +93,19 @@ test('listas .pls/.m3u y títulos ICY', () => {
 });
 
 let stationId;
+test('arranca con las emisoras de Costa Rica y el catálogo las marca', async () => {
+  const cat = require('../src/radio-cr.json');
+  const list = (await (await fetch(`${base}/api/radio`, auth())).json()).stations;
+  assert.strictEqual(list.length, cat.length);
+  assert.ok(list.every((s) => s.stream === `/radio/${s.id}`));
+  const c = (await (await fetch(`${base}/api/radio/catalog`, auth())).json()).stations;
+  assert.ok(c.every((s) => s.added));
+  // Se dejan solo las de prueba, para que no salga a internet.
+  for (const s of list) await fetch(`${base}/api/radio/${s.id}`, auth({ method: 'DELETE' }));
+  assert.strictEqual((await (await fetch(`${base}/api/radio`, auth())).json()).stations.length, 0);
+  assert.ok((await (await fetch(`${base}/api/radio/catalog`, auth())).json()).stations.every((s) => !s.added));
+});
+
 test('buscar en el directorio (salta el espejo caído) y agregar', async () => {
   const r = await (await fetch(`${base}/api/radio/search?country=cr`, auth())).json();
   assert.strictEqual(r.results.length, 1, 'quita las que no tienen enlace http');
