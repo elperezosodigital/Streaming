@@ -41,6 +41,7 @@ function loadConfig() {
     // Dirección pública (ej. https://musica.midominio.com) y privada para video (ej. https://mi-pc.tu-red.ts.net).
     publicUrl: process.env.PUBLIC_URL || cfg.publicUrl || '',
     privateUrl: process.env.PRIVATE_URL || cfg.privateUrl || '',
+    lanUrl: process.env.LAN_URL || cfg.lanUrl || '',
     // Perfil cuyo "Continuar viendo" usa la voz cuando el reproductor no dice quién es (por defecto, el administrador).
     voiceUser: process.env.VOICE_USER || cfg.voiceUser || '',
     // Tarjeta gráfica para convertir: "auto", "none", "h264_nvenc", "h264_qsv" o "h264_amf".
@@ -170,6 +171,23 @@ function noteLoginFail(who) {
   if (loginFails.size > 5000) loginFails.clear();
 }
 
+// Direcciones de la casa (Wi-Fi/cable) de esta PC, para que las apps la encuentren aunque tengan
+// guardada solo la de Tailscale o la de internet. config.lanUrl las reemplaza si hace falta.
+function lanUrls() {
+  if (config.lanUrl) return [].concat(config.lanUrl);
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    if (/vEthernet|WSL|Hyper-V|VirtualBox|VMware|docker|Tailscale|ZeroTier|Loopback/i.test(name)) continue;
+    for (const a of list || []) {
+      if (a.internal || (a.family !== 'IPv4' && a.family !== 4)) continue;
+      const [x, y] = a.address.split('.').map(Number);
+      const priv = x === 192 && y === 168 ? 0 : x === 10 ? 1 : x === 172 && y >= 16 && y <= 31 ? 2 : -1;
+      if (priv >= 0) out.push({ priv, url: `http://${a.address}:${config.port}` });
+    }
+  }
+  return out.sort((a, b) => a.priv - b.priv).map((o) => o.url).slice(0, 3);
+}
+
 // Rutas que funcionan sin haber entrado.
 async function handlePublic(req, res, url) {
   const p = url.pathname;
@@ -178,6 +196,8 @@ async function handlePublic(req, res, url) {
     const info = { needsSetup: users.needsSetup };
     if (config.publicUrl) info.publicUrl = config.publicUrl;
     if (config.privateUrl) info.privateUrl = config.privateUrl;
+    const lan = lanUrls();
+    if (lan.length) info.lanUrls = lan;
     return sendJSON(res, 200, info), true;
   }
   if (p === '/api/setup' && req.method === 'POST') {

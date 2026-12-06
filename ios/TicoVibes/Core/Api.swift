@@ -63,7 +63,7 @@ struct Api {
     }
 
     /// Lo que contesta /api/setup: las otras direcciones que anuncia el servidor.
-    struct Probe: Decodable { let publicUrl: String?; let privateUrl: String? }
+    struct Probe: Decodable { var publicUrl: String? = nil; var privateUrl: String? = nil; var lanUrls: [String]? = nil }
 
     /// ¿Responde TicoVibes aquí antes de `timeout`? nil = no contesta.
     static func probe(_ base: URL, timeout: TimeInterval = 2.5) async -> Probe? {
@@ -74,7 +74,7 @@ struct Api {
         cfg.timeoutIntervalForResource = timeout + 1
         guard let (data, resp) = try? await URLSession(configuration: cfg).data(for: req),
               let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) else { return nil }
-        return (try? JSONDecoder().decode(Probe.self, from: data)) ?? Probe(publicUrl: nil, privateUrl: nil)
+        return (try? JSONDecoder().decode(Probe.self, from: data)) ?? Probe()
     }
 
     // MARK: Cuentas

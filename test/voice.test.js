@@ -139,6 +139,8 @@ test('puerto público: la página y la música sí; video y administración no',
   // Las apps leen publicUrl para cambiarse solas a internet fuera de casa.
   const info = await (await fetch(`${base}/api/setup`)).json();
   assert.strictEqual(info.publicUrl, undefined, 'sin publicUrl configurada no se anuncia');
+  // La dirección de la casa se anuncia para que las apps la prueben primero.
+  for (const u of info.lanUrls || []) assert.match(u, /^http:\/\/(192\.168|10|172)\.[\d.]+:\d+$/);
   const setup = await fetch(`${vbase}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.strictEqual(setup.status, 404);
   // En casa todo sigue igual.
