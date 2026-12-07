@@ -95,15 +95,6 @@ struct MusicHomeView: View {
         .navigationTitle("Música")
         .profileButton()
         .ticoScreen()
-        .mediaDestinations()
-        .navigationDestination(for: MusicList.self) { list in
-            switch list {
-            case .artists: ArtistsView()
-            case .albums: AlbumsView(title: "Álbumes", albums: mine.albums, root: false, mine: true)
-            case .songs: SongsView()
-            case .atmos: AlbumsView(title: "Dolby Atmos", albums: mine.atmosAlbums, root: false, mine: true)
-            }
-        }
     }
 
     private func requestsLink(_ pal: TicoPalette, _ lib: Library) -> some View {
