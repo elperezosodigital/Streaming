@@ -24,8 +24,10 @@ struct MainTabs: View {
     var body: some View {
         let app = AppModel.shared
         TabView(selection: $tab) {
-            Tab("Radio", systemImage: "dot.radiowaves.left.and.right", value: 0) {
-                NavigationStack { RadioView() }.withMiniPlayer()
+            if app.radioEnabled {
+                Tab("Radio", systemImage: "dot.radiowaves.left.and.right", value: 0) {
+                    NavigationStack { RadioView() }.withMiniPlayer()
+                }
             }
             Tab("Explorar", systemImage: "safari", value: 1) {
                 NavigationStack { ExploreView() }.withMiniPlayer()
