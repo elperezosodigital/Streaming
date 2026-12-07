@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
         override fun play(queue: List<MediaItem>, index: Int, resume: Boolean) {
             if (queue.isEmpty()) return
             // Para "Lo más escuchado" en Explorar.
-            queue.getOrNull(index)?.takeIf { it.isAudio }?.let { song -> lifecycleScope.launch { prefs.api().played(song.id) } }
+            queue.getOrNull(index)?.takeIf { it.isAudio }?.let { markPlayed(it.id) }
             startActivity(PlayerActivity.intent(this@MainActivity, queue, index, resume))
         }
     }
@@ -140,13 +140,7 @@ class MainActivity : ComponentActivity() {
                             is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
-                            Screen.Downloads -> DownloadsTab(api, nav) { d ->
-                                val lib = library
-                                val item = lib?.byId(d.id) ?: MediaItem.fromJson(d.item)
-                                val q = (if (lib != null) queueFor(lib, item) else listOf(item))
-                                    .filter { x -> Downloads.localFile(x.id) != null }.ifEmpty { listOf(item) }
-                                nav.play(q, q.indexOf(item).coerceAtLeast(0), true)
-                            }
+                            Screen.Downloads -> DownloadsTab(api, nav) { d -> playDownload(d) }
                         }
                         update?.let { u ->
                             UpdateDialog(u.versionName, updateProgress, updateError, onInstall = ::installUpdate, onLater = { update = null })
@@ -297,6 +291,20 @@ class MainActivity : ComponentActivity() {
         library = null
         stack.clear(); stack.add(Screen.Loading)
         chooseProfile()
+    }
+
+    /** Reproduce algo descargado, con sus vecinos descargados en la cola. */
+    private fun playDownload(d: Download) {
+        val lib = library
+        val item = lib?.byId(d.id) ?: MediaItem.fromJson(d.item)
+        val q = (if (lib != null) queueFor(lib, item) else listOf(item))
+            .filter { x -> Downloads.localFile(x.id) != null }.ifEmpty { listOf(item) }
+        nav.play(q, q.indexOf(item).coerceAtLeast(0), true)
+    }
+
+    /** Cuenta la canción para "Lo más escuchado" (fuera del objeto nav: el compilador falla con lambdas suspend allí). */
+    private fun markPlayed(id: String) {
+        lifecycleScope.launch { runCatching { prefs.api().played(id) } }
     }
 
     /** Agregar o quitar canciones de la biblioteca de este usuario. */
