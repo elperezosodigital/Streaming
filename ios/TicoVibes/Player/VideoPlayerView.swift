@@ -192,7 +192,11 @@ final class VideoModel {
         }
     }
 
+    @ObservationIgnored private var closed = false
+
     func close() {
+        guard !closed else { return }
+        closed = true
         save()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -316,6 +320,14 @@ struct VideoPlayerView: View {
         .onDisappear { model.close() }
     }
 
+    /// Cierra el reproductor y vuelve a los menús. Se quita la película directamente del
+    /// modelo (no solo con dismiss()), porque dismiss() a veces no cierra la pantalla completa.
+    private func closePlayer() {
+        model.close()
+        AppModel.shared.watching = nil
+        dismiss()
+    }
+
     @ViewBuilder
     private func controls(_ pal: TicoPalette) -> some View {
         ZStack {
@@ -324,7 +336,12 @@ struct VideoPlayerView: View {
                 .allowsHitTesting(false)
             VStack {
                 HStack(spacing: 18) {
-                    Button { dismiss() } label: { Image(systemName: "xmark").font(.title3.weight(.semibold)) }
+                    Button { closePlayer() } label: {
+                        Image(systemName: "xmark").font(.title3.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Cerrar")
                     VStack(alignment: .leading, spacing: 2) {
                         Text(model.item.showName ?? model.item.title).font(.headline).lineLimit(1)
                         if model.item.isEpisode {
