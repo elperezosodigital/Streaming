@@ -16,39 +16,30 @@ enum MusicList: String, Hashable, CaseIterable {
     }
 }
 
+enum MusicScope: String, Hashable, CaseIterable { case all = "TicoVibes", mine = "Mi biblioteca" }
+
+/// Música: Artistas, Álbumes y Canciones muestran SOLO la biblioteca de cada usuario
+/// (se agrega con "Agregar a mi biblioteca" en cada álbum). El buscador busca en todo TicoVibes
+/// o en "Mi biblioteca", como en Apple Music.
 struct MusicHomeView: View {
     @State private var query = ""
+    @State private var scope: MusicScope = .all
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         let lib = app.library
+        let mine = app.myLibrary
         let q = query.trimmingCharacters(in: .whitespaces)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if q.isEmpty {
-                    NavigationLink { RadioView() } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "radio").font(.title3).foregroundStyle(pal.accent).frame(width: 30)
-                            Text("Radio en vivo").font(.title3).foregroundStyle(pal.fg)
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
-                        }
-                        .padding(.vertical, 12)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal)
-                    Divider().overlay(pal.panel).padding(.leading, 60)
-                }
                 if !q.isEmpty {
-                    MusicSearchResults(query: q)
+                    MusicSearchResults(query: q, library: scope == .mine ? mine : lib)
                 } else if lib.music.isEmpty {
                     Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
                         .foregroundStyle(pal.muted).padding()
-                    NavigationLink { RequestsView() } label: { Label("Pedir música", systemImage: "text.badge.plus") }
-                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false)).padding(.horizontal)
+                    requestsLink(pal, lib)
                 } else {
-                    ForEach(MusicList.allCases.filter { $0 != .atmos || !lib.atmosAlbums.isEmpty }, id: \.self) { list in
+                    ForEach(MusicList.allCases.filter { $0 != .atmos || !mine.atmosAlbums.isEmpty }, id: \.self) { list in
                         NavigationLink(value: list) {
                             HStack(spacing: 14) {
                                 Image(systemName: list.icon).font(.title3).foregroundStyle(pal.accent).frame(width: 30)
@@ -64,29 +55,18 @@ struct MusicHomeView: View {
                     }
                     .padding(.horizontal)
 
-                    Button {
-                        AudioPlayer.shared.play(lib.music, shuffle: true)
-                    } label: { Label("Aleatorio: toda la música", systemImage: "shuffle") }
-                    .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
-                    .padding()
+                    requestsLink(pal, lib)
 
-                    NavigationLink { RequestsView() } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(pal.accent).frame(width: 30)
-                            Text("Pedidos").font(.title3).foregroundStyle(pal.fg)
-                            Spacer()
-                            if lib.requestsPending > 0 {
-                                Text("\(lib.requestsPending)").font(.caption.weight(.bold)).foregroundStyle(pal.onAccent)
-                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(pal.accent, in: RoundedRectangle(cornerRadius: 4))
-                            }
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+                    if mine.music.isEmpty {
+                        EmptyMyLibrary().padding()
+                    } else {
+                        HStack(spacing: 12) {
+                            Button { AudioPlayer.shared.play(mine.music, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+                                .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                            DownloadAllButton(items: mine.music)
                         }
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
+                        .padding()
                     }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal)
 
                     Text("Agregado recientemente").font(.title2.weight(.bold)).foregroundStyle(pal.fg)
                         .padding(.horizontal).padding(.top, 8)
@@ -95,17 +75,56 @@ struct MusicHomeView: View {
             }
         }
         .searchable(text: $query, prompt: "Artistas, álbumes o canciones")
+        .searchScopes($scope, activation: .onSearchPresentation) {
+            ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
         .navigationTitle("Música")
+        .profileButton()
         .ticoScreen()
         .mediaDestinations()
         .navigationDestination(for: MusicList.self) { list in
             switch list {
             case .artists: ArtistsView()
-            case .albums: AlbumsView(title: "Álbumes", albums: lib.albums, root: false)
+            case .albums: AlbumsView(title: "Álbumes", albums: mine.albums, root: false, mine: true)
             case .songs: SongsView()
-            case .atmos: AlbumsView(title: "Dolby Atmos", albums: lib.atmosAlbums, root: false)
+            case .atmos: AlbumsView(title: "Dolby Atmos", albums: mine.atmosAlbums, root: false, mine: true)
             }
         }
+    }
+
+    private func requestsLink(_ pal: TicoPalette, _ lib: Library) -> some View {
+        NavigationLink { RequestsView() } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(pal.accent).frame(width: 30)
+                Text("Hacer un pedido").font(.title3).foregroundStyle(pal.fg)
+                Spacer()
+                if lib.requestsPending > 0 {
+                    Text("\(lib.requestsPending)").font(.caption.weight(.bold)).foregroundStyle(pal.onAccent)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(pal.accent, in: RoundedRectangle(cornerRadius: 4))
+                }
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+            }
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+    }
+}
+
+/// Lo que se ve cuando el usuario todavía no agregó nada a su biblioteca.
+struct EmptyMyLibrary: View {
+    var body: some View {
+        let pal = AppModel.shared.palette
+        VStack(spacing: 8) {
+            Image(systemName: "music.note.house").font(.largeTitle).foregroundStyle(pal.muted)
+            Text("Su biblioteca está vacía").font(.headline).foregroundStyle(pal.fg)
+            Text("Busque en TicoVibes y toque “Agregar a mi biblioteca” en los álbumes que le gusten.")
+                .font(.subheadline).foregroundStyle(pal.muted).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
     }
 }
 
@@ -113,10 +132,11 @@ struct MusicHomeView: View {
 /// No distingue mayúsculas ni tildes ("cancion" encuentra "Canción").
 struct MusicSearchResults: View {
     let query: String
+    let library: Library
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let lib = app.library
+        let lib = library
         let hit: (String) -> Bool = { $0.localizedStandardContains(query) }
         let artists = Array(lib.artists.filter(hit).prefix(8))
         let albums = Array(lib.albums.filter { hit($0.title) || hit($0.artist) }
@@ -205,8 +225,18 @@ struct AlbumsView: View {
     let title: String
     let albums: [Album]
     var root = true
+    var mine = false
     var body: some View {
-        let v = ScrollView { AlbumGrid(albums: albums).padding(.vertical) }
+        let v = ScrollView {
+            if mine && albums.isEmpty { EmptyMyLibrary().padding() }
+            else {
+                VStack(alignment: .leading) {
+                    if mine { DownloadAllButton(items: albums.flatMap(\.tracks)).padding(.horizontal) }
+                    AlbumGrid(albums: albums)
+                }
+                .padding(.vertical)
+            }
+        }
             .navigationTitle(title)
             .ticoScreen()
         if root { v.mediaDestinations() } else { v }
@@ -217,10 +247,11 @@ struct ArtistsView: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        List(app.library.artists, id: \.self) { name in
+        let mine = app.myLibrary
+        List(mine.artists, id: \.self) { name in
             NavigationLink(value: ArtistRef(name: name)) {
                 HStack(spacing: 12) {
-                    let first = app.library.albums(by: name).first
+                    let first = mine.albums(by: name).first
                     ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
                         .frame(width: 48, height: 48).clipShape(Circle())
                     Text(name).foregroundStyle(pal.fg)
@@ -229,6 +260,7 @@ struct ArtistsView: View {
             .listRowBackground(pal.bg)
         }
         .listStyle(.plain)
+        .overlay { if mine.artists.isEmpty { EmptyMyLibrary().padding() } }
         .navigationTitle("Artistas")
         .ticoScreen()
     }
@@ -263,8 +295,9 @@ struct SongsView: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let songs = app.library.songs.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.songArtist.localizedCaseInsensitiveContains(query) }
+        let songs = app.myLibrary.songs.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.songArtist.localizedCaseInsensitiveContains(query) }
         List {
+            if !songs.isEmpty { DownloadAllButton(items: songs).listRowBackground(pal.bg) }
             ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
                 Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
                     .listRowBackground(pal.bg)
@@ -272,6 +305,7 @@ struct SongsView: View {
             }
         }
         .listStyle(.plain)
+        .overlay { if app.myLibrary.music.isEmpty { EmptyMyLibrary().padding() } }
         .searchable(text: $query, prompt: "Buscar canciones")
         .navigationTitle("Canciones")
         .ticoScreen()
@@ -346,7 +380,17 @@ struct AlbumView: View {
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     DownloadAllButton(items: album.tracks)
                 }
-                .padding(.vertical, 12)
+                .padding(.top, 12)
+                let ids = album.tracks.map(\.id)
+                let inMine = !ids.isEmpty && ids.allSatisfy { app.mySongs.contains($0) }
+                Button {
+                    Task { if inMine { await app.changeMyMusic(remove: ids) } else { await app.changeMyMusic(add: ids) } }
+                } label: {
+                    Label(inMine ? "En mi biblioteca" : "Agregar a mi biblioteca",
+                          systemImage: inMine ? "checkmark" : "plus")
+                }
+                .buttonStyle(TicoButtonStyle(palette: pal, filled: !inMine))
+                .padding(.bottom, 12)
 
                 LazyVStack(spacing: 0) {
                     ForEach(Array(album.tracks.enumerated()), id: \.element.id) { i, t in

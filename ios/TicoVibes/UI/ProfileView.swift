@@ -10,19 +10,6 @@ struct ProfileView: View {
                 ProfilePhotoSection(user: u).listRowBackground(pal.panel)
             }
 
-            Section {
-                NavigationLink {
-                    DownloadsView()
-                } label: {
-                    HStack {
-                        Label("Descargas", systemImage: "arrow.down.circle").foregroundStyle(pal.fg)
-                        Spacer()
-                        Text(bytesText(DownloadManager.shared.usedBytes)).foregroundStyle(pal.muted)
-                    }
-                }
-            }
-            .listRowBackground(pal.panel)
-
             Section("Tu tema") {
                 ForEach(Themes.all) { t in
                     Button { app.choose(theme: t) } label: {
@@ -45,14 +32,22 @@ struct ProfileView: View {
             .listRowBackground(pal.panel)
 
             Section {
-                Picker("Con wifi", selection: Binding(get: { app.preferredQuality }, set: { app.preferredQuality = $0 })) {
+                HStack {
+                    Text("Nombre").foregroundStyle(pal.fg)
+                    TextField("iPhone", text: Binding(get: { app.deviceName }, set: { app.deviceName = $0 }))
+                        .multilineTextAlignment(.trailing).foregroundStyle(pal.muted)
+                }
+                Picker("Calidad con wifi", selection: Binding(get: { app.preferredQuality }, set: { app.preferredQuality = $0 })) {
                     ForEach(VideoQuality.allCases) { Text($0.label).tag($0) }
                 }
-                Picker("Con datos móviles", selection: Binding(get: { app.cellularQuality }, set: { app.cellularQuality = $0 })) {
+                Picker("Calidad con datos móviles", selection: Binding(get: { app.cellularQuality }, set: { app.cellularQuality = $0 })) {
                     ForEach(VideoQuality.allCases) { Text($0.label).tag($0) }
                 }
+                Toggle("Descargar videos con datos móviles", isOn: Binding(get: { DownloadManager.shared.allowCellular },
+                                                                         set: { DownloadManager.shared.allowCellular = $0 }))
+                    .tint(pal.accent)
             } header: {
-                Text("Calidad de video")
+                Text("Este aparato")
             } footer: {
                 Text("Original manda el archivo tal cual cuando el iPhone lo puede leer (mp4, mov). Los MKV y las calidades más bajas los convierte la PC mientras ves.")
             }

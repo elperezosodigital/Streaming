@@ -26,7 +26,24 @@ final class AppModel {
     private(set) var away = false
     private(set) var user: UserProfile?
     var palette: TicoPalette = Themes.volcan
-    var library: Library = .empty
+    var library: Library = .empty { didSet { myLibrary = library.filtered { mySongs.contains($0.id) } } }
+    /// Canciones de "Mi biblioteca" (cada usuario agrega los álbumes que quiere).
+    var mySongs: Set<String> = [] { didSet { myLibrary = library.filtered { mySongs.contains($0.id) } } }
+    /// La biblioteca de música de este usuario: Artistas, Álbumes y Canciones muestran solo esto.
+    private(set) var myLibrary: Library = .empty
+    /// Perfil (se abre con la foto arriba a la derecha).
+    var showProfile = false
+    /// Nombre de este aparato (Sala, Cuarto…), como en Android.
+    var deviceName: String = UserDefaults.standard.string(forKey: "deviceName") ?? "iPhone" {
+        didSet { UserDefaults.standard.set(deviceName, forKey: "deviceName") }
+    }
+    /// Películas y series que se pueden ver: fuera de casa (o sin conexión) solo las descargadas, sin avisos.
+    var videoLibrary: Library {
+        if away || activeURL == nil && errorMessage != nil {
+            return library.with(items: DownloadManager.shared.done.map(\.item).filter { $0.isVideo })
+        }
+        return library
+    }
     var loading = false
     /// Video abierto en pantalla completa.
     var watching: MediaItem?
@@ -191,6 +208,7 @@ final class AppModel {
         token = ""
         user = nil
         progress = [:]
+        mySongs = []
         ud.removeObject(forKey: "user")
     }
 
@@ -204,6 +222,7 @@ final class AppModel {
         do {
             let (resp, data) = try await api.library()
             library = Library(response: resp)
+            if let mine = try? await api.myMusic() { mySongs = mine }
             if !away { try? data.write(to: Self.libraryCache, options: .atomic) } // afuera solo llega la música
             TicoShortcuts.updateAppShortcutParameters()
             await flushPendingProgress()
@@ -225,6 +244,11 @@ final class AppModel {
     }
 
     // MARK: Progreso ("Continuar viendo")
+
+    /// Agregar o quitar canciones de "Mi biblioteca".
+    func changeMyMusic(add: [String] = [], remove: [String] = []) async {
+        if let s = try? await api.changeMyMusic(add: add, remove: remove) { mySongs = s }
+    }
 
     func position(of id: String) -> Double {
         guard let p = progress[id], p.finished != true else { return 0 }
