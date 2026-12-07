@@ -52,7 +52,11 @@ function Bajar($url, $destino) {
   if ($LASTEXITCODE -ne 0) { Remove-Item "$destino.part" -ErrorAction SilentlyContinue; Write-Warning "No se pudo bajar $url"; return }
   Move-Item -Force "$destino.part" $destino
 }
-function Nfo($archivo, $xml) { if (-not (Test-Path $archivo)) { Set-Content -Encoding UTF8 -Path $archivo -Value $xml } }
+function Nfo($archivo, $xml) {
+  if (Test-Path $archivo) { return }
+  New-Item -ItemType Directory -Force -Path (Split-Path $archivo) | Out-Null
+  Set-Content -Encoding UTF8 -Path $archivo -Value $xml
+}
 
 Paso 'Películas (Blender Foundation, CC BY)'
 $bbb = Join-Path $pel 'Big Buck Bunny (2008)\Big Buck Bunny (2008).mp4'
