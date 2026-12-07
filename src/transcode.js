@@ -82,6 +82,7 @@ function probe(file) {
             track: firstNumber(tags.track),
             disc: firstNumber(tags.disc),
             year: firstNumber(tags.date || tags.year),
+            genre: tags.genre || null,
           },
         };
         probeCache.set(file, info);
