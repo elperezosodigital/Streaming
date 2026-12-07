@@ -974,6 +974,12 @@ async function streamItem(item, req, res, url) {
   // Las apps y Safari piden el archivo normal, que va tal cual (con su Atmos intacto).
   if (url.searchParams.get('stereo') && item.kind === 'audio') {
     if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
+    const source = existingPath(item.file);
+    if (!source) {
+      console.error(`Falta el archivo: ${item.file}`);
+      return sendJSON(res, 404, { error: 'El archivo ya no está en el disco. Vuelve a escanear la biblioteca.' });
+    }
+    item = { ...item, file: source };
     const out = path.join(config.dataDir, 'stereo', `${item.id}.m4a`);
     let fresh = false;
     try { fresh = fs.statSync(out).mtimeMs >= item.mtime; } catch {}
@@ -983,7 +989,10 @@ async function streamItem(item, req, res, url) {
       return streamLiveMp3(item.file, req, res);
     }
     if (!fresh) {
-      try { await makeStereo(item.file, out); } catch (e) { return sendJSON(res, 500, { error: `No se pudo convertir: ${e.message}` }); }
+      try { await makeStereo(item.file, out); } catch (e) {
+        console.error(`No se pudo convertir ${item.file}: ${e.message}`);
+        return sendJSON(res, 500, { error: `No se pudo convertir: ${e.message}` });
+      }
     }
     return streamFile({ file: out, size: fs.statSync(out).size, mime: 'audio/mp4' }, req, res);
   }
