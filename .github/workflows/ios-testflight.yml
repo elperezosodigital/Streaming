@@ -58,18 +58,22 @@ jobs:
           fi
           echo "Clave lista y válida."
           echo "KEY_PATH=$OUT" >> "$GITHUB_ENV"
-      - name: Archivar (sin certificado; la firma de verdad la pone Apple al subir)
+      - name: Anotar certificados actuales
+        run: |
+          python3 -m pip install --quiet --break-system-packages "pyjwt[crypto]" || python3 -m pip install --quiet "pyjwt[crypto]"
+          python3 ios/Config/asc_certs.py antes "$RUNNER_TEMP/certs.json"
+      - name: Archivar (firma automática con la clave)
         working-directory: ios
-        # Antes se archivaba con firma automática: en cada máquina nueva de GitHub Xcode creaba otro
-        # certificado "Apple Development" y la cuenta llegó al máximo. Ahora se archiva con firma local
-        # ("Sign to Run Locally", que guarda los permisos como el App Group) y el paso de subida firma
-        # con el certificado de distribución que Apple administra en la nube (no crea certificados nuevos).
+        # Xcode crea aquí un certificado "Apple Development" (la máquina de GitHub es nueva cada vez).
+        # El paso "Revocar el certificado de esta corrida" lo borra al final para que la cuenta no se llene.
+        # (Firmar "Sign to Run Locally" no sirve: Xcode 27 no lo permite para iPhone.)
         run: |
           set -o pipefail
           xcodebuild archive -project TicoVibes.xcodeproj -scheme TicoVibes -configuration Release \
             -destination 'generic/platform=iOS' -archivePath build/TicoVibes.xcarchive \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
             DEVELOPMENT_TEAM="$TEAM_ID" BUNDLE_PREFIX="$BUNDLE_PREFIX" \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" PROVISIONING_PROFILE_SPECIFIER="" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" | tail -20
       - name: Subir a TestFlight
         working-directory: ios
@@ -82,6 +86,10 @@ jobs:
             -allowProvisioningUpdates \
             -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" | tail -20
           echo "Listo: la versión ${{ github.run_number }} aparece en App Store Connect → TestFlight en unos 10 a 30 minutos."
+      - name: Revocar el certificado de esta corrida
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/certs.json" ] && python3 ios/Config/asc_certs.py limpiar "$RUNNER_TEMP/certs.json" || true
       - name: Borrar la clave
         if: always()
         run: rm -f "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8"
