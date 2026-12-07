@@ -200,6 +200,11 @@ class Prefs(context: Context) {
         get() = sp.getString("downloadQuality", "720") ?: "720"
         set(v) = sp.edit().putString("downloadQuality", v).apply()
 
+    /** Calidad al reproducir video: original | 1080 | 720 | 480 (se recuerda la última elegida). */
+    var playQuality: String
+        get() = sp.getString("playQuality", "original") ?: "original"
+        set(v) = sp.edit().putString("playQuality", v).apply()
+
     val isConfigured get() = server.isNotBlank()
     val isLoggedIn get() = token.isNotBlank()
 

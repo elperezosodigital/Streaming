@@ -59,6 +59,9 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var queue: List<QueueEntry>
     private val handler = Handler(Looper.getMainLooper())
     private val fellBack = mutableSetOf<String>()
+    /** Calidad del video: "original" o 1080/720/480 (convertida en el servidor por HLS, se puede adelantar). */
+    private var quality = "original"
+    private var qualityButton: android.widget.TextView? = null
 
     /** Lo mínimo de cada archivo que el reproductor necesita. */
     data class QueueEntry(
@@ -110,6 +113,7 @@ class PlayerActivity : ComponentActivity() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
+        quality = prefs.playQuality
         view = PlayerView(this).apply {
             player = this@PlayerActivity.player
             keepScreenOn = true
@@ -119,34 +123,52 @@ class PlayerActivity : ComponentActivity() {
             defaultArtwork = ContextCompat.getDrawable(this@PlayerActivity, R.drawable.tv_banner)
             controllerShowTimeoutMs = 4000
         }
+        // Botón "Calidad" arriba a la derecha (en el Fire TV también abre con el botón ☰ del control).
+        val density = resources.displayMetrics.density
+        qualityButton = android.widget.TextView(this).apply {
+            textSize = 16f
+            setTextColor(android.graphics.Color.WHITE)
+            setPadding((14 * density).toInt(), (8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xAA000000.toInt()); cornerRadius = 6 * density
+                setStroke((1 * density).toInt(), 0x66FFFFFF)
+            }
+            isFocusable = true
+            isClickable = true
+            setOnClickListener { showQualityDialog() }
+            setOnFocusChangeListener { v, f -> v.scaleX = if (f) 1.1f else 1f; v.scaleY = v.scaleX }
+        }
+        updateQualityButton()
         // Botón X para salir del video y volver a los menús (en celular y tablet).
         // En Fire TV / Android TV no hace falta: se sale con el botón Atrás del control.
         val isTv = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
             packageManager.hasSystemFeature("amazon.hardware.fire_tv")
-        if (isTv) {
-            setContentView(view!!)
-        } else {
-            val dp = resources.displayMetrics.density
-            val close = ImageButton(this).apply {
-                setImageResource(R.drawable.ic_close)
-                setBackgroundResource(R.drawable.bg_close)
-                contentDescription = "Cerrar"
-                val pad = (10 * dp).toInt()
-                setPadding(pad, pad, pad, pad)
-                setOnClickListener { savePosition(); finish() }
-            }
-            view!!.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { vis ->
-                close.visibility = if (vis == View.VISIBLE) View.VISIBLE else View.GONE
-            })
-            val size = (44 * dp).toInt()
-            val root = FrameLayout(this).apply {
-                addView(view)
+        val close = if (isTv) null else ImageButton(this).apply {
+            setImageResource(R.drawable.ic_close)
+            setBackgroundResource(R.drawable.bg_close)
+            contentDescription = "Cerrar"
+            val pad = (10 * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            setOnClickListener { savePosition(); finish() }
+        }
+        view!!.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { vis ->
+            val shown = if (vis == View.VISIBLE) View.VISIBLE else View.GONE
+            qualityButton?.visibility = shown
+            close?.visibility = shown
+        })
+        val root = FrameLayout(this).apply {
+            addView(view)
+            addView(qualityButton, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END,
+            ).apply { val m = (20 * density).toInt(); setMargins(m, m, m, m) })
+            if (close != null) {
+                val size = (44 * density).toInt()
                 addView(close, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START).apply {
-                    val m = (16 * dp).toInt(); setMargins(m, m, m, m)
+                    val m = (16 * density).toInt(); setMargins(m, m, m, m)
                 })
             }
-            setContentView(root)
         }
+        setContentView(root)
 
         val startSeconds = intent.getLongExtra(EXTRA_START_SECONDS, 0L)
         val startMs = when {
@@ -206,6 +228,61 @@ class PlayerActivity : ComponentActivity() {
         setContent { TicoTheme { NowPlaying(p, prefs.api()) { finish() } } }
     }
 
+    private fun qualityLabel(q: String) = when (q) {
+        "1080" -> "1080p"; "720" -> "720p"; "480" -> "480p"; else -> "Original"
+    }
+
+    private fun updateQualityButton() {
+        qualityButton?.text = "☰  Calidad: ${qualityLabel(quality)}"
+    }
+
+    /** Elegir la calidad mientras se ve: sigue desde el mismo minuto. */
+    private fun showQualityDialog() {
+        if (musicMode || !::player.isInitialized) return
+        val e = queue.getOrNull(player.currentMediaItemIndex) ?: return
+        if (Downloads.localFile(e.id) != null) {
+            Toast.makeText(this, "Este video está descargado: se ve desde el aparato", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val options = listOf(
+            "original" to "Original (la mejor, pide buen internet)",
+            "1080" to "1080p (muy buena)",
+            "720" to "720p (buena, para internet lento)",
+            "480" to "480p (la más liviana)",
+        )
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Calidad del video")
+            .setSingleChoiceItems(options.map { it.second }.toTypedArray(), options.indexOfFirst { it.first == quality }.coerceAtLeast(0)) { d, which ->
+                d.dismiss()
+                setQuality(options[which].first)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun setQuality(q: String) {
+        if (q == quality) return
+        quality = q
+        prefs.playQuality = q
+        updateQualityButton()
+        val idx = player.currentMediaItemIndex
+        val e = queue.getOrNull(idx) ?: return
+        val pos = player.currentPosition
+        val wasFallback = e.id in fellBack
+        fellBack.remove(e.id)
+        // En la versión convertida con ?t= la posición es relativa a donde empezó; con HLS u original es real.
+        val startMs = if (wasFallback) pos + fallbackStart * 1000 else pos
+        // Los demás de la lista también toman la calidad nueva.
+        queue.forEachIndexed { i, other -> if (i != idx && Downloads.localFile(other.id) == null && !other.audio) player.replaceMediaItem(i, mediaItemFor(other, direct = true)) }
+        player.replaceMediaItem(idx, mediaItemFor(e, direct = true))
+        player.seekTo(idx, startMs)
+        player.prepare()
+        player.play()
+        Toast.makeText(this, if (q == "original") "Calidad original" else "Cambiando a ${qualityLabel(q)}…", Toast.LENGTH_SHORT).show()
+    }
+
+    private var fallbackStart = 0L
+
     private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem {
         val api = prefs.api()
         val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
@@ -225,12 +302,15 @@ class PlayerActivity : ComponentActivity() {
         }
         // Música: si el aparato no puede con Atmos/TrueHD/AC-3, el servidor manda AAC estéreo.
         // Descargado: se reproduce del archivo, sin conexión.
+        val hls = local == null && !e.audio && direct && quality != "original"
         val url = if (local != null) Uri.fromFile(local).toString()
             else if (e.audio && !AudioSupport.canPlay(this, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
+            else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$quality/index.m3u8")
             else api.streamUrl(item, direct, startSeconds)
         return MediaItem.Builder()
             .setMediaId(e.id)
             .setUri(Uri.parse(url))
+            .apply { if (hls) setMimeType(MimeTypes.APPLICATION_M3U8) }
             .setSubtitleConfigurations(subs)
             .setMediaMetadata(
                 MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
@@ -250,6 +330,7 @@ class PlayerActivity : ComponentActivity() {
         val e = queue.getOrNull(idx)
         if (e != null && e.needsTranscode && fellBack.add(e.id)) {
             val sec = player.currentPosition / 1000
+            fallbackStart = sec
             Toast.makeText(this, "Convirtiendo en el servidor…", Toast.LENGTH_SHORT).show()
             player.replaceMediaItem(idx, mediaItemFor(e, direct = false, startSeconds = sec))
             player.seekTo(idx, C.TIME_UNSET)
@@ -263,6 +344,11 @@ class PlayerActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // Con los controles ocultos, ◀ ▶ del control remoto saltan 10 segundos.
         val v = view ?: return super.dispatchKeyEvent(event) // música: la maneja Compose
+        // Botón ☰ del control del Fire TV / Android TV: elegir la calidad.
+        if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_SETTINGS) {
+            if (event.action == KeyEvent.ACTION_UP) showQualityDialog()
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN && !v.isControllerFullyVisible) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> { player.seekBack(); v.showController(); return true }
