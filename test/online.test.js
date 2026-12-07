@@ -137,3 +137,22 @@ test('música: portada de MusicBrainz + Cover Art Archive, con User-Agent propio
   assert.match(q.ua, /^TicoVibes\//);
   assert.strictEqual(q.query.query, 'releasegroup:"Disco Uno" AND artist:"Artista"');
 });
+
+test('actualizar álbum: olvida la búsqueda vieja (incluso "no encontrado") y vuelve a bajar la portada', async () => {
+  const { Online } = require('../src/online');
+  const o = new Online({ dataDir: path.join(root, 'data3') });
+  o.lastMb = 0;
+  const song = { id: 's1', kind: 'audio', album: 'Disco', artist: 'Artista' };
+  const lib = { items: new Map([['s1', song]]), shows: new Map() };
+  // Antes no se encontró (y no se reintentaría hasta dentro de un mes).
+  const key = require('node:crypto').createHash('sha1').update('artista|disco').digest('hex').slice(0, 16);
+  o.store.set(`album:${key}`, { notFound: true, fetchedAt: Date.now() });
+  const before = seen.filter((x) => x.path === '/mb/release-group/').length;
+  const r = await o.refreshAlbums(lib, [song], [song]);
+  assert.deepStrictEqual(r, { cover: 'internet', error: null });
+  assert.strictEqual(seen.filter((x) => x.path === '/mb/release-group/').length, before + 1);
+  assert.strictEqual(fs.readFileSync(song.onlineImage, 'utf8'), 'IMG/img/cover-rg-1.jpg');
+  // Con portada propia (cover.jpg) no se busca en internet.
+  const local = { ...song, id: 's2', imageFile: '/x/cover.jpg' };
+  assert.deepStrictEqual(await o.refreshAlbums(lib, [local], [local]), { cover: 'local', error: null });
+});

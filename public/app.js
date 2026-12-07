@@ -9,7 +9,7 @@ const state = {
   items: [], byId: new Map(), shows: [], showById: new Map(),
   progress: {}, ffmpeg: false, query: '',
   current: null, queue: [], seasonByShow: {},
-  mySongs: new Set(), musicScope: 'todo', explore: null,
+  mySongs: new Set(), musicScope: 'todo', explore: null, artBust: new Map(),
 };
 
 // ---------- Utilidades ----------
@@ -659,7 +659,9 @@ function musicLibrary() {
   }
   for (const al of albums.values()) {
     al.songs.sort((a, b) => ((a.disc || 1) - (b.disc || 1)) || ((a.track ?? 1e9) - (b.track ?? 1e9)) || cmp(a.title, b.title));
-    al.cover = `/art/${al.songs[0].id}`;
+    // ?v= después de "Actualizar álbum", para que el navegador no muestre la portada vieja guardada.
+    const bust = state.artBust.get(al.songs[0].id);
+    al.cover = `/art/${al.songs[0].id}${bust ? `?v=${bust}` : ''}`;
     al.duration = al.songs.reduce((n, x) => n + (x.duration || 0), 0);
     al.atmos = al.songs.some((x) => x.atmos);
   }
@@ -1164,8 +1166,46 @@ function renderAlbum(body, al) {
         const have = ids.every((id) => state.mySongs.has(id));
         return el('button', { class: 'link-btn', onclick: () => changeMyMusic(have ? { remove: ids } : { add: ids }) },
           have ? '✓ En mi biblioteca (tocar para quitar)' : '+ Agregar a mi biblioteca');
-      })()));
+      })(),
+      state.me && state.me.isAdmin && !state.publicMode ? refreshAlbumButton(al) : null));
   body.append(head, songTable(al.songs, { numbered: true }));
+}
+
+// Solo el administrador, en la web del servidor: vuelve a leer los archivos, las etiquetas y la portada
+// de este álbum y busca otra vez sus datos en internet, sin escanear toda la biblioteca.
+function refreshAlbumButton(al) {
+  const msg = el('div', { class: 'card-sub refresh-msg', 'aria-live': 'polite' });
+  const btn = el('button', { class: 'link-btn', onclick: async () => {
+    btn.disabled = true;
+    btn.textContent = '↻ Actualizando álbum…';
+    msg.textContent = '';
+    const r = await fetch('/api/admin/music/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: al.songs.map((x) => x.id) }) })
+      .then(async (x) => ({ ok: x.ok, ...(await x.json().catch(() => ({}))) })).catch(() => ({ ok: false, error: 'No hay conexión con el servidor' }));
+    if (!r.ok) {
+      btn.disabled = false;
+      btn.textContent = '↻ Actualizar álbum';
+      msg.textContent = r.error || 'No se pudo actualizar el álbum';
+      return;
+    }
+    const v = Date.now();
+    for (const id of r.ids) state.artBust.set(id, v);
+    const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    const parts = [`Álbum actualizado: ${n(r.songs, 'canción', 'canciones')}`];
+    if (r.added) parts.push(n(r.added, 'nueva', 'nuevas'));
+    if (r.removed) parts.push(n(r.removed, 'quitada', 'quitadas'));
+    const note = r.onlineError ? ` Datos de internet: ${r.onlineError}.`
+      : r.cover === 'internet' ? ' Portada descargada de internet.' : r.cover === 'local' ? ' Portada leída de los archivos del álbum.' : '';
+    state.albumNote = { ids: new Set(r.ids), text: parts.join(', ') + '.' + note };
+    if (!r.ids.length) { state.albumNote = null; location.hash = '#/musica/albumes'; await load(); return; }
+    // Si cambió el nombre del álbum en las etiquetas, su dirección también cambia.
+    await load();
+    const now = musicLibrary().find((x) => x.songs.some((s) => s.id === r.ids[0]));
+    if (now && now.key !== al.key) location.hash = `#/musica/album/${encodeURIComponent(now.key)}`;
+  } }, '↻ Actualizar álbum');
+  const note = state.albumNote;
+  if (note && al.songs.some((x) => note.ids.has(x.id))) { msg.textContent = note.text; state.albumNote = null; }
+  return el('div', { class: 'refresh-album' }, btn, msg);
 }
 
 function renderArtist(body, name, albums) {

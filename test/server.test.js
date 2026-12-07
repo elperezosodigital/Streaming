@@ -161,6 +161,35 @@ test('bibliotecas: crear, escanear y eliminar desde la API', async () => {
   assert.ok(titles.includes('The Matrix'), 'las otras bibliotecas se conservan');
 });
 
+test('actualizar un solo álbum: canciones nuevas y quitadas, sin tocar lo demás', async () => {
+  const song = (await library()).items.find((i) => i.kind === 'audio' && i.folder === 'Artista / Album');
+  put('Musica/Artista/Album/02 Otra.mp3', 'abc');
+  put('Musica/Artista/Otro Album/01 Nueva.mp3', 'abc'); // otra carpeta: no se debe agregar
+  let r = await fetch(`${base}/api/admin/music/refresh`, json('POST', { ids: [song.id] }));
+  assert.strictEqual(r.status, 200);
+  let out = await r.json();
+  assert.strictEqual(out.songs, 2);
+  assert.strictEqual(out.added, 1);
+  assert.strictEqual(out.removed, 0);
+  assert.strictEqual(out.cover, 'local', 'tiene cover.jpg');
+  let items = (await library()).items;
+  const songs = items.filter((i) => i.folder === 'Artista / Album');
+  assert.deepStrictEqual(songs.map((i) => i.title).sort(), ['Cancion', 'Otra']);
+  assert.ok(songs.every((i) => i.libraryName === 'Música'));
+  assert.ok(!items.some((i) => i.title === 'Nueva'), 'solo se lee la carpeta del álbum');
+  assert.ok(items.some((i) => i.title === 'The Matrix'), 'lo demás se conserva');
+
+  fs.unlinkSync(path.join(root, 'Musica/Artista/Album/02 Otra.mp3'));
+  out = await (await fetch(`${base}/api/admin/music/refresh`, json('POST', { ids: songs.map((i) => i.id) }))).json();
+  assert.strictEqual(out.songs, 1);
+  assert.strictEqual(out.removed, 1);
+  assert.deepStrictEqual(out.ids, [song.id], 'la canción que sigue conserva su id');
+
+  r = await fetch(`${base}/api/admin/music/refresh`, json('POST', { ids: ['0000000000000000'] }));
+  assert.strictEqual(r.status, 404);
+  fs.rmSync(path.join(root, 'Musica/Artista/Otro Album'), { recursive: true });
+});
+
 test('explorador de carpetas', async () => {
   const data = await (await fetch(`${base}/api/fs?path=${encodeURIComponent(root)}`)).json();
   const names = data.dirs.map((d) => d.name);

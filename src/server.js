@@ -665,6 +665,23 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (p === '/api/rescan' && req.method === 'POST') {
     return runScan(null, url, res);
   }
+  // Actualizar un solo álbum (solo admin): vuelve a leer su carpeta, sus etiquetas y su portada,
+  // y busca otra vez sus datos en internet, sin escanear toda la biblioteca.
+  if (p === '/api/admin/music/refresh' && req.method === 'POST') {
+    const body = await readBody(req);
+    const ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === 'string').slice(0, 2000) : [];
+    const old = ids.map((id) => library.items.get(id)).filter((it) => it && it.kind === 'audio');
+    if (!old.length) return sendJSON(res, 404, { error: 'No encontré ese álbum. Vuelve a escanear la biblioteca.' });
+    meta.forget(old);
+    const r = await library.refreshMusicFolders(old.map((it) => it.id));
+    if (!r) return sendJSON(res, 404, { error: 'No encontré ese álbum. Vuelve a escanear la biblioteca.' });
+    await meta.enrichItems(r.items).catch((err) => console.error('[etiquetas]', err));
+    meta.forget(r.items, { tags: false }); // carátula guardada con el nombre de álbum nuevo, si cambió
+    const net = await online.refreshAlbums(library, r.items, old).catch((err) => ({ cover: null, error: err.message }));
+    console.log(`[biblioteca] Álbum actualizado: ${r.items.length} canciones (${r.added} nuevas, ${r.gone} quitadas)`);
+    return sendJSON(res, 200, { ok: true, ids: r.items.map((it) => it.id), songs: r.items.length, added: r.added,
+      removed: r.gone, cover: net.cover, onlineError: net.error });
+  }
 
   // ----- Bibliotecas (pantalla de administración) -----
   if (p === '/api/libraries' && req.method === 'GET') {
