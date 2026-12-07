@@ -188,7 +188,7 @@ struct MoviesView: View {
             }
             .padding(.vertical)
         }
-        .searchable(text: $query, prompt: "Buscar películas")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar películas")
         .refreshable { await app.refresh() }
         .navigationTitle("Películas")
         .profileButton()
@@ -253,7 +253,7 @@ struct ShowsView: View {
             }
             .padding(.vertical)
         }
-        .searchable(text: $query, prompt: "Buscar series")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar series")
         .refreshable { await app.refresh() }
         .navigationTitle("Series")
         .profileButton()

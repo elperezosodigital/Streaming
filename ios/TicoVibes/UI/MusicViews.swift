@@ -74,7 +74,7 @@ struct MusicHomeView: View {
                 }
             }
         }
-        .searchable(text: $query, prompt: "Artistas, álbumes o canciones")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Artistas, álbumes o canciones")
         .searchScopes($scope, activation: .onSearchPresentation) {
             ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
@@ -306,7 +306,7 @@ struct SongsView: View {
         }
         .listStyle(.plain)
         .overlay { if app.myLibrary.music.isEmpty { EmptyMyLibrary().padding() } }
-        .searchable(text: $query, prompt: "Buscar canciones")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar canciones")
         .navigationTitle("Canciones")
         .ticoScreen()
     }

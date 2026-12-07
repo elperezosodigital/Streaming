@@ -71,7 +71,7 @@ struct RadioView: View {
         }
         .background(pal.bg)
         .navigationTitle("Radio")
-        .searchable(text: $query, prompt: "Buscar emisora")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar emisora")
         .profileButton()
         .refreshable { await load() }
         .task { await load() }
