@@ -93,12 +93,15 @@ struct AlexaSection: View {
     @State private var code: String?
     @State private var busy = false
     @State private var error: String?
+    @State private var hidden = false
 
     var body: some View {
         let pal = AppModel.shared.palette
-        Group {
-            if let status, status.enabled != false {
+        // Ojo: la sección siempre se dibuja (aunque sea con "Revisando…"). Una vista vacía dentro
+        // de una List nunca aparece, y entonces su .task no corre y nunca se pregunta al servidor.
+        if !hidden {
                 Section {
+                    if let status {
                     if status.linked > 0 {
                         Label(status.linked == 1 ? "Tienes un Echo vinculado a tu perfil." : "Tienes \(status.linked) Echo vinculados a tu perfil.",
                               systemImage: "checkmark.circle.fill")
@@ -132,13 +135,15 @@ struct AlexaSection: View {
                     if status.linked > 0 {
                         Button("Desvincular", role: .destructive) { Task { await unlink() } }
                     }
+                    } else if error == nil {
+                        Text("Revisando…").font(.callout).foregroundStyle(pal.muted)
+                    }
                     if let error { Text(error).font(.caption).foregroundStyle(Color(hex: 0xFF6B6B)) }
                 } header: {
                     Text("Alexa")
                 }
-            }
+                .task { await load() }
         }
-        .task { await load() }
     }
 
     private func load() async {
@@ -146,7 +151,13 @@ struct AlexaSection: View {
             let s = try await AppModel.shared.api.alexaStatus()
             if let old = status, s.linked > old.linked { code = nil }
             status = s; error = nil
-        } catch { /* servidor viejo sin Alexa: la sección no aparece */ }
+            hidden = s.enabled == false // el servidor no tiene voiceToken: Alexa no está prendida
+        } catch ApiError.unauthorized {
+            hidden = true
+        } catch {
+            // Servidor viejo sin Alexa (404) o sin conexión: se explica en vez de esconder sin decir nada.
+            self.error = "No se pudo revisar Alexa. Si el servidor está al día y conectado, vuelve a abrir esta pantalla."
+        }
     }
 
     private func getCode() async {
