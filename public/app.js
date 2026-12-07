@@ -911,8 +911,40 @@ function radioRetry() {
   radioRetries++;
   setTimeout(() => { if (state.current === it) setSource(it, 0); }, 2000 * radioRetries);
 }
-audio.addEventListener('playing', () => { radioRetries = 0; });
-audio.addEventListener('error', () => { if (state.current && state.current.kind === 'radio') radioRetry(); });
+audio.addEventListener('playing', () => {
+  radioRetries = 0;
+  const it = state.current;
+  if (it && it.kind === 'audio') $('#mini-artist').textContent = [it.artist, it.album].filter(Boolean).join(' — ') || it.folder || '';
+});
+audio.addEventListener('error', () => {
+  const it = state.current;
+  if (!it) return;
+  if (it.kind === 'radio') return radioRetry();
+  if (it.kind === 'audio') songFailed(it);
+});
+
+// Una canción que no carga: si el archivo ya no está, se avisa y se pasa a la siguiente;
+// si está pero el navegador no entiende su formato (ALAC en Chrome, Vorbis en Safari…),
+// se pide la copia AAC estéreo que el servidor prepara con ffmpeg.
+async function songFailed(it) {
+  const src = audio.currentSrc || audio.src || '';
+  if (!src.includes(`/stream/${it.id}`)) return;
+  const r = await fetch(`/stream/${it.id}`, { method: 'HEAD' }).catch(() => null);
+  if (state.current !== it) return;
+  const skip = (msg) => {
+    console.warn(`No se pudo reproducir "${it.title}": ${msg}`);
+    $('#mini-artist').textContent = msg;
+    setTimeout(() => { if (state.current === it) step(1); }, 3000);
+  };
+  if (r && r.status === 404) return skip('Falta el archivo en el disco. Escanea Música otra vez.');
+  if (state.ffmpeg && !src.includes('stereo=1')) {
+    $('#mini-artist').textContent = 'Preparando una copia que este navegador pueda tocar…';
+    audio.src = `/stream/${it.id}?stereo=1`;
+    audio.play().catch(() => {});
+    return;
+  }
+  skip('No se pudo reproducir esta canción.');
+}
 
 // Panel del administrador: lista de Costa Rica, buscar en el directorio o pegar un enlace.
 function openRadioDialog() {
@@ -1671,7 +1703,7 @@ video.addEventListener('waiting', () => {
 });
 
 // ¿Este navegador puede reproducir el audio tal cual? (Safari sí lee E-AC-3/Atmos; Chrome y Firefox no.)
-const SPECIAL_AUDIO = { eac3: 'audio/mp4; codecs="ec-3"', ac3: 'audio/mp4; codecs="ac-3"', truehd: null, mlp: null, dts: null };
+const SPECIAL_AUDIO = { eac3: 'audio/mp4; codecs="ec-3"', ac3: 'audio/mp4; codecs="ac-3"', alac: 'audio/mp4; codecs="alac"', truehd: null, mlp: null, dts: null };
 function needsStereo(it) {
   if (it.kind !== 'audio' || !(it.audioCodec in SPECIAL_AUDIO)) return false;
   const type = SPECIAL_AUDIO[it.audioCodec];

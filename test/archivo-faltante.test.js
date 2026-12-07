@@ -52,6 +52,11 @@ test('un archivo que ya no existe da 404 y no tumba el servidor', async () => {
   assert.equal(r.status, 404);
   const ranged = await fetch(`${base}/stream/${song.id}`, { headers: { ...auth.headers, Range: 'bytes=0-99' } });
   assert.equal(ranged.status, 404);
+  // La web pregunta con HEAD si el archivo sigue ahí antes de pedir la copia estéreo.
+  assert.equal((await fetch(`${base}/stream/${song.id}`, { ...auth, method: 'HEAD' })).status, 404);
+  // La copia estéreo tampoco intenta convertir un archivo que no está (sin ffmpeg responde 415).
+  const stereo = await fetch(`${base}/stream/${song.id}?stereo=1`, auth);
+  assert.ok([404, 415].includes(stereo.status), `estéreo da ${stereo.status}`);
   assert.equal(server.exitCode, null, 'el servidor sigue corriendo');
   assert.equal((await fetch(`${base}/api/status`)).status, 200);
 });
