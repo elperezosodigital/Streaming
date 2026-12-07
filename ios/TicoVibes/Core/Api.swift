@@ -154,6 +154,58 @@ struct Api {
         return r.stations
     }
 
+    struct Country: Codable, Hashable { let code: String; let name: String }
+    struct MyRadio: Codable { var favorites: [Station]; var recent: [Station] }
+    private struct Stations: Codable { let stations: [Station] }
+
+    /// Favoritas y escuchadas recientemente de este usuario.
+    func myRadio() async throws -> MyRadio { try await get("/api/me/radio") }
+    func favoriteStation(_ id: String, on: Bool) async throws -> MyRadio {
+        try await send("/api/me/radio/favorite", method: "POST", body: ["id": id, "on": on])
+    }
+    func stationPlayed(_ id: String) async {
+        let _: MyRadio? = try? await send("/api/me/radio/played", method: "POST", body: ["id": id])
+    }
+    func radioCountries() async throws -> [Country] {
+        struct R: Codable { let countries: [Country] }
+        let r: R = try await get("/api/radio/countries")
+        return r.countries
+    }
+    func radioCountry(_ code: String) async throws -> [Station] { let r: Stations = try await get("/api/radio/country/\(code)"); return r.stations }
+    func radioFeatured() async throws -> [Station] { let r: Stations = try await get("/api/radio/featured"); return r.stations }
+    func radioFind(_ q: String) async throws -> [Station] {
+        let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let r: Stations = try await get("/api/radio/find?q=\(enc)")
+        return r.stations
+    }
+
+    // MARK: Mi biblioteca de música y Explorar
+
+    private struct Songs: Codable { let songs: [String] }
+    /// Canciones que este usuario agregó a su biblioteca.
+    func myMusic() async throws -> Set<String> { let r: Songs = try await get("/api/me/music"); return Set(r.songs) }
+    func changeMyMusic(add: [String] = [], remove: [String] = []) async throws -> Set<String> {
+        let r: Songs = try await send("/api/me/music", method: "POST", body: ["add": add, "remove": remove])
+        return Set(r.songs)
+    }
+    /// Cuenta lo que escucha cada uno (para "Lo más escuchado" en Explorar).
+    func played(_ id: String) async {
+        struct Ok: Codable {}
+        let _: Ok? = try? await send("/api/played/\(id)", method: "POST", body: [:])
+    }
+
+    struct Explore: Codable {
+        struct Watching: Codable, Hashable { let name: String; let id: String }
+        struct Family: Codable, Hashable { let name: String; let songs: [String] }
+        let newest: [String]
+        let topMusic: [String]
+        let topVideo: [String]
+        let watching: [Watching]
+        let family: [Family]
+        let genres: [String]
+    }
+    func explore() async throws -> Explore { try await get("/api/explore") }
+
     /// Señal de la emisora (pasa por el servidor, así funciona en casa, por Tailscale o por internet).
     func radioURL(_ item: MediaItem) -> URL { url("/radio/\(item.stationId)") }
 

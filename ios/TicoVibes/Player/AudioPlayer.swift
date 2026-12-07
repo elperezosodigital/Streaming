@@ -187,6 +187,12 @@ final class AudioPlayer {
 
     private func loadCurrent(autoplay: Bool) {
         guard let item = current else { return }
+        // Para Explorar ("Lo más escuchado") y la radio ("Escuchadas recientemente").
+        if autoplay {
+            let api = AppModel.shared.api
+            if item.isRadio { Task { await api.stationPlayed(item.stationId) } }
+            else if item.isAudio { Task { await api.played(item.id) } }
+        }
         Self.configureSession()
         try? AVAudioSession.sharedInstance().setActive(true)
         let api = AppModel.shared.api

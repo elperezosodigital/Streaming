@@ -257,10 +257,12 @@ struct Library {
     let requestsPending: Int
     let livianaReady: Set<String>
     private let byId: [String: MediaItem]
+    private let source: LibraryResponse
 
     static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil))
 
     init(response r: LibraryResponse) {
+        source = r
         items = r.items
         ffmpeg = r.ffmpeg ?? false
         requestsPending = r.requestsPending ?? 0
@@ -294,6 +296,16 @@ struct Library {
     }
 
     func item(_ id: String) -> MediaItem? { byId[id] }
+    /// La misma biblioteca con solo algunos elementos (p. ej. la música de "Mi biblioteca").
+    func filtered(_ keep: (MediaItem) -> Bool) -> Library {
+        Library(response: LibraryResponse(scannedAt: source.scannedAt, items: items.filter(keep), shows: source.shows,
+                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized))
+    }
+    /// Una biblioteca armada con otros elementos (p. ej. lo descargado en el aparato).
+    func with(items more: [MediaItem]) -> Library {
+        Library(response: LibraryResponse(scannedAt: source.scannedAt, items: more, shows: source.shows,
+                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized))
+    }
     func show(_ id: String) -> Show? { shows.first { $0.id == id } }
     func album(_ id: String) -> Album? { albums.first { $0.id == id } }
     func albums(by artist: String) -> [Album] { albums.filter { $0.artist == artist } }

@@ -15,59 +15,53 @@ struct RootView: View {
     }
 }
 
+/// Los mismos menús en todos los aparatos: Radio, Explorar y Biblioteca (como Apple Music en iOS 26).
+/// No hay pestaña Buscar: cada biblioteca tiene su buscador. El perfil se abre con la foto de arriba.
 struct MainTabs: View {
-    @State private var tab = 0
+    @State private var tab = 1
 
     var body: some View {
         let app = AppModel.shared
         TabView(selection: $tab) {
-            Tab("Inicio", systemImage: "house.fill", value: 0) { NavigationStack { HomeView() }.withMiniPlayer() }
-            Tab("Películas", systemImage: "film", value: 1) { NavigationStack { MoviesView() }.withMiniPlayer() }
-            Tab("Series", systemImage: "tv", value: 2) { NavigationStack { ShowsView() }.withMiniPlayer() }
-            Tab("Música", systemImage: "music.note", value: 3) { NavigationStack { MusicHomeView() }.withMiniPlayer() }
-            Tab("Perfil", systemImage: "person.crop.circle", value: 4) { NavigationStack { ProfileView() }.withMiniPlayer() }
-            // En iPad y Mac: barra lateral con la biblioteca de música, como Apple Music.
-            // En el iPhone estas no salen en la barra de abajo (están dentro de Música).
+            Tab("Radio", systemImage: "dot.radiowaves.left.and.right", value: 0) {
+                NavigationStack { RadioView() }.withMiniPlayer()
+            }
+            Tab("Explorar", systemImage: "safari", value: 1) {
+                NavigationStack { ExploreView() }.withMiniPlayer()
+            }
+            Tab("Biblioteca", systemImage: "square.stack.fill", value: 2) {
+                NavigationStack { LibraryView() }.withMiniPlayer()
+            }
+            // En iPad y Mac la barra lateral muestra también las tres bibliotecas.
             TabSection("Biblioteca") {
-                Tab("Radio", systemImage: "radio", value: 16) {
-                    NavigationStack { RadioView() }.withMiniPlayer()
+                Tab("Música", systemImage: "music.note", value: 10) {
+                    NavigationStack { MusicHomeView() }.withMiniPlayer()
                 }
                 .defaultVisibility(.hidden, for: .tabBar)
-                Tab("Artistas", systemImage: "music.mic", value: 10) {
-                    NavigationStack { ArtistsView().mediaDestinations() }.withMiniPlayer()
+                Tab("Películas", systemImage: "film", value: 11) {
+                    NavigationStack { MoviesView() }.withMiniPlayer()
                 }
                 .defaultVisibility(.hidden, for: .tabBar)
-                Tab("Álbumes", systemImage: "square.stack", value: 11) {
-                    NavigationStack { AlbumsView(title: "Álbumes", albums: app.library.albums) }.withMiniPlayer()
+                Tab("Series", systemImage: "tv", value: 12) {
+                    NavigationStack { ShowsView() }.withMiniPlayer()
                 }
                 .defaultVisibility(.hidden, for: .tabBar)
-                Tab("Canciones", systemImage: "music.note.list", value: 12) {
-                    NavigationStack { SongsView().mediaDestinations() }.withMiniPlayer()
-                }
-                .defaultVisibility(.hidden, for: .tabBar)
-                Tab("Pedidos", systemImage: "text.badge.plus", value: 15) {
-                    NavigationStack { RequestsView() }.withMiniPlayer()
-                }
-                .defaultVisibility(.hidden, for: .tabBar)
-                Tab("Descargas", systemImage: "arrow.down.circle", value: 14) {
-                    NavigationStack { DownloadsView() }.withMiniPlayer()
-                }
-                .defaultVisibility(.hidden, for: .tabBar)
-                if !app.library.atmosAlbums.isEmpty {
-                    Tab("Dolby Atmos", systemImage: "dot.radiowaves.left.and.right", value: 13) {
-                        NavigationStack { AlbumsView(title: "Dolby Atmos", albums: app.library.atmosAlbums) }.withMiniPlayer()
-                    }
-                    .defaultVisibility(.hidden, for: .tabBar)
-                }
             }
             .defaultVisibility(.hidden, for: .tabBar)
         }
         .tabViewStyle(.sidebarAdaptable)
+        .minimizeTabBarOnScroll()
         .fullScreenCover(item: Binding(get: { app.watching }, set: { app.watching = $0 })) { item in
             VideoPlayerView(item: item)
         }
         .sheet(isPresented: Binding(get: { app.showNowPlaying }, set: { app.showNowPlaying = $0 })) {
             NowPlayingView()
+        }
+        .sheet(isPresented: Binding(get: { app.showProfile }, set: { app.showProfile = $0 })) {
+            NavigationStack {
+                ProfileView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { app.showProfile = false } } }
+            }
         }
         .task { await app.refresh() }
     }
@@ -76,5 +70,27 @@ struct MainTabs: View {
 extension View {
     func withMiniPlayer() -> some View {
         safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
+    }
+
+    /// La barra de abajo se esconde al bajar y vuelve al subir (iOS 26 en adelante).
+    @ViewBuilder
+    func minimizeTabBarOnScroll() -> some View {
+        if #available(iOS 26.0, *) {
+            self.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            self
+        }
+    }
+
+    /// La foto del perfil arriba a la derecha (abre el Perfil), como en Apple Music.
+    func profileButton() -> some View {
+        toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let u = AppModel.shared.user {
+                    Button { AppModel.shared.showProfile = true } label: { Avatar(user: u, size: 34, circle: true) }
+                        .accessibilityLabel("Perfil")
+                }
+            }
+        }
     }
 }
