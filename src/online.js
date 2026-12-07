@@ -200,6 +200,42 @@ class Online {
     });
   }
 
+  // "Actualizar álbum": borra lo guardado de esos álbumes y lo vuelve a buscar ahora mismo.
+  // oldItems: las canciones como estaban antes (por si cambió el nombre del álbum en las etiquetas).
+  // Devuelve 'internet' si quedó con portada de internet, 'local' si tiene la suya, o un error.
+  async refreshAlbums(library, items, oldItems = []) {
+    const keyOf = (it) => (it.album && (it.albumArtist || it.artist) ? albumKeyFor(it.albumArtist || it.artist, it.album) : null);
+    for (const it of [...oldItems, ...items]) {
+      const k = keyOf(it);
+      if (!k) continue;
+      const e = this.store.get(`album:${k}`);
+      if (e && e.cover) { try { fs.unlinkSync(e.cover); } catch {} }
+      this.store.delete(`album:${k}`);
+    }
+    for (const it of oldItems) delete it.onlineImage;
+    const result = { cover: items.some((it) => it.imageFile || it.hasEmbeddedArt) ? 'local' : null, error: null };
+    if (this.musicEnabled) {
+      const todo = new Map();
+      for (const it of items) {
+        if (it.imageFile || it.hasEmbeddedArt) continue;
+        const k = keyOf(it);
+        if (k && !todo.has(k)) todo.set(k, [it.albumArtist || it.artist, it.album]);
+      }
+      for (const [k, [artist, album]] of todo) {
+        try {
+          await this.fetchAlbum(k, artist, album);
+          if ((this.store.get(`album:${k}`) || {}).cover) result.cover = result.cover || 'internet';
+        } catch (err) {
+          result.error = /fetch failed|ENOTFOUND|ECONNREFUSED/.test(String(err.cause || err.message))
+            ? 'No hay conexión a internet desde el servidor' : err.message;
+        }
+      }
+    }
+    this.store.saveNow();
+    this.apply(library);
+    return result;
+  }
+
   // ---------- Recorrido completo ----------
   // libraryId: solo esa biblioteca; force: vuelve a buscar aunque ya se haya buscado.
   async fetchAll(library, { libraryId = null, force = false } = {}) {

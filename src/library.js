@@ -331,8 +331,10 @@ async function scanShows(root, out) {
   });
 }
 
-async function scanMusic(root, out) {
-  await walk(root, async (dir, files, parts) => {
+// start: empezar en una subcarpeta (p. ej. la de un álbum); folder sigue siendo relativo a root.
+// onlyThisDir: leer solo esa carpeta, sin entrar a sus subcarpetas.
+async function scanMusic(root, out, { start = root, onlyThisDir = false } = {}) {
+  const onDir = async (dir, files, parts) => {
     const cover = findCover(files);
     for (const name of files) {
       const type = mediaType('music', name);
@@ -351,7 +353,28 @@ async function scanMusic(root, out) {
         imageFile: img ? path.join(dir, img) : null,
       });
     }
-  });
+  };
+  if (!onlyThisDir) return walk(root, onDir, start);
+  const files = await listFiles(start);
+  if (!files) return;
+  const rel = path.relative(root, start);
+  await onDir(start, files, rel ? rel.split(path.sep) : []);
+}
+
+// Archivos (no carpetas) de una sola carpeta, con las mismas reglas que walk. null si no se puede leer.
+async function listFiles(dir) {
+  let entries;
+  try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return null; }
+  const files = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.name.startsWith('@')) continue;
+    let isFile = entry.isFile();
+    if (!isFile && entry.isSymbolicLink()) {
+      try { isFile = (await fs.stat(path.join(dir, entry.name))).isFile(); } catch {}
+    }
+    if (isFile) files.push(entry.name);
+  }
+  return files;
 }
 
 const PRIVATE = new Set(['file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
@@ -439,6 +462,48 @@ class Library {
       this.status = { scanning: false, library: null };
     });
     return this.scanning;
+  }
+
+  // Vuelve a leer solo las carpetas de unas canciones (un álbum), sin escanear toda la biblioteca:
+  // agrega canciones nuevas, quita las que ya no están y crea de nuevo las que siguen (para releer etiquetas).
+  async refreshMusicFolders(songIds) {
+    if (this.scanning) await this.scanning;
+    const songs = songIds.map((id) => this.items.get(id)).filter((it) => it && it.kind === 'audio');
+    if (!songs.length) return null;
+    const job = (async () => {
+      const before = new Map(songs.map((s) => [s.id, s]));
+      const folders = new Map(); // carpeta -> { lib, root }
+      for (const s of songs) {
+        const dir = path.dirname(s.file);
+        if (folders.has(dir)) continue;
+        const lib = this.libraries.find((l) => l.id === s.libraryId);
+        if (!lib || lib.type !== 'music') continue;
+        // La carpeta de la biblioteca que contiene este álbum (para que "folder" quede igual que al escanear).
+        const root = lib.paths.map((r) => path.resolve(r)).filter((r) => path.resolve(dir) === r || path.resolve(dir).startsWith(r + path.sep))
+          .sort((a, b) => b.length - a.length)[0];
+        if (root) folders.set(dir, { lib, root });
+      }
+      const out = { items: [], shows: new Map() };
+      for (const [dir, { lib, root }] of folders) {
+        const n = out.items.length;
+        await scanMusic(root, out, { start: dir, onlyThisDir: true });
+        for (const it of out.items.slice(n)) { it.libraryId = lib.id; it.libraryName = lib.name; }
+      }
+      const removed = [];
+      for (const [id, it] of this.items) {
+        if (it.kind === 'audio' && folders.has(path.dirname(it.file))) { this.items.delete(id); removed.push(it); }
+      }
+      for (const it of out.items) this.items.set(it.id, it);
+      const now = new Set(out.items.map((i) => i.id));
+      return {
+        items: out.items,
+        removed,
+        added: out.items.filter((i) => !before.has(i.id)).length,
+        gone: removed.filter((i) => !now.has(i.id)).length,
+      };
+    })();
+    this.scanning = job.catch(() => {}).finally(() => { this.scanning = null; });
+    return job;
   }
 
   get(id) {

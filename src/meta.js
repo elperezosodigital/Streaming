@@ -43,8 +43,12 @@ class Meta {
 
   // Lee etiquetas en segundo plano. Lo que ya se leyó antes sale del caché al instante.
   async enrich(library) {
+    return this.enrichItems(library.items.values());
+  }
+
+  async enrichItems(items) {
     const pending = [];
-    for (const item of library.items.values()) {
+    for (const item of items) {
       const cached = this.tags.get(item.id);
       // v5: también guarda el género de la música; lo leído con versiones anteriores se vuelve a leer.
       if (cached && cached.v === 5 && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
@@ -65,6 +69,16 @@ class Meta {
     this.status.running = false;
     this.tags.saveNow();
     console.log(`[etiquetas] ${pending.length} archivos leídos en ${Math.round((Date.now() - started) / 1000)} s`);
+  }
+
+  // "Actualizar álbum": olvida etiquetas y carátulas guardadas para volver a leerlas del archivo.
+  forget(items, { tags = true } = {}) {
+    for (const item of items) {
+      if (tags) this.tags.delete(item.id);
+      const key = this.artKey(item);
+      this.noArt.delete(key);
+      try { fs.unlinkSync(path.join(this.artDir, `${key}.jpg`)); } catch {}
+    }
   }
 
   // ---------- Carátulas y miniaturas ----------
