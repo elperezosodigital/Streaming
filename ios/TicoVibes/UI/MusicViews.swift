@@ -24,6 +24,11 @@ enum MusicScope: String, Hashable, CaseIterable { case all = "TicoVibes", mine =
 struct MusicHomeView: View {
     @State private var query = ""
     @State private var scope: MusicScope = .all
+    // Lo que se abre desde el buscador. Va en el estado de esta pantalla (no en enlaces dentro de los
+    // resultados): al tocar un resultado iOS cierra el buscador, los resultados desaparecen y el enlace se perdía.
+    @State private var openArtist: ArtistRef?
+    @State private var openAlbum: Album?
+    @State private var keepQuery: String?
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
@@ -33,7 +38,10 @@ struct MusicHomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if !q.isEmpty {
-                    MusicSearchResults(query: q, library: scope == .mine ? mine : lib)
+                    MusicSearchResults(query: q, library: scope == .mine ? mine : lib,
+                                       onArtist: { keepQuery = query; openArtist = ArtistRef(name: $0) },
+                                       onAlbum: { keepQuery = query; openAlbum = $0 },
+                                       onSong: { keepQuery = query })
                 } else if lib.music.isEmpty {
                     Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
                         .foregroundStyle(pal.muted).padding()
@@ -78,6 +86,12 @@ struct MusicHomeView: View {
         .searchScopes($scope, activation: .onSearchPresentation) {
             ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
+        // Al volver de un resultado, el buscador sigue con lo que se había escrito (como en Apple Music).
+        .onChange(of: query) { _, new in
+            if new.isEmpty, let k = keepQuery { keepQuery = nil; query = k }
+        }
+        .navigationDestination(item: $openArtist) { ArtistView(name: $0.name) }
+        .navigationDestination(item: $openAlbum) { AlbumView(album: $0) }
         .navigationTitle("Música")
         .profileButton()
         .ticoScreen()
@@ -133,6 +147,9 @@ struct EmptyMyLibrary: View {
 struct MusicSearchResults: View {
     let query: String
     let library: Library
+    var onArtist: (String) -> Void = { _ in }
+    var onAlbum: (Album) -> Void = { _ in }
+    var onSong: () -> Void = {}
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
@@ -149,7 +166,7 @@ struct MusicSearchResults: View {
             if !artists.isEmpty {
                 sectionTitle("Artistas", pal)
                 ForEach(artists, id: \.self) { name in
-                    NavigationLink(value: ArtistRef(name: name)) {
+                    Button { onArtist(name) } label: {
                         HStack(spacing: 12) {
                             let first = lib.albums(by: name).first
                             ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
@@ -168,13 +185,13 @@ struct MusicSearchResults: View {
             }
             if !albums.isEmpty {
                 sectionTitle("Álbumes", pal)
-                AlbumGrid(albums: albums)
+                AlbumGrid(albums: albums, onTap: onAlbum)
             }
             if !songs.isEmpty {
                 sectionTitle("Canciones", pal)
                 LazyVStack(spacing: 0) {
                     ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
-                        Button { AudioPlayer.shared.play(songs, startAt: i) } label: {
+                        Button { onSong(); AudioPlayer.shared.play(songs, startAt: i) } label: {
                             SongRow(song: s, showArt: true).padding(.vertical, 6)
                         }
                         .buttonStyle(.plain)
@@ -196,25 +213,29 @@ struct MusicSearchResults: View {
 
 struct AlbumGrid: View {
     let albums: [Album]
+    /// Si se da, el álbum se abre con esto en vez de un enlace (lo usa el buscador).
+    var onTap: ((Album) -> Void)? = nil
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         // 2 columnas en el iPhone; más en iPad y Mac.
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 230), spacing: 16)], spacing: 18) {
             ForEach(albums) { a in
-                NavigationLink(value: a) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ServerImage(url: app.api.artURL(a.cover.id), title: a.title, icon: "music.note")
-                            .aspectRatio(1, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        Text(a.title).font(.subheadline).foregroundStyle(pal.fg).lineLimit(1)
-                        HStack(spacing: 5) {
-                            if a.isAtmos { AtmosBadge(compact: true) }
-                            Text(a.artist).font(.subheadline).foregroundStyle(pal.muted).lineLimit(1)
-                        }
+                let label = VStack(alignment: .leading, spacing: 4) {
+                    ServerImage(url: app.api.artURL(a.cover.id), title: a.title, icon: "music.note")
+                        .aspectRatio(1, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    Text(a.title).font(.subheadline).foregroundStyle(pal.fg).lineLimit(1)
+                    HStack(spacing: 5) {
+                        if a.isAtmos { AtmosBadge(compact: true) }
+                        Text(a.artist).font(.subheadline).foregroundStyle(pal.muted).lineLimit(1)
                     }
                 }
-                .buttonStyle(.plain)
+                if let onTap {
+                    Button { onTap(a) } label: { label }.buttonStyle(.plain)
+                } else {
+                    NavigationLink(value: a) { label }.buttonStyle(.plain)
+                }
             }
         }
         .padding(.horizontal)
