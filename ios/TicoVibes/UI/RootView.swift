@@ -17,6 +17,7 @@ struct RootView: View {
 
 /// Los mismos menús en todos los aparatos: Radio, Explorar y Biblioteca (como Apple Music en iOS 26).
 /// No hay pestaña Buscar: cada biblioteca tiene su buscador. El perfil se abre con la foto de arriba.
+/// Solo tres pestañas en todos los aparatos (sin Música ni "Más"); Música, Películas y Series están dentro de Biblioteca.
 struct MainTabs: View {
     @State private var tab = 1
 
@@ -32,22 +33,6 @@ struct MainTabs: View {
             Tab("Biblioteca", systemImage: "square.stack.fill", value: 2) {
                 NavigationStack { LibraryView() }.withMiniPlayer()
             }
-            // En iPad y Mac la barra lateral muestra también las tres bibliotecas.
-            TabSection("Biblioteca") {
-                Tab("Música", systemImage: "music.note", value: 10) {
-                    NavigationStack { MusicHomeView() }.withMiniPlayer()
-                }
-                .defaultVisibility(.hidden, for: .tabBar)
-                Tab("Películas", systemImage: "film", value: 11) {
-                    NavigationStack { MoviesView() }.withMiniPlayer()
-                }
-                .defaultVisibility(.hidden, for: .tabBar)
-                Tab("Series", systemImage: "tv", value: 12) {
-                    NavigationStack { ShowsView() }.withMiniPlayer()
-                }
-                .defaultVisibility(.hidden, for: .tabBar)
-            }
-            .defaultVisibility(.hidden, for: .tabBar)
         }
         .tabViewStyle(.sidebarAdaptable)
         .minimizeTabBarOnScroll()
