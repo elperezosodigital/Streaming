@@ -131,7 +131,7 @@ async function showLogin() {
     el('h2', {}, 'Tico', el('span', { class: 'vibes', style: 'color:var(--accent)' }, 'Vibes')));
   if (setup.needsSetup) {
     const name = el('input', { type: 'text', placeholder: 'Tu nombre', style: 'letter-spacing:0' });
-    const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN o contraseña' });
+    const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN (mínimo 6 números)' });
     const pin2 = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'Repite el PIN' });
     const err = el('p', { class: 'error' });
     const form = el('form', { class: 'login-box' },
@@ -169,7 +169,14 @@ async function pickUser(u, pinArea) {
   const enter = async (pin) => {
     const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId: u.id, pin, device: navigator.userAgent.slice(0, 60) }) });
-    if (!r.ok) return false;
+    if (!r.ok) {
+      // Fuera de casa, un perfil sin PIN no entra: se avisa en vez de no hacer nada.
+      if (r.status === 403 || r.status === 429) {
+        const body = await r.json().catch(() => ({}));
+        pinArea.replaceChildren(el('p', { class: 'card-sub', role: 'alert' }, body.error || 'No se pudo entrar'));
+      }
+      return false;
+    }
     $('#login').hidden = true;
     load();
     return true;
@@ -1289,7 +1296,7 @@ function renderProfile(main) {
 
   main.append(el('h2', { class: 'row-title' }, me.hasPin ? 'Cambiar PIN' : 'Poner PIN'));
   const cur = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN actual' });
-  const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: me.isAdmin ? 'PIN nuevo' : 'PIN nuevo (vacío = sin PIN)' });
+  const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: me.isAdmin ? 'PIN nuevo (mínimo 6 números)' : 'PIN nuevo, mínimo 4 números (vacío = sin PIN)' });
   const msg = el('p', { class: 'card-sub' });
   const form = el('form', { class: 'form' }, me.hasPin ? cur : null, pin, msg,
     el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Guardar PIN')));
@@ -1361,7 +1368,7 @@ async function renderUsersAdmin(main) {
       u.id === state.me.id ? null : el('button', { onclick: () => { if (confirm(`¿Eliminar a ${u.name}? Se borra su progreso.`)) call('DELETE', `/api/admin/users/${u.id}`); } }, 'Eliminar')));
   }
   const name = el('input', { type: 'text', placeholder: 'Nombre' });
-  const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN (opcional)' });
+  const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN (opcional, mínimo 4 números; 6 si es administrador)' });
   const isAdmin = el('input', { type: 'checkbox' });
   const form = el('form', { class: 'form' }, el('h3', {}, 'Agregar usuario'),
     el('label', {}, 'Nombre'), name, el('label', {}, 'PIN'), pin,

@@ -45,7 +45,7 @@ before(async () => {
   });
   await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
   admin = (await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Hernan', pin: '1234' }) })).json()).token;
+    body: JSON.stringify({ name: 'Hernan', pin: '123456' }) })).json()).token;
   const h = await (await post(admin, `${base}/api/admin/users`, { name: 'Hijo' })).json();
   hijo = (await (await fetch(`${base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ userId: h.id }) })).json()).token;
