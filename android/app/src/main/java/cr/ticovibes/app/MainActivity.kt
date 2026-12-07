@@ -134,11 +134,11 @@ class MainActivity : ComponentActivity() {
                                 offline = offline,
                                 onCheckUpdate = { checkUpdate(silent = false) },
                                 mySongs = mySongs,
-                                onMyMusic = ::changeMyMusic,
+                                onMyMusic = { a, r -> changeMyMusic(a, r) },
                             )
                             is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
-                            is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs, ::changeMyMusic) }
+                            is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
                             Screen.Downloads -> DownloadsTab(api, nav) { d ->
                                 val lib = library
