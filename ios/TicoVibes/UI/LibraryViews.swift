@@ -2,6 +2,33 @@ import SwiftUI
 
 // MARK: Biblioteca
 
+/// Las tres bibliotecas. Se abren con enlaces por valor desde la raíz de Biblioteca: con enlaces
+/// de vista (NavigationLink { MusicHomeView() }) los enlaces de adentro (Artistas, álbumes...) no hacían nada.
+enum LibrarySection: Hashable { case music, movies, shows }
+
+extension View {
+    /// Todos los destinos de la pestaña Biblioteca, declarados una sola vez en su raíz.
+    func libraryDestinations() -> some View {
+        mediaDestinations()
+            .navigationDestination(for: LibrarySection.self) { section in
+                switch section {
+                case .music: MusicHomeView()
+                case .movies: MoviesView()
+                case .shows: ShowsView()
+                }
+            }
+            .navigationDestination(for: MusicList.self) { list in
+                let mine = AppModel.shared.myLibrary
+                switch list {
+                case .artists: ArtistsView()
+                case .albums: AlbumsView(title: "Álbumes", albums: mine.albums, root: false, mine: true)
+                case .songs: SongsView()
+                case .atmos: AlbumsView(title: "Dolby Atmos", albums: mine.atmosAlbums, root: false, mine: true)
+                }
+            }
+    }
+}
+
 /// Biblioteca: solo Música, Películas y Series (lista con flechas) y "Agregado recientemente".
 struct LibraryView: View {
     var body: some View {
@@ -18,9 +45,9 @@ struct LibraryView: View {
                         .background(pal.panel, in: RoundedRectangle(cornerRadius: 8))
                         .padding(.horizontal).padding(.bottom, 8)
                 }
-                libraryRow("Música", icon: "music.note") { MusicHomeView() }
-                libraryRow("Películas", icon: "film") { MoviesView() }
-                libraryRow("Series", icon: "tv") { ShowsView() }
+                libraryRow("Música", icon: "music.note", value: .music)
+                libraryRow("Películas", icon: "film", value: .movies)
+                libraryRow("Series", icon: "tv", value: .shows)
 
                 let recent = recentItems(lib: lib, vlib: vlib)
                 if !recent.isEmpty {
@@ -38,13 +65,13 @@ struct LibraryView: View {
         .navigationTitle("Biblioteca")
         .profileButton()
         .ticoScreen()
-        .mediaDestinations()
+        .libraryDestinations()
     }
 
-    private func libraryRow<D: View>(_ title: String, icon: String, @ViewBuilder destination: @escaping () -> D) -> some View {
+    private func libraryRow(_ title: String, icon: String, value: LibrarySection) -> some View {
         let pal = AppModel.shared.palette
         return VStack(spacing: 0) {
-            NavigationLink { destination() } label: {
+            NavigationLink(value: value) {
                 HStack(spacing: 14) {
                     Image(systemName: icon).font(.title3).foregroundStyle(pal.accent).frame(width: 30)
                     Text(title).font(.title3).foregroundStyle(pal.fg)
@@ -193,7 +220,6 @@ struct MoviesView: View {
         .navigationTitle("Películas")
         .profileButton()
         .ticoScreen()
-        .mediaDestinations()
     }
 }
 
@@ -258,7 +284,6 @@ struct ShowsView: View {
         .navigationTitle("Series")
         .profileButton()
         .ticoScreen()
-        .mediaDestinations()
     }
 }
 
