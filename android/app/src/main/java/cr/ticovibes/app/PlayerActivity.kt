@@ -9,7 +9,13 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.app.UiModeManager
+import android.content.res.Configuration
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -113,7 +119,34 @@ class PlayerActivity : ComponentActivity() {
             defaultArtwork = ContextCompat.getDrawable(this@PlayerActivity, R.drawable.tv_banner)
             controllerShowTimeoutMs = 4000
         }
-        setContentView(view!!)
+        // Botón X para salir del video y volver a los menús (en celular y tablet).
+        // En Fire TV / Android TV no hace falta: se sale con el botón Atrás del control.
+        val isTv = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            packageManager.hasSystemFeature("amazon.hardware.fire_tv")
+        if (isTv) {
+            setContentView(view!!)
+        } else {
+            val dp = resources.displayMetrics.density
+            val close = ImageButton(this).apply {
+                setImageResource(R.drawable.ic_close)
+                setBackgroundResource(R.drawable.bg_close)
+                contentDescription = "Cerrar"
+                val pad = (10 * dp).toInt()
+                setPadding(pad, pad, pad, pad)
+                setOnClickListener { savePosition(); finish() }
+            }
+            view!!.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { vis ->
+                close.visibility = if (vis == View.VISIBLE) View.VISIBLE else View.GONE
+            })
+            val size = (44 * dp).toInt()
+            val root = FrameLayout(this).apply {
+                addView(view)
+                addView(close, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START).apply {
+                    val m = (16 * dp).toInt(); setMargins(m, m, m, m)
+                })
+            }
+            setContentView(root)
+        }
 
         val startSeconds = intent.getLongExtra(EXTRA_START_SECONDS, 0L)
         val startMs = when {
