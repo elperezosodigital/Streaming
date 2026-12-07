@@ -10,7 +10,15 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Brush
+import kotlinx.coroutines.launch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,35 +40,128 @@ import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Station
 
 /**
- * Radio en vivo: las emisoras que el administrador agregó en el servidor (en la web, ⚙ Radio).
- * Suenan con el mismo reproductor de la música, así siguen fuera de la app y en la pantalla de bloqueo.
+ * Radio en vivo: Favoritas, Escuchadas recientemente, Por país y Destacadas, con su buscador.
+ * Costa Rica es la lista de la casa (la arma el administrador en la web); los otros países salen de
+ * Radio Browser a través del servidor. Suenan con el mismo reproductor de la música.
  */
 @Composable
 fun RadioTab(api: Api) {
     val ctx = LocalContext.current
-    var stations by remember { mutableStateOf<List<Station>?>(null) }
+    val scope = rememberCoroutineScope()
+    var mine by remember { mutableStateOf(Api.MyRadio(emptyList(), emptyList())) }
+    var featured by remember { mutableStateOf<List<Station>>(emptyList()) }
+    var countries by remember { mutableStateOf<List<Api.Country>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var q by rememberSaveable { mutableStateOf("") }
+    var found by remember { mutableStateOf<List<Station>?>(null) }
+    var country by rememberSaveable { mutableStateOf<String?>(null) }
+    var countryList by remember { mutableStateOf<List<Station>?>(null) }
     LaunchedEffect(api.baseUrl, api.authHeader) {
-        runCatching { api.radio() }.onSuccess { stations = it; error = null }.onFailure { error = "No se pudieron cargar las emisoras" }
+        runCatching {
+            mine = api.myRadio()
+            featured = api.radioFeatured()
+            countries = api.radioCountries()
+        }.onSuccess { loaded = true; error = null }.onFailure { error = "No se pudieron cargar las emisoras" }
     }
-    val list = stations
-    when {
-        error != null && list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text(error!!, color = MaterialTheme.colorScheme.error) }
-        list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
-        list.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) {
-            Text("Todavía no hay emisoras. El administrador las agrega en la web, en la sección Radio.", color = CR.Texto2)
-        }
-        else -> LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-            itemsIndexed(list, key = { _, s -> s.id }) { i, s -> StationCard(s, api) { playRadio(ctx, api, list, i) } }
+    LaunchedEffect(q) {
+        found = null
+        if (q.isBlank()) return@LaunchedEffect
+        kotlinx.coroutines.delay(350)
+        found = runCatching { api.radioFind(q.trim()) }.getOrDefault(emptyList())
+    }
+    LaunchedEffect(country) {
+        countryList = null
+        val c = country ?: return@LaunchedEffect
+        countryList = runCatching { api.radioCountry(c) }.getOrDefault(emptyList())
+    }
+    androidx.activity.compose.BackHandler(enabled = country != null) { country = null }
+    val favIds = mine.favorites.map { it.id }.toSet()
+    val toggle: (Station) -> Unit = { s -> scope.launch { runCatching { api.favoriteStation(s.id, !favIds.contains(s.id)) }.onSuccess { mine = it } } }
+    val play: (List<Station>, Int) -> Unit = { list, i ->
+        playRadio(ctx, api, list, i)
+        scope.launch { api.stationPlayed(list[i].id); runCatching { mine = api.myRadio() } }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar emisora") }, singleLine = true,
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
+            shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
+        val c = country
+        when {
+            q.isNotBlank() -> {
+                val list = found
+                if (list == null) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
+                else if (list.isEmpty()) Text("Ninguna emisora coincide.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
+                else StationGrid(list, api, favIds, toggle, play)
+            }
+            c != null -> {
+                Row(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { country = null }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.ChevronLeft, null)
+                    Text(countries.firstOrNull { it.code == c }?.name ?: c, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
+                val list = countryList
+                if (list == null) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
+                else if (list.isEmpty()) Text("No se pudieron traer las emisoras de este país.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
+                else StationGrid(list, api, favIds, toggle, play)
+            }
+            error != null && !loaded -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text(error!!, color = MaterialTheme.colorScheme.error) }
+            !loaded -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
+            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+                item { StationRow("Favoritas", mine.favorites, api, favIds, toggle, play, "Toque el corazón de una emisora para tenerla aquí.") }
+                item { StationRow("Escuchadas recientemente", mine.recent, api, favIds, toggle, play, "Aquí aparecen las emisoras que escuche.") }
+                if (countries.isNotEmpty()) item {
+                    SectionTitle("Por país")
+                    LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        items(countries, key = { it.code }) { k ->
+                            Box(Modifier.padding(6.dp).width(150.dp).height(76.dp)
+                                .tvFocusable(RoundedCornerShape(8.dp)) { country = k.code }
+                                .background(Brush.linearGradient(listOf(colorFor(k.name), CR.AzulPanel))).padding(10.dp),
+                                contentAlignment = Alignment.BottomStart) {
+                                Text(k.name, fontWeight = FontWeight.Bold, maxLines = 2)
+                            }
+                        }
+                    }
+                }
+                item { StationRow("Destacadas", featured, api, favIds, toggle, play, null) }
+            }
         }
     }
 }
 
 @Composable
-private fun StationCard(s: Station, api: Api, onClick: () -> Unit) {
+private fun StationRow(title: String, list: List<Station>, api: Api, favs: Set<String>, onFav: (Station) -> Unit,
+                       play: (List<Station>, Int) -> Unit, empty: String?) {
+    SectionTitle(title)
+    if (list.isEmpty()) { if (empty != null) Text(empty, color = CR.Texto2, modifier = Modifier.padding(horizontal = 8.dp)); return }
+    LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
+        itemsIndexed(list, key = { _, s -> title + s.id }) { i, s ->
+            Box(Modifier.width(150.dp)) { StationCard(s, api, favs.contains(s.id), { onFav(s) }) { play(list, i) } }
+        }
+    }
+}
+
+@Composable
+private fun StationGrid(list: List<Station>, api: Api, favs: Set<String>, onFav: (Station) -> Unit, play: (List<Station>, Int) -> Unit) {
+    LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+        itemsIndexed(list, key = { _, s -> s.id }) { i, s -> StationCard(s, api, favs.contains(s.id), { onFav(s) }) { play(list, i) } }
+    }
+}
+
+@Composable
+private fun StationCard(s: Station, api: Api, fav: Boolean, onFav: () -> Unit, onClick: () -> Unit) {
     Column(Modifier.padding(6.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).tvFocusable(RoundedCornerShape(8.dp), onClick = onClick)) {
-            StationLogo(s, api, Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)))
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            Box(Modifier.fillMaxSize().tvFocusable(RoundedCornerShape(8.dp), onClick = onClick)) {
+                StationLogo(s, api, Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)))
+            }
+            // Corazón: favorita de este usuario (no abre la emisora).
+            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(34.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                .tvFocusable(RoundedCornerShape(17.dp), onClick = onFav), Alignment.Center) {
+                Icon(if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (fav) "Quitar de favoritas" else "Agregar a favoritas",
+                    tint = if (fav) Color(0xFFFF5A5F) else Color.White, modifier = Modifier.size(18.dp))
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(s.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
