@@ -1,0 +1,99 @@
+name: Capturas para la App Store
+
+# Se corre a mano: Actions → "Capturas para la App Store" → Run workflow.
+# Abre la app en simuladores de iPhone 6,9" y iPad 13", entra al server demo como Revisor y toma las capturas.
+# Necesita el secreto DEMO_PIN (PIN del usuario Revisor del server demo).
+# Las capturas quedan en la rama "capturas-app-store" (carpeta capturas/) y como artefacto del flujo.
+on:
+  workflow_dispatch:
+    inputs:
+      servidor:
+        description: Dirección del server demo
+        default: https://demo-ticovibes.hernanshic.com
+      usuario:
+        description: Usuario del revisor
+        default: Revisor
+
+permissions:
+  contents: write
+
+jobs:
+  capturas:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      SERVER: ${{ inputs.servidor }}
+      SHOT_USER: ${{ inputs.usuario }}
+      PIN: ${{ secrets.DEMO_PIN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Revisar el secreto
+        run: if [ -z "$PIN" ]; then echo "::error::Falta el secreto DEMO_PIN"; exit 1; fi
+      - name: Preparar al Revisor (toda la música en su biblioteca)
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          base = os.environ["SERVER"].rstrip("/")
+          def call(path, body=None, token=None):
+              req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None,
+                                           headers={"Content-Type": "application/json", "User-Agent": "TicoVibes-capturas"})
+              if token: req.add_header("Authorization", "Bearer " + token)
+              return json.load(urllib.request.urlopen(req, timeout=30))
+          setup = call("/api/setup")
+          print("Servidor:", {k: v for k, v in setup.items() if k != "lanUrls"})
+          users = call("/api/users")
+          u = next((x for x in users if x["name"] == os.environ["SHOT_USER"]), None)
+          if not u: raise SystemExit("No existe el usuario %s en el demo" % os.environ["SHOT_USER"])
+          tok = call("/api/login", {"userId": u["id"], "pin": os.environ["PIN"], "device": "Capturas"})["token"]
+          lib = call("/api/library", token=tok)
+          audio = [i["id"] for i in lib["items"] if i.get("kind") == "audio"]
+          video = [i for i in lib["items"] if i.get("kind") == "video"]
+          print("Canciones:", len(audio), "Videos:", len(video), "Series:", len(lib.get("shows") or []))
+          if audio: call("/api/me/music", {"add": audio}, tok)
+          PY
+      - name: Compilar para el simulador (Debug)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project TicoVibes.xcodeproj -scheme TicoVibes -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build | tail -3
+      - name: Tomar las capturas
+        working-directory: ios
+        run: |
+          APP=build/Build/Products/Debug-iphonesimulator/TicoVibes.app
+          BID=$(plutil -extract CFBundleIdentifier raw -o - $APP/Info.plist)
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "import json,sys;r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform']=='iOS' and x['isAvailable']];print(r[-1]['identifier'])")
+          TYPES=$(xcrun simctl list devicetypes -j)
+          pick() { echo "$TYPES" | python3 -c "import json,sys,re;t=[d for d in json.load(sys.stdin)['devicetypes'] if re.search(sys.argv[1],d['name'])];print(t[-1]['identifier'])" "$1"; }
+          mkdir -p capturas
+          for dev in "iphone:iPhone [0-9]+ Pro Max" "ipad:iPad Pro 13"; do
+            NAME=${dev%%:*}; TYPE=$(pick "${dev#*:}")
+            echo "== $NAME: $TYPE"
+            UDID=$(xcrun simctl create "Capturas-$NAME" "$TYPE" "$RUNTIME")
+            xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b >/dev/null
+            xcrun simctl ui "$UDID" appearance dark
+            xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+            xcrun simctl install "$UDID" "$APP"
+            n=1
+            for s in explore movies movie show album nowplaying; do
+              xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
+              xcrun simctl launch "$UDID" "$BID" -TVShotServer "$SERVER" -TVShotUser "$SHOT_USER" -TVShotPin "$PIN" -TVShotScreen "$s" >/dev/null
+              sleep 15
+              xcrun simctl io "$UDID" screenshot "capturas/$NAME-$n-$s.png"
+              n=$((n+1))
+            done
+            xcrun simctl shutdown "$UDID"
+          done
+          for f in capturas/*.png; do echo "$f $(sips -g pixelWidth -g pixelHeight "$f" | awk '/pixel/{printf "%s ", $2}')"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capturas-app-store
+          path: ios/capturas
+      - name: Guardar en la rama capturas-app-store
+        working-directory: ios/capturas
+        run: |
+          git init -q && git checkout -q -b capturas-app-store
+          git config user.name "github-actions" && git config user.email "github-actions@users.noreply.github.com"
+          mkdir -p capturas && mv *.png capturas/ && git add capturas && git commit -qm "Capturas para la App Store (${{ github.run_number }})"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" capturas-app-store

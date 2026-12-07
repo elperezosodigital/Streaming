@@ -10,6 +10,9 @@ struct TicoVibesApp: App {
         AudioPlayer.configureSession()
         _ = AudioPlayer.shared // registra los controles de la pantalla de bloqueo
         _ = DownloadManager.shared // retoma las descargas pendientes
+        #if DEBUG
+        ScreenshotMode.prepare()
+        #endif
     }
 
     var body: some Scene {

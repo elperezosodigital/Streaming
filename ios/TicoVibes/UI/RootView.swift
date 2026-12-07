@@ -20,6 +20,7 @@ struct RootView: View {
 /// Solo tres pestañas en todos los aparatos (sin Música ni "Más"); Música, Películas y Series están dentro de Biblioteca.
 struct MainTabs: View {
     @State private var tab = 1
+    @State private var libPath = NavigationPath()
 
     var body: some View {
         let app = AppModel.shared
@@ -33,7 +34,7 @@ struct MainTabs: View {
                 NavigationStack { ExploreView() }.withMiniPlayer()
             }
             Tab("Biblioteca", systemImage: "square.stack.fill", value: 2) {
-                NavigationStack { LibraryView() }.withMiniPlayer()
+                NavigationStack(path: $libPath) { LibraryView() }.withMiniPlayer()
             }
         }
         .tabViewStyle(.sidebarAdaptable)
@@ -51,6 +52,9 @@ struct MainTabs: View {
             }
         }
         .task { await app.refresh() }
+        #if DEBUG
+        .task { await ScreenshotMode.route(tab: $tab, path: $libPath) }
+        #endif
     }
 }
 
