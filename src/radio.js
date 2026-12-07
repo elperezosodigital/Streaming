@@ -26,6 +26,15 @@ const isHttp = (u) => /^https?:\/\//i.test(String(u || ''));
 const isPlaylist = (u, type = '') => /\.(pls|m3u)(\?|$)/i.test(u) || /audio\/(x-)?(scpls|mpegurl)|audio\/x-pn-realaudio/i.test(type);
 const isHls = (u, type = '') => /\.m3u8(\?|$)/i.test(u) || /application\/(vnd\.apple\.mpegurl|x-mpegurl)/i.test(type);
 
+// Países que se ofrecen en "Por país" (Costa Rica = la lista de la casa; los demás salen de Radio Browser).
+const COUNTRIES = [
+  ['CR', 'Costa Rica'], ['MX', 'México'], ['CO', 'Colombia'], ['ES', 'España'], ['AR', 'Argentina'], ['PA', 'Panamá'],
+  ['NI', 'Nicaragua'], ['GT', 'Guatemala'], ['SV', 'El Salvador'], ['HN', 'Honduras'], ['VE', 'Venezuela'], ['PE', 'Perú'],
+  ['CL', 'Chile'], ['DO', 'República Dominicana'], ['PR', 'Puerto Rico'], ['CU', 'Cuba'], ['US', 'Estados Unidos'], ['BR', 'Brasil'],
+].map(([code, name]) => ({ code, name }));
+const DIR_MAX = 3000; // emisoras de otros países que el servidor recuerda (para favoritas y recientes)
+const DIR_TTL = 6 * 3600000;
+
 function err(message, status = 400) { return Object.assign(new Error(message), { status }); }
 
 
@@ -136,12 +145,65 @@ class Radio {
 
   list() { return this.store.get('list') || []; }
   save(list) { this.store.set('list', list); this.store.saveNow(); }
-  get(id) { return this.list().find((s) => s.id === id) || null; }
+  get(id) { return this.list().find((s) => s.id === id) || (this.store.get('dir') || {})[id] || null; }
+
+  // Emisoras de otros países: se guardan con un id fijo (sale del id de Radio Browser) para que
+  // las favoritas y las recientes de cada usuario sigan sonando después de reiniciar.
+  remember(st) {
+    const key = st.directoryId || st.url;
+    const id = crypto.createHash('sha1').update('rb:' + key).digest('hex').slice(0, 12);
+    const own = this.list().find((s) => s.url === st.url);
+    if (own) return own;
+    const dir = { ...(this.store.get('dir') || {}) };
+    dir[id] = { id, ...st, seenAt: Date.now() };
+    const keys = Object.keys(dir);
+    if (keys.length > DIR_MAX) keys.sort((a, b) => dir[a].seenAt - dir[b].seenAt).slice(0, keys.length - DIR_MAX).forEach((k) => delete dir[k]);
+    this.store.set('dir', dir);
+    return dir[id];
+  }
+
+  countries() { return COUNTRIES; }
+
+  // Emisoras de un país. Costa Rica = la lista de la casa (la que arma el administrador).
+  async byCountry(code) {
+    code = clip(code, 2).toUpperCase();
+    if (code === 'CR') return this.publicList();
+    if (!COUNTRIES.some((c) => c.code === code)) throw err('País no disponible', 404);
+    this.countryCache = this.countryCache || new Map();
+    const hit = this.countryCache.get(code);
+    if (hit && Date.now() - hit.at < DIR_TTL) return hit.list;
+    const found = await this.search({ country: code, limit: 60 });
+    const list = found.map((st) => this.public(this.remember(st)));
+    this.countryCache.set(code, { at: Date.now(), list });
+    return list;
+  }
+
+  // Buscador de las apps: primero lo de la casa, luego Radio Browser (si contesta).
+  async find(q) {
+    q = clip(q, 80);
+    if (!q) return [];
+    const low = q.toLowerCase();
+    const own = this.publicList().filter((s) => s.name.toLowerCase().includes(low) || (s.tags || []).some((t) => t.toLowerCase().includes(low)));
+    let more = [];
+    try { more = (await this.search({ q, limit: 30 })).filter((st) => !st.added).map((st) => this.public(this.remember(st))); } catch {}
+    const seen = new Set();
+    return [...own, ...more].filter((s) => (seen.has(s.id) ? false : seen.add(s.id))).slice(0, 60);
+  }
+
+  // Destacadas: las que marca el administrador; si no marcó ninguna, las primeras de la lista.
+  featured() {
+    const list = this.list();
+    const marked = list.filter((s) => s.featured);
+    return (marked.length ? marked : list.slice(0, 8)).map((s) => this.public(s));
+  }
+
+  // Para favoritas y recientes: devuelve las emisoras que todavía existen, en el mismo orden.
+  pick(ids = []) { return ids.map((id) => this.get(id)).filter(Boolean).map((s) => this.public(s)); }
 
   // Lo que ven la web y las apps: sin enlaces de afuera (todo pasa por el servidor).
   public(s) {
     return { id: s.id, name: s.name, country: s.country, tags: s.tags || [], codec: s.codec, bitrate: s.bitrate,
-      homepage: s.homepage, hasLogo: !!s.logoUrl, stream: `/radio/${s.id}`, logo: s.logoUrl ? `/api/radio/${s.id}/logo` : null };
+      homepage: s.homepage, featured: !!s.featured, hasLogo: !!s.logoUrl, stream: `/radio/${s.id}`, logo: s.logoUrl ? `/api/radio/${s.id}/logo` : null };
   }
   publicList() { return this.list().map((s) => this.public(s)); }
 
@@ -168,6 +230,7 @@ class Radio {
     if (!s) throw err('No existe esa emisora', 404);
     if (body.name !== undefined) { const n = clip(body.name, 120); if (!n) throw err('Escribe el nombre de la emisora'); s.name = n; }
     if (body.url !== undefined) { if (!isHttp(body.url)) throw err('El enlace debe empezar con http:// o https://'); s.url = clip(body.url, 2000); }
+    if (body.featured !== undefined) s.featured = !!body.featured;
     if (body.logoUrl !== undefined) { s.logoUrl = isHttp(body.logoUrl) ? body.logoUrl : null; this.dropLogo(id); }
     this.save(list);
     return s;

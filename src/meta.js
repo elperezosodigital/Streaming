@@ -37,6 +37,8 @@ class Meta {
     item.track = t.track;
     item.disc = t.disc;
     item.year = t.year;
+    // Géneros de la etiqueta ("Pop; Rock" o "Pop/Rock"): Explorar los usa para sugerir lo que no escucha.
+    if (t.genre) item.genres = String(t.genre).split(/\s*[;,/]\s*/).map((g) => g.trim()).filter(Boolean).slice(0, 4);
   }
 
   // Lee etiquetas en segundo plano. Lo que ya se leyó antes sale del caché al instante.
@@ -44,8 +46,8 @@ class Meta {
     const pending = [];
     for (const item of library.items.values()) {
       const cached = this.tags.get(item.id);
-      // v4: también guarda el audio (códec, canales, Dolby Atmos); lo leído con versiones anteriores se vuelve a leer.
-      if (cached && cached.v === 4 && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
+      // v5: también guarda el género de la música; lo leído con versiones anteriores se vuelve a leer.
+      if (cached && cached.v === 5 && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
       else pending.push(item);
     }
     if (!this.ffmpeg || !pending.length) return;
@@ -56,7 +58,7 @@ class Meta {
       this.status.done++;
       if (!info) return;
       const { duration, hasEmbeddedArt, tags, width, height, hdr, video, audio, audioProfile, channels, atmos } = info;
-      this.tags.set(item.id, { v: 4, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video,
+      this.tags.set(item.id, { v: 5, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video,
         audio, audioProfile, channels, atmos });
       this.apply(item, info);
     }));

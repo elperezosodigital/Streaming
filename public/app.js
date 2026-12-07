@@ -9,6 +9,7 @@ const state = {
   items: [], byId: new Map(), shows: [], showById: new Map(),
   progress: {}, ffmpeg: false, query: '',
   current: null, queue: [], seasonByShow: {},
+  mySongs: new Set(), musicScope: 'todo', explore: null,
 };
 
 // ---------- Utilidades ----------
@@ -261,8 +262,10 @@ async function load() {
   state.encoder = lib.encoder;
   // Por el dominio público (Cloudflare) solo hay música: el video se ve en casa o por Tailscale.
   state.publicMode = !!lib.publicMode;
-  for (const v of ['peliculas', 'series']) document.querySelector(`.tab[data-view="${v}"]`).hidden = state.publicMode;
-  if (state.publicMode && !['musica', 'radio', 'perfil'].includes(route().view)) { location.hash = '#/musica'; return; }
+  $('#tab-admin').hidden = !lib.me.isAdmin || state.publicMode;
+  const mine = await fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] }));
+  state.mySongs = new Set(mine.songs || []);
+  if (state.publicMode && !PUBLIC_VIEWS.includes(route().view)) { location.hash = '#/explorar'; return; }
   state.requestsPending = lib.requestsPending || 0;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
   if (!lib.libraryCount && lib.me.isAdmin && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
@@ -372,8 +375,11 @@ function continueWatching() {
 }
 
 // ---------- Vistas ----------
+// Fuera de casa (dominio público) solo hay música y radio: películas y series no aparecen.
+const PUBLIC_VIEWS = ['musica', 'radio', 'perfil', 'explorar', 'biblioteca'];
+const LIBRARY_VIEWS = ['biblioteca', 'peliculas', 'series', 'musica'];
 function route() {
-  const [, view = 'peliculas', a, b] = location.hash.split('/');
+  const [, view = 'explorar', a, b] = location.hash.split('/');
   // #/series/<id>  ·  #/musica/<sección>/<dato>
   if (view === 'musica') return { view, sub: a, arg: b && decodeURIComponent(b) };
   return { view, arg: a && decodeURIComponent(a) };
@@ -381,21 +387,25 @@ function route() {
 
 function render() {
   const { view, arg, sub } = route();
-  if (state.publicMode && !['musica', 'radio', 'perfil'].includes(view)) { location.hash = '#/musica'; return; }
-  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
+  if (state.publicMode && !PUBLIC_VIEWS.includes(view)) { location.hash = '#/explorar'; return; }
+  const tabView = LIBRARY_VIEWS.includes(view) ? 'biblioteca' : view;
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tabView));
   const main = $('#view');
   main.replaceChildren();
   $('#status').textContent = '';
   const q = state.query.toLowerCase();
-  $('#search').hidden = view === 'bibliotecas' || view === 'perfil';
-  $('#search').placeholder = view === 'musica' ? 'Buscar artistas, álbumes o canciones…' : view === 'radio' ? 'Buscar emisoras…' : 'Buscar…';
+  // No hay pestaña Buscar: cada biblioteca (Música, Películas, Series y Radio) tiene su buscador.
+  $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || (view === 'series' && !!arg);
+  $('#search').placeholder = view === 'musica' ? 'Artistas, álbumes, canciones…' : view === 'radio' ? 'Buscar emisora' : view === 'series' ? 'Buscar series' : 'Buscar películas';
   if (view === 'perfil') renderProfile(main);
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
   else if (view === 'radio') renderRadio(main, q);
-  else renderMovies(main, q);
+  else if (view === 'peliculas') renderMovies(main, q);
+  else if (view === 'biblioteca') renderLibraryHome(main);
+  else renderExplore(main);
 }
 
 function renderContinue(main, filter) {
@@ -414,11 +424,121 @@ function renderContinue(main, filter) {
   main.append(row);
 }
 
+// Destacado: una película o serie grande arriba (cambia cada día).
+function renderFeatured(main, list, open) {
+  const withArt = list.filter((x) => x.backdrop || x.plot);
+  const pool = withArt.length ? withArt : list;
+  const it = pool[Math.floor(Date.now() / 86400000) % pool.length];
+  if (!it) return;
+  main.append(el('h2', { class: 'row-title' }, 'Destacado'));
+  main.append(activate(el('div', { class: 'featured' },
+    el('img', { src: `/art/${it.id}?type=backdrop`, alt: '', onerror: (e) => { if (e.target.dataset.fb) { e.target.style.visibility = 'hidden'; return; } e.target.dataset.fb = '1'; e.target.src = `/art/${it.id}`; } }),
+    el('div', { class: 'featured-info' },
+      el('div', { class: 'featured-title' }, it.title),
+      el('div', { class: 'card-sub' }, [it.year, (it.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · ')),
+      it.plot ? el('p', {}, it.plot.length > 220 ? it.plot.slice(0, 217) + '…' : it.plot) : null)),
+  () => open(it)));
+}
+
+// Agregado recientemente: fila horizontal.
+function renderRecent(main, list, title = 'Agregado recientemente') {
+  if (!list.length) return;
+  main.append(el('h2', { class: 'row-title' }, title));
+  const row = el('div', { class: 'row' });
+  for (const x of list) {
+    row.append(activate(el('div', { class: 'card' + (x.square ? ' album-card' : '') },
+      thumb(x.cover || `/art/${x.id}`, x.title),
+      el('div', { class: 'card-title' }, x.title),
+      el('div', { class: 'card-sub' }, x.sub || '')), x.open));
+  }
+  main.append(row);
+}
+
+// ---------- Biblioteca: solo Música, Películas y Series ----------
+function renderLibraryHome(main) {
+  main.append(el('h2', { class: 'page-title' }, 'Biblioteca'));
+  const list = el('div', { class: 'lib-list' });
+  const rows = [['musica', 'Música', '♪']];
+  if (!state.publicMode) rows.push(['peliculas', 'Películas', '🎬'], ['series', 'Series', '📺']);
+  for (const [v, label, icon] of rows) list.append(el('a', { class: 'lib-link', href: `#/${v}` }, el('span', { class: 'side-icon' }, icon), el('span', {}, label), el('span', { class: 'chev' }, '›')));
+  main.append(list);
+  // Agregado recientemente: álbumes, películas y series nuevas, todo junto.
+  const recent = [];
+  for (const al of musicLibrary()) recent.push({ at: al.added, id: al.key, title: al.title, sub: al.artist, cover: al.cover, square: true,
+    open: () => { location.hash = `#/musica/album/${encodeURIComponent(al.key)}`; } });
+  if (!state.publicMode) {
+    for (const it of state.items) if (it.category === 'movie') recent.push({ at: it.mtime || 0, id: it.id, title: it.title, sub: 'Película', open: () => playItem(it) });
+    const shows = new Map();
+    for (const i of state.items) if (i.showId) shows.set(i.showId, Math.max(shows.get(i.showId) || 0, i.mtime || 0));
+    for (const [id, at] of shows) { const sh = state.showById.get(id); if (sh) recent.push({ at, id, title: sh.name, sub: 'Serie', open: () => { location.hash = `#/series/${id}`; } }); }
+  }
+  recent.sort((a, b) => b.at - a.at);
+  main.append(el('h2', { class: 'row-title' }, 'Agregado recientemente'));
+  const grid = el('div', { class: 'grid square' });
+  for (const x of recent.slice(0, 30)) {
+    grid.append(activate(el('div', { class: 'card album-card' }, thumb(x.cover || `/art/${x.id}`, x.title),
+      el('div', { class: 'card-title' }, x.title), el('div', { class: 'card-sub' }, x.sub)), x.open));
+  }
+  main.append(grid);
+}
+
+// ---------- Explorar: lo que invita a salir de la rutina ----------
+async function renderExplore(main) {
+  main.append(el('h2', { class: 'page-title' }, 'Explorar'));
+  const data = await fetch('/api/explore').then((r) => r.json()).catch(() => null);
+  if (route().view !== 'explorar' && route().view !== '') return;
+  if (!data) { main.append(el('p', { class: 'card-sub' }, 'No se pudo cargar Explorar.')); return; }
+  const albums = musicLibrary();
+  const albumOf = new Map();
+  for (const al of albums) for (const s of al.songs) albumOf.set(s.id, al);
+  const albumsFrom = (ids) => [...new Set(ids.map((id) => albumOf.get(id)).filter(Boolean))];
+  const albumItem = (al) => ({ id: al.key, title: al.title, sub: al.artist, cover: al.cover, square: true,
+    open: () => { location.hash = `#/musica/album/${encodeURIComponent(al.key)}`; } });
+  const videoItem = (it) => it.showId
+    ? { id: it.showId, title: it.showName || it.title, sub: 'Serie', open: () => { location.hash = `#/series/${it.showId}`; } }
+    : { id: it.id, title: it.title, sub: it.year || 'Película', open: () => playItem(it) };
+  const videos = (ids) => {
+    const seen = new Set();
+    return ids.map((id) => state.byId.get(id)).filter((it) => it && it.kind === 'video').map(videoItem).filter((x) => (seen.has(x.id) ? false : seen.add(x.id)));
+  };
+  const surprise = albums.filter((al) => !al.songs.some((s) => state.mySongs.has(s.id)));
+  if (surprise.length) {
+    const al = surprise[Math.floor(Math.random() * surprise.length)];
+    main.append(el('div', { class: 'explore-hero' },
+      el('div', {}, el('div', { class: 'card-sub' }, 'Sal de tu rutina'), el('div', { class: 'featured-title' }, `Nunca ha escuchado ${al.title}`),
+        el('div', { class: 'card-sub' }, `de ${al.artist}`)),
+      el('button', { class: 'primary', onclick: () => { location.hash = `#/musica/album/${encodeURIComponent(al.key)}`; } }, 'Sorpréndeme')));
+  }
+  renderRecent(main, data.newest.map((id) => state.byId.get(id)).filter(Boolean).reduce((acc, it) => {
+    const x = it.kind === 'audio' ? (albumOf.get(it.id) && albumItem(albumOf.get(it.id))) : videoItem(it);
+    if (x && !acc.some((y) => y.id === x.id)) acc.push(x);
+    return acc;
+  }, []).slice(0, 20), 'Lo nuevo en TicoVibes');
+  for (const f of data.family) renderRecent(main, albumsFrom(f.songs).slice(0, 20).map(albumItem), `Lo que escucha ${f.name}`);
+  renderRecent(main, albumsFrom(data.topMusic).map(albumItem), 'Lo más escuchado en la casa');
+  if (!state.publicMode) {
+    renderRecent(main, videos(data.topVideo), 'Lo más visto en la casa');
+    const w = data.watching.map((x) => ({ x, it: state.byId.get(x.id) })).filter((y) => y.it);
+    renderRecent(main, w.map(({ x, it }) => ({ ...videoItem(it), sub: `Lo está viendo ${x.name}` })), 'Lo que están viendo los demás');
+  }
+  if (data.genres.length) {
+    main.append(el('h2', { class: 'row-title' }, 'Géneros por descubrir'));
+    const tiles = el('div', { class: 'tiles' });
+    for (const g of data.genres) tiles.append(el('a', { class: 'tile', href: '#/musica/genero/' + encodeURIComponent(g) }, g));
+    main.append(tiles);
+  }
+}
+
 function renderMovies(main, q) {
   const movies = state.items.filter((i) => i.category === 'movie' && matches(q, i.title, i.year, i.folder))
     .sort((a, b) => cmp(a.title, b.title));
-  if (!q) renderContinue(main, (i) => i.category === 'movie');
-  main.append(el('h2', { class: 'row-title' }, `Películas (${movies.length})`));
+  if (!q && movies.length) {
+    renderFeatured(main, movies, (it) => playItem(it, movies));
+    renderContinue(main, (i) => i.category === 'movie');
+    renderRecent(main, [...movies].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, 20).map((it) => ({
+      id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, movies) })));
+  }
+  main.append(el('h2', { class: 'row-title' }, q ? `Películas (${movies.length})` : 'Todas las películas'));
   const grid = el('div', { class: 'grid' });
   for (const it of movies) {
     const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : isReady(it) ? '⚡ 1080p' : resolutionLabel(it) === '4K' ? '4K' : null;
@@ -433,10 +553,17 @@ function renderMovies(main, q) {
 }
 
 function renderShows(main, q) {
-  if (!q) renderContinue(main, (i) => i.category === 'show');
   const shows = state.shows.filter((s) => matches(q, s.name, s.year) ||
     (q && state.items.some((i) => i.showId === s.id && matches(q, i.title))));
-  main.append(el('h2', { class: 'row-title' }, `Series (${shows.length})`));
+  if (!q && shows.length) {
+    renderFeatured(main, shows.map((s) => ({ ...s, title: s.name })), (s) => { location.hash = `#/series/${s.id}`; });
+    renderContinue(main, (i) => i.category === 'show');
+    const newest = new Map();
+    for (const i of state.items) if (i.showId) newest.set(i.showId, Math.max(newest.get(i.showId) || 0, i.mtime || 0));
+    renderRecent(main, [...shows].sort((a, b) => (newest.get(b.id) || 0) - (newest.get(a.id) || 0)).slice(0, 20).map((s) => ({
+      id: s.id, title: s.name, sub: s.year || '', open: () => { location.hash = `#/series/${s.id}`; } })));
+  }
+  main.append(el('h2', { class: 'row-title' }, q ? `Series (${shows.length})` : 'Todas las series'));
   const grid = el('div', { class: 'grid' });
   for (const s of shows) {
     const eps = state.items.filter((i) => i.showId === s.id);
@@ -550,15 +677,31 @@ function albumCard(al) {
   () => { location.hash = `#/musica/album/${encodeURIComponent(al.key)}`; });
 }
 
+// Mi biblioteca: cada persona agrega los álbumes que quiere ("Agregar a mi biblioteca").
+// Artistas, Álbumes y Canciones muestran solo eso; el buscador puede buscar en todo TicoVibes.
+function myAlbums(albums) {
+  return albums.map((al) => {
+    const songs = al.songs.filter((s) => state.mySongs.has(s.id));
+    return songs.length ? { ...al, songs } : null;
+  }).filter(Boolean);
+}
+async function changeMyMusic(body) {
+  const r = await fetch('/api/me/music', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then((x) => x.json()).catch(() => null);
+  if (r && r.songs) state.mySongs = new Set(r.songs);
+  render();
+}
+
 function renderMusic(main, q, sub, arg) {
-  const albums = musicLibrary();
+  const all = musicLibrary();
+  const mine = myAlbums(all);
   const wrap = el('div', { class: 'music' });
   const side = el('aside', { class: 'music-side' });
-  const links = [['recientes', 'Recientes', '🕒'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
-  if (albums.some((a) => a.atmos)) links.push(['atmos', 'Dolby Atmos', '🎧']);
-  links.push(['pedidos', state.requestsPending ? `Pedidos (${state.requestsPending})` : 'Pedidos', '📝']);
+  const links = [['recientes', 'Agregado recientemente', '🕒'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
+  if (all.some((a) => a.atmos)) links.push(['atmos', 'Dolby Atmos', '🎧']);
+  links.push(['pedidos', state.requestsPending ? `Hacer un pedido (${state.requestsPending})` : 'Hacer un pedido', '📝']);
   const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : (sub || 'recientes');
-  side.append(el('div', { class: 'side-title' }, 'Biblioteca'));
+  side.append(el('div', { class: 'side-title' }, 'Música'));
   for (const [k, label, icon] of links) {
     side.append(el('a', { class: 'side-link' + (current === k ? ' active' : ''), href: `#/musica/${k}` },
       el('span', { class: 'side-icon' }, icon), label));
@@ -568,19 +711,37 @@ function renderMusic(main, q, sub, arg) {
   main.append(wrap);
 
   if (sub === 'pedidos') return renderRequests(body);
-  if (!albums.length) {
-    body.append(el('p', { class: 'card-sub' }, 'No hay música. Agrega una biblioteca de Música en ⚙ Bibliotecas.'));
+  if (!all.length) {
+    body.append(el('p', { class: 'card-sub' }, 'Todavía no hay música en TicoVibes.'));
     return;
   }
-  const qs = (x) => matches(q, x.title, x.artist, x.album);
-  if (q) return renderMusicSearch(body, albums, q);
+  if (q) {
+    // Como en Apple Music: elegir dónde buscar.
+    const seg = el('div', { class: 'scope' });
+    for (const [k, label] of [['todo', 'TicoVibes'], ['mia', 'Mi biblioteca']]) {
+      seg.append(el('button', { class: state.musicScope === k ? 'on' : '', onclick: () => { state.musicScope = k; render(); } }, label));
+    }
+    body.append(seg);
+    return renderMusicSearch(body, state.musicScope === 'mia' ? mine : all, q);
+  }
 
-  if (sub === 'album') return renderAlbum(body, albums.find((a) => a.key === arg));
-  if (sub === 'artista') return renderArtist(body, arg, albums);
+  if (sub === 'album') return renderAlbum(body, all.find((a) => a.key === arg));
+  if (sub === 'artista') return renderArtist(body, arg, all);
+  if (sub === 'genero') {
+    body.append(el('h2', { class: 'music-h' }, arg));
+    const grid = el('div', { class: 'grid square' });
+    all.filter((al) => al.songs.some((s) => (s.genres || []).includes(arg))).forEach((al) => grid.append(albumCard(al)));
+    body.append(grid);
+    return;
+  }
+  const empty = () => body.append(el('div', { class: 'empty-lib' }, el('h3', {}, 'Su biblioteca está vacía'),
+    el('p', { class: 'card-sub' }, 'Busque música en TicoVibes o abra Agregado recientemente, y en cada álbum toque "Agregar a mi biblioteca".'),
+    el('a', { class: 'button-link', href: '#/musica/recientes' }, 'Ver lo agregado recientemente')));
   if (sub === 'artistas') {
     body.append(el('h2', { class: 'music-h' }, 'Artistas'));
+    if (!mine.length) return empty();
     const byArtist = new Map();
-    for (const al of albums) {
+    for (const al of mine) {
       if (!byArtist.has(al.artist)) byArtist.set(al.artist, []);
       byArtist.get(al.artist).push(al);
     }
@@ -590,7 +751,8 @@ function renderMusic(main, q, sub, arg) {
     return;
   }
   if (sub === 'canciones') {
-    const songs = albums.flatMap((a) => a.songs.map((s) => ({ s, a }))).sort((x, y) => cmp(x.s.title, y.s.title));
+    const songs = mine.flatMap((a) => a.songs.map((s) => ({ s, a }))).sort((x, y) => cmp(x.s.title, y.s.title));
+    if (!songs.length) { body.append(el('h2', { class: 'music-h' }, 'Canciones')); return empty(); }
     body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Canciones'),
       el('div', { class: 'music-actions' },
         el('button', { class: 'primary', onclick: () => playItem(songs[0].s, songs.map((x) => x.s)) }, '▶ Reproducir'),
@@ -602,43 +764,58 @@ function renderMusic(main, q, sub, arg) {
     body.append(el('h2', { class: 'music-h' }, 'Dolby Atmos'),
       el('p', { class: 'card-sub' }, 'Música en audio espacial. Suena en espacial en el iPhone/iPad/Mac con AirPods o parlantes compatibles, y en la Fire TV con barra de sonido Atmos.'));
     const grid = el('div', { class: 'grid square' });
-    albums.filter((a) => a.atmos).sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
+    all.filter((a) => a.atmos).sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
     body.append(grid);
     return;
   }
   if (sub === 'albumes') {
     body.append(el('h2', { class: 'music-h' }, 'Álbumes'));
+    if (!mine.length) return empty();
     const grid = el('div', { class: 'grid square' });
-    albums.sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
+    mine.sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
     body.append(grid);
     return;
   }
-  // Agregados recientemente
-  body.append(el('h2', { class: 'music-h' }, 'Agregados recientemente'));
+  // Agregado recientemente a TicoVibes (todo el servidor), para descubrir y agregar.
+  body.append(el('h2', { class: 'music-h' }, 'Agregado recientemente'));
   const grid = el('div', { class: 'grid square' });
-  albums.sort((a, b) => b.added - a.added).slice(0, 60).forEach((al) => grid.append(albumCard(al)));
+  all.sort((a, b) => b.added - a.added).slice(0, 60).forEach((al) => grid.append(albumCard(al)));
   body.append(grid);
-  void qs;
 }
 
 // ---------- Radio en vivo ----------
 // Las emisoras las agrega el administrador; la señal pasa por el servidor (/radio/:id), así suena
 // igual en casa, por Tailscale o desde internet.
+const asStation = (s) => ({ ...s, kind: 'radio', title: s.name, tagline: (s.tags || []).slice(0, 3).join(' · ') });
 async function loadRadio() {
   const data = await fetch('/api/radio').then((r) => r.json()).catch(() => ({ stations: [] }));
-  state.radio = (data.stations || []).map((s) => ({ ...s, kind: 'radio', title: s.name,
-    tagline: (s.tags || []).slice(0, 3).join(' · ') }));
+  state.radio = (data.stations || []).map(asStation);
   return state.radio;
+}
+async function loadMyRadio() {
+  const r = await fetch('/api/me/radio').then((x) => x.json()).catch(() => ({ favorites: [], recent: [] }));
+  state.radioFav = (r.favorites || []).map(asStation);
+  state.radioRecent = (r.recent || []).map(asStation);
+}
+async function toggleFavorite(st) {
+  const on = !(state.radioFav || []).some((x) => x.id === st.id);
+  const r = await fetch('/api/me/radio/favorite', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: st.id, on }) })
+    .then((x) => x.json()).catch(() => null);
+  if (r && r.favorites) { state.radioFav = r.favorites.map(asStation); state.radioRecent = r.recent.map(asStation); }
+  render();
 }
 
 function stationCard(st, list) {
-  const admin = state.me && state.me.isAdmin;
+  const admin = state.me && state.me.isAdmin && !state.publicMode;
+  const fav = (state.radioFav || []).some((x) => x.id === st.id);
   const card = activate(el('div', { class: 'card album-card station', 'data-id': st.id },
     thumb(st.logo, st.title.slice(0, 2).toUpperCase(), { badge: state.current && state.current.id === st.id ? 'EN VIVO' : null }),
     el('div', { class: 'card-title' }, st.title),
     el('div', { class: 'card-sub' }, st.tagline || 'Radio')),
   () => playItem(st, list));
-  if (admin) {
+  card.append(el('button', { class: 'station-fav' + (fav ? ' on' : ''), title: fav ? 'Quitar de favoritas' : 'Agregar a favoritas',
+    'aria-label': fav ? 'Quitar de favoritas' : 'Agregar a favoritas', onclick: (e) => { e.stopPropagation(); toggleFavorite(st); } }, fav ? '♥' : '♡'));
+  if (admin && list === state.radio) {
     card.append(el('button', { class: 'station-remove', title: 'Quitar esta emisora', onclick: async (e) => {
       e.stopPropagation();
       if (!confirm(`¿Quitar ${st.title} de la radio?`)) return;
@@ -649,24 +826,65 @@ function stationCard(st, list) {
   return card;
 }
 
+function stationRow(main, title, list, emptyText) {
+  main.append(el('h2', { class: 'row-title' }, title));
+  if (!list.length) { if (emptyText) main.append(el('p', { class: 'card-sub' }, emptyText)); return; }
+  const row = el('div', { class: 'row stations' });
+  list.forEach((st) => row.append(stationCard(st, list)));
+  main.append(row);
+}
+
+// Radio: Favoritas, Escuchadas recientemente, Por país y Destacadas, con su buscador.
+let radioFindTimer = null;
 async function renderRadio(main, q) {
   const admin = state.me && state.me.isAdmin;
-  const head = el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Radio en vivo'));
-  if (admin && !state.publicMode) {
+  const [, , country] = location.hash.split('/');
+  const head = el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, country ? '‹ Radio' : 'Radio'));
+  if (country) head.firstChild.onclick = () => { location.hash = '#/radio'; };
+  if (admin && !state.publicMode && !country) {
     head.append(el('div', { class: 'music-actions' },
-      el('button', { class: 'primary', onclick: () => openRadioDialog() }, '+ Agregar emisoras')));
+      el('button', { class: 'secondary', onclick: () => openRadioDialog() }, '+ Agregar emisoras')));
   }
   main.append(head);
-  const list = await loadRadio();
-  if (route().view !== 'radio') return;
-  if (!list.length) {
-    main.append(el('p', { class: 'card-sub' }, admin ? 'No hay emisoras. Toca "Agregar emisoras" para buscarlas.' : 'Todavía no hay emisoras. Pídele al administrador que las agregue.'));
+  if (q) {
+    clearTimeout(radioFindTimer);
+    const grid = el('div', { class: 'grid square stations' });
+    main.append(grid);
+    radioFindTimer = setTimeout(async () => {
+      const r = await fetch('/api/radio/find?q=' + encodeURIComponent(q)).then((x) => x.json()).catch(() => ({ stations: [] }));
+      if (route().view !== 'radio' || state.query.toLowerCase() !== q) return;
+      const list = (r.stations || []).map(asStation);
+      if (!list.length) grid.replaceWith(el('p', { class: 'card-sub' }, 'Ninguna emisora coincide.'));
+      list.forEach((st) => grid.append(stationCard(st, list)));
+    }, 300);
     return;
   }
-  const shown = list.filter((s) => matches(q, s.title, ...(s.tags || [])));
-  const grid = el('div', { class: 'grid square stations' });
-  shown.forEach((st) => grid.append(stationCard(st, list)));
-  main.append(grid);
+  const [countries, featured] = await Promise.all([
+    fetch('/api/radio/countries').then((r) => r.json()).catch(() => ({ countries: [] })),
+    fetch('/api/radio/featured').then((r) => r.json()).catch(() => ({ stations: [] })),
+    loadMyRadio(), loadRadio(),
+  ]);
+  if (route().view !== 'radio') return;
+  if (country) {
+    const c = (countries.countries || []).find((x) => x.code === country.toUpperCase());
+    main.append(el('h2', { class: 'page-title' }, c ? c.name : country));
+    const r = await fetch('/api/radio/country/' + country).then((x) => x.json()).catch(() => ({ stations: [] }));
+    if (location.hash.split('/')[2] !== country) return;
+    const list = country.toUpperCase() === 'CR' ? state.radio : (r.stations || []).map(asStation);
+    if (!list.length) main.append(el('p', { class: 'card-sub' }, 'No se pudieron traer las emisoras de este país.'));
+    const grid = el('div', { class: 'grid square stations' });
+    list.forEach((st) => grid.append(stationCard(st, list)));
+    main.append(grid);
+    markPlaying();
+    return;
+  }
+  stationRow(main, 'Favoritas', state.radioFav, 'Toque el corazón de una emisora para tenerla aquí.');
+  stationRow(main, 'Escuchadas recientemente', state.radioRecent, 'Aquí aparecen las emisoras que escuche.');
+  main.append(el('h2', { class: 'row-title' }, 'Por país'));
+  const tiles = el('div', { class: 'tiles' });
+  for (const c of countries.countries || []) tiles.append(el('a', { class: 'tile', href: `#/radio/${c.code.toLowerCase()}` }, c.name));
+  main.append(tiles);
+  stationRow(main, 'Destacadas', (featured.stations || []).map(asStation));
   markPlaying();
 }
 
@@ -908,7 +1126,13 @@ function renderAlbum(body, al) {
       al.atmos ? el('div', {}, atmosBadge()) : null,
       el('div', { class: 'music-actions' },
         el('button', { class: 'primary', onclick: () => playItem(al.songs[0], al.songs) }, '▶ Reproducir'),
-        el('button', { class: 'secondary', onclick: () => shufflePlay(al.songs) }, '⤮ Aleatorio'))));
+        el('button', { class: 'secondary', onclick: () => shufflePlay(al.songs) }, '⤮ Aleatorio')),
+      (() => {
+        const ids = al.songs.map((x) => x.id);
+        const have = ids.every((id) => state.mySongs.has(id));
+        return el('button', { class: 'link-btn', onclick: () => changeMyMusic(have ? { remove: ids } : { add: ids }) },
+          have ? '✓ En mi biblioteca (tocar para quitar)' : '+ Agregar a mi biblioteca');
+      })()));
   body.append(head, songTable(al.songs, { numbered: true }));
 }
 
@@ -1485,6 +1709,9 @@ function setSource(it, start) {
 }
 
 async function playItem(it, queue) {
+  // Para Explorar (lo más escuchado) y para Escuchadas recientemente en la radio.
+  if (it.kind === 'audio') fetch(`/api/played/${it.id}`, { method: 'POST' }).catch(() => {});
+  if (it.kind === 'radio') fetch('/api/me/radio/played', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id }) }).catch(() => {});
   if (state.current && state.current.kind === 'video') saveProgress(true);
   state.current = it;
   if (queue) state.queue = queue;
@@ -1672,5 +1899,5 @@ $('#search').addEventListener('input', (e) => {
   searchTimer = setTimeout(() => { state.query = e.target.value.trim(); render(); }, 150);
 });
 
-if (!location.hash) history.replaceState(null, '', '#/peliculas');
+if (!location.hash) history.replaceState(null, '', '#/explorar');
 load();

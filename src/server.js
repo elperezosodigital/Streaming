@@ -18,6 +18,7 @@ const { Users } = require('./users');
 const { Requests } = require('./requests');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
+const { Personal, explore } = require('./personal');
 const { Radio } = require('./radio');
 
 // ---------- Configuración ----------
@@ -74,6 +75,7 @@ const users = new Users(config);
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
+const personal = new Personal(config.dataDir);
 {
   const admin = users.list().find((u) => u.admin);
   if (admin) meta.migrateProgress(admin.id);
@@ -552,6 +554,11 @@ function publicAllowed(req, p) {
   if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos de música
   // Radio en vivo: escuchar sí; agregar o buscar emisoras solo desde casa.
   if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p)) return m === 'GET' || m === 'HEAD';
+  if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
+  // Lo de cada usuario: su música, sus emisoras y Explorar (que por internet solo trae música).
+  if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
+  const played = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
+  if (played) { const it = library.items.get(played[1]); return !!it && it.kind === 'audio'; }
   const id = /^\/(?:stream|art|api\/info|api\/progress)\/([a-f0-9]{16})$/.exec(p);
   if (id) {
     const item = library.items.get(id[1]);
@@ -846,7 +853,45 @@ async function handle(req, res, { publicMode = false } = {}) {
     try { requests.remove(user, m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
 
+  // ----- Lo de cada usuario: su música, sus emisoras, lo que escucha y Explorar -----
+  if (p === '/api/me/music' && req.method === 'GET') return sendJSON(res, 200, { songs: personal.songs(user.id) });
+  if (p === '/api/me/music' && req.method === 'POST') {
+    const body = await readBody(req);
+    return sendJSON(res, 200, { songs: personal.changeSongs(user.id, { add: body.add || [], remove: body.remove || [] }) });
+  }
+  if (p === '/api/me/radio' && req.method === 'GET') {
+    const r = personal.radio(user.id);
+    return sendJSON(res, 200, { favorites: radio.pick(r.favorites), recent: radio.pick(r.recent) });
+  }
+  if ((p === '/api/me/radio/favorite' || p === '/api/me/radio/played') && req.method === 'POST') {
+    const body = await readBody(req);
+    if (!radio.get(String(body.id || ''))) return sendJSON(res, 404, { error: 'No existe esa emisora' });
+    const r = p.endsWith('/favorite') ? personal.favorite(user.id, body.id, body.on !== false) : personal.listened(user.id, body.id);
+    return sendJSON(res, 200, { favorites: radio.pick(r.favorites), recent: radio.pick(r.recent) });
+  }
+  m = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'POST') {
+    if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
+    personal.played(user.id, m[1]);
+    return sendJSON(res, 200, { ok: true });
+  }
+  if (p === '/api/explore' && req.method === 'GET') {
+    let items = [...library.items.values()];
+    if (publicMode) items = items.filter((i) => i.kind === 'audio');
+    const list = users.list().map((u) => ({ id: u.id, name: u.name }));
+    const out = explore({ userId: user.id, items, personal, progressOf: (id) => meta.progressFor(id), userList: list });
+    if (publicMode) { out.topVideo = []; out.watching = []; }
+    return sendJSON(res, 200, out);
+  }
+
   // ----- Radio en vivo -----
+  if (p === '/api/radio/countries' && req.method === 'GET') return sendJSON(res, 200, { countries: radio.countries() });
+  if (p === '/api/radio/featured' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.featured() });
+  if (p === '/api/radio/find' && req.method === 'GET') return sendJSON(res, 200, { stations: await radio.find(url.searchParams.get('q') || '') });
+  m = /^\/api\/radio\/country\/([A-Za-z]{2})$/.exec(p);
+  if (m && req.method === 'GET') {
+    try { return sendJSON(res, 200, { stations: await radio.byCountry(m[1]) }); } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
+  }
   if (p === '/api/radio' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.publicList() });
   if (p === '/api/radio' && req.method === 'POST') {
     try { return sendJSON(res, 201, radio.public(radio.add(await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
