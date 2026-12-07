@@ -9,7 +9,13 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.app.UiModeManager
+import android.content.res.Configuration
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -133,15 +139,34 @@ class PlayerActivity : ComponentActivity() {
             setOnFocusChangeListener { v, f -> v.scaleX = if (f) 1.1f else 1f; v.scaleY = v.scaleX }
         }
         updateQualityButton()
+        // Botón X para salir del video y volver a los menús (en celular y tablet).
+        // En Fire TV / Android TV no hace falta: se sale con el botón Atrás del control.
+        val isTv = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            packageManager.hasSystemFeature("amazon.hardware.fire_tv")
+        val close = if (isTv) null else ImageButton(this).apply {
+            setImageResource(R.drawable.ic_close)
+            setBackgroundResource(R.drawable.bg_close)
+            contentDescription = "Cerrar"
+            val pad = (10 * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            setOnClickListener { savePosition(); finish() }
+        }
         view!!.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { vis ->
-            qualityButton?.visibility = vis
+            val shown = if (vis == View.VISIBLE) View.VISIBLE else View.GONE
+            qualityButton?.visibility = shown
+            close?.visibility = shown
         })
-        val root = android.widget.FrameLayout(this).apply {
+        val root = FrameLayout(this).apply {
             addView(view)
-            addView(qualityButton, android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.TOP or android.view.Gravity.END,
+            addView(qualityButton, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END,
             ).apply { val m = (20 * density).toInt(); setMargins(m, m, m, m) })
+            if (close != null) {
+                val size = (44 * density).toInt()
+                addView(close, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START).apply {
+                    val m = (16 * density).toInt(); setMargins(m, m, m, m)
+                })
+            }
         }
         setContentView(root)
 

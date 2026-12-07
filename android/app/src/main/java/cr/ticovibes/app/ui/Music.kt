@@ -39,7 +39,7 @@ import cr.ticovibes.app.data.MediaItem
 fun MediaItem.artistName(): String = artist ?: folder.split(" / ").first()
 fun albumTitle(folder: String, tracks: List<MediaItem>): String = tracks.first().album ?: folder.substringAfterLast(" / ")
 
-private enum class MusicView(val label: String) { Buscar("Buscar"), Albumes("Álbumes"), Artistas("Artistas"), Canciones("Canciones"), Atmos("Dolby Atmos"), Pedidos("Pedidos") }
+private enum class MusicView(val label: String) { Recientes("Agregado recientemente"), Artistas("Artistas"), Albumes("Álbumes"), Canciones("Canciones"), Atmos("Dolby Atmos"), Pedidos("Hacer un pedido") }
 
 /** Etiqueta "Dolby Atmos" (rectángulo pequeño, sin forma de pastilla). */
 @Composable
@@ -49,33 +49,72 @@ fun AtmosBadge(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Música: Artistas, Álbumes y Canciones muestran solo la biblioteca de cada usuario (lo que agregó con
+ * "Agregar a mi biblioteca"). El buscador, como en Apple Music, busca en TicoVibes o en Mi biblioteca.
+ */
 @Composable
-fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false) {
-    // Sin música todavía se abre en Pedidos, para pedir lo que se quiere agregar.
-    var view by remember { mutableStateOf(if (library.albums.isEmpty()) MusicView.Pedidos else MusicView.Albumes) }
+fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, mySongs: Set<String> = emptySet(),
+             onMyMusic: (add: List<String>, remove: List<String>) -> Unit = { _, _ -> }) {
+    var view by rememberSaveable { mutableStateOf(if (library.albums.isEmpty()) MusicView.Pedidos else MusicView.Recientes) }
+    var q by rememberSaveable { mutableStateOf("") }
+    var mine by rememberSaveable { mutableStateOf(false) }
+    val myLib = remember(library, mySongs) { library.copy(items = library.items.filter { it.isAudio && mySongs.contains(it.id) }) }
     Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(q, { q = it }, placeholder = { Text("Artistas, álbumes, canciones…") }, singleLine = true,
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
+            shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
+        if (q.isNotBlank()) {
+            Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                UnderlineTab("TicoVibes", !mine) { mine = false }
+                UnderlineTab("Mi biblioteca", mine) { mine = true }
+            }
+            MusicSearch(if (mine) myLib else library, api, nav, q)
+            return@Column
+        }
         Row(Modifier.padding(start = 4.dp, bottom = 6.dp).horizontalScroll(rememberScrollState())) {
             val hasAtmos = remember(library) { library.music.any { it.atmos } }
             MusicView.entries.filter { it != MusicView.Atmos || hasAtmos }.forEach { v ->
-                UnderlineTab(v.label, v == view, icon = if (v == MusicView.Buscar) Icons.Filled.Search else null) { view = v }
+                UnderlineTab(v.label, v == view) { view = v }
+            }
+        }
+        val needsMine = view == MusicView.Artistas || view == MusicView.Albumes || view == MusicView.Canciones
+        if (needsMine && myLib.music.isEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Su biblioteca está vacía", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("Busque música en TicoVibes o abra Agregado recientemente, y en cada álbum toque \"Agregar a mi biblioteca\".",
+                    color = CR.Texto2, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(12.dp))
+                TvButton("Ver lo agregado recientemente", null, primary = false) { view = MusicView.Recientes }
+            }
+            return@Column
+        }
+        // "Descargar todo": baja de una vez toda la sección al aparato (en la tele no se descarga).
+        if (needsMine && !Device.isTv) {
+            val pending = myLib.music.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
+            Box(Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
+                if (pending.isNotEmpty()) TvButton("Descargar todo (${pending.size})", Icons.Filled.Download, primary = false) { nav.download(pending) }
+                else Text("Todo descargado", color = CR.Verde, style = MaterialTheme.typography.bodySmall)
             }
         }
         when (view) {
-            MusicView.Buscar -> MusicSearch(library, api, nav)
-            MusicView.Albumes -> AlbumGrid(library.albums.entries.toList(), api, nav)
+            MusicView.Recientes -> AlbumGrid(library.albums.entries.sortedByDescending { e -> e.value.maxOf { it.mtime } }.take(60), api, nav)
+            MusicView.Albumes -> AlbumGrid(myLib.albums.entries.toList(), api, nav)
             MusicView.Pedidos -> RequestsView(api, isAdmin)
             MusicView.Atmos -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             MusicView.Artistas -> {
-                val artists = remember(library) { library.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
-                LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+                val artists = remember(myLib) { myLib.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
+                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
                     itemsIndexed(artists.keys.toList(), key = { _, it -> it }) { _, name -> ArtistRow(name, nav) }
                 }
             }
             MusicView.Canciones -> {
-                val songs = remember(library) { library.music.sortedBy { it.title.lowercase() } }
-                LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+                val songs = remember(myLib) { myLib.music.sortedBy { it.title.lowercase() } }
+                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
                     itemsIndexed(songs, key = { _, it -> it.id }) { i, t ->
-                        SongRow(t, api, leadingArt = true, number = null) { nav.play(songs, i, false) }
+                        SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(songs, i, false) }
                     }
                 }
             }
@@ -89,8 +128,7 @@ private fun plain(s: String?): String =
 
 /** Buscador de Música, como en Apple Music: resultados en Artistas, Álbumes y Canciones. */
 @Composable
-private fun MusicSearch(library: Library, api: Api, nav: Nav) {
-    var q by rememberSaveable { mutableStateOf("") }
+private fun MusicSearch(library: Library, api: Api, nav: Nav, q: String) {
     val n = plain(q.trim())
     val artists = remember(n, library) {
         if (n.isEmpty()) emptyList()
@@ -107,14 +145,7 @@ private fun MusicSearch(library: Library, api: Api, nav: Nav) {
         else library.music.filter { plain(it.title).contains(n) || plain(it.artistName()).contains(n) || plain(it.album).contains(n) }
             .sortedBy { it.title.lowercase() }.take(60)
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item {
-            OutlinedTextField(q, { q = it }, placeholder = { Text("Artistas, álbumes o canciones") }, singleLine = true,
-                leadingIcon = { Icon(Icons.Filled.Search, null) },
-                trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(6.dp))
-        }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         if (n.isNotEmpty() && artists.isEmpty() && albums.isEmpty() && songs.isEmpty()) {
             item { Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp)) }
         }
@@ -161,7 +192,7 @@ private fun ArtistRow(name: String, nav: Nav) {
 
 @Composable
 private fun AlbumGrid(albums: List<Map.Entry<String, List<MediaItem>>>, api: Api, nav: Nav) {
-    LazyVerticalGrid(GridCells.Adaptive(160.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+    LazyVerticalGrid(GridCells.Adaptive(160.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         items(albums, key = { it.key }) { (folder, tracks) ->
             MediaCard(albumTitle(folder, tracks), tracks.first().artistName(), api.posterUrl(tracks.first()), api,
                 width = 180.dp, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }
@@ -179,7 +210,8 @@ fun ArtistScreen(name: String, library: Library, api: Api, nav: Nav) {
 }
 
 @Composable
-fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean, nav: Nav) {
+fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean, nav: Nav, mySongs: Set<String> = emptySet(),
+                onMyMusic: (add: List<String>, remove: List<String>) -> Unit = { _, _ -> }) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(folder) { if (isTv) runCatching { focus.requestFocus() } }
     val title = albumTitle(folder, tracks)
@@ -201,10 +233,17 @@ fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean
                     modifier = Modifier.weight(1f).focusRequester(focus)) { nav.play(tracks, 0, false) }
                 TvButton("Aleatorio", Icons.Filled.Shuffle, primary = false, modifier = Modifier.weight(1f)) { nav.play(tracks.shuffled(), 0, false) }
             }
-            val pending = tracks.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
             Spacer(Modifier.height(10.dp))
-            if (pending.isNotEmpty()) TvButton("Descargar álbum", Icons.Filled.Download, primary = false, modifier = Modifier.fillMaxWidth()) { nav.download(pending) }
-            else Text("Álbum descargado", color = CR.Verde, style = MaterialTheme.typography.bodySmall)
+            val ids = tracks.map { it.id }
+            val have = ids.all { mySongs.contains(it) }
+            TvButton(if (have) "En mi biblioteca" else "Agregar a mi biblioteca", if (have) Icons.Filled.Check else Icons.Filled.Add, primary = false,
+                modifier = Modifier.fillMaxWidth()) { if (have) onMyMusic(emptyList(), ids) else onMyMusic(ids, emptyList()) }
+            if (!isTv) {
+                val pending = tracks.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
+                Spacer(Modifier.height(10.dp))
+                if (pending.isNotEmpty()) TvButton("Descargar álbum", Icons.Filled.Download, primary = false, modifier = Modifier.fillMaxWidth()) { nav.download(pending) }
+                else TvButton("Álbum descargado", Icons.Filled.DownloadDone, primary = false, modifier = Modifier.fillMaxWidth()) { nav.openDownloads() }
+            }
         }
     }
 
@@ -281,6 +320,8 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
     val artist = remember(tick) { player.mediaMetadata.artist?.toString() ?: "" }
     val playing = remember(tick) { player.isPlaying }
     val atmos = remember(tick) { player.mediaMetadata.extras?.getBoolean("atmos") == true }
+    val radio = remember(tick) { player.isRadio() }
+    val station = remember(tick) { player.currentMediaItem?.mediaMetadata }
     if (id == null) return
     Row(
         modifier.fillMaxWidth().padding(8.dp)
@@ -289,12 +330,13 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Poster(title, "${api.baseUrl}/art/$id", api, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)), Icons.Filled.MusicNote)
+        if (radio) StationLogo(station?.title?.toString() ?: "", station?.extras?.getString("logo"), api, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)))
+        else Poster(title, "${api.baseUrl}/art/$id", api, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)), Icons.Filled.MusicNote)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (radio) station?.title?.toString() ?: title else title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(artist, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
+                Text(if (radio) "● En vivo · " + (liveLine(player.mediaMetadata, station) ?: "") else artist, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
                 if (atmos) { Spacer(Modifier.width(6.dp)); AtmosBadge() }
             }
         }

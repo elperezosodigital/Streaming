@@ -3,6 +3,7 @@ package cr.ticovibes.app.data
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -27,6 +28,11 @@ data class UserProfile(
 }
 
 data class Login(val token: String, val user: UserProfile)
+
+/** Emisora de radio en vivo. */
+data class Station(val id: String, val name: String, val tags: List<String>, val logo: String?, val stream: String) {
+    val tagline: String get() = tags.take(3).joinToString(" · ").ifEmpty { "Radio en vivo" }
+}
 
 /** Qué tipo de servidor es: con usuarios, recién instalado (sin usuarios) o viejo (sin cuentas). */
 sealed interface ServerKind {
@@ -163,6 +169,70 @@ class Api(serverUrl: String, private val password: String, private val token: St
             }
         }.getOrDefault(false)
 
+    // ---------- Radio en vivo ----------
+
+    /** Emisoras que el administrador agregó. La señal pasa por el servidor (/radio/:id). */
+    suspend fun radio(): List<Station> = stations(getJson("/api/radio").optJSONArray("stations"))
+
+    private fun stations(arr: JSONArray?): List<Station> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val tags = o.optJSONArray("tags")
+            Station(o.getString("id"), o.optString("name"), (0 until (tags?.length() ?: 0)).map { tags!!.getString(it) },
+                absolute(o.optStringOrNull("logo")), baseUrl + o.optString("stream", "/radio/" + o.getString("id")))
+        }
+    }
+
+    data class Country(val code: String, val name: String)
+    data class MyRadio(val favorites: List<Station>, val recent: List<Station>)
+    private fun myRadio(j: JSONObject) = MyRadio(stations(j.optJSONArray("favorites")), stations(j.optJSONArray("recent")))
+
+    /** Favoritas y escuchadas recientemente de este usuario. */
+    suspend fun myRadio(): MyRadio = myRadio(getJson("/api/me/radio"))
+    suspend fun favoriteStation(id: String, on: Boolean): MyRadio =
+        myRadio(JSONObject(request("/api/me/radio/favorite", "POST", JSONObject().put("id", id).put("on", on))))
+    suspend fun stationPlayed(id: String) { runCatching { request("/api/me/radio/played", "POST", JSONObject().put("id", id)) } }
+    suspend fun radioCountries(): List<Country> {
+        val arr = getJson("/api/radio/countries").optJSONArray("countries") ?: return emptyList()
+        return (0 until arr.length()).map { arr.getJSONObject(it).let { o -> Country(o.optString("code"), o.optString("name")) } }
+    }
+    suspend fun radioCountry(code: String): List<Station> = stations(getJson("/api/radio/country/$code").optJSONArray("stations"))
+    suspend fun radioFeatured(): List<Station> = stations(getJson("/api/radio/featured").optJSONArray("stations"))
+    suspend fun radioFind(q: String): List<Station> =
+        stations(getJson("/api/radio/find?q=" + java.net.URLEncoder.encode(q, "UTF-8")).optJSONArray("stations"))
+
+    // ---------- Mi biblioteca de música y Explorar ----------
+
+    private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { optString(it) }
+
+    /** Canciones que este usuario agregó a su biblioteca. */
+    suspend fun myMusic(): Set<String> = getJson("/api/me/music").optJSONArray("songs").strings().toSet()
+    suspend fun changeMyMusic(add: List<String> = emptyList(), remove: List<String> = emptyList()): Set<String> =
+        JSONObject(request("/api/me/music", "POST", JSONObject().put("add", JSONArray(add)).put("remove", JSONArray(remove))))
+            .optJSONArray("songs").strings().toSet()
+
+    /** Cuenta lo que escucha cada uno (para "Lo más escuchado" en Explorar). */
+    suspend fun played(id: String) { runCatching { request("/api/played/$id", "POST") } }
+
+    data class Watching(val name: String, val id: String)
+    data class Family(val name: String, val songs: List<String>)
+    data class Explore(
+        val newest: List<String>, val topMusic: List<String>, val topVideo: List<String>,
+        val watching: List<Watching>, val family: List<Family>, val genres: List<String>,
+    )
+    suspend fun explore(): Explore {
+        val j = getJson("/api/explore")
+        val w = j.optJSONArray("watching")
+        val f = j.optJSONArray("family")
+        return Explore(
+            j.optJSONArray("newest").strings(), j.optJSONArray("topMusic").strings(), j.optJSONArray("topVideo").strings(),
+            (0 until (w?.length() ?: 0)).map { w!!.getJSONObject(it).let { o -> Watching(o.optString("name"), o.optString("id")) } },
+            (0 until (f?.length() ?: 0)).map { f!!.getJSONObject(it).let { o -> Family(o.optString("name"), o.optJSONArray("songs").strings()) } },
+            j.optJSONArray("genres").strings(),
+        )
+    }
+
     // ---------- Pedidos de música ----------
 
     data class MusicRequest(
@@ -188,6 +258,13 @@ class Api(serverUrl: String, private val password: String, private val token: St
     }
 
     suspend fun deleteRequest(id: String) { request("/api/requests/$id", "DELETE") }
+
+    // Alexa: vincular un Echo a este perfil con un código de 4 números.
+    data class AlexaStatus(val linked: Int, val enabled: Boolean, val code: String?)
+    private fun alexa(j: JSONObject) = AlexaStatus(j.optInt("linked"), j.optBoolean("enabled", true), j.optString("code").ifBlank { null })
+    suspend fun alexaStatus() = alexa(getJson("/api/me/alexa"))
+    suspend fun alexaCode() = alexa(JSONObject(request("/api/me/alexa", "POST")))
+    suspend fun alexaUnlink() = alexa(JSONObject(request("/api/me/alexa", "DELETE")))
 
     // ---------- Descargas (contrato acordado con el servidor) ----------
 
@@ -260,13 +337,17 @@ class Api(serverUrl: String, private val password: String, private val token: St
         /** Lo que contesta /api/setup: las otras direcciones que anuncia el servidor. */
         data class Probe(val publicUrl: String, val privateUrl: String, val lanUrls: List<String> = emptyList())
 
-        /** ¿Responde TicoVibes en esta dirección antes de [timeoutMs]? null = no contesta. */
-        fun probe(serverUrl: String, timeoutMs: Int = 2500): Probe? = runCatching {
+        /**
+         * ¿Responde TicoVibes en esta dirección antes de [timeoutMs]? null = no contesta.
+         * [strict]: exigir que sea TicoVibes (al buscar en la red de la casa).
+         */
+        fun probe(serverUrl: String, timeoutMs: Int = 2500, strict: Boolean = false): Probe? = runCatching {
             val conn = URL(normalize(serverUrl) + "/api/setup").openConnection() as HttpURLConnection
             try {
                 conn.connectTimeout = timeoutMs; conn.readTimeout = timeoutMs
                 if (conn.responseCode !in 200..299) return@runCatching null
                 val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                if (strict && !o.has("needsSetup")) return@runCatching null
                 val lan = o.optJSONArray("lanUrls")
                 Probe(if (o.isNull("publicUrl")) "" else o.optString("publicUrl", ""),
                       if (o.isNull("privateUrl")) "" else o.optString("privateUrl", ""),

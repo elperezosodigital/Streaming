@@ -191,7 +191,7 @@ test('enlace firmado: la música funciona por internet; el video solo en casa', 
 test('flac para Alexa se pide como copia AAC estéreo', async () => {
   const song = (await (await fetch(`${vbase}/api/voice/search?q=rapsodia`, { headers: bearer })).json()).results[0];
   const link = await (await fetch(`${vbase}/api/voice/link/${song.id}`, { headers: bearer })).json();
-  assert.match(link.url, /&stereo=1$/);
+  assert.match(link.url, /&stereo=1&alexa=1$/);
 });
 
 test('PIN: 5 intentos fallidos bloquean por un rato', async () => {
@@ -331,4 +331,39 @@ test('Alexa: manda la orden al reproductor conectado', async () => {
   assert.match(m.response.outputSpeech.text, /en Sala/);
   assert.strictEqual((await player.next(4)).action, 'play');
   player.req.destroy();
+});
+
+test('Alexa por usuario: el código une un Echo a un perfil y "continuar viendo" usa ese perfil', async () => {
+  const json = { 'Content-Type': 'application/json' };
+  const made = await fetch(`${base}/api/admin/users`, { method: 'POST', headers: { ...basic, ...json }, body: JSON.stringify({ name: 'Mama', pin: '5678' }) });
+  assert.strictEqual(made.status, 201);
+  const mama = { Authorization: 'Basic ' + Buffer.from('Mama:5678').toString('base64') };
+  const lib = await (await fetch(`${base}/api/library`, { headers: mama })).json();
+  const s2 = lib.items.find((i) => i.season === 2 && i.episode === 1);
+  // Mamá va por la temporada 2; Hernan (perfil de voz por defecto) va por el capítulo 2.
+  const ep2 = lib.items.find((i) => i.season === 1 && i.episode === 2);
+  const ep1 = lib.items.find((i) => i.season === 1 && i.episode === 1);
+  for (const e of [ep1, ep2]) {
+    await fetch(`${base}/api/progress/${e.id}`, { method: 'POST', headers: { ...mama, ...json }, body: JSON.stringify({ t: 2990, duration: 3000 }) });
+  }
+
+  // Código malo.
+  let r = await fetch(`${base}/api/voice/link-account`, { method: 'POST', headers: bearer, body: JSON.stringify({ code: '0000', alexaUser: 'amzn1.ask.account.MAMA' }) });
+  assert.strictEqual(r.status, 404);
+  const { code } = await (await fetch(`${base}/api/me/alexa`, { method: 'POST', headers: mama })).json();
+  assert.match(code, /^\d{4}$/);
+  r = await fetch(`${base}/api/voice/link-account`, { method: 'POST', headers: bearer, body: JSON.stringify({ code: Number(code), alexaUser: 'amzn1.ask.account.MAMA' }) });
+  assert.strictEqual(r.status, 200);
+  assert.match((await r.json()).speech, /Mama/);
+  // El código es de un solo uso.
+  r = await fetch(`${base}/api/voice/link-account`, { method: 'POST', headers: bearer, body: JSON.stringify({ code, alexaUser: 'otro' }) });
+  assert.strictEqual(r.status, 404);
+  assert.strictEqual((await (await fetch(`${base}/api/me/alexa`, { headers: mama })).json()).linked, 1);
+
+  const play = (alexaUser) => fetch(`${base}/api/voice/play`, { method: 'POST', headers: bearer, body: JSON.stringify({ q: 'pon lost', device: 'none', alexaUser }) }).then((x) => x.json());
+  assert.strictEqual((await play('amzn1.ask.account.MAMA')).id, s2.id, 'el Echo de mamá sigue donde va ella');
+  assert.strictEqual((await play('desconocido')).episode, 2, 'un Echo sin vincular usa el perfil de voz');
+
+  await fetch(`${base}/api/me/alexa`, { method: 'DELETE', headers: mama });
+  assert.strictEqual((await play('amzn1.ask.account.MAMA')).episode, 2, 'desvinculado vuelve al perfil de voz');
 });

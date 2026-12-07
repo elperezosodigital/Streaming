@@ -175,6 +175,33 @@ struct LibraryResponse: Codable {
 
 struct OptimizedJob: Codable { let status: String? }
 
+/// Emisora de radio en vivo (la agrega el administrador en la web). La señal pasa por el servidor.
+struct Station: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let tags: [String]?
+    let logo: String?       // /api/radio/<id>/logo
+    let stream: String?     // /radio/<id>
+
+    var tagline: String {
+        let t = (tags ?? []).prefix(3).joined(separator: " · ")
+        return t.isEmpty ? "Radio en vivo" : t
+    }
+}
+
+extension MediaItem {
+    /// Una emisora como elemento de la cola del reproductor de música (kind "radio").
+    init(station s: Station) {
+        id = "radio:" + s.id; kind = "radio"; category = nil; title = s.name; folder = nil; ext = nil
+        needsTranscode = nil; mtime = nil; year = nil; plot = nil; duration = nil; showId = nil; showName = nil
+        season = nil; episode = nil; artist = s.tagline; albumArtist = nil; album = "Radio en vivo"; track = nil; disc = nil
+        subtitles = nil; genres = s.tags; rating = nil; backdrop = s.logo; width = nil; height = nil; hdr = nil
+        audioCodec = nil; channels = nil; atmos = nil; size = nil
+    }
+    var isRadio: Bool { kind == "radio" }
+    var stationId: String { id.hasPrefix("radio:") ? String(id.dropFirst(6)) : id }
+}
+
 /// Pedido de música ("¿me agregas este álbum?").
 struct MusicRequest: Codable, Identifiable, Hashable {
     let id: String
@@ -230,10 +257,12 @@ struct Library {
     let requestsPending: Int
     let livianaReady: Set<String>
     private let byId: [String: MediaItem]
+    private let source: LibraryResponse
 
     static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil))
 
     init(response r: LibraryResponse) {
+        source = r
         items = r.items
         ffmpeg = r.ffmpeg ?? false
         requestsPending = r.requestsPending ?? 0
@@ -267,6 +296,16 @@ struct Library {
     }
 
     func item(_ id: String) -> MediaItem? { byId[id] }
+    /// La misma biblioteca con solo algunos elementos (p. ej. la música de "Mi biblioteca").
+    func filtered(_ keep: (MediaItem) -> Bool) -> Library {
+        Library(response: LibraryResponse(scannedAt: source.scannedAt, items: items.filter(keep), shows: source.shows,
+                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized))
+    }
+    /// Una biblioteca armada con otros elementos (p. ej. lo descargado en el aparato).
+    func with(items more: [MediaItem]) -> Library {
+        Library(response: LibraryResponse(scannedAt: source.scannedAt, items: more, shows: source.shows,
+                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized))
+    }
     func show(_ id: String) -> Show? { shows.first { $0.id == id } }
     func album(_ id: String) -> Album? { albums.first { $0.id == id } }
     func albums(by artist: String) -> [Album] { albums.filter { $0.artist == artist } }

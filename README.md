@@ -49,6 +49,11 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
 - **Versiones livianas**: en ⚙ *Bibliotecas* se marcan películas o series en 4K y TicoVibes les
   prepara una versión 1080p por adelantado, de a una y con prioridad baja. Ideal para una PC sin
   buena tarjeta gráfica: después se reproducen sin convertir nada. Se guardan en `data/optimized/`.
+- **Radio en vivo**: sección *Radio* en la web y en las apps. Arranca con 93 emisoras de Costa Rica
+  (`src/radio-cr.json`); el administrador agrega más desde *Radio → Agregar emisoras*: la lista de
+  Costa Rica, una búsqueda en Radio Browser (directorio gratis, sin clave) o pegando el enlace de la
+  señal (también .pls, .m3u y .m3u8). La señal pasa por el servidor, así suena igual en casa, por
+  Tailscale o por Cloudflare. Las emisoras en HLS (.m3u8) necesitan ffmpeg.
 - **Privacidad**: el navegador nunca ve las rutas del disco, y sin entrar con un usuario no se ve nada.
 
 ## Cómo está hecho
@@ -156,6 +161,10 @@ Para fuera de casa, Siri y Alexa: `voiceToken`, `publicPort`, `publicUrl` y `pri
 - Descargas de video: `POST /api/download/:id?q=original|2160|1080|720|480` empieza a prepararla,
   `GET /api/download/:id/status?q=` da `{ready, status, progress, size, error}` y `GET /download/:id?q=`
   la envía (409 si no está lista; 403 si llega por Cloudflare). La música se baja de `/stream/:id`.
+- Radio: `GET /api/radio` da `{stations: [{id, name, tags, logo, stream}]}`; `stream` (`/radio/:id`) es la
+  señal en vivo (con `Icy-MetaData: 1` trae el título de la canción, `icy-metaint`), `logo` es
+  `/api/radio/:id/logo` y `GET /api/radio/:id/now` da `{title}`. Solo admin: `POST /api/radio`,
+  `PUT|DELETE /api/radio/:id`, `PUT /api/radio/order {ids}`, `GET /api/radio/catalog`, `GET /api/radio/search?q=&country=`.
 - `POST /api/progress/:id` acepta `updatedAt` (ms) para el progreso visto sin conexión.
 - `GET /api/app/android` (sin sesión) da `{versionCode, versionName, size, url}` de la app Android más nueva
   y `GET /app/android.apk` la descarga (sale de `data/apps/android/TicoVibes.apk` + `version.json`).

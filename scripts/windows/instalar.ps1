@@ -95,7 +95,12 @@ set "FFMPEG_PATH=$ffmpeg"
 set "FFPROBE_PATH=$ffprobe"
 set "PORT=$Puerto"
 $(if ($ssdMac) { "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Carpeta\scripts\windows\montar-ssd-mac.ps1`" >> `"$logs\ticovibes.log`" 2>&1" })
+:inicio
 "$node" src\server.js >> "$logs\ticovibes.log" 2>&1
+rem Si TicoVibes se cae, vuelve a arrancar solo a los 5 segundos.
+echo [%date% %time%] TicoVibes se cerro; vuelve a arrancar en 5 s >> "$logs\ticovibes.log"
+ping -n 6 127.0.0.1 >nul
+goto inicio
 "@ | Set-Content -Encoding ASCII $cmd
 if ($ssdMac) {
   # WSL y \\wsl.localhost solo existen en la sesión del usuario: la tarea corre con tu usuario al iniciar sesión,

@@ -282,6 +282,7 @@ async function scanShows(root, out) {
       }
       out.shows.set(showId, {
         id: showId,
+        dir: showDir, // solo en el servidor (para cambiar la ruta de un disco)
         name: (nfo && nfo.title) || parsed.name,
         parsedName: parsed.name,
         fromNfo: !!(nfo && nfo.title),
@@ -353,7 +354,7 @@ async function scanMusic(root, out) {
   });
 }
 
-const PRIVATE = new Set(['file', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
+const PRIVATE = new Set(['file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
 function publicCopy(obj) {
   const pub = {};
   for (const [k, v] of Object.entries(obj)) if (!PRIVATE.has(k)) pub[k] = v;
@@ -392,7 +393,8 @@ class Library {
   }
 
   // Escanea todas las bibliotecas, o solo una si se pasa su id.
-  async scan(onlyId = null) {
+  // beforeDone: se llama con lo recién escaneado y antes de onScanned (lo usa "Cambiar ruta").
+  async scan(onlyId = null, { beforeDone = null } = {}) {
     if (this.scanning) await this.scanning;
     this.scanning = (async () => {
       const started = Date.now();
@@ -428,6 +430,9 @@ class Library {
       const count = (c) => out.items.filter((i) => i.category === c).length;
       console.log(`[biblioteca] ${count('movie')} películas, ${out.shows.size} series (${count('show')} episodios), ` +
         `${count('music')} canciones en ${Date.now() - started} ms`);
+      if (beforeDone) {
+        try { beforeDone(this); } catch (err) { console.error('[biblioteca]', err); }
+      }
       if (this.onScanned) this.onScanned(this);
     })().finally(() => {
       this.scanning = null;
@@ -459,4 +464,4 @@ class Library {
   }
 }
 
-module.exports = { Library, TYPE_LABELS, parseNameYear, parseEpisode, parseSeasonFolder, findSubtitles };
+module.exports = { Library, TYPE_LABELS, idFor, parseNameYear, parseEpisode, parseSeasonFolder, findSubtitles };

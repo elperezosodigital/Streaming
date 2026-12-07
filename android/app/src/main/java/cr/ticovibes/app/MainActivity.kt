@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
@@ -38,6 +39,7 @@ sealed interface Screen {
     data class Series(val key: String) : Screen
     data class Album(val folder: String) : Screen
     data class Artist(val name: String) : Screen
+    data object Downloads : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -48,7 +50,8 @@ class MainActivity : ComponentActivity() {
     private var error by mutableStateOf<String?>(null)
     private var refreshTick by mutableIntStateOf(0)
     private val stack = mutableStateListOf<Screen>()
-    private var tab by mutableStateOf(Tab.Inicio)
+    private var tab by mutableStateOf(Tab.Explorar)
+    private var mySongs by mutableStateOf<Set<String>>(emptySet())
     private var musicPlayer by mutableStateOf<androidx.media3.common.Player?>(null)
     private var offline by mutableStateOf(false)
     private var askQuality by mutableStateOf<List<MediaItem>?>(null)
@@ -68,6 +71,7 @@ class MainActivity : ComponentActivity() {
         override fun openSeries(key: String) { stack.add(Screen.Series(key)) }
         override fun openAlbum(folder: String) { stack.add(Screen.Album(folder)) }
         override fun openArtist(name: String) { stack.add(Screen.Artist(name)) }
+        override fun openDownloads() { if (stack.lastOrNull() != Screen.Downloads) stack.add(Screen.Downloads) }
         override fun download(items: List<MediaItem>) {
             val (audio, video) = items.partition { it.isAudio }
             audio.forEach { Downloads.enqueue(this@MainActivity, it, "audio") }
@@ -81,6 +85,8 @@ class MainActivity : ComponentActivity() {
         }
         override fun play(queue: List<MediaItem>, index: Int, resume: Boolean) {
             if (queue.isEmpty()) return
+            // Para "Lo más escuchado" en Explorar.
+            queue.getOrNull(index)?.takeIf { it.isAudio }?.let { markPlayed(it.id) }
             startActivity(PlayerActivity.intent(this@MainActivity, queue, index, resume))
         }
     }
@@ -88,6 +94,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        Device.isTv = isTv
         Downloads.init(this)
         Themes.current = Themes.byId(prefs.theme)
         when {
@@ -101,7 +108,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = CR.AzulNoche) {
                     val api = remember(prefs.server, prefs.password, prefs.token, Route.active, stack.size, stack.lastOrNull()) { prefs.api() }
                     BackHandler(enabled = stack.size > 1) { stack.removeAt(stack.lastIndex) }
-                    BackHandler(enabled = stack.size == 1 && stack.last() == Screen.Home && tab != Tab.Inicio) { tab = Tab.Inicio }
+                    BackHandler(enabled = stack.size == 1 && stack.last() == Screen.Home && tab != Tab.Explorar) { tab = Tab.Explorar }
 
                     Box(Modifier.fillMaxSize()) {
                         when (val s = stack.last()) {
@@ -126,11 +133,14 @@ class MainActivity : ComponentActivity() {
                                 onSwitchUser = ::switchUser,
                                 offline = offline,
                                 onCheckUpdate = { checkUpdate(silent = false) },
+                                mySongs = mySongs,
+                                onMyMusic = { a, r -> changeMyMusic(a, r) },
                             )
                             is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
-                            is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav) }
+                            is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
+                            Screen.Downloads -> DownloadsTab(api, nav) { d -> playDownload(d) }
                         }
                         update?.let { u ->
                             UpdateDialog(u.versionName, updateProgress, updateError, onInstall = ::installUpdate, onLater = { update = null })
@@ -144,8 +154,10 @@ class MainActivity : ComponentActivity() {
                             }, onCancel = { askQuality = null })
                         }
                         if (stack.last() !is Screen.Connect && stack.last() !is Screen.Profiles && stack.last() != Screen.Setup) {
+                            // En celular y tablet queda encima de la barra flotante de Radio, Explorar y Biblioteca.
+                            val lift = if (!isTv && stack.last() == Screen.Home) 78.dp else 0.dp
                             MiniPlayer(musicPlayer, api, { startActivity(PlayerActivity.attachIntent(this@MainActivity)) },
-                                Modifier.align(androidx.compose.ui.Alignment.BottomCenter).widthIn(max = 700.dp))
+                                Modifier.align(androidx.compose.ui.Alignment.BottomCenter).padding(bottom = lift).widthIn(max = 700.dp))
                         }
                     }
                 }
@@ -183,6 +195,7 @@ class MainActivity : ComponentActivity() {
                 prefs.pickRoute()
                 val api = prefs.api()
                 library = api.library()
+                runCatching { mySongs = api.myMusic() }
                 offline = false
                 if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
                 launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
@@ -204,7 +217,7 @@ class MainActivity : ComponentActivity() {
                 if (Downloads.list.any { it.isDone }) {
                     library = Downloads.offlineLibrary(prefs.userId)
                     offline = true
-                    tab = Tab.Descargas
+                    tab = Tab.Biblioteca
                 }
             } finally {
                 loading = false
@@ -265,7 +278,7 @@ class MainActivity : ComponentActivity() {
     private fun loggedIn(login: Login) {
         prefs.saveLogin(login)
         Themes.current = Themes.byId(prefs.theme)
-        library = null; tab = Tab.Inicio
+        library = null; tab = Tab.Explorar; mySongs = emptySet()
         stack.clear(); stack.add(Screen.Home)
         reload()
     }
@@ -278,6 +291,29 @@ class MainActivity : ComponentActivity() {
         library = null
         stack.clear(); stack.add(Screen.Loading)
         chooseProfile()
+    }
+
+    /** Reproduce algo descargado, con sus vecinos descargados en la cola. */
+    private fun playDownload(d: Download) {
+        val lib = library
+        val item = lib?.byId(d.id) ?: MediaItem.fromJson(d.item)
+        val q = (if (lib != null) queueFor(lib, item) else listOf(item))
+            .filter { x -> Downloads.localFile(x.id) != null }.ifEmpty { listOf(item) }
+        nav.play(q, q.indexOf(item).coerceAtLeast(0), true)
+    }
+
+    /** Cuenta la canción para "Lo más escuchado" (fuera del objeto nav: el compilador falla con lambdas suspend allí). */
+    private fun markPlayed(id: String) {
+        lifecycleScope.launch { runCatching { prefs.api().played(id) } }
+    }
+
+    /** Agregar o quitar canciones de la biblioteca de este usuario. */
+    private fun changeMyMusic(add: List<String>, remove: List<String>) {
+        lifecycleScope.launch {
+            runCatching { prefs.api().changeMyMusic(add, remove) }
+                .onSuccess { mySongs = it; if (add.isNotEmpty()) Toast.makeText(this@MainActivity, "Agregado a su biblioteca", Toast.LENGTH_SHORT).show() }
+                .onFailure { Toast.makeText(this@MainActivity, "No se pudo cambiar su biblioteca", Toast.LENGTH_SHORT).show() }
+        }
     }
 
     private fun rescan() {

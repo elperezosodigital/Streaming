@@ -88,10 +88,17 @@ class MusicService : MediaSessionService() {
                     instance = p
                     // Si el aparato no logra tocar el original (Atmos, TrueHD…), probar la copia estéreo.
                     p.addListener(object : Player.Listener {
+                        private var radioRetries = 0
+                        override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) radioRetries = 0 }
                         override fun onPlayerError(error: PlaybackException) {
                             val idx = p.currentMediaItemIndex
                             val item = p.currentMediaItem ?: return
                             val uri = item.localConfiguration?.uri?.toString() ?: return
+                            // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
+                            if ("/radio/" in uri) {
+                                if (radioRetries++ < 3) android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ p.prepare(); p.play() }, 2000L * radioRetries)
+                                return
+                            }
                             if ("stereo=1" in uri || "/stream/" !in uri) return
                             val stereo = uri.substringBefore('?') + "?stereo=1"
                             p.replaceMediaItem(idx, item.buildUpon().setUri(stereo).build())

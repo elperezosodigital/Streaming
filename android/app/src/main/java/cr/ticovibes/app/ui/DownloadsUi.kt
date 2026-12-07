@@ -34,25 +34,27 @@ fun qualityLabel(q: String) = when (q) { "original" -> "Original"; "audio" -> "M
 /** Botón Descargar para una película o episodio (o canción) con su estado. */
 @Composable
 fun DownloadButton(item: MediaItem, nav: Nav, modifier: Modifier = Modifier) {
+    if (Device.isTv) return // en la tele no se descarga nada
     val d = Downloads.list.firstOrNull { it.id == item.id }
     when {
         d == null -> TvButton("Descargar", Icons.Filled.Download, primary = false, modifier = modifier) { nav.download(listOf(item)) }
         d.state == "error" -> TvButton("Reintentar descarga", Icons.Filled.Refresh, primary = false, modifier = modifier) { nav.download(listOf(item)) }
-        d.isDone -> TvButton("Descargado", Icons.Filled.DownloadDone, primary = false, modifier = modifier) { }
-        else -> TvButton(d.stateLabel(), Icons.Filled.Downloading, primary = false, modifier = modifier) { }
+        d.isDone -> TvButton("Descargado", Icons.Filled.DownloadDone, primary = false, modifier = modifier) { nav.openDownloads() }
+        else -> TvButton(d.stateLabel(), Icons.Filled.Downloading, primary = false, modifier = modifier) { nav.openDownloads() }
     }
 }
 
 /** Ícono pequeño para filas de episodios y canciones. */
 @Composable
 fun DownloadIcon(item: MediaItem, nav: Nav) {
+    if (Device.isTv) return
     val d = Downloads.list.firstOrNull { it.id == item.id }
     val (icon, tint) = when {
         d == null || d.state == "error" -> Icons.Filled.Download to CR.Texto2
         d.isDone -> Icons.Filled.DownloadDone to CR.Verde
         else -> Icons.Filled.Downloading to CR.Rojo
     }
-    Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { if (d == null || d.state == "error") nav.download(listOf(item)) }.padding(8.dp)) {
+    Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { if (d == null || d.state == "error") nav.download(listOf(item)) else nav.openDownloads() }.padding(8.dp)) {
         Icon(icon, "Descargar", tint = tint, modifier = Modifier.size(22.dp))
     }
 }

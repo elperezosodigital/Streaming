@@ -6,9 +6,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
-const { Library, TYPE_LABELS } = require('./library');
+const { Library, TYPE_LABELS, idFor } = require('./library');
+const { planRelocation, buildIdMap, migrateData } = require('./relocate');
 const { JsonStore } = require('./store');
-const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo } = require('./transcode');
+const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo, streamLiveMp3 } = require('./transcode');
 const { Meta } = require('./meta');
 const { createVoice } = require('./voice');
 const { Optimizer } = require('./optimize');
@@ -17,6 +18,8 @@ const { Users } = require('./users');
 const { Requests } = require('./requests');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
+const { Personal, explore } = require('./personal');
+const { Radio } = require('./radio');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -71,6 +74,8 @@ const online = new Online(config);
 const users = new Users(config);
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const hls = new Hls(config);
+const radio = new Radio({ dataDir: config.dataDir });
+const personal = new Personal(config.dataDir);
 {
   const admin = users.list().find((u) => u.admin);
   if (admin) meta.migrateProgress(admin.id);
@@ -269,7 +274,7 @@ async function handlePublic(req, res, url) {
     return streamFile({ file: path.join(ANDROID_DIR, 'TicoVibes.apk'), size: info.size, mime: 'application/vnd.android.package-archive' }, req, res), true;
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/')) {
     serveStatic(p, res);
     return true;
   }
@@ -307,6 +312,9 @@ function needsAdmin(p, method) {
   if (p.startsWith('/api/admin/')) return true;
   if (p.startsWith('/api/libraries') || p === '/api/rescan' || p === '/api/fs') return true;
   if (p.startsWith('/api/metadata')) return true;
+  // Radio: todos escuchan; solo el administrador agrega, cambia o busca emisoras.
+  if (p.startsWith('/api/radio') && !/^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p) && method !== 'GET') return true;
+  if (p === '/api/radio/search' || p === '/api/radio/catalog') return true;
   if (p.startsWith('/api/optimize') && method !== 'GET') return true;
   return false;
 }
@@ -329,7 +337,7 @@ function serveFile(file, req, res, extraHeaders = {}) {
     const etag = `"${st.size}-${Math.round(st.mtimeMs)}"`;
     if (req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, ETag: etag, ...extraHeaders });
-    fs.createReadStream(file).pipe(res);
+    pipeFile(file, res);
   });
 }
 
@@ -356,6 +364,47 @@ function saveLibraries(list) {
   libStore.set('list', list);
   libStore.saveNow();
   library.setLibraries(list);
+}
+
+// "Cambiar ruta de un disco": estado del último cambio, para mostrarlo en la pantalla de Bibliotecas.
+let relocation = null;
+
+function startRelocation(body) {
+  if (relocation && relocation.running) return { status: 409, error: 'Ya se está cambiando una ruta' };
+  if (library.status.scanning) return { status: 409, error: 'Espera a que termine el escaneo' };
+  const plan = planRelocation(libStore.get('list'), body.from, body.to);
+  if (plan.error) return { status: 400, error: plan.error };
+  for (const { newPath } of plan.pairs) {
+    try {
+      if (!fs.statSync(newPath).isDirectory()) return { status: 400, error: `No es una carpeta: ${newPath}` };
+    } catch {
+      return { status: 400, error: `No se encuentra la carpeta: ${newPath}` };
+    }
+  }
+  if (!plan.alreadyChanged) saveLibraries(plan.libraries);
+  const from = String(body.from).trim();
+  const to = String(body.to).trim();
+  relocation = { running: true, from, to, folders: plan.pairs.length, startedAt: Date.now() };
+  console.log(`[cambiar ruta] ${from} -> ${to} (${plan.pairs.length} carpetas)`);
+  library.scan(null, {
+    beforeDone: (lib) => {
+      try {
+        const map = buildIdMap(lib, plan.pairs, idFor);
+        const counts = migrateData(map, { meta, online, optimizer, downloads, dataDir: config.dataDir, idFor });
+        relocation = { ...relocation, ...counts, running: false, doneAt: Date.now() };
+        console.log(`[cambiar ruta] Listo: ${counts.files} archivos, ${counts.matched} con datos guardados, ` +
+          `${counts.progress} avances de usuarios pasados al id nuevo`);
+      } catch (err) {
+        console.error('[cambiar ruta]', err);
+        relocation = { ...relocation, running: false, error: err.message };
+      }
+    },
+  }).catch((err) => {
+    relocation = { ...relocation, running: false, error: err.message };
+  }).finally(() => {
+    if (relocation.running) relocation = { ...relocation, running: false, error: 'No se terminó de escanear' };
+  });
+  return { status: 202, folders: plan.pairs.length, alreadyChanged: !!plan.alreadyChanged };
 }
 
 // ?background=1 responde enseguida y escanea en segundo plano (la pantalla consulta el avance).
@@ -434,7 +483,34 @@ function readBody(req) {
 }
 
 // Streaming con soporte de "Range": permite adelantar/retroceder sin descargar todo.
+// Si el archivo ya no está donde la biblioteca lo vio (lo movieron, borraron o el disco no está),
+// se responde 404 en vez de dejar que el error tumbe todo el servidor. Prueba también la ruta con
+// la ñ/tildes en la otra forma Unicode (los nombres copiados desde un Mac vienen "descompuestos").
+function existingPath(file) {
+  for (const f of [file, file.normalize('NFC'), file.normalize('NFD')]) {
+    try { if (fs.statSync(f).isFile()) return f; } catch {}
+  }
+  return null;
+}
+
+function pipeFile(file, res, opts) {
+  const stream = fs.createReadStream(file, opts);
+  stream.on('error', (e) => {
+    console.error(`No se pudo leer ${file}: ${e.message}`);
+    if (!res.headersSent) sendJSON(res, 404, { error: 'El archivo ya no está en el disco' });
+    else res.destroy();
+  });
+  stream.pipe(res);
+  return stream;
+}
+
 function streamFile(item, req, res) {
+  const file = existingPath(item.file);
+  if (!file) {
+    console.error(`Falta el archivo: ${item.file}`);
+    return sendJSON(res, 404, { error: 'El archivo ya no está en el disco. Vuelve a escanear la biblioteca.' });
+  }
+  item = { ...item, file };
   const size = item.size;
   const range = req.headers.range;
   const headers = { 'Content-Type': item.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
@@ -442,7 +518,9 @@ function streamFile(item, req, res) {
   if (!range) {
     res.writeHead(200, { ...headers, 'Content-Length': size });
     if (req.method === 'HEAD') return res.end();
-    return fs.createReadStream(item.file).pipe(res);
+    const stream = pipeFile(item.file, res);
+    req.on('close', () => stream.destroy());
+    return;
   }
 
   const m = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -457,8 +535,7 @@ function streamFile(item, req, res) {
 
   res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
   if (req.method === 'HEAD') return res.end();
-  const stream = fs.createReadStream(item.file, { start, end });
-  stream.pipe(res);
+  const stream = pipeFile(item.file, res, { start, end });
   req.on('close', () => stream.destroy());
 }
 
@@ -473,15 +550,22 @@ function publicAllowed(req, p) {
   if (p === '/apps' || p === '/apps/' || p === '/tv' || p === '/app/android.apk' || p === '/api/app/android') return m === 'GET' || m === 'HEAD';
   if (p === '/api/setup') return m === 'GET'; // crear el primer administrador solo desde casa
   if (p === '/api/users' || p === '/api/login' || p === '/api/logout') return true;
-  if (p === '/api/me' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
+  if (p === '/api/me' || p === '/api/me/alexa' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
   if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos de música
+  // Radio en vivo: escuchar sí; agregar o buscar emisoras solo desde casa.
+  if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p)) return m === 'GET' || m === 'HEAD';
+  if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
+  // Lo de cada usuario: su música, sus emisoras y Explorar (que por internet solo trae música).
+  if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
+  const played = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
+  if (played) { const it = library.items.get(played[1]); return !!it && it.kind === 'audio'; }
   const id = /^\/(?:stream|art|api\/info|api\/progress)\/([a-f0-9]{16})$/.exec(p);
   if (id) {
     const item = library.items.get(id[1]);
     return !!item && item.kind === 'audio';
   }
   if (/^\/api\/users\/[a-f0-9]{12}\/avatar$/.test(p)) return m === 'GET'; // foto en "¿Quién está viendo?"
-  if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/')) return false;
+  if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/') || p.startsWith('/radio/')) return false;
   if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // descargas de películas: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos
 }
@@ -514,6 +598,11 @@ async function handle(req, res, { publicMode = false } = {}) {
 
   // ----- Mi usuario -----
   if (p === '/api/me' && req.method === 'GET') return sendJSON(res, 200, users.public(user));
+  if (p === '/api/me/alexa') {
+    if (req.method === 'POST') return sendJSON(res, 200, { code: newAlexaCode(user.id), expiresIn: 600, linked: alexaLinksOf(user.id).length });
+    if (req.method === 'DELETE') { for (const k of alexaLinksOf(user.id)) alexaLinks.delete(k); return sendJSON(res, 200, { linked: 0 }); }
+    if (req.method === 'GET') return sendJSON(res, 200, { linked: alexaLinksOf(user.id).length, enabled: !!config.voiceToken });
+  }
   if (p === '/api/me' && req.method === 'PUT') {
     const body = await readBody(req);
     const changes = {};
@@ -579,7 +668,7 @@ async function handle(req, res, { publicMode = false } = {}) {
 
   // ----- Bibliotecas (pantalla de administración) -----
   if (p === '/api/libraries' && req.method === 'GET') {
-    return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status,
+    return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status, relocation,
       metadata: { ...online.publicSettings(), status: online.status }, types: TYPE_LABELS });
   }
   if (p === '/api/libraries' && req.method === 'POST') {
@@ -590,6 +679,11 @@ async function handle(req, res, { publicMode = false } = {}) {
     saveLibraries([...libStore.get('list'), lib]);
     library.scan(lib.id).catch((e) => console.error(e)); // se escanea sola al crearla
     return sendJSON(res, 201, lib);
+  }
+  if (p === '/api/libraries/relocate' && req.method === 'POST') {
+    const out = startRelocation(await readBody(req));
+    if (out.error) return sendJSON(res, out.status, { error: out.error });
+    return sendJSON(res, 202, { started: true, folders: out.folders, alreadyChanged: out.alreadyChanged });
   }
   let m = /^\/api\/libraries\/([a-f0-9]{12})(\/scan)?$/.exec(p);
   if (m) {
@@ -759,6 +853,77 @@ async function handle(req, res, { publicMode = false } = {}) {
     try { requests.remove(user, m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
 
+  // ----- Lo de cada usuario: su música, sus emisoras, lo que escucha y Explorar -----
+  if (p === '/api/me/music' && req.method === 'GET') return sendJSON(res, 200, { songs: personal.songs(user.id) });
+  if (p === '/api/me/music' && req.method === 'POST') {
+    const body = await readBody(req);
+    return sendJSON(res, 200, { songs: personal.changeSongs(user.id, { add: body.add || [], remove: body.remove || [] }) });
+  }
+  if (p === '/api/me/radio' && req.method === 'GET') {
+    const r = personal.radio(user.id);
+    return sendJSON(res, 200, { favorites: radio.pick(r.favorites), recent: radio.pick(r.recent) });
+  }
+  if ((p === '/api/me/radio/favorite' || p === '/api/me/radio/played') && req.method === 'POST') {
+    const body = await readBody(req);
+    if (!radio.get(String(body.id || ''))) return sendJSON(res, 404, { error: 'No existe esa emisora' });
+    const r = p.endsWith('/favorite') ? personal.favorite(user.id, body.id, body.on !== false) : personal.listened(user.id, body.id);
+    return sendJSON(res, 200, { favorites: radio.pick(r.favorites), recent: radio.pick(r.recent) });
+  }
+  m = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'POST') {
+    if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
+    personal.played(user.id, m[1]);
+    return sendJSON(res, 200, { ok: true });
+  }
+  if (p === '/api/explore' && req.method === 'GET') {
+    let items = [...library.items.values()];
+    if (publicMode) items = items.filter((i) => i.kind === 'audio');
+    const list = users.list().map((u) => ({ id: u.id, name: u.name }));
+    const out = explore({ userId: user.id, items, personal, progressOf: (id) => meta.progressFor(id), userList: list });
+    if (publicMode) { out.topVideo = []; out.watching = []; }
+    return sendJSON(res, 200, out);
+  }
+
+  // ----- Radio en vivo -----
+  if (p === '/api/radio/countries' && req.method === 'GET') return sendJSON(res, 200, { countries: radio.countries() });
+  if (p === '/api/radio/featured' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.featured() });
+  if (p === '/api/radio/find' && req.method === 'GET') return sendJSON(res, 200, { stations: await radio.find(url.searchParams.get('q') || '') });
+  m = /^\/api\/radio\/country\/([A-Za-z]{2})$/.exec(p);
+  if (m && req.method === 'GET') {
+    try { return sendJSON(res, 200, { stations: await radio.byCountry(m[1]) }); } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
+  }
+  if (p === '/api/radio' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.publicList() });
+  if (p === '/api/radio' && req.method === 'POST') {
+    try { return sendJSON(res, 201, radio.public(radio.add(await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (p === '/api/radio/order' && req.method === 'PUT') {
+    radio.reorder((await readBody(req)).ids);
+    return sendJSON(res, 200, { stations: radio.publicList() });
+  }
+  if (p === '/api/radio/catalog' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.catalog() });
+  if (p === '/api/radio/search' && req.method === 'GET') {
+    try {
+      return sendJSON(res, 200, { results: await radio.search({ q: url.searchParams.get('q') || '', country: url.searchParams.get('country') || '' }) });
+    } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
+  }
+  m = /^\/api\/radio\/([a-f0-9]{12})(?:\/(logo|now))?$/.exec(p);
+  if (m && m[2] === 'logo') {
+    const file = await radio.logo(m[1]);
+    if (!file) return sendJSON(res, 404, { error: 'Sin logo' });
+    return serveFile(file, req, res, { 'Content-Type': radio.logoType(file), 'Cache-Control': 'max-age=86400' });
+  }
+  if (m && m[2] === 'now') {
+    try { return sendJSON(res, 200, await radio.nowPlaying(m[1])); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
+  }
+  if (m && req.method === 'PUT') {
+    try { return sendJSON(res, 200, radio.public(radio.update(m[1], await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (m && req.method === 'DELETE') {
+    try { radio.remove(m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  m = /^\/radio\/([a-f0-9]{12})$/.exec(p);
+  if (m) return radio.stream(m[1], req, res);
+
   if (p === '/api/progress' && req.method === 'GET') return sendJSON(res, 200, meta.progressFor(user.id));
   m = /^\/api\/progress\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
@@ -812,6 +977,11 @@ async function streamItem(item, req, res, url) {
     const out = path.join(config.dataDir, 'stereo', `${item.id}.m4a`);
     let fresh = false;
     try { fresh = fs.statSync(out).mtimeMs >= item.mtime; } catch {}
+    if (!fresh && url.searchParams.get('alexa')) {
+      // Alexa: suena ya en MP3 en vivo; la copia AAC queda lista para la próxima vez.
+      makeStereo(item.file, out).catch((e) => console.error('Copia estéreo:', e.message));
+      return streamLiveMp3(item.file, req, res);
+    }
     if (!fresh) {
       try { await makeStereo(item.file, out); } catch (e) { return sendJSON(res, 500, { error: `No se pudo convertir: ${e.message}` }); }
     }
@@ -833,6 +1003,22 @@ async function streamItem(item, req, res, url) {
   return streamFile(item, req, res);
 }
 
+// Alexa por usuario: cada Echo (usuario de Alexa) se une a un perfil con un código de 4 números
+// que la persona saca en su perfil y le dice a Alexa. Así su "continuar viendo" es el suyo.
+const alexaLinks = new JsonStore(path.join(config.dataDir, 'alexa.json')); // usuario de Alexa -> { userId, at }
+const alexaCodes = new Map(); // código -> { userId, exp }
+function newAlexaCode(userId) {
+  const now = Date.now();
+  for (const [c, v] of alexaCodes) if (v.exp < now || v.userId === userId) alexaCodes.delete(c);
+  let code;
+  do { code = String(crypto.randomInt(0, 10000)).padStart(4, '0'); } while (alexaCodes.has(code));
+  alexaCodes.set(code, { userId, exp: now + 10 * 60 * 1000 });
+  return code;
+}
+function alexaLinksOf(userId) {
+  return Object.entries(alexaLinks.all()).filter(([, v]) => v.userId === userId).map(([k]) => k);
+}
+
 const voice = createVoice({
   library,
   token: config.voiceToken,
@@ -841,6 +1027,19 @@ const voice = createVoice({
   privateUrl: config.privateUrl,
   streamItem,
   progressOf: (id, userId) => (userId ? meta.progressFor(userId)[id] : null),
+  alexaUser: (alexaId) => {
+    const link = alexaId && alexaLinks.get(alexaId);
+    return link && users.get(link.userId) ? link.userId : null;
+  },
+  linkAlexa: (code, alexaId) => {
+    const c = alexaCodes.get(code);
+    if (!c || c.exp < Date.now()) return null;
+    const user = users.get(c.userId);
+    if (!user) return null;
+    alexaCodes.delete(code);
+    alexaLinks.set(alexaId, { userId: user.id, at: Date.now() });
+    return user;
+  },
   defaultUser: () => {
     const list = users.list();
     const want = config.voiceUser.toLowerCase();
@@ -857,8 +1056,9 @@ async function main() {
     await detectCapabilities(config.hwaccel);
     optimizer.enabled = true;
     downloads.enabled = true;
+    radio.ffmpeg = true;
     downloads.next();
-    console.log(`ffmpeg encontrado. Conversión con: ${caps.encoderLabel}${caps.tonemap ? ', HDR a SDR disponible' : ''}${caps.qsvFull ? `, Quick Sync de punta a punta${caps.qsvTonemap ? ' (HDR en la GPU)' : ''}` : ''}.`);
+    console.log(`ffmpeg encontrado. Conversión con: ${caps.encoderLabel}${caps.decoder ? `, decodifica en la GPU (${caps.decoder})` : caps.hwaccel ? ', decodifica con el procesador' : ''}${caps.tonemap ? ', HDR a SDR disponible' : ''}${caps.qsvFull ? `, Quick Sync de punta a punta${caps.qsvTonemap ? ' (HDR en la GPU)' : ''}` : ''}.`);
   } else {
     console.log('ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...) y sin elegir calidad.');
   }

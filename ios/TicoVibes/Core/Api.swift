@@ -146,9 +146,84 @@ struct Api {
         }
     }
 
+    // MARK: Radio en vivo
+
+    func radio() async throws -> [Station] {
+        struct R: Codable { let stations: [Station] }
+        let r: R = try await get("/api/radio")
+        return r.stations
+    }
+
+    struct Country: Codable, Hashable { let code: String; let name: String }
+    struct MyRadio: Codable { var favorites: [Station]; var recent: [Station] }
+    private struct Stations: Codable { let stations: [Station] }
+
+    /// Favoritas y escuchadas recientemente de este usuario.
+    func myRadio() async throws -> MyRadio { try await get("/api/me/radio") }
+    func favoriteStation(_ id: String, on: Bool) async throws -> MyRadio {
+        try await send("/api/me/radio/favorite", method: "POST", body: ["id": id, "on": on])
+    }
+    func stationPlayed(_ id: String) async {
+        let _: MyRadio? = try? await send("/api/me/radio/played", method: "POST", body: ["id": id])
+    }
+    func radioCountries() async throws -> [Country] {
+        struct R: Codable { let countries: [Country] }
+        let r: R = try await get("/api/radio/countries")
+        return r.countries
+    }
+    func radioCountry(_ code: String) async throws -> [Station] { let r: Stations = try await get("/api/radio/country/\(code)"); return r.stations }
+    func radioFeatured() async throws -> [Station] { let r: Stations = try await get("/api/radio/featured"); return r.stations }
+    func radioFind(_ q: String) async throws -> [Station] {
+        let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let r: Stations = try await get("/api/radio/find?q=\(enc)")
+        return r.stations
+    }
+
+    // MARK: Mi biblioteca de música y Explorar
+
+    private struct Songs: Codable { let songs: [String] }
+    /// Canciones que este usuario agregó a su biblioteca.
+    func myMusic() async throws -> Set<String> { let r: Songs = try await get("/api/me/music"); return Set(r.songs) }
+    func changeMyMusic(add: [String] = [], remove: [String] = []) async throws -> Set<String> {
+        let r: Songs = try await send("/api/me/music", method: "POST", body: ["add": add, "remove": remove])
+        return Set(r.songs)
+    }
+    /// Cuenta lo que escucha cada uno (para "Lo más escuchado" en Explorar).
+    func played(_ id: String) async {
+        struct Ok: Codable {}
+        let _: Ok? = try? await send("/api/played/\(id)", method: "POST", body: [:])
+    }
+
+    struct Explore: Codable {
+        struct Watching: Codable, Hashable { let name: String; let id: String }
+        struct Family: Codable, Hashable { let name: String; let songs: [String] }
+        let newest: [String]
+        let topMusic: [String]
+        let topVideo: [String]
+        let watching: [Watching]
+        let family: [Family]
+        let genres: [String]
+    }
+    func explore() async throws -> Explore { try await get("/api/explore") }
+
+    /// Señal de la emisora (pasa por el servidor, así funciona en casa, por Tailscale o por internet).
+    func radioURL(_ item: MediaItem) -> URL { url("/radio/\(item.stationId)") }
+
+    func radioLogoURL(_ item: MediaItem) -> URL? {
+        guard let logo = item.backdrop, !logo.isEmpty else { return nil }
+        return logo.hasPrefix("http") ? URL(string: logo) : url(logo)
+    }
+
     // MARK: Pedidos de música
 
     func requests() async throws -> [MusicRequest] { try await get("/api/requests") }
+
+    // MARK: Alexa (vincular un Echo a este perfil)
+
+    struct AlexaStatus: Codable { var linked: Int; var enabled: Bool?; var code: String?; var expiresIn: Int? }
+    func alexaStatus() async throws -> AlexaStatus { try await get("/api/me/alexa") }
+    func alexaCode() async throws -> AlexaStatus { try await send("/api/me/alexa", method: "POST", body: [:]) }
+    func alexaUnlink() async throws -> AlexaStatus { try await send("/api/me/alexa", method: "DELETE", body: [:]) }
 
     func createRequest(kind: String, artist: String, title: String?, note: String?) async throws -> MusicRequest {
         var body: [String: Any] = ["kind": kind, "artist": artist]

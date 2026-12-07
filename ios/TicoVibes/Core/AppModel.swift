@@ -26,7 +26,24 @@ final class AppModel {
     private(set) var away = false
     private(set) var user: UserProfile?
     var palette: TicoPalette = Themes.volcan
-    var library: Library = .empty
+    var library: Library = .empty { didSet { myLibrary = library.filtered { mySongs.contains($0.id) } } }
+    /// Canciones de "Mi biblioteca" (cada usuario agrega los álbumes que quiere).
+    var mySongs: Set<String> = [] { didSet { myLibrary = library.filtered { mySongs.contains($0.id) } } }
+    /// La biblioteca de música de este usuario: Artistas, Álbumes y Canciones muestran solo esto.
+    private(set) var myLibrary: Library = .empty
+    /// Perfil (se abre con la foto arriba a la derecha).
+    var showProfile = false
+    /// Nombre de este aparato (Sala, Cuarto…), como en Android.
+    var deviceName: String = UserDefaults.standard.string(forKey: "deviceName") ?? "iPhone" {
+        didSet { UserDefaults.standard.set(deviceName, forKey: "deviceName") }
+    }
+    /// Películas y series que se pueden ver: fuera de casa (o sin conexión) solo las descargadas, sin avisos.
+    var videoLibrary: Library {
+        if away || activeURL == nil && errorMessage != nil {
+            return library.with(items: DownloadManager.shared.done.map(\.item).filter { $0.isVideo })
+        }
+        return library
+    }
     var loading = false
     /// Video abierto en pantalla completa.
     var watching: MediaItem?
@@ -60,14 +77,27 @@ final class AppModel {
     /// Direcciones de la casa (Wi-Fi/cable) que anuncia el servidor: se prueban primero.
     private(set) var lanServers: [String] { didSet { ud.set(lanServers, forKey: "lanServers") } }
 
-    /// Guarda lo que anuncia el servidor; true si apareció una dirección de la casa nueva.
+    /// Guarda lo que anuncia el servidor; true si apareció una dirección nueva (de la casa o de
+    /// Tailscale) que hay que probar: así, si el servidor se muda, la app la encuentra sola.
     private func learn(_ info: Api.Probe) -> Bool {
         if let pub = info.publicUrl, !pub.isEmpty { awayText = pub }
-        if let priv = info.privateUrl, !priv.isEmpty { rememberServer(priv) }
+        var privNueva = false
+        if let priv = info.privateUrl, !priv.isEmpty, let u = Api.normalize(priv)?.absoluteString {
+            privNueva = !knownServers.contains(u) && u != Api.normalize(awayText)?.absoluteString
+            rememberServer(priv)
+        }
         let lan = (info.lanUrls ?? []).compactMap { Api.normalize($0)?.absoluteString }
         let nueva = lan.contains { !lanServers.contains($0) }
         if !lan.isEmpty { lanServers = Array(lan.prefix(3)) }
-        return nueva
+        return nueva || privNueva
+    }
+
+    /// La dirección escrita ya no contesta pero otra con todo el contenido sí (p. ej. el servidor
+    /// se mudó de PC): se guarda la nueva como dirección escrita y se olvida la vieja.
+    private func adoptServer(_ nueva: URL, old: URL) {
+        guard nueva != old, nueva != Api.normalize(awayText) else { return }
+        serverText = nueva.absoluteString
+        knownServers = [nueva.absoluteString] + knownServers.filter { $0 != old.absoluteString && $0 != nueva.absoluteString }
     }
 
     /// Elige por dónde hablar con el servidor: prueba a la vez la casa (lo que anuncia el servidor),
@@ -95,6 +125,7 @@ final class AppModel {
                 let nueva = learn(info)
                 activeURL = list[i]
                 away = list[i] == Api.normalize(awayText)
+                if let w = list.firstIndex(of: home), answers[w] == nil { adoptServer(list[i], old: home) }
                 if !nueva || lanServers.contains(list[i].absoluteString) { break }
             } else if let out = awayURL, let info = await Api.probe(out, timeout: 6) {
                 let nueva = learn(info)
@@ -177,6 +208,7 @@ final class AppModel {
         token = ""
         user = nil
         progress = [:]
+        mySongs = []
         ud.removeObject(forKey: "user")
     }
 
@@ -190,6 +222,7 @@ final class AppModel {
         do {
             let (resp, data) = try await api.library()
             library = Library(response: resp)
+            if let mine = try? await api.myMusic() { mySongs = mine }
             if !away { try? data.write(to: Self.libraryCache, options: .atomic) } // afuera solo llega la música
             TicoShortcuts.updateAppShortcutParameters()
             await flushPendingProgress()
@@ -211,6 +244,11 @@ final class AppModel {
     }
 
     // MARK: Progreso ("Continuar viendo")
+
+    /// Agregar o quitar canciones de "Mi biblioteca".
+    func changeMyMusic(add: [String] = [], remove: [String] = []) async {
+        if let s = try? await api.changeMyMusic(add: add, remove: remove) { mySongs = s }
+    }
 
     func position(of id: String) -> Double {
         guard let p = progress[id], p.finished != true else { return 0 }

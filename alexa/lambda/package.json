@@ -4,5 +4,5 @@
   "description": "Skill de Alexa para controlar TicoVibes",
   "main": "index.js",
   "private": true,
-  "engines": { "node": ">=18" }
+  "engines": { "node": ">=16" }
 }

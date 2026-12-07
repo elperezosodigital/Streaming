@@ -10,19 +10,6 @@ struct ProfileView: View {
                 ProfilePhotoSection(user: u).listRowBackground(pal.panel)
             }
 
-            Section {
-                NavigationLink {
-                    DownloadsView()
-                } label: {
-                    HStack {
-                        Label("Descargas", systemImage: "arrow.down.circle").foregroundStyle(pal.fg)
-                        Spacer()
-                        Text(bytesText(DownloadManager.shared.usedBytes)).foregroundStyle(pal.muted)
-                    }
-                }
-            }
-            .listRowBackground(pal.panel)
-
             Section("Tu tema") {
                 ForEach(Themes.all) { t in
                     Button { app.choose(theme: t) } label: {
@@ -45,14 +32,22 @@ struct ProfileView: View {
             .listRowBackground(pal.panel)
 
             Section {
-                Picker("Con wifi", selection: Binding(get: { app.preferredQuality }, set: { app.preferredQuality = $0 })) {
+                HStack {
+                    Text("Nombre").foregroundStyle(pal.fg)
+                    TextField("iPhone", text: Binding(get: { app.deviceName }, set: { app.deviceName = $0 }))
+                        .multilineTextAlignment(.trailing).foregroundStyle(pal.muted)
+                }
+                Picker("Calidad con wifi", selection: Binding(get: { app.preferredQuality }, set: { app.preferredQuality = $0 })) {
                     ForEach(VideoQuality.allCases) { Text($0.label).tag($0) }
                 }
-                Picker("Con datos móviles", selection: Binding(get: { app.cellularQuality }, set: { app.cellularQuality = $0 })) {
+                Picker("Calidad con datos móviles", selection: Binding(get: { app.cellularQuality }, set: { app.cellularQuality = $0 })) {
                     ForEach(VideoQuality.allCases) { Text($0.label).tag($0) }
                 }
+                Toggle("Descargar videos con datos móviles", isOn: Binding(get: { DownloadManager.shared.allowCellular },
+                                                                         set: { DownloadManager.shared.allowCellular = $0 }))
+                    .tint(pal.accent)
             } header: {
-                Text("Calidad de video")
+                Text("Este aparato")
             } footer: {
                 Text("Original manda el archivo tal cual cuando el iPhone lo puede leer (mp4, mov). Los MKV y las calidades más bajas los convierte la PC mientras ves.")
             }
@@ -74,6 +69,8 @@ struct ProfileView: View {
             }
             .listRowBackground(pal.panel)
 
+            AlexaSection().listRowBackground(pal.panel)
+
             Section {
                 Button("Cambiar de usuario") { app.signOut() }
                 Button("Cambiar de servidor") { app.changeServer() }
@@ -82,6 +79,95 @@ struct ProfileView: View {
         }
         .navigationTitle(app.user?.name ?? "Perfil")
         .ticoScreen()
+    }
+}
+
+/// Alexa: dice si este perfil ya tiene un Echo vinculado y, si no, cómo hacerlo con un código.
+struct AlexaSection: View {
+    @State private var status: Api.AlexaStatus?
+    @State private var code: String?
+    @State private var busy = false
+    @State private var error: String?
+    @State private var hidden = false
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        // Ojo: la sección siempre se dibuja (aunque sea con "Revisando…"). Una vista vacía dentro
+        // de una List nunca aparece, y entonces su .task no corre y nunca se pregunta al servidor.
+        if !hidden {
+                Section {
+                    if let status {
+                    if status.linked > 0 {
+                        Label(status.linked == 1 ? "Tienes un Echo vinculado a tu perfil." : "Tienes \(status.linked) Echo vinculados a tu perfil.",
+                              systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(pal.fg)
+                        Text("Cuando le pides una serie, sigue donde tú ibas.").font(.callout).foregroundStyle(pal.muted)
+                    } else {
+                        Text("Ningún Echo usa tu perfil todavía. Vincúlalo para que Alexa siga tus series donde tú ibas.")
+                            .font(.callout).foregroundStyle(pal.fg)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("1. Toca “Sacar código”.")
+                            Text("2. Dile a tu Echo: “Alexa, pídele a tico vibes vincular el código …”")
+                            Text("3. El código sirve 10 minutos y una sola vez.")
+                        }
+                        .font(.callout).foregroundStyle(pal.muted)
+                    }
+                    if let code {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(code.map(String.init).joined(separator: " "))
+                                .font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
+                                .foregroundStyle(pal.fg)
+                            Text("“Alexa, pídele a tico vibes vincular el código \(code)”")
+                                .font(.callout.weight(.semibold)).foregroundStyle(pal.fg)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    Button(status.linked > 0 ? "Vincular otro Echo" : "Sacar código") { Task { await getCode() } }
+                        .foregroundStyle(pal.accent).disabled(busy)
+                    if code != nil {
+                        Button("Ya se lo dije: revisar") { Task { await load() } }.foregroundStyle(pal.accent)
+                    }
+                    if status.linked > 0 {
+                        Button("Desvincular", role: .destructive) { Task { await unlink() } }
+                    }
+                    } else if error == nil {
+                        Text("Revisando…").font(.callout).foregroundStyle(pal.muted)
+                    }
+                    if let error { Text(error).font(.caption).foregroundStyle(Color(hex: 0xFF6B6B)) }
+                } header: {
+                    Text("Alexa")
+                }
+                .task { await load() }
+        }
+    }
+
+    private func load() async {
+        do {
+            let s = try await AppModel.shared.api.alexaStatus()
+            if let old = status, s.linked > old.linked { code = nil }
+            status = s; error = nil
+            hidden = s.enabled == false // el servidor no tiene voiceToken: Alexa no está prendida
+        } catch ApiError.unauthorized {
+            hidden = true
+        } catch {
+            // Servidor viejo sin Alexa (404) o sin conexión: se explica en vez de esconder sin decir nada.
+            self.error = "No se pudo revisar Alexa. Si el servidor está al día y conectado, vuelve a abrir esta pantalla."
+        }
+    }
+
+    private func getCode() async {
+        busy = true
+        defer { busy = false }
+        do {
+            let s = try await AppModel.shared.api.alexaCode()
+            code = s.code; error = nil
+        } catch {
+            self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    private func unlink() async {
+        if let s = try? await AppModel.shared.api.alexaUnlink() { status?.linked = s.linked; code = nil }
     }
 }
 

@@ -4,11 +4,19 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.net.Inet4Address
+import java.net.NetworkInterface
 
 /**
  * Por dónde hablamos con el servidor ahora mismo: la dirección de la casa o la de internet
@@ -60,40 +68,101 @@ class Prefs(context: Context) {
         get() = (sp.getString("lanServers", "") ?: "").split('\n').filter { it.isNotBlank() }
         set(v) = sp.edit().putString("lanServers", v.distinct().take(3).joinToString("\n")).apply()
 
-    /** Guarda lo que anuncia el servidor; true si apareció una dirección de la casa nueva. */
+    /**
+     * Guarda lo que anuncia el servidor; true si apareció una dirección nueva (de la casa o de
+     * Tailscale) que hay que probar: así, si el servidor se muda, la app la encuentra sola.
+     */
     private fun learn(info: Api.Companion.Probe): Boolean {
         if (info.publicUrl.isNotBlank()) awayServer = Api.normalize(info.publicUrl)
-        if (info.privateUrl.isNotBlank()) rememberServer(info.privateUrl)
+        val priv = info.privateUrl.takeIf { it.isNotBlank() }?.let { Api.normalize(it) }
+        val privNueva = priv != null && priv != awayServer && priv !in knownServers
+        if (priv != null) rememberServer(priv)
         val lan = info.lanUrls.map { Api.normalize(it) }
         val nueva = lan.any { it !in lanServers }
         if (lan.isNotEmpty()) lanServers = lan
-        return nueva
+        return nueva || privNueva
+    }
+
+    /**
+     * La dirección escrita en Ajustes ya no contesta pero otra con todo el contenido sí (p. ej. el
+     * servidor se mudó de PC): se guarda la nueva en Ajustes y se olvida la vieja.
+     */
+    private fun adoptServer(nueva: String, vieja: String) {
+        if (nueva == vieja || nueva == awayServer) return
+        sp.edit().putString("server", nueva).apply()
+        knownServers = listOf(nueva) + knownServers.filter { it != vieja && it != nueva }
     }
 
     /**
      * Elige por dónde hablar con el servidor: prueba a la vez la casa (lo que anuncia el servidor),
      * la dirección de Ajustes y las demás conocidas (Tailscale…), y usa la primera de la lista que
-     * conteste; si ninguna, la de internet (solo música). Si el servidor anuncia una dirección de la
-     * casa que no se había probado, se prueba enseguida otra vez.
+     * conteste; si ninguna, la de internet (solo música). Si el servidor anuncia una dirección nueva
+     * que no se había probado, se prueba enseguida otra vez. Si no contesta nada (ni internet), se
+     * busca TicoVibes en la red de la casa por si el servidor cambió de dirección.
      */
     suspend fun pickRoute(): Unit = coroutineScope {
         if (server.isBlank()) return@coroutineScope
-        repeat(2) {
-            val list = (lanServers + Api.normalize(server) + knownServers).distinct().filter { it != awayServer }
+        var scanned = false
+        repeat(3) {
+            val written = Api.normalize(server)
+            val list = (lanServers + written + knownServers).distinct().filter { it != awayServer }
             val answers = list.map { url -> async(Dispatchers.IO) { url to Api.probe(url) } }.awaitAll()
             val hit = answers.firstOrNull { it.second != null }
             if (hit != null) {
                 val nueva = learn(hit.second!!)
-                Route.active = hit.first; Route.away = hit.first == awayServer
+                Route.active = hit.first; Route.away = false
+                if (answers.none { it.first == written && it.second != null }) adoptServer(hit.first, written)
                 if (!nueva || hit.first in lanServers) return@coroutineScope
             } else {
                 val out = awayServer.takeIf { it.isNotBlank() }?.let { a -> withContext(Dispatchers.IO) { Api.probe(a, 6000) }?.let { a to it } }
-                if (out == null) { Route.active = ""; Route.away = false; return@coroutineScope } // sin conexión: lo descargado
-                val nueva = learn(out.second)
-                Route.active = out.first; Route.away = true
-                if (!nueva) return@coroutineScope
+                if (out != null) {
+                    val nueva = learn(out.second)
+                    Route.active = out.first; Route.away = true
+                    if (!nueva) return@coroutineScope
+                    return@repeat
+                }
+                if (!scanned) {
+                    scanned = true
+                    val found = scanLan()
+                    if (found != null) { learn(found.second); rememberServer(found.first); return@repeat }
+                }
+                Route.active = ""; Route.away = false; return@coroutineScope // sin conexión: lo descargado
             }
         }
+    }
+
+    /**
+     * Busca TicoVibes en la red de la casa (192.168.x.1–254, puerto 8080). Solo se usa cuando
+     * ninguna dirección conocida contesta. Devuelve la primera que conteste como TicoVibes.
+     */
+    private suspend fun scanLan(): Pair<String, Api.Companion.Probe>? = coroutineScope {
+        val prefixes = runCatching {
+            NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { it.inetAddresses.toList() }
+                .filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress }
+                .filter { ip ->
+                    val (a, b) = ip.split('.').mapNotNull { it.toIntOrNull() }.let { (it + 0 + 0).take(2) }
+                    (a == 192 && b == 168) || a == 10 || (a == 172 && b in 16..31)
+                }
+                .map { it.substringBeforeLast('.') }
+                .distinct().take(2)
+        }.getOrDefault(emptyList())
+        if (prefixes.isEmpty()) return@coroutineScope null
+        val gate = Semaphore(48)
+        val found = CompletableDeferred<Pair<String, Api.Companion.Probe>?>()
+        val jobs = prefixes.flatMap { p -> (1..254).map { "http://$p.$it:${Api.DEFAULT_PORT}" } }.map { url ->
+            launch(Dispatchers.IO) {
+                gate.withPermit {
+                    if (!found.isCompleted) Api.probe(url, 700, strict = true)?.let { found.complete(url to it) }
+                }
+            }
+        }
+        launch { jobs.joinAll(); found.complete(null) }
+        val r = found.await()
+        coroutineContext.cancelChildren()
+        r
     }
 
     /** Contraseña de servidores viejos sin usuarios (Basic auth). */

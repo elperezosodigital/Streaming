@@ -47,7 +47,7 @@ function buildHlsArgs(item, info, quality, start, dir, soft = false) {
   const qsv = useQsv(item, info, soft);
   const args = ['-hide_banner', '-loglevel', 'error'];
   if (qsv) args.push('-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv');
-  else if (!audioOnly && caps.hwaccel) args.push('-hwaccel', 'auto');
+  else if (!audioOnly && caps.decoder) args.push('-hwaccel', caps.decoder);
   if (start > 0) args.push('-ss', String(start * SEG));
   args.push('-i', item.file);
   if (qsv) {

@@ -80,6 +80,24 @@ G checkout -q -B $Rama FETCH_HEAD 2>&1 | Out-Null
 G reset -q --hard FETCH_HEAD 2>&1 | Out-Null
 Log "Código actualizado: $(G log -1 --format='%h %s')"
 
+# Instalaciones viejas: el arranque no se reiniciaba solo si TicoVibes se caía. Se le agrega el ciclo.
+$cmd = Join-Path $Carpeta 'iniciar-ticovibes.cmd'
+if ((Test-Path $cmd) -and -not (Select-String -Path $cmd -Pattern '^:inicio' -Quiet)) {
+  $lineas = Get-Content $cmd | ForEach-Object {
+    if ($_ -match 'src\\server\.js') {
+      ':inicio'; $_
+      'rem Si TicoVibes se cae, vuelve a arrancar solo a los 5 segundos.'
+      "echo [%date% %time%] TicoVibes se cerro; vuelve a arrancar en 5 s >> `"$Carpeta\logs\ticovibes.log`""
+      'ping -n 6 127.0.0.1 >nul'
+      'goto inicio'
+    } else { $_ }
+  }
+  $lineas | Set-Content -Encoding ASCII $cmd
+  Log 'Arranque: ahora TicoVibes vuelve a arrancar solo si se cae'
+  # cmd lee el archivo mientras corre: se detiene la tarea entera para que arranque con el nuevo.
+  Stop-ScheduledTask -TaskName 'TicoVibes' -ErrorAction SilentlyContinue
+}
+
 Get-NetTCPConnection -LocalPort $Puerto -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
   $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
   if ($p -and $p.ProcessName -eq 'node') { Stop-Process -Id $p.Id -Force }

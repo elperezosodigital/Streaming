@@ -1,99 +1,5 @@
 import SwiftUI
 
-// MARK: Inicio
-
-struct HomeView: View {
-    var body: some View {
-        let app = AppModel.shared
-        let pal = app.palette
-        let lib = app.library
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                if let error = app.errorMessage {
-                    Label(error, systemImage: "wifi.exclamationmark")
-                        .font(.callout).foregroundStyle(pal.fg)
-                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(pal.panel, in: RoundedRectangle(cornerRadius: 8))
-                }
-                if app.away && app.errorMessage == nil {
-                    Label("Fuera de casa: solo música. Las películas y series se ven en casa.", systemImage: "music.note")
-                        .font(.callout).foregroundStyle(pal.fg)
-                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(pal.panel, in: RoundedRectangle(cornerRadius: 8))
-                }
-                if lib.items.isEmpty && !app.loading {
-                    Text("Todavía no hay nada en tu biblioteca. Agrega carpetas desde el panel de Bibliotecas en la PC.")
-                        .foregroundStyle(pal.muted)
-                }
-
-                let cont = app.continueWatching
-                if !cont.isEmpty {
-                    Row(title: "Continuar viendo") {
-                        ForEach(cont) { item in
-                            Button { app.watching = item } label: {
-                                PosterCard(item: item, title: item.showName ?? item.title,
-                                           subtitle: item.isEpisode ? item.episodeLabel : durationText(item.seconds - app.position(of: item.id)).map { "Quedan \($0)" },
-                                           url: app.api.artURL(item.id), width: 220, progress: app.fraction(of: item.id), aspect: 16.0 / 9.0)
-                            }
-                        }
-                    }
-                }
-                let downloaded = DownloadManager.shared.done.map(\.item).filter { $0.isVideo }
-                if !downloaded.isEmpty {
-                    Row(title: "Descargado") {
-                        ForEach(downloaded) { item in
-                            Button { app.watching = item } label: {
-                                PosterCard(item: item, title: item.showName ?? item.title,
-                                           subtitle: item.isEpisode ? item.episodeLabel : item.year.map(String.init),
-                                           url: app.api.artURL(item.id), progress: app.fraction(of: item.id))
-                            }
-                        }
-                    }
-                }
-                if !lib.recentMovies.isEmpty {
-                    Row(title: "Películas recientes") {
-                        ForEach(lib.recentMovies) { m in
-                            NavigationLink(value: m) {
-                                PosterCard(item: m, title: m.title, subtitle: m.year.map(String.init), url: app.api.artURL(m.id),
-                                           progress: app.fraction(of: m.id))
-                            }
-                        }
-                    }
-                }
-                if !lib.shows.isEmpty {
-                    Row(title: "Series") {
-                        ForEach(lib.shows) { s in
-                            NavigationLink(value: s) {
-                                PosterCard(item: nil, title: s.name, subtitle: "\(s.seasons.count) temporada\(s.seasons.count == 1 ? "" : "s")",
-                                           url: app.api.artURL(s.id))
-                            }
-                        }
-                    }
-                }
-                if !lib.recentAlbums.isEmpty {
-                    Row(title: "Música agregada") {
-                        ForEach(lib.recentAlbums) { a in
-                            NavigationLink(value: a) {
-                                PosterCard(item: nil, title: a.title, subtitle: a.artist, url: app.api.artURL(a.cover.id), width: 140, aspect: 1)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.vertical)
-        }
-        .refreshable { await app.refresh() }
-        .navigationTitle("TicoVibes")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if app.loading { ProgressView().tint(pal.fg) }
-            }
-        }
-        .ticoScreen()
-        .mediaDestinations()
-    }
-}
-
 /// Fila horizontal con título.
 struct Row<Content: View>: View {
     let title: String
@@ -120,33 +26,6 @@ extension View {
 }
 
 struct ArtistRef: Hashable { let name: String }
-
-// MARK: Películas
-
-struct MoviesView: View {
-    @State private var query = ""
-    var body: some View {
-        let app = AppModel.shared
-        let movies = app.library.movies.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
-                ForEach(movies) { m in
-                    NavigationLink(value: m) {
-                        PosterCard(item: m, title: m.title, subtitle: m.year.map(String.init), url: app.api.artURL(m.id),
-                                   width: 105, progress: app.fraction(of: m.id))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding()
-        }
-        .searchable(text: $query, prompt: "Buscar películas")
-        .refreshable { await app.refresh() }
-        .navigationTitle("Películas")
-        .ticoScreen()
-        .mediaDestinations()
-    }
-}
 
 struct MovieDetailView: View {
     let item: MediaItem
@@ -193,30 +72,6 @@ struct MovieDetailView: View {
 }
 
 // MARK: Series
-
-struct ShowsView: View {
-    @State private var query = ""
-    var body: some View {
-        let app = AppModel.shared
-        let shows = app.library.shows.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
-                ForEach(shows) { s in
-                    NavigationLink(value: s) {
-                        PosterCard(item: nil, title: s.name, subtitle: s.year.map(String.init), url: app.api.artURL(s.id), width: 105)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding()
-        }
-        .searchable(text: $query, prompt: "Buscar series")
-        .refreshable { await app.refresh() }
-        .navigationTitle("Series")
-        .ticoScreen()
-        .mediaDestinations()
-    }
-}
 
 struct ShowDetailView: View {
     let show: Show

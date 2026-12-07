@@ -9,6 +9,8 @@
 //   GET  /api/voice/devices                   -> reproductores conectados ahora
 //   GET  /api/voice/link/:id                  -> enlace firmado y temporal al archivo
 //   GET  /api/voice/next/:id                  -> siguiente canción del álbum (cola de Alexa)
+//   POST /api/voice/link-account {code, alexaUser} -> une un Echo (usuario de Alexa) a un perfil de TicoVibes
+//   (play acepta alexaUser: "continuar viendo" usa el perfil vinculado a ese Echo)
 // Reproductores:
 //   GET  /api/remote/events?device=Sala       -> órdenes en vivo (Server-Sent Events)
 //                                              (usa la autenticación normal del sitio)
@@ -135,7 +137,8 @@ function nextEpisode(items, showId, progressOf) {
   return { item: eps[Math.min(lastDone + 1, eps.length - 1)], t: 0 };
 }
 
-function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl, progressOf = () => null, defaultUser = () => null }) {
+function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl, progressOf = () => null, defaultUser = () => null,
+  alexaUser = () => null, linkAlexa = () => null }) {
   const signKey = secret || crypto.randomBytes(32).toString('hex');
   const players = new Map(); // nombre -> Set de respuestas SSE abiertas
   const lastPlayed = new Map(); // nombre -> id
@@ -178,7 +181,7 @@ function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl
     }
     // Alexa solo reproduce MP3/AAC: lo demás (flac, ogg, Atmos) va como copia AAC estéreo.
     const alexaOk = ['mp3', 'm4a', 'aac', 'mp4'].includes(String(item.ext || '').toLowerCase()) && !item.atmos;
-    return absolute(req, path) + (alexaOk ? '' : '&stereo=1');
+    return absolute(req, path) + (alexaOk ? '' : '&stereo=1&alexa=1');
   }
 
   function absolute(req, path) {
@@ -287,6 +290,15 @@ function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl
       return true;
     }
 
+    if (p === '/api/voice/link-account' && req.method === 'POST') {
+      const body = await readBody(req);
+      const code = String(body.code || '').replace(/\D/g, '').padStart(4, '0');
+      const user = body.alexaUser ? linkAlexa(code, String(body.alexaUser)) : null;
+      if (!user) { send(res, 404, { error: 'Código inválido', speech: 'Ese código no sirve o ya venció. Pide uno nuevo en tu perfil de TicoVibes.' }); return true; }
+      send(res, 200, { user: user.name, speech: `Listo, ${user.name}. Este dispositivo ya usa tu perfil de TicoVibes.` });
+      return true;
+    }
+
     if (p === '/api/voice/play' && req.method === 'POST') {
       const body = await readBody(req);
       // "pon Lost en la sala": si termina con el nombre de un reproductor conectado, se lo quitamos.
@@ -307,7 +319,7 @@ function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl
         if (item && item.showId && !parseEpisode(body.q)) {
           // El "Continuar viendo" es del perfil abierto en ese reproductor, o del perfil de voz.
           const target = pickDevice(body.device);
-          const userId = (target && body.device !== 'none' && deviceUser.get(target)) || defaultUser();
+          const userId = alexaUser(body.alexaUser) || (target && body.device !== 'none' && deviceUser.get(target)) || defaultUser();
           const q = normalize(body.q).split(' ').filter((w) => !STOP.has(w)).join(' ');
           const show = normalize(item.showName);
           if (show && (show.includes(q) || q.includes(show))) {
