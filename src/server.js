@@ -51,6 +51,9 @@ function loadConfig() {
     hwaccel: process.env.HWACCEL || cfg.hwaccel || 'auto',
     // Aquí se guardan miniaturas, etiquetas leídas y el minuto donde quedaste.
     dataDir: path.resolve(root, process.env.DATA_DIR || cfg.dataDir || 'data'),
+    // Radio en vivo: "radio": false la apaga (p. ej. el server demo para la revisión de Apple).
+    // Las apps esconden la pestaña Radio cuando /api/setup dice radio: false.
+    radio: !/^(0|false|no|off)$/i.test(String(process.env.RADIO ?? cfg.radio ?? true)),
   };
 }
 
@@ -199,6 +202,7 @@ async function handlePublic(req, res, url) {
   if (p === '/api/setup' && req.method === 'GET') {
     // Las apps guardan estas direcciones y se cambian solas: casa -> Tailscale (todo) -> internet (solo música).
     const info = { needsSetup: users.needsSetup };
+    if (!config.radio) info.radio = false;
     if (config.publicUrl) info.publicUrl = config.publicUrl;
     if (config.privateUrl) info.privateUrl = config.privateUrl;
     const lan = lanUrls();
@@ -574,6 +578,9 @@ async function handle(req, res, { publicMode = false } = {}) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   if (publicMode && !publicAllowed(req, p)) return sendJSON(res, 404, { error: 'No disponible desde internet', publicMode: true });
+  if (!config.radio && (p.startsWith('/api/radio') || p.startsWith('/radio/') || p.startsWith('/api/me/radio'))) {
+    return sendJSON(res, 404, { error: 'La radio está apagada en este servidor' });
+  }
   // La voz usa su propio token y los enlaces firmados no llevan contraseña.
   if (await voice.route(req, res, url, { publicMode })) return;
   trackActivity(p, res);

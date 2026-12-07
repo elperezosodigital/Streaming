@@ -263,6 +263,11 @@ async function load() {
   // Por el dominio público (Cloudflare) solo hay música: el video se ve en casa o por Tailscale.
   state.publicMode = !!lib.publicMode;
   $('#tab-admin').hidden = !lib.me.isAdmin || state.publicMode;
+  // Radio apagada en este servidor (p. ej. el demo para Apple): sin pestaña Radio.
+  const setupInfo = await fetch('/api/setup').then((r) => r.json()).catch(() => ({}));
+  state.noRadio = setupInfo.radio === false;
+  const radioTab = document.querySelector('.tab[data-view="radio"]');
+  if (radioTab) radioTab.hidden = state.noRadio;
   const mine = await fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] }));
   state.mySongs = new Set(mine.songs || []);
   if (state.publicMode && !PUBLIC_VIEWS.includes(route().view)) { location.hash = '#/explorar'; return; }
@@ -388,6 +393,7 @@ function route() {
 function render() {
   const { view, arg, sub } = route();
   if (state.publicMode && !PUBLIC_VIEWS.includes(view)) { location.hash = '#/explorar'; return; }
+  if (state.noRadio && view === 'radio') { location.hash = '#/explorar'; return; }
   const tabView = LIBRARY_VIEWS.includes(view) ? 'biblioteca' : view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tabView));
   const main = $('#view');

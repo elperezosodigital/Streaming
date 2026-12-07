@@ -63,7 +63,7 @@ struct Api {
     }
 
     /// Lo que contesta /api/setup: las otras direcciones que anuncia el servidor.
-    struct Probe: Decodable { var publicUrl: String? = nil; var privateUrl: String? = nil; var lanUrls: [String]? = nil }
+    struct Probe: Decodable { var publicUrl: String? = nil; var privateUrl: String? = nil; var lanUrls: [String]? = nil; var radio: Bool? = nil }
 
     /// ¿Responde TicoVibes aquí antes de `timeout`? nil = no contesta.
     static func probe(_ base: URL, timeout: TimeInterval = 2.5) async -> Probe? {

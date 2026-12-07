@@ -102,6 +102,14 @@ Get-NetTCPConnection -LocalPort $Puerto -State Listen -ErrorAction SilentlyConti
   $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
   if ($p -and $p.ProcessName -eq 'node') { Stop-Process -Id $p.Id -Force }
 }
+# Server demo para la revisión de Apple (instalar-demo.ps1): usa este mismo código. Se cierra su node y
+# su iniciar-demo.cmd lo vuelve a arrancar con la versión nueva.
+if (Get-ScheduledTask -TaskName 'TicoVibes Demo' -ErrorAction SilentlyContinue) {
+  Get-NetTCPConnection -LocalPort 8090 -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+    $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+    if ($p -and $p.ProcessName -eq 'node') { Stop-Process -Id $p.Id -Force; Log 'Demo reiniciado' }
+  }
+}
 Start-Sleep 3
 Start-ScheduledTask -TaskName 'TicoVibes'
 for ($i = 0; $i -lt 90; $i++) {
