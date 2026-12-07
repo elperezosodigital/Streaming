@@ -393,6 +393,7 @@ function render() {
   const main = $('#view');
   main.replaceChildren();
   $('#status').textContent = '';
+  if (typeof navStack !== 'undefined') updateBack();
   const q = state.query.toLowerCase();
   // No hay pestaña Buscar: cada biblioteca (Música, Películas, Series y Radio) tiene su buscador.
   $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || (view === 'series' && !!arg);
@@ -703,8 +704,11 @@ function renderMusic(main, q, sub, arg) {
   const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : (sub || 'recientes');
   side.append(el('div', { class: 'side-title' }, 'Música'));
   for (const [k, label, icon] of links) {
-    side.append(el('a', { class: 'side-link' + (current === k ? ' active' : ''), href: `#/musica/${k}` },
-      el('span', { class: 'side-icon' }, icon), label));
+    const link = el('a', { class: 'side-link' + (current === k ? ' active' : ''), href: `#/musica/${k}` },
+      el('span', { class: 'side-icon' }, icon), label);
+    // Tocar Artistas, Álbumes, Canciones... con algo escrito en el buscador lo borra (si no, la búsqueda tapaba la sección).
+    link.addEventListener('click', () => { if (state.query) { state.query = ''; $('#search').value = ''; if (location.hash === link.getAttribute('href')) render(); } });
+    side.append(link);
   }
   const body = el('section', { class: 'music-body' });
   wrap.append(side, body);
@@ -715,7 +719,8 @@ function renderMusic(main, q, sub, arg) {
     body.append(el('p', { class: 'card-sub' }, 'Todavía no hay música en TicoVibes.'));
     return;
   }
-  if (q) {
+  // Un álbum o artista abierto desde el buscador se muestra (antes el buscador lo tapaba y "no pasaba nada").
+  if (q && sub !== 'album' && sub !== 'artista') {
     // Como en Apple Music: elegir dónde buscar.
     const seg = el('div', { class: 'scope' });
     for (const [k, label] of [['todo', 'TicoVibes'], ['mia', 'Mi biblioteca']]) {
@@ -1924,7 +1929,33 @@ if ('mediaSession' in navigator) {
 }
 
 // ---------- Controles ----------
-window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+// Botón Atrás (en todas las pantallas): vuelve a la pantalla anterior de TicoVibes. Si se entró
+// directo a una pantalla interna (sin historial propio), sube un nivel: #/musica/album/x → #/musica.
+const curHash = () => location.hash || '#/explorar';
+var navStack = [curHash()];
+window.addEventListener('hashchange', () => {
+  // Recuerda el camino dentro de TicoVibes (también si se usa el botón Atrás del navegador).
+  const now = curHash();
+  if (navStack.length > 1 && navStack[navStack.length - 2] === now) navStack.pop();
+  else if (navStack[navStack.length - 1] !== now) navStack.push(now);
+  render(); window.scrollTo(0, 0);
+});
+function parentHash() {
+  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (parts.length > 1) return '#/' + parts.slice(0, parts[0] === 'musica' && parts.length > 2 ? 1 : -1).join('/');
+  if (LIBRARY_VIEWS.includes(parts[0]) && parts[0] !== 'biblioteca') return '#/biblioteca';
+  return parts[0] && parts[0] !== 'explorar' ? '#/explorar' : null;
+}
+function updateBack() { $('#back').disabled = navStack.length < 2 && !parentHash(); }
+$('#back').addEventListener('click', () => {
+  if (navStack.length > 1) { history.back(); return; }
+  const up = parentHash();
+  if (!up) return;
+  // Sube un nivel sin agregar historial (si no, el siguiente Atrás volvería a la pantalla de antes).
+  history.replaceState(null, '', up);
+  navStack[navStack.length - 1] = up;
+  render(); window.scrollTo(0, 0);
+});
 let searchTimer;
 $('#search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
