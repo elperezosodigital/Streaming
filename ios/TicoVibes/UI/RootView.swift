@@ -74,14 +74,37 @@ extension View {
     }
 
     /// La foto del perfil arriba a la derecha (abre el Perfil), como en Apple Music.
+    /// El botón mide lo mismo que la foto: en iOS 26 se quita la cápsula de vidrio que
+    /// la barra le pone a cada botón (era más ancha que la foto) y la foto ocupa el
+    /// mismo círculo de 44 pt que el botón de volver.
+    @ViewBuilder
     func profileButton() -> some View {
-        toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if let u = AppModel.shared.user {
-                    Button { AppModel.shared.showProfile = true } label: { Avatar(user: u, size: 34, circle: true) }
-                        .accessibilityLabel("Perfil")
-                }
+        if #available(iOS 26.0, *) {
+            toolbar {
+                ToolbarItem(placement: .topBarTrailing) { ProfileAvatarButton(size: 44) }
+                    .sharedBackgroundVisibility(.hidden)
             }
+        } else {
+            toolbar {
+                ToolbarItem(placement: .topBarTrailing) { ProfileAvatarButton(size: 34) }
+            }
+        }
+    }
+}
+
+/// Botón con la foto del perfil, sin relleno ni fondo extra: el área del botón es la foto.
+private struct ProfileAvatarButton: View {
+    let size: CGFloat
+
+    var body: some View {
+        if let u = AppModel.shared.user {
+            Button { AppModel.shared.showProfile = true } label: {
+                Avatar(user: u, size: size, circle: true)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .frame(width: size, height: size)
+            .accessibilityLabel("Perfil")
         }
     }
 }
