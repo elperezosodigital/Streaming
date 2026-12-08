@@ -22,6 +22,9 @@ const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
 const { Radio } = require('./radio');
 const { Mail } = require('./mail');
+const { AudioAnalysis } = require('./audio');
+const { AcoustId } = require('./acoustid');
+const { musicStats, DiskHistory, spaceReport } = require('./musicstats');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -86,6 +89,9 @@ const listas = new Listas({ url: config.listasUrl, requests });
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
+const acoustid = new AcoustId(config);
+const audioAnalysis = new AudioAnalysis({ dataDir: config.dataDir, acoustid });
+const diskHistory = new DiskHistory(config);
 {
   const admin = users.list().find((u) => u.admin);
   if (admin) meta.migrateProgress(admin.id);
@@ -95,13 +101,16 @@ const downloads = new Downloads({ dataDir: config.dataDir, optimizer });
 downloads.library = library;
 optimizer.onIdle = () => downloads.next();
 // Después de cada escaneo: etiquetas de los archivos, luego metadatos de internet, luego la cola de versiones livianas.
+// Al final, el análisis del audio de la música (FLAC falsos, volumen, BPM y tono), en segundo plano.
 library.onScanned = (lib) => {
   meta.enrich(lib)
     .catch((err) => console.error('[etiquetas]', err))
-    .then(() => { online.apply(lib); return online.fetchAll(lib); })
+    .then(() => { audioAnalysis.applyAll(lib); online.apply(lib); return online.fetchAll(lib); })
     .catch((err) => console.error('[internet]', err))
-    .finally(() => optimizer.next());
+    .finally(() => { optimizer.next(); audioAnalysis.start(lib); });
 };
+// El análisis espera mientras se convierte video (ver, preparar versiones livianas o descargas).
+audioAnalysis.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0;
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
 
@@ -399,7 +408,7 @@ function androidApp() {
 }
 
 // Cuántas reproducciones hay abiertas y cuándo fue la última petición de video/audio.
-const activity = { open: 0, last: 0 };
+const activity = { open: 0, last: 0, transcoding: 0 };
 function trackActivity(p, res) {
   // Una descarga en curso también cuenta: la actualización nocturna no la corta.
   if (!p.startsWith('/stream/') && !p.startsWith('/hls/') && !p.startsWith('/download/')) return;
@@ -498,7 +507,7 @@ function startRelocation(body) {
     beforeDone: (lib) => {
       try {
         const map = buildIdMap(lib, plan.pairs, idFor);
-        const counts = migrateData(map, { meta, online, optimizer, downloads, dataDir: config.dataDir, idFor });
+        const counts = migrateData(map, { meta, online, optimizer, downloads, dataDir: config.dataDir, idFor, audio: audioAnalysis });
         relocation = { ...relocation, ...counts, running: false, doneAt: Date.now() };
         console.log(`[cambiar ruta] Listo: ${counts.files} archivos, ${counts.matched} con datos guardados, ` +
           `${counts.progress} avances de usuarios pasados al id nuevo`);
@@ -808,11 +817,57 @@ async function handle(req, res, { publicMode = false } = {}) {
     const r = await library.refreshMusicFolders(old.map((it) => it.id));
     if (!r) return sendJSON(res, 404, { error: 'No encontré ese álbum. Vuelve a escanear la biblioteca.' });
     await meta.enrichItems(r.items).catch((err) => console.error('[etiquetas]', err));
+    audioAnalysis.forget(old.map((it) => it.id));
+    audioAnalysis.start(library);
     meta.forget(r.items, { tags: false }); // carátula guardada con el nombre de álbum nuevo, si cambió
     const net = await online.refreshAlbums(library, r.items, old).catch((err) => ({ cover: null, error: err.message }));
     console.log(`[biblioteca] Álbum actualizado: ${r.items.length} canciones (${r.added} nuevas, ${r.gone} quitadas)`);
     return sendJSON(res, 200, { ok: true, ids: r.items.map((it) => it.id), songs: r.items.length, added: r.added,
       removed: r.gone, cover: net.cover, onlineError: net.error });
+  }
+
+  // ----- Análisis del audio y estadísticas de la música (solo admin) -----
+  if (p === '/api/admin/audio' && req.method === 'GET') {
+    return sendJSON(res, 200, { ffmpeg: ffmpegAvailable, status: audioAnalysis.publicStatus(), report: audioAnalysis.report(library),
+      acoustid: acoustid.publicSettings() });
+  }
+  if (p === '/api/admin/audio/pause' && req.method === 'POST') {
+    const body = await readBody(req);
+    audioAnalysis.setPaused(!!body.paused);
+    return sendJSON(res, 200, audioAnalysis.publicStatus());
+  }
+  if (p === '/api/admin/audio/reanalyze' && req.method === 'POST') {
+    const body = await readBody(req);
+    const ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === 'string').slice(0, 5000) : null;
+    if (!ids && !body.all) return sendJSON(res, 400, { error: 'Di qué canciones volver a analizar' });
+    audioAnalysis.forget(ids);
+    audioAnalysis.start(library);
+    return sendJSON(res, 200, audioAnalysis.publicStatus());
+  }
+  if (p === '/api/admin/audio/acoustid' && req.method === 'PUT') {
+    acoustid.saveSettings(await readBody(req));
+    audioAnalysis.status.acoustidError = null;
+    await acoustid.detect();
+    audioAnalysis.start(library);
+    return sendJSON(res, 200, acoustid.publicSettings());
+  }
+  const ma = /^\/api\/admin\/audio\/([a-f0-9]{16})$/.exec(p);
+  if (ma && req.method === 'GET') {
+    const it = library.items.get(ma[1]);
+    if (!it || it.kind !== 'audio') return sendJSON(res, 404, { error: 'No existe esa canción' });
+    return sendJSON(res, 200, audioAnalysis.result(it) || { pending: true });
+  }
+  if (p === '/api/admin/music/stats' && req.method === 'GET') {
+    return sendJSON(res, 200, { ...musicStats(library, audioAnalysis), space: await spaceReport(library, diskHistory) });
+  }
+  // Estadísticas de TicoVibes Listas (cuánto de cada lista ya está, qué red trae más canciones), si está en este server.
+  if (p === '/api/admin/listas/stats' && req.method === 'GET') {
+    if (!listas.activo) return sendJSON(res, 404, { error: 'TicoVibes Listas está apagado en config.json' });
+    try {
+      const r = await fetch(`${config.listasUrl.replace(/\/+$/, '')}/api/estadisticas`, { signal: AbortSignal.timeout(15000) });
+      if (!r.ok) return sendJSON(res, 502, { error: r.status === 404 ? 'TicoVibes Listas necesita actualizarse para dar estadísticas' : `TicoVibes Listas respondió ${r.status}` });
+      return sendJSON(res, 200, await r.json());
+    } catch { return sendJSON(res, 502, { error: 'TicoVibes Listas no responde' }); }
   }
 
   // ----- Bibliotecas (pantalla de administración) -----
@@ -1169,6 +1224,7 @@ async function streamItem(item, req, res, url) {
   if (item.needsTranscode || quality !== 'original') {
     if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
     const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
+    if (item.kind === 'video') { activity.transcoding++; res.on('close', () => { activity.transcoding--; }); }
     return streamTranscoded(item, t, req, res, quality);
   }
   return streamFile(item, req, res);
@@ -1233,9 +1289,18 @@ async function main() {
   } else {
     console.log('ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...) y sin elegir calidad.');
   }
+  audioAnalysis.enabled = ffmpegAvailable;
+  if (ffmpegAvailable) {
+    const tool = await acoustid.detect();
+    console.log(`Huellas de AcoustID: ${tool ? `con ${tool.kind === 'fpcalc' ? tool.path : 'ffmpeg (chromaprint)'}` : 'no hay fpcalc (se puede poner en data\\bin)'}.`);
+  }
+  // Foto diaria del espacio en los discos, para calcular a qué ritmo se llenan.
+  const snapshotDisks = () => spaceReport(library, diskHistory).catch((err) => console.error('[discos]', err.message));
+  setInterval(snapshotDisks, 6 * 3600 * 1000).unref();
   if (listas.activo) { console.log(`Pedidos de música -> TicoVibes Listas en ${config.listasUrl} (solo agrega a las listas).`); listas.start(); }
   if (!library.libraries.length) console.log('Aún no hay bibliotecas: créalas desde la pantalla "Bibliotecas" en el navegador.');
   await library.scan();
+  snapshotDisks();
 
   http.createServer((req, res) => {
     handle(req, res).catch((err) => {
@@ -1272,6 +1337,7 @@ function shutdown() {
   optimizer.jobs.saveNow();
   downloads.jobs.saveNow();
   online.store.saveNow();
+  audioAnalysis.store.saveNow();
   process.exit(0);
 }
 process.on('SIGINT', shutdown);

@@ -428,3 +428,38 @@ dialog h3 { margin: 0 0 8px; }
 /* Enlace con forma de texto (p. ej. «¿Olvidaste tu contraseña?»): sin forma de botón. */
 .link-button { background: none; border: 0; padding: 6px 0; color: var(--muted, #aaa); text-decoration: underline; cursor: pointer; font: inherit; font-size: 14px; }
 .link-button:hover, .link-button:focus-visible { color: var(--accent); }
+
+/* ----- Análisis y estadísticas de la música ----- */
+.song-bpm { color: var(--muted); font-size: 12px; margin-right: 12px; white-space: nowrap; }
+@media (max-width: 700px) { .song-bpm { display: none; } }
+.issue-group { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 10px 0; padding: 0 14px; }
+.issue-group summary { cursor: pointer; padding: 14px 0; display: flex; align-items: center; gap: 10px; list-style: none; }
+.issue-group summary::-webkit-details-marker { display: none; }
+.issue-group summary::before { content: '›'; color: var(--muted); font-size: 20px; transition: transform .15s; }
+.issue-group[open] summary::before { transform: rotate(90deg); }
+.issue-group .count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.issue-group .count.bad { color: var(--accent); font-weight: 700; }
+.issue-list { border-top: 1px solid var(--line); margin-bottom: 14px; }
+.issue { display: flex; align-items: center; gap: 10px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+.issue-main { flex: 1; min-width: 0; }
+.issue-main .card-sub { overflow-wrap: anywhere; }
+.hint { max-width: 860px; }
+.qbar { display: flex; height: 10px; border-radius: 3px; overflow: hidden; background: var(--panel2); margin: 8px 0; min-width: 80px; }
+.qbar i { display: block; height: 100%; }
+.meter { height: 10px; border-radius: 3px; background: var(--panel2); overflow: hidden; margin: 8px 0; }
+.meter i { display: block; height: 100%; background: var(--accent2); }
+.meter i.full { background: var(--accent); }
+.artist-table { border-top: 1px solid var(--line); }
+.artist-row { display: grid; grid-template-columns: 2fr 90px 90px 1.4fr; gap: 12px; align-items: center; padding: 8px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.artist-row.head { color: var(--muted); font-size: 13px; }
+.artist-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artist-row .name a { color: var(--text); }
+.stats-filter { min-width: 220px; }
+.net-row { display: grid; grid-template-columns: 110px 1fr auto; gap: 12px; align-items: center; max-width: 860px; }
+@media (max-width: 700px) {
+  .artist-row { grid-template-columns: 1fr 60px 70px; }
+  .artist-row > span:last-child { display: none; }
+  .net-row { grid-template-columns: 80px 1fr; }
+  .net-row > span:last-child { grid-column: 1 / -1; }
+}
+.stats-filter, .toolbar select { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }

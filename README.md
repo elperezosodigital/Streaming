@@ -58,6 +58,21 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
   Costa Rica, una búsqueda en Radio Browser (directorio gratis, sin clave) o pegando el enlace de la
   señal (también .pls, .m3u y .m3u8). La señal pasa por el servidor, así suena igual en casa, por
   Tailscale o por Cloudflare. Las emisoras en HLS (.m3u8) necesitan ffmpeg.
+- **Análisis del audio** (*Bibliotecas → Análisis y estadísticas de música*, solo el administrador):
+  en segundo plano, una canción a la vez y con prioridad baja (espera si se está convirtiendo un video),
+  TicoVibes escucha cada canción y encuentra **FLAC falsos** (MP3/AAC convertidos: el sonido se corta
+  de golpe en 16-20 kHz; también Hi-Res sacado de CD), **archivos dañados** (errores al decodificar,
+  cortados, todo en silencio) y silencios a mitad de canción. Mide el **volumen** (EBU R128) para
+  igualarlo en el reproductor (baja las fuertes hasta -14 LUFS; cada quien lo apaga en su perfil) y calcula
+  **BPM y tono** (con código Camelot) aproximados, que salen en las listas de canciones. Con una clave
+  gratis de **AcoustID** y `fpcalc` (la actualización nocturna lo baja a `data\bin`, versión oficial con
+  SHA256 revisado) compara la huella del sonido con las etiquetas: avisa si suena como otra canción o si
+  es la versión en vivo. Resultados en `data/audio-analysis.json` (`src/audio*.js`, `src/acoustid.js`).
+- **Estadísticas de la música**: canciones, GB y calidad (Atmos, Hi-Res, CD, con pérdida, FLAC falso) por
+  artista; álbumes incompletos (huecos en los números de pista y el total de la etiqueta, como "3/12");
+  espacio libre de cada disco y a qué ritmo se llena (una foto por día en `data/disk-history.json`);
+  y, si TicoVibes Listas está en el mismo server, cuánto de cada lista ya está y qué red trae más canciones
+  (`src/musicstats.js`).
 - **Privacidad**: el navegador nunca ve las rutas del disco, y sin entrar con un usuario no se ve nada.
 
 ## Cómo está hecho
@@ -72,6 +87,8 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
                         optimize.js   cola de versiones livianas 1080p
                         online.js     datos de internet (TMDB, MusicBrainz)
                         users.js      usuarios, PIN (scrypt) y sesiones
+                        audio.js      análisis del audio (hilo aparte: audio-worker.js + audio-dsp.js)
+                        musicstats.js estadísticas de la música y de los discos
                         server.js     API + streaming con Range
 ```
 

@@ -6,7 +6,7 @@
 #
 # Qué hace (se puede volver a ejecutar sin problema; también sirve para actualizar):
 #   1. Instala con winget lo que falte: Node.js LTS, ffmpeg y Git.
-#   2. Descarga o actualiza el código en C:\TicoVibes (sus datos en data\ no se tocan).
+#   2. Descarga o actualiza el código en C:\TicoVibes (sus datos en data\ no se tocan) y baja fpcalc (AcoustID).
 #   3. Crea la tarea programada "TicoVibes" que lo arranca al encender la PC, aunque nadie inicie sesión.
 #      Con TICOVIBES_SSD_MAC=1 la tarea corre con tu usuario al iniciar sesión y antes monta el SSD Mac (APFS)
 #      en WSL con scripts\windows\montar-ssd-mac.ps1 (WSL solo existe dentro de una sesión de usuario).
@@ -83,6 +83,26 @@ try {
   & $git reset -q --hard FETCH_HEAD   # solo afecta archivos del programa; data\ y config.json no están en git
   Write-Host "Versión: $(& $git log -1 --format='%h %s')"
 } finally { Pop-Location }
+
+Paso 'fpcalc (huellas de AcoustID)'
+# Version oficial de github.com/acoustid/chromaprint, con su huella SHA256 revisada. Si falla, TicoVibes funciona igual.
+$fpcalc = Join-Path $Carpeta 'data\bin\fpcalc.exe'
+if (Test-Path $fpcalc) { Write-Host "Ya esta: $fpcalc" } else {
+  try {
+    $zipUrl = 'https://github.com/acoustid/chromaprint/releases/download/v1.6.2/chromaprint-fpcalc-1.6.2-windows-x86_64.zip'
+    $zipSha = 'B74369726676670AF3AB0EADFF45F960CF969FDF4A87A971BA37EAF8D530E874'
+    $tmpZip = Join-Path $env:TEMP 'chromaprint-fpcalc.zip'
+    Invoke-WebRequest $zipUrl -OutFile $tmpZip -UseBasicParsing
+    if ((Get-FileHash $tmpZip -Algorithm SHA256).Hash -ne $zipSha) { throw 'la huella SHA256 no coincide; no se instalo' }
+    $tmpDir = Join-Path $env:TEMP 'chromaprint-fpcalc'
+    if (Test-Path $tmpDir) { Remove-Item -Recurse -Force $tmpDir }
+    Expand-Archive $tmpZip -DestinationPath $tmpDir -Force
+    New-Item -ItemType Directory -Force -Path (Split-Path $fpcalc) | Out-Null
+    Copy-Item (Get-ChildItem $tmpDir -Recurse -Filter 'fpcalc.exe' | Select-Object -First 1).FullName $fpcalc
+    Remove-Item -Recurse -Force $tmpDir, $tmpZip
+    Write-Host "fpcalc 1.6.2 instalado en $fpcalc"
+  } catch { Write-Host "No se pudo instalar fpcalc ($($_.Exception.Message)). TicoVibes funciona igual, sin AcoustID." -ForegroundColor Yellow }
+}
 
 Paso 'Arranque con Windows'
 $logs = Join-Path $Carpeta 'logs'; New-Item -ItemType Directory -Force -Path $logs | Out-Null

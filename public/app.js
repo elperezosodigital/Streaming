@@ -510,6 +510,7 @@ function render() {
   $('#search').placeholder = view === 'musica' ? 'Artistas, álbumes, canciones…' : view === 'radio' ? 'Buscar emisora' : view === 'series' ? 'Buscar series' : 'Buscar películas';
   if (view === 'perfil') renderProfile(main);
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
+  else if (view === 'estadisticas' && state.me && state.me.isAdmin) return renderStats(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -1345,7 +1346,8 @@ function songTable(songs, { numbered = false, showAlbum = false } = {}) {
       el('span', { class: 'song-title' }, el('span', {}, s.title, s.atmos ? atmosBadge() : null), !numbered || (s.artist && s.artist !== (s.albumArtist || s.artist))
         ? el('span', { class: 'song-artist' }, s.artist || '') : null),
       showAlbum ? el('span', { class: 'song-album' }, s.album || s.folder.split(' / ').pop()) : null,
-      el('span', { class: 'd' }, s.duration ? fmtTime(s.duration) : '')),
+      el('span', { class: 'd' }, s.bpm || s.camelot ? el('span', { class: 'song-bpm', title: [s.bpm ? `${s.bpm} BPM` : '', s.key ? `Tono: ${s.key} (Camelot ${s.camelot})` : ''].filter(Boolean).join(' · ') + ' (aproximado)' },
+        [s.bpm ? `${s.bpm} BPM` : '', s.camelot || ''].filter(Boolean).join(' · ')) : null, s.duration ? fmtTime(s.duration) : '')),
     () => playItem(s, songs)));
   });
   return table;
@@ -1408,6 +1410,11 @@ function renderProfile(main) {
   });
   main.append(form);
   renderEmailForm(main, me);
+  main.append(el('h2', { class: 'row-title' }, 'Música'));
+  const level = el('input', { type: 'checkbox', checked: levelOn() });
+  level.addEventListener('change', () => { localStorage.setItem('levelVolume', level.checked ? '1' : '0'); applyVolume(); });
+  main.append(el('div', { class: 'form' }, el('label', { class: 'check' }, level, ' Igualar volumen: que todas las canciones suenen igual de fuerte al escucharlas seguidas'),
+    el('p', { class: 'card-sub' }, 'Baja un poco las canciones que vienen muy fuertes. Se guarda en este aparato.')));
   renderAlexaLink(main);
 }
 
@@ -1532,6 +1539,7 @@ async function renderLibraries(main) {
     el('button', { class: 'primary', onclick: () => main.append(libraryForm()) }, '+ Agregar biblioteca'),
     data.libraries.length ? el('button', { onclick: () => startScan(null) }, 'Escanear todas') : null,
     data.libraries.length ? el('button', { title: 'Por ejemplo, si un disco cambió de letra', onclick: () => main.append(relocateForm(data)) }, 'Cambiar ruta de un disco') : null,
+    data.libraries.some((l) => l.type === 'music') ? el('button', { title: 'FLAC falsos, archivos dañados, calidad por artista, álbumes incompletos y espacio', onclick: () => { location.hash = '#/estadisticas'; } }, 'Análisis y estadísticas de música') : null,
     el('span', { class: 'scan-status' }, statusText)));
   if (data.relocation) main.append(relocationNotice(data.relocation));
 
@@ -1557,6 +1565,250 @@ async function renderLibraries(main) {
 
   // Mientras escanea o convierte, el avance se actualiza solo (ver poll()).
   if ((scanning || optimizing) && !pollTimer) schedulePoll();
+}
+
+// ---------- Análisis del audio y estadísticas de la música (solo administrador) ----------
+const QUALITY = [
+  ['atmos', 'Dolby Atmos', '#8e7cff'], ['hires', 'Hi-Res', '#3fb950'], ['cd', 'Calidad CD', '#58a6ff'],
+  ['perdida', 'Con pérdida (MP3/AAC)', '#d29922'], ['falso', 'FLAC falso', '#f85149'], ['desconocida', 'Sin datos', '#6e7681'],
+];
+function fmtBytes(b) {
+  if (b == null) return '—';
+  const gb = b / 1e9;
+  return gb >= 1000 ? `${(gb / 1000).toFixed(2)} TB` : gb >= 10 ? `${Math.round(gb)} GB` : `${gb.toFixed(1)} GB`;
+}
+function fmtHours(s) {
+  const h = Math.round((s || 0) / 3600);
+  return h >= 48 ? `${Math.round(h / 24)} días de música` : `${h} horas de música`;
+}
+function fmtEta(s) {
+  if (s == null) return '';
+  if (s < 90) return 'menos de 2 minutos';
+  const m = Math.round(s / 60);
+  return m < 90 ? `unos ${m} minutos` : `unas ${Math.round(m / 60)} horas`;
+}
+function fmtDays(d) {
+  if (d == null) return '';
+  if (d > 730) return 'más de 2 años';
+  if (d > 60) return `unos ${Math.round(d / 30)} meses`;
+  return `unos ${d} días`;
+}
+function qualityBar(q, total) {
+  const bar = el('div', { class: 'qbar' });
+  for (const [k, label, color] of QUALITY) {
+    if (!q[k]) continue;
+    bar.append(el('i', { style: `width:${(100 * q[k]) / total}%;background:${color}`, title: `${label}: ${q[k]}` }));
+  }
+  return bar;
+}
+function qualityText(q) {
+  return QUALITY.filter(([k]) => q[k]).map(([k, label]) => `${q[k]} ${label}`).join(' · ');
+}
+function songIssueList(rows, emptyText) {
+  if (!rows.length) return el('p', { class: 'card-sub' }, emptyText);
+  const list = el('div', { class: 'issue-list' });
+  for (const r of rows.slice(0, 300)) {
+    const it = state.byId.get(r.id);
+    list.append(el('div', { class: 'issue' },
+      el('div', { class: 'issue-main' }, el('strong', {}, r.title), el('span', { class: 'card-sub' }, ` · ${r.artist}${r.album ? ` — ${r.album}` : ''}`),
+        el('div', { class: 'card-sub' }, r.why || '')),
+      it ? el('button', { title: 'Escuchar', onclick: () => playItem(it, [it]) }, '▶') : null,
+      it ? el('button', { title: 'Abrir el álbum', onclick: () => { location.hash = `#/musica/album/${encodeURIComponent(albumKeyOf(it))}`; } }, 'Álbum') : null));
+  }
+  if (rows.length > 300) list.append(el('p', { class: 'card-sub' }, `…y ${rows.length - 300} más.`));
+  return list;
+}
+function issueGroup(title, rows, emptyText, open = false) {
+  return el('details', { class: 'issue-group', open: open && rows.length ? true : null },
+    el('summary', {}, el('strong', {}, title), el('span', { class: 'count' + (rows.length ? ' bad' : '') }, String(rows.length))),
+    songIssueList(rows, emptyText));
+}
+
+// Mientras analiza, el avance se actualiza en su lugar; al terminar se redibuja la pantalla.
+let audioWatch = null;
+function watchAudioStatus() {
+  clearTimeout(audioWatch);
+  audioWatch = setTimeout(async () => {
+    if (route().view !== 'estadisticas') return;
+    const d = await fetch('/api/admin/audio').then((r) => r.json()).catch(() => null);
+    const span = document.querySelector('.audio-status');
+    if (!d || !span) return watchAudioStatus();
+    const s = d.status;
+    if (!s.running) { if (!isInteracting()) render(); return; }
+    span.textContent = s.waiting ? 'Esperando: TicoVibes está convirtiendo un video. Sigue solo cuando termine.'
+      : `Analizando ${s.done + 1} de ${s.total}${s.current ? `: ${s.current}` : ''}${s.etaSeconds ? ` · faltan ${fmtEta(s.etaSeconds)}` : ''}`;
+    watchAudioStatus();
+  }, 5000);
+}
+
+async function renderStats(main) {
+  const get = (u) => fetch(u).then(async (r) => (r.ok ? r.json() : { error: (await r.json().catch(() => ({}))).error || `Error ${r.status}` })).catch(() => ({ error: 'Sin conexión' }));
+  main.append(el('h2', { class: 'row-title' }, 'Análisis y estadísticas de la música'), el('p', { class: 'card-sub' }, 'Cargando…'));
+  const [audioData, stats, listasData] = await Promise.all([get('/api/admin/audio'), get('/api/admin/music/stats'), get('/api/admin/listas/stats')]);
+  if (route().view !== 'estadisticas') return;
+  main.replaceChildren(el('h2', { class: 'row-title' }, 'Análisis y estadísticas de la música'));
+  if (audioData.error) { main.append(el('p', { class: 'error' }, audioData.error)); return; }
+
+  // ----- Análisis del audio -----
+  const st = audioData.status; const rep = audioData.report;
+  const statusText = !audioData.ffmpeg ? 'Necesita ffmpeg instalado en el servidor.'
+    : st.paused ? `En pausa. Analizadas ${rep.analyzed} de ${rep.songs} canciones.`
+    : st.waiting ? `Esperando: TicoVibes está convirtiendo un video. Sigue solo cuando termine (${rep.analyzed} de ${rep.songs}).`
+    : st.running ? `Analizando ${st.done + 1} de ${st.total}${st.current ? `: ${st.current}` : ''}${st.etaSeconds ? ` · faltan ${fmtEta(st.etaSeconds)}` : ''}`
+    : rep.analyzed === rep.songs ? `Listo: las ${rep.songs} canciones están analizadas.` : `Analizadas ${rep.analyzed} de ${rep.songs} canciones.`;
+  main.append(el('p', { class: 'card-sub' },
+    'TicoVibes escucha cada canción en segundo plano, una a la vez y con prioridad baja, y se detiene solo mientras convierte un video. ',
+    'Revisa si los FLAC son de verdad, si hay archivos dañados, mide el volumen para igualarlo, y calcula BPM y tono (aproximados).'));
+  main.append(el('div', { class: 'toolbar' },
+    audioData.ffmpeg ? el('button', { onclick: async () => {
+      await fetch('/api/admin/audio/pause', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paused: !st.paused }) });
+      render();
+    } }, st.paused ? 'Seguir analizando' : 'Pausar') : null,
+    audioData.ffmpeg ? el('button', { title: 'Por ejemplo, después de reemplazar muchos archivos', onclick: async (e) => {
+      if (e.target.dataset.sure !== '1') { e.target.dataset.sure = '1'; e.target.textContent = '¿Seguro? Toca otra vez'; return; }
+      await fetch('/api/admin/audio/reanalyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ all: true }) });
+      render();
+    } }, 'Volver a analizar todo') : null,
+    el('span', { class: 'scan-status audio-status' }, statusText)));
+  if (st.running && !st.paused) watchAudioStatus(rep.analyzed);
+  if (st.acoustidError) main.append(el('p', { class: 'error' }, `AcoustID: ${st.acoustidError}`));
+
+  main.append(issueGroup('FLAC falsos', rep.fakes, 'Ninguno. Todos los FLAC analizados llegan a las frecuencias altas.', true));
+  main.append(issueGroup('FLAC sospechosos', rep.suspects, 'Ninguno.'));
+  main.append(el('p', { class: 'card-sub hint' }, 'Un FLAC falso es un MP3 o AAC convertido a FLAC: pesa como FLAC pero suena como MP3, y se nota porque el sonido se corta de golpe arriba de los 16-20 kHz. ',
+    '"Sospechoso" puede ser un MP3 de 320 kbps o una grabación vieja: conviene escucharlo o buscar otra copia.'));
+  main.append(issueGroup('Archivos dañados', rep.damaged, 'Ninguno: todo se decodifica completo y sin errores.', true));
+  main.append(issueGroup('Silencios a mitad de la canción', rep.gaps, 'Ninguno.'));
+  if (rep.acoustidChecked || audioData.acoustid.enabled) {
+    main.append(issueGroup('No coincide con AcoustID', rep.acoustid, `Todo coincide (${rep.acoustidChecked} canciones confirmadas).`, true));
+  }
+  main.append(el('p', { class: 'card-sub hint' },
+    `Igualar volumen: cada canción se mide (EBU R128) y el reproductor baja las que suenan muy fuerte hasta ${rep.targetLufs} LUFS, para que todas suenen parecido seguidas. `,
+    'Cada quien lo apaga o prende en su perfil. BPM y tono salen en las listas de canciones (el número tipo 8A es el código Camelot: tonos con el mismo número o vecinos mezclan bien).'));
+  main.append(acoustidForm(audioData.acoustid));
+
+  // ----- Biblioteca -----
+  if (stats.error) { main.append(el('p', { class: 'error' }, stats.error)); return; }
+  const t = stats.totals;
+  main.append(el('h2', { class: 'row-title' }, 'Tu biblioteca de música'));
+  main.append(el('div', { class: 'libs' },
+    el('div', { class: 'lib' }, el('h3', {}, `${t.songs.toLocaleString('es-CR')} canciones`), el('div', { class: 'card-sub' }, `${fmtBytes(t.bytes)} · ${fmtHours(t.seconds)}`)),
+    el('div', { class: 'lib' }, el('h3', {}, `${stats.artists.length.toLocaleString('es-CR')} artistas`), el('div', { class: 'card-sub' }, `${stats.incomplete.length} álbumes incompletos`)),
+    el('div', { class: 'lib' }, el('h3', {}, 'Calidad'), qualityBar(t.quality, t.songs || 1), el('div', { class: 'card-sub' }, qualityText(t.quality)))));
+  if (rep.analyzed < rep.songs) main.append(el('p', { class: 'card-sub hint' }, 'Hi-Res y FLAC falsos se conocen a medida que avanza el análisis.'));
+
+  // Por artista, con buscador y orden.
+  main.append(el('h2', { class: 'row-title' }, 'Por artista'));
+  const filter = el('input', { type: 'search', placeholder: 'Buscar artista', class: 'stats-filter' });
+  const sortSel = el('select', {}, el('option', { value: 'songs' }, 'Más canciones'), el('option', { value: 'bytes' }, 'Más GB'),
+    el('option', { value: 'name' }, 'Nombre'), el('option', { value: 'lossy' }, 'Más MP3 o falsos'), el('option', { value: 'incomplete' }, 'Álbumes incompletos'));
+  const table = el('div', { class: 'artist-table' });
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase();
+    const bad = (a) => (a.quality.perdida || 0) + (a.quality.falso || 0);
+    const rows = stats.artists.filter((a) => !q || a.name.toLowerCase().includes(q)).sort((a, b) => (
+      sortSel.value === 'bytes' ? b.bytes - a.bytes : sortSel.value === 'name' ? a.name.localeCompare(b.name, 'es')
+        : sortSel.value === 'lossy' ? bad(b) - bad(a) : sortSel.value === 'incomplete' ? b.incomplete - a.incomplete : b.songs - a.songs));
+    table.replaceChildren(el('div', { class: 'artist-row head' }, el('span', {}, 'Artista'), el('span', {}, 'Canciones'), el('span', {}, 'Tamaño'), el('span', {}, 'Calidad')),
+      ...rows.slice(0, 400).map((a) => el('div', { class: 'artist-row' },
+        el('span', { class: 'name' }, el('a', { href: `#/musica/artista/${encodeURIComponent(a.name)}` }, a.name),
+          a.incomplete ? el('span', { class: 'card-sub' }, ` · ${a.incomplete} incompleto${a.incomplete === 1 ? '' : 's'}`) : null),
+        el('span', {}, String(a.songs)), el('span', {}, fmtBytes(a.bytes)),
+        el('span', { title: qualityText(a.quality) }, qualityBar(a.quality, a.songs)))));
+    if (rows.length > 400) table.append(el('p', { class: 'card-sub' }, `…y ${rows.length - 400} más. Usa el buscador.`));
+  };
+  filter.addEventListener('input', draw); sortSel.addEventListener('change', draw);
+  main.append(el('div', { class: 'toolbar' }, filter, sortSel), table);
+  draw();
+
+  // Álbumes incompletos.
+  main.append(el('h2', { class: 'row-title' }, `Álbumes incompletos (${stats.incomplete.length})`));
+  if (!stats.incomplete.length) main.append(el('p', { class: 'card-sub' }, 'Ninguno: no faltan pistas según los números y las etiquetas.'));
+  else {
+    const list = el('div', { class: 'issue-list' });
+    for (const al of stats.incomplete.slice(0, 300)) {
+      const it = state.byId.get(al.ids[0]);
+      const miss = al.missingCount ? `faltan ${al.missingCount === 1 ? 'la pista' : 'las pistas'} ${al.missing.join(', ')}${al.missingCount > al.missing.length ? '…' : ''}` : '';
+      list.append(el('div', { class: 'issue' },
+        el('div', { class: 'issue-main' }, el('strong', {}, al.album), el('span', { class: 'card-sub' }, ` · ${al.artist}`),
+          el('div', { class: 'card-sub' }, `Tiene ${al.have} de ${al.expected}${miss ? `: ${miss}` : ''}${al.missingDiscs ? ` · faltan ${al.missingDiscs} disco${al.missingDiscs === 1 ? '' : 's'}` : ''}`)),
+        it ? el('button', { onclick: () => { location.hash = `#/musica/album/${encodeURIComponent(albumKeyOf(it))}`; } }, 'Álbum') : null));
+    }
+    main.append(list);
+  }
+  main.append(el('p', { class: 'card-sub hint' }, 'Se sabe por el número de cada pista (si hay 1, 2 y 4, falta la 3) y por el total que traen las etiquetas (como "3/12"). Las pistas que faltan al final solo se ven si la etiqueta trae el total.'));
+
+  // Espacio.
+  main.append(el('h2', { class: 'row-title' }, 'Espacio en los discos'));
+  const disks = el('div', { class: 'libs' });
+  for (const v of stats.space.volumes) {
+    const pct = v.total ? Math.round((100 * v.used) / v.total) : 0;
+    const what = [['music', 'música'], ['movies', 'películas'], ['shows', 'series']].filter(([k]) => v.bytes[k]).map(([k, l]) => `${fmtBytes(v.bytes[k])} de ${l}`).join(' · ');
+    const rate = v.measuredDays < 2 ? 'El ritmo de llenado se calcula con una medición por día: vuelve en unos días.'
+      : v.perDay > 1e8 ? `Se llena unos ${fmtBytes(v.perDay * 7)} por semana: se llena en ${fmtDays(v.daysLeft)}.`
+      : v.perDay < -1e8 ? `Se está liberando espacio (${fmtBytes(-v.perDay * 7)} por semana).` : 'Casi no ha cambiado en las últimas semanas.';
+    disks.append(el('div', { class: 'lib' }, el('h3', {}, v.label),
+      el('div', { class: 'meter' }, el('i', { style: `width:${pct}%`, class: pct >= 90 ? 'full' : '' })),
+      el('div', { class: 'card-sub' }, `Quedan ${fmtBytes(v.free)} libres de ${fmtBytes(v.total)} (${pct}% usado)`),
+      what ? el('div', { class: 'card-sub' }, `TicoVibes: ${what}`) : null,
+      el('div', { class: 'card-sub' }, rate)));
+  }
+  main.append(disks);
+  const m = stats.space.music;
+  if (m.measuredDays >= 2 && m.perDay) main.append(el('p', { class: 'card-sub' }, `La música crece unos ${fmtBytes(Math.max(0, m.perDay) * 30)} por mes.`));
+
+  // TicoVibes Listas.
+  main.append(el('h2', { class: 'row-title' }, 'Listas y redes (TicoVibes Listas)'));
+  if (listasData.error) main.append(el('p', { class: 'card-sub' }, listasData.error));
+  else renderListasStats(main, listasData);
+}
+
+function renderListasStats(main, d) {
+  const lists = el('div', { class: 'issue-list' });
+  for (const l of d.listas || []) {
+    const pct = l.total ? Math.round((100 * l.tiene) / l.total) : 0;
+    lists.append(el('div', { class: 'issue' }, el('div', { class: 'issue-main' }, el('strong', {}, l.nombre),
+      el('div', { class: 'card-sub' }, `Ya tiene ${l.tiene} de ${l.total} (${pct}%)${l.falta ? ` · faltan ${l.falta}` : ''}`),
+      el('div', { class: 'meter' }, el('i', { style: `width:${pct}%` })))));
+  }
+  if (!(d.listas || []).length) lists.append(el('p', { class: 'card-sub' }, 'No hay listas todavía.'));
+  main.append(lists);
+  main.append(el('h3', {}, 'Qué red trae más canciones'));
+  const redes = d.redes || [];
+  const max = Math.max(1, ...redes.map((r) => r.canciones));
+  if (!redes.length) main.append(el('p', { class: 'card-sub' }, 'Todavía no hay canciones ordenadas desde Listas.'));
+  for (const r of redes) {
+    main.append(el('div', { class: 'net-row' }, el('span', { class: 'name' }, r.red),
+      el('div', { class: 'meter' }, el('i', { style: `width:${(100 * r.canciones) / max}%` })),
+      el('span', { class: 'card-sub' }, `${r.canciones} ${r.canciones === 1 ? "canción" : "canciones"} · ${fmtBytes(r.bytes)}${r.ultimos30 ? ` · ${r.ultimos30} este mes` : ''}`)));
+  }
+  main.append(el('p', { class: 'card-sub hint' }, 'Cuenta las canciones que entraron a la biblioteca con "Ordenar" en TicoVibes Listas, según la carpeta de donde salieron (Soulseek, DC++, torrents, eMule).'));
+}
+
+function acoustidForm(a) {
+  const key = el('input', { type: 'password', autocomplete: 'off', placeholder: a.keySaved ? 'Clave guardada ✓ (escribe otra para cambiarla)' : 'Pega aquí la clave de tu aplicación de AcoustID' });
+  const on = el('input', { type: 'checkbox', checked: a.enabled || !a.keySaved });
+  const msg = el('p', { class: 'card-sub' });
+  const form = el('form', { class: 'form' },
+    el('h3', {}, 'Confirmar que es la canción correcta (AcoustID)'),
+    el('p', { class: 'card-sub' }, 'TicoVibes saca la "huella" del sonido de cada canción y la busca en AcoustID: si suena como otra canción, u otra versión (por ejemplo, en vivo), te avisa arriba.'),
+    a.tool ? el('p', { class: 'card-sub' }, `Huellas: listo (${a.tool === 'fpcalc' ? 'fpcalc' : 'ffmpeg'}).`)
+      : el('p', { class: 'error' }, 'Falta fpcalc en el servidor. La actualización lo instala sola en C:\\TicoVibes\\data\\bin; si no, descárgalo de acoustid.org/chromaprint y pon fpcalc.exe ahí.'),
+    el('label', {}, 'Clave de AcoustID (gratis)'), key,
+    el('p', { class: 'card-sub' }, 'Cómo obtenerla: entra a ', el('a', { href: 'https://acoustid.org/new-application', target: '_blank', rel: 'noopener' }, 'acoustid.org/new-application'),
+      ' (con tu cuenta de MusicBrainz o Google), ponle de nombre TicoVibes y copia la "API key". Pégala solo aquí.'),
+    el('label', { class: 'check' }, on, ' Revisar las canciones con AcoustID'),
+    msg,
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Guardar')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { enabled: on.checked };
+    if (key.value.trim()) body.key = key.value.trim();
+    const r = await fetch('/api/admin/audio/acoustid', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    msg.textContent = r.ok ? 'Guardado. Las canciones se revisan en segundo plano.' : 'No se pudo guardar.';
+    key.value = '';
+  });
+  return form;
 }
 
 // ----- Versiones livianas (1080p preparadas por adelantado) -----
@@ -1927,9 +2179,20 @@ function needsStereo(it) {
   return !type || !audio.canPlayType(type);
 }
 
+// Igualar volumen: el servidor mide cada canción y dice cuánto bajarla (gainDb) para que todas suenen parecido.
+// Cada quien lo apaga en su perfil (se guarda en este aparato).
+function levelOn() { return localStorage.getItem('levelVolume') !== '0'; }
+function applyVolume() {
+  const base = Number(localStorage.getItem('volume') || 1);
+  const it = state.current;
+  const g = levelOn() && it && it.kind === 'audio' && it.gainDb ? Math.pow(10, it.gainDb / 20) : 1;
+  audio.volume = Math.max(0, Math.min(1, base * g));
+}
+
 function setSource(it, start) {
-  if (it.kind === 'radio') { $('#seek-wrap').hidden = true; audio.src = it.stream; audio.play().catch(() => {}); return; }
+  if (it.kind === 'radio') { applyVolume(); $('#seek-wrap').hidden = true; audio.src = it.stream; audio.play().catch(() => {}); return; }
   const m = it.kind === 'audio' ? audio : video;
+  if (it.kind === 'audio') applyVolume();
   m.querySelectorAll('track').forEach((t) => t.remove());
   const q = it.kind === 'video' && state.ffmpeg ? activeQuality : 'original';
   const prepared = q === 'liviana';
@@ -2083,7 +2346,7 @@ $('#m-next').addEventListener('click', () => step(1));
 $('#m-shuffle').addEventListener('click', () => { $('#shuffle').checked = !$('#shuffle').checked; syncMiniButtons(); });
 $('#m-repeat').addEventListener('click', () => { repeat = { off: 'all', all: 'one', one: 'off' }[repeat]; syncMiniButtons(); });
 $('#m-close').addEventListener('click', () => closePlayer());
-$('#m-vol').addEventListener('input', (e) => { audio.volume = Number(e.target.value); localStorage.setItem('volume', e.target.value); });
+$('#m-vol').addEventListener('input', (e) => { localStorage.setItem('volume', e.target.value); applyVolume(); });
 $('#m-seek').addEventListener('input', (e) => { audio.currentTime = Number(e.target.value); });
 audio.addEventListener('play', () => { $('#m-play').textContent = '⏸'; });
 audio.addEventListener('pause', () => { $('#m-play').textContent = '▶'; });
@@ -2092,8 +2355,8 @@ audio.addEventListener('timeupdate', () => {
   if (!$('#m-seek').matches(':active')) $('#m-seek').value = Math.floor(audio.currentTime);
   $('#m-cur').textContent = fmtTime(audio.currentTime);
 });
-audio.volume = Number(localStorage.getItem('volume') || 1);
-$('#m-vol').value = audio.volume;
+applyVolume();
+$('#m-vol').value = Number(localStorage.getItem('volume') || 1);
 syncMiniButtons();
 
 function closePlayer() {

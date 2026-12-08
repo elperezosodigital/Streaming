@@ -92,7 +92,7 @@ function moveFile(from, to) {
 }
 
 // Pasa todo lo guardado en data\ de los ids viejos a los nuevos.
-function migrateData(map, { meta, online, optimizer, downloads, dataDir, idFor }) {
+function migrateData(map, { meta, online, optimizer, downloads, dataDir, idFor, audio = null }) {
   const counts = { files: map.items.length, shows: map.shows.length, matched: 0, progress: 0, tags: 0, online: 0, art: 0,
     optimized: 0, downloads: 0 };
   const all = [...map.items, ...map.shows];
@@ -180,6 +180,17 @@ function migrateData(map, { meta, online, optimizer, downloads, dataDir, idFor }
   // Copias estéreo de música Dolby Atmos.
   for (const m of map.items) {
     moveFile(path.join(dataDir, 'stereo', `${m.oldId}.m4a`), path.join(dataDir, 'stereo', `${m.newId}.m4a`));
+  }
+
+  // Análisis del audio (FLAC falsos, volumen, BPM…): así no se vuelve a analizar todo.
+  if (audio) {
+    for (const m of map.items) {
+      const r = audio.store.get(m.oldId);
+      if (!r) continue;
+      if (!audio.store.get(m.newId)) audio.store.set(m.newId, r);
+      audio.store.delete(m.oldId);
+    }
+    audio.store.saveNow();
   }
 
   counts.matched = map.items.filter((m) => matched.has(m.oldId)).length;
