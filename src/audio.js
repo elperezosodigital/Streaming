@@ -1,0 +1,194 @@
+// Análisis del audio de la biblioteca de música, en segundo plano:
+//   FLAC falsos, archivos dañados, volumen (para igualarlo), BPM y tono, y la huella de AcoustID.
+// Va de una canción a la vez, en un hilo aparte (audio-worker.js) y con ffmpeg en prioridad baja.
+// Se detiene solo mientras TicoVibes convierte una película o prepara una descarga, para no competir con eso.
+// Los resultados se guardan en data/audio-analysis.json (por canción, con tamaño y fecha del archivo:
+// si el archivo cambia, se vuelve a analizar).
+'use strict';
+
+const path = require('path');
+const { Worker } = require('worker_threads');
+const { JsonStore } = require('./store');
+
+const VERSION = 1;
+// Volumen de referencia para igualar: -14 LUFS (lo mismo que usan Spotify y YouTube).
+const TARGET_LUFS = -14;
+
+// Ganancia para igualar: solo baja el volumen de las canciones fuertes, nunca sube (sube = distorsión).
+function gainFor(r) {
+  if (!r || r.lufs == null) return null;
+  const g = TARGET_LUFS - r.lufs;
+  return Math.round(Math.min(0, g) * 10) / 10;
+}
+
+class AudioAnalysis {
+  constructor({ dataDir, acoustid = null }) {
+    this.store = new JsonStore(path.join(dataDir, 'audio-analysis.json'));
+    this.settings = new JsonStore(path.join(dataDir, 'audio-settings.json'));
+    this.acoustid = acoustid;
+    this.library = null;
+    this.blocked = () => false; // lo pone el servidor: convirtiendo video, preparando descargas…
+    this.enabled = true;
+    this.queue = [];
+    this.status = { running: false, done: 0, total: 0, current: null, startedAt: null, msPerSong: null, waiting: false, acoustidError: null };
+    this.worker = null;
+    this.jobs = new Map();
+    this.jobId = 0;
+    this.loop = null;
+  }
+
+  get paused() { return this.settings.get('paused') === true; }
+  setPaused(paused) {
+    this.settings.set('paused', !!paused);
+    this.settings.saveNow();
+    if (!paused) this.start();
+  }
+
+  fresh(item, r) {
+    return r && r.v === VERSION && r.size === item.size && r.mtime === item.mtime;
+  }
+
+  // Pone en cada canción lo que sirve en las apps: BPM, tono y la ganancia para igualar el volumen.
+  apply(item) {
+    const r = this.store.get(item.id);
+    if (!this.fresh(item, r)) return;
+    if (r.bpm) item.bpm = r.bpm; else delete item.bpm;
+    if (r.key) { item.key = r.key; item.camelot = r.camelot; } else { delete item.key; delete item.camelot; }
+    const g = gainFor(r);
+    if (g != null) item.gainDb = g; else delete item.gainDb;
+  }
+
+  applyAll(library) {
+    for (const it of library.items.values()) if (it.kind === 'audio') this.apply(it);
+  }
+
+  // Arma la cola con lo que falta (nuevo o cambiado) y empieza, si no está en pausa.
+  start(library = this.library) {
+    if (!library) return;
+    this.library = library;
+    if (!this.enabled || this.paused) return;
+    const pending = [];
+    for (const it of library.items.values()) {
+      if (it.kind !== 'audio') continue;
+      const r = this.store.get(it.id);
+      if (!this.fresh(it, r)) pending.push(it.id);
+      else if (this.needsAcoustid(r)) pending.push(it.id);
+    }
+    this.queue = pending;
+    this.status.total = pending.length;
+    this.status.done = 0;
+    if (pending.length && !this.loop) this.loop = this.run().finally(() => { this.loop = null; });
+  }
+
+  needsAcoustid(r) {
+    return !!(this.acoustid && this.acoustid.enabled && this.acoustid.tool && r && !r.error && !r.acoustid && !this.status.acoustidError);
+  }
+
+  // Olvida resultados para volver a analizar (todo, o solo unas canciones).
+  forget(ids = null) {
+    if (!ids) { for (const k of Object.keys(this.store.all())) this.store.delete(k); }
+    else for (const id of ids) this.store.delete(id);
+    this.store.saveNow();
+  }
+
+  analyzeFile(file) {
+    if (!this.worker) {
+      this.worker = new Worker(path.join(__dirname, 'audio-worker.js'));
+      this.worker.unref();
+      this.worker.on('message', ({ job, result }) => {
+        const done = this.jobs.get(job);
+        this.jobs.delete(job);
+        if (done) done(result);
+      });
+      this.worker.on('error', (err) => {
+        console.error('[análisis] El hilo de análisis falló:', err.message);
+        for (const done of this.jobs.values()) done({ error: 'El análisis falló' });
+        this.jobs.clear();
+        this.worker = null;
+      });
+    }
+    const job = ++this.jobId;
+    return new Promise((resolve) => { this.jobs.set(job, resolve); this.worker.postMessage({ job, file }); });
+  }
+
+  async run() {
+    this.status.running = true;
+    this.status.startedAt = Date.now();
+    let spent = 0; let count = 0;
+    try {
+      while (this.queue.length) {
+        if (this.paused || !this.enabled) break;
+        if (this.blocked()) {
+          this.status.waiting = true;
+          await new Promise((r) => setTimeout(r, 20000));
+          continue;
+        }
+        this.status.waiting = false;
+        const id = this.queue.shift();
+        const item = this.library && this.library.items.get(id);
+        if (!item) { this.status.done++; continue; }
+        this.status.current = item.title;
+        const t0 = Date.now();
+        let r = this.store.get(id);
+        if (!this.fresh(item, r)) {
+          const result = await this.analyzeFile(item.file);
+          r = { v: VERSION, size: item.size, mtime: item.mtime, at: Date.now(), ...result };
+          spent += Date.now() - t0; count++;
+          this.status.msPerSong = Math.round(spent / count);
+        }
+        if (this.needsAcoustid(r)) {
+          try { r = { ...r, acoustid: await this.acoustid.check(item, r.headerSeconds || r.decodedSeconds) }; } catch (err) {
+            if (err.fatal) this.status.acoustidError = err.message;
+            else r = { ...r, acoustid: { status: 'error', note: err.message, checkedAt: Date.now() } };
+          }
+        }
+        this.store.set(id, r);
+        this.apply(item);
+        this.status.done++;
+      }
+    } finally {
+      this.status.running = false;
+      this.status.current = null;
+      this.status.waiting = false;
+      this.store.saveNow();
+      if (count) console.log(`[análisis] ${count} canciones analizadas`);
+    }
+  }
+
+  publicStatus() {
+    const left = Math.max(0, this.status.total - this.status.done);
+    return { ...this.status, paused: this.paused, left, etaSeconds: this.status.msPerSong ? Math.round((left * this.status.msPerSong) / 1000) : null };
+  }
+
+  // Lo que muestra la pantalla de estadísticas: listas de problemas.
+  report(library) {
+    const songs = [...library.items.values()].filter((i) => i.kind === 'audio');
+    const row = (it, r, extra = {}) => ({ id: it.id, title: it.title, artist: it.albumArtist || it.artist || '', album: it.album || '', ...extra });
+    const fakes = []; const suspects = []; const damaged = []; const gaps = []; const acoustid = [];
+    let analyzed = 0; let lossless = 0;
+    for (const it of songs) {
+      const r = this.store.get(it.id);
+      if (!this.fresh(it, r)) continue;
+      analyzed++;
+      if (r.fake) lossless++;
+      if (r.fake === 'falso') fakes.push(row(it, r, { why: r.fakeWhy, cutoffHz: r.cutoffHz }));
+      else if (r.fake === 'sospechoso') suspects.push(row(it, r, { why: r.fakeWhy, cutoffHz: r.cutoffHz }));
+      if (r.damaged || r.error) damaged.push(row(it, r, { why: (r.problems || [r.error]).filter(Boolean).join(' · ') }));
+      else if (r.problems && r.problems.length) gaps.push(row(it, r, { why: r.problems.join(' · ') }));
+      if (r.acoustid && ['otra', 'envivo'].includes(r.acoustid.status)) acoustid.push(row(it, r, { why: r.acoustid.note, status: r.acoustid.status }));
+    }
+    const sort = (a, b) => a.artist.localeCompare(b.artist, 'es') || a.album.localeCompare(b.album, 'es') || a.title.localeCompare(b.title, 'es');
+    const acoustidChecked = songs.filter((it) => { const r = this.store.get(it.id); return this.fresh(it, r) && r.acoustid && r.acoustid.status !== 'error'; }).length;
+    return {
+      songs: songs.length, analyzed, lossless, acoustidChecked, targetLufs: TARGET_LUFS,
+      fakes: fakes.sort(sort), suspects: suspects.sort(sort), damaged: damaged.sort(sort), gaps: gaps.sort(sort), acoustid: acoustid.sort(sort),
+    };
+  }
+
+  result(item) {
+    const r = this.store.get(item.id);
+    return this.fresh(item, r) ? r : null;
+  }
+}
+
+module.exports = { AudioAnalysis, gainFor, TARGET_LUFS, VERSION };

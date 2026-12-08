@@ -1,6 +1,7 @@
 ﻿# Actualización nocturna de TicoVibes (la tarea "TicoVibes - Actualizar" la corre a las 4:00 AM).
 # 1. Espera a que nadie esté viendo nada (hasta $EsperaMax minutos; si no, lo deja para otra noche).
 # 2. Baja la app de Android más nueva (GitHub Releases "android-*") a data\apps\android\ para el aviso en la app.
+# 2b. Si falta, baja fpcalc (Chromaprint, oficial y con SHA256 revisado) a data\bin para las huellas de AcoustID.
 # 3. Si hay código nuevo, lo baja y reinicia el servidor. data\ y config.json no se tocan.
 param(
   [string]$Carpeta = 'C:\TicoVibes',
@@ -64,6 +65,26 @@ try {
     }
   }
 } catch { Log "No se pudo revisar la app de Android: $($_.Exception.Message)" }
+
+# 2b. fpcalc (Chromaprint) para las huellas de AcoustID: version oficial de github.com/acoustid/chromaprint,
+#     con su huella SHA256 revisada. Va a data\bin\fpcalc.exe (TicoVibes lo busca ahi al arrancar).
+$fpcalc = Join-Path $data 'bin\fpcalc.exe'
+if (-not (Test-Path $fpcalc)) {
+  try {
+    $zipUrl = 'https://github.com/acoustid/chromaprint/releases/download/v1.6.2/chromaprint-fpcalc-1.6.2-windows-x86_64.zip'
+    $zipSha = 'B74369726676670AF3AB0EADFF45F960CF969FDF4A87A971BA37EAF8D530E874'
+    $tmpZip = Join-Path $env:TEMP 'chromaprint-fpcalc.zip'
+    Invoke-WebRequest $zipUrl -OutFile $tmpZip -UseBasicParsing -Headers @{ 'User-Agent' = 'TicoVibes' }
+    if ((Get-FileHash $tmpZip -Algorithm SHA256).Hash -ne $zipSha) { throw 'la huella SHA256 no coincide; no se instalo' }
+    $tmpDir = Join-Path $env:TEMP 'chromaprint-fpcalc'
+    if (Test-Path $tmpDir) { Remove-Item -Recurse -Force $tmpDir }
+    Expand-Archive $tmpZip -DestinationPath $tmpDir -Force
+    New-Item -ItemType Directory -Force -Path (Split-Path $fpcalc) | Out-Null
+    Copy-Item (Get-ChildItem $tmpDir -Recurse -Filter 'fpcalc.exe' | Select-Object -First 1).FullName $fpcalc
+    Remove-Item -Recurse -Force $tmpDir, $tmpZip
+    Log 'fpcalc 1.6.2 instalado en data\bin (huellas de AcoustID)'
+  } catch { Log "No se pudo instalar fpcalc: $($_.Exception.Message)" }
+}
 
 # 3. Código del servidor.
 G fetch -q origin $Rama 2>&1 | Out-Null
