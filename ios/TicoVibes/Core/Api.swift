@@ -268,6 +268,11 @@ struct Api {
         try await send("/api/download/\(id)?q=\(quality)", method: "POST", body: [:])
     }
 
+    /// Le avisa al servidor que ya no hace falta prepararla (si nadie más la espera, deja de convertir).
+    func cancelDownload(_ id: String, quality: String) async {
+        _ = try? await raw("/api/download/\(id)?q=\(quality)", method: "DELETE")
+    }
+
     func downloadStatus(_ id: String, quality: String) async throws -> DownloadStatus {
         try await get("/api/download/\(id)/status?q=\(quality)")
     }

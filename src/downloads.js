@@ -90,16 +90,39 @@ class Downloads {
     return { ready: false, status: job.status, progress: job.progress || 0, size: null, error: job.error || null };
   }
 
-  request(item, quality) {
+  request(item, quality, userId) {
     if (!this.readyFile(item, quality)) {
       const key = `${item.id}-${quality}`;
-      const job = this.jobs.get(key);
+      let job = this.jobs.get(key);
       if (!job || job.status === 'error' || job.status === 'done') {
-        this.jobs.set(key, { status: 'queued', progress: 0, addedAt: Date.now() });
+        job = { status: 'queued', progress: 0, addedAt: Date.now() };
       }
+      // Quién la está esperando: si todos cancelan, la PC deja de convertir.
+      const by = new Set(job.by || []);
+      if (userId) by.add(userId);
+      this.jobs.set(key, { ...job, by: [...by] });
       this.next();
     }
     return this.status(item, quality);
+  }
+
+  // El usuario ya no la quiere: si nadie más la espera, se saca de la cola o se detiene la conversión.
+  cancel(item, quality, userId) {
+    const key = `${item.id}-${quality}`;
+    const job = this.jobs.get(key);
+    if (!job || (job.status !== 'queued' && job.status !== 'running')) return { cancelled: false, status: job ? job.status : 'none' };
+    const by = (job.by || []).filter((u) => u !== userId);
+    if (userId && by.length) {
+      this.jobs.set(key, { ...job, by });
+      return { cancelled: false, status: job.status, others: by.length };
+    }
+    this.jobs.delete(key);
+    if (this.current && this.current.key === key) {
+      this.current.cancelled = true;
+      this.current.proc.kill('SIGKILL');
+    }
+    this.jobs.saveNow();
+    return { cancelled: true, status: 'none' };
   }
 
   touch(item, quality) {
@@ -131,7 +154,8 @@ class Downloads {
     const args = [...downloadArgs(item.file, info, quality), '-progress', 'pipe:1', '-nostats', '-y', part];
     this.jobs.set(key, { ...this.jobs.get(key), status: 'running', progress: 0, startedAt: Date.now() });
     const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    this.current = { key, proc };
+    const current = { key, proc, cancelled: false };
+    this.current = current;
     try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_LOW); } catch { /* sigue normal */ }
     let errText = '';
     proc.stderr.on('data', (d) => { errText = (errText + d).slice(-2000); });
@@ -146,7 +170,10 @@ class Downloads {
     });
     const code = await new Promise((resolve) => proc.on('close', resolve));
     this.current = null;
-    if (code === 0) {
+    if (current.cancelled) {
+      fs.rmSync(part, { force: true });
+      console.log(`[descarga] Cancelada: ${item.title} (${quality})`);
+    } else if (code === 0) {
       fs.renameSync(part, out);
       this.jobs.set(key, { ...this.jobs.get(key), status: 'done', progress: 1, size: fs.statSync(out).size, doneAt: Date.now(), lastUsed: Date.now() });
       console.log(`[descarga] Lista: ${item.title} (${quality})`);

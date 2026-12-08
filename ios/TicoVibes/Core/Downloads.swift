@@ -159,26 +159,37 @@ final class DownloadManager: NSObject {
     }
 
     /// Le pide al servidor la versión MP4 y espera a que esté lista.
+    /// Si el usuario cancela a medio camino, no vuelve a aparecer ni arranca la transferencia.
     private func prepare(_ item: MediaItem, quality q: String) async {
         let api = AppModel.shared.api
         do {
             var status = try await api.prepareDownload(item.id, quality: q)
             while !status.ready {
+                if gone(item.id) { return }
                 if let e = status.error { throw ApiError.server(500, e) }
                 states[item.id] = .preparing(status.progress ?? 0)
                 try await Task.sleep(for: .seconds(4))
                 status = try await api.downloadStatus(item.id, quality: q)
             }
+            if gone(item.id) { return }
+            pollers[item.id] = nil
             start(item, url: api.url("/download/\(item.id)", [URLQueryItem(name: "q", value: q)]), quality: q)
-        } catch is CancellationError {
-        } catch ApiError.notFound {
-            states[item.id] = .failed("Tu servidor necesita actualizarse para descargar películas.")
         } catch {
-            states[item.id] = .failed((error as? ApiError)?.errorDescription ?? error.localizedDescription)
+            if gone(item.id) { return } // al cancelar, la consulta en curso falla: no es un error
+            pollers[item.id] = nil
+            if case ApiError.notFound = error {
+                states[item.id] = .failed("Tu servidor necesita actualizarse para descargar películas.")
+            } else {
+                states[item.id] = .failed((error as? ApiError)?.errorDescription ?? error.localizedDescription)
+            }
         }
     }
 
+    /// El usuario la canceló (o la borró) mientras se preparaba.
+    private func gone(_ id: String) -> Bool { Task.isCancelled || records[id] == nil }
+
     private func start(_ item: MediaItem, url: URL, quality: String) {
+        guard records[item.id] != nil else { return }
         var req = URLRequest(url: url)
         req.allowsCellularAccess = item.isAudio || allowCellular
         let task = session.downloadTask(with: req)
@@ -213,9 +224,16 @@ final class DownloadManager: NSObject {
 
     // MARK: Borrar
 
+    /// Detiene una descarga en camino (o borra una ya guardada).
     func remove(_ id: String) {
+        // Si la PC la estaba preparando, que deje de convertir.
+        if case .preparing? = states[id], let q = records[id]?.quality {
+            let api = AppModel.shared.api
+            Task { await api.cancelDownload(id, quality: q) }
+        }
         pollers[id]?.cancel()
-        session.getAllTasks { tasks in tasks.filter { $0.taskDescription?.hasPrefix(id) == true }.forEach { $0.cancel() } }
+        pollers[id] = nil
+        session.getAllTasks { tasks in tasks.filter { $0.taskDescription?.hasPrefix("\(id)|") == true }.forEach { $0.cancel() } }
         if let f = records[id]?.fileName { try? FileManager.default.removeItem(at: LocalFiles.root.appendingPathComponent(f)) }
         let subs = records[id]?.item.subtitles?.count ?? 0
         for n in 0..<subs { try? FileManager.default.removeItem(at: LocalFiles.subURL(id, n)) }
@@ -227,6 +245,15 @@ final class DownloadManager: NSObject {
     }
 
     func removeAll() { for id in Array(records.keys) { remove(id) } }
+
+    /// Detiene lo que va en camino de una lista (álbum, temporada); lo ya descargado se queda.
+    func stop(_ items: [MediaItem]) {
+        for item in items where isActive(item.id) { remove(item.id) }
+    }
+
+    func isActive(_ id: String) -> Bool {
+        switch states[id] { case .preparing?, .downloading?: return true; default: return false }
+    }
 
     // MARK: Eventos de la sesión
 
