@@ -68,10 +68,11 @@ Pruebas: 83 de 83 (`npm test`).
   perfil por internet solo sale con sesión (cookie, Bearer o `?token=`). Usuario inexistente y contraseña mala
   dan el mismo 401 «Usuario o contraseña incorrectos». En la casa sigue «¿Quién está viendo?».
   Recuperar la contraseña por link: pendiente de cómo mandar el correo.
-- **Pregunta 2 → sí.** La corrida existió (5-dic 10:05 UTC, run 47507594346); su artefacto ya no aparece.
-  Hernan hace la llave nueva en la Mac (`docs/llave-android.md`) y actualiza los secretos.
-- **Pregunta 3 → sí.** La protección de `main` la pone Hernan en Settings → Branches (el proxy de Claude no
-  deja escribir la protección de rama). Verificar en la próxima auditoría.
+- **Pregunta 2 → sí. HECHO.** La corrida existió (5-dic 10:05 UTC, run 47507594346); su artefacto ya no aparece.
+  Hernan hizo la llave nueva en la Mac (`docs/llave-android.md`), actualizó los secretos y reinstaló las apps.
+- **Pregunta 3 → sí. HECHO.** `main` protegida (verificado por API el 8-dic): solo por pull request
+  (0 aprobaciones, porque los PR salen con la cuenta de Hernan y él toca Merge), sin bypass para admins,
+  sin force-push ni borrado.
 - **Recuperar contraseña (8-dic, Hernan eligió Resend):** `POST /api/password/forgot` (misma respuesta exista o
   no el usuario; 1 correo/2 min por persona, 5 pedidos/hora por conexión) y `GET|POST /api/password/reset`
   (token de 32 bytes, se guarda solo su sha256, 30 min, un solo uso, cierra sesiones). El link usa
