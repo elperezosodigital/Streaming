@@ -311,7 +311,7 @@ struct LoginForm: View {
             TextField("Usuario", text: $name)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
                 .padding(12).background(pal.panel, in: RoundedRectangle(cornerRadius: 8)).foregroundStyle(pal.fg)
-            SecureField("Contraseña", text: $password)
+            SecureField("Contraseña (tu PIN)", text: $password)
                 .textContentType(.password)
                 .padding(12).background(pal.panel, in: RoundedRectangle(cornerRadius: 8)).foregroundStyle(pal.fg)
             if let error { Text(error).foregroundStyle(.red).font(.callout).multilineTextAlignment(.center) }
@@ -330,8 +330,9 @@ struct LoginForm: View {
             }
             .buttonStyle(TicoButtonStyle(palette: pal))
             .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
-            Text("¿Olvidaste tu contraseña? Pídele al administrador que te la cambie.")
-                .font(.footnote).foregroundStyle(pal.muted).multilineTextAlignment(.center)
+            // Recuperar por correo se hace en la página web de TicoVibes (misma dirección del servidor).
+            Link("¿Olvidaste tu contraseña?", destination: AppModel.shared.api.baseURL)
+                .font(.footnote).foregroundStyle(pal.muted).underline()
         }
     }
 }

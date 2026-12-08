@@ -424,3 +424,7 @@ dialog h3 { margin: 0 0 8px; }
 .station-fav.on { color: #ff5a5f; }
 .station .station-remove { right: 44px; }
 .row.stations, .row:has(.album-card) { grid-auto-columns: 160px; }
+
+/* Enlace con forma de texto (p. ej. «¿Olvidaste tu contraseña?»): sin forma de botón. */
+.link-button { background: none; border: 0; padding: 6px 0; color: var(--muted, #aaa); text-decoration: underline; cursor: pointer; font: inherit; font-size: 14px; }
+.link-button:hover, .link-button:focus-visible { color: var(--accent); }

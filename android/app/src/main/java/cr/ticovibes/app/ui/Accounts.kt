@@ -262,7 +262,7 @@ fun LoginFormScreen(api: Api, onLoggedIn: (Login) -> Unit, onChangeServer: () ->
             OutlinedTextField(name, { name = it.take(30) }, label = { Text("Usuario") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(10.dp))
-            OutlinedTextField(password, { password = it.take(64) }, label = { Text("Contraseña") }, singleLine = true,
+            OutlinedTextField(password, { password = it.take(64) }, label = { Text("Contraseña (tu PIN)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(18.dp))
@@ -279,7 +279,12 @@ fun LoginFormScreen(api: Api, onLoggedIn: (Login) -> Unit, onChangeServer: () ->
             }
             error?.let { Spacer(Modifier.height(10.dp)); Text(it, color = MaterialTheme.colorScheme.error) }
             Spacer(Modifier.height(16.dp))
-            Text("¿Olvidaste tu contraseña? Pídele al administrador que te la cambie.", color = CR.Texto2, fontSize = 13.sp)
+            // Recuperar por correo se hace en la página web de TicoVibes (misma dirección del servidor).
+            val context = androidx.compose.ui.platform.LocalContext.current
+            TvButton("¿Olvidaste tu contraseña?", null, primary = false, modifier = Modifier.fillMaxWidth()) {
+                runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(api.baseUrl + "/"))) }
+                    .onFailure { error = "Abre ${api.baseUrl} en el navegador para recuperarla" }
+            }
             Spacer(Modifier.height(16.dp))
             TvButton("Cambiar servidor", Icons.Filled.Dns, primary = false, modifier = Modifier.fillMaxWidth(), onClick = onChangeServer)
         }

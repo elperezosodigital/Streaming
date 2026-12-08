@@ -168,14 +168,14 @@ async function showLogin() {
 // Fuera de casa (por internet): iniciar sesión con usuario y contraseña, sin mostrar la lista de perfiles ni las fotos.
 function showLoginForm(box, brand) {
   const name = el('input', { type: 'text', placeholder: 'Usuario', autocomplete: 'username', autocapitalize: 'off', style: 'letter-spacing:0' });
-  const pass = el('input', { type: 'password', placeholder: 'Contraseña', autocomplete: 'current-password', style: 'letter-spacing:0' });
+  const pass = el('input', { type: 'password', placeholder: 'Contraseña (tu PIN)', autocomplete: 'current-password', style: 'letter-spacing:0' });
   const err = el('p', { class: 'error', role: 'alert' });
   const btn = el('button', { class: 'primary', type: 'submit' }, 'Entrar');
   const form = el('form', { class: 'login-box' },
     el('strong', {}, 'Iniciar sesión'),
     el('span', { class: 'card-sub' }, 'Estás fuera de casa: escribe tu usuario y tu contraseña de TicoVibes.'),
     name, pass, err, btn,
-    el('span', { class: 'card-sub' }, '¿Olvidaste tu contraseña? Pídele al administrador que te la cambie.'));
+    el('button', { type: 'button', class: 'link-button', onclick: () => { box.replaceChildren(); showForgotForm(box, brand); } }, '¿Olvidaste tu contraseña?'));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     err.textContent = '';
@@ -192,6 +192,71 @@ function showLoginForm(box, brand) {
   });
   box.append(brand, form);
   setTimeout(() => name.focus(), 0);
+}
+
+// "Olvidé mi contraseña": manda un link al correo de esa persona (si tiene uno puesto).
+function showForgotForm(box, brand) {
+  const who = el('input', { type: 'text', placeholder: 'Tu usuario o tu correo', autocapitalize: 'off', style: 'letter-spacing:0' });
+  const msg = el('p', { class: 'card-sub', role: 'status' });
+  const btn = el('button', { class: 'primary', type: 'submit' }, 'Mandarme el link');
+  const form = el('form', { class: 'login-box' },
+    el('strong', {}, 'Recuperar la contraseña'),
+    el('span', { class: 'card-sub' }, 'Te mandamos un link al correo que tienes puesto en tu perfil.'),
+    who, msg, btn,
+    el('button', { type: 'button', class: 'link-button', onclick: () => showLogin() }, 'Volver'));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!who.value.trim()) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/password/forgot', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: who.value.trim() }) });
+      const body = await r.json().catch(() => ({}));
+      msg.textContent = r.ok ? body.message : (body.error || 'No se pudo mandar');
+    } finally { btn.disabled = false; }
+  });
+  box.append(brand, form);
+  setTimeout(() => who.focus(), 0);
+}
+
+// Página del link del correo: #/recuperar/<token>. Pone la contraseña nueva (un PIN de números, que sirve en la tele).
+async function showResetForm(token) {
+  const box = $('#login');
+  box.hidden = false;
+  box.classList.remove('pin-mode');
+  box.replaceChildren();
+  const brand = el('div', { class: 'brand-big' }, el('img', { src: themeLogo(document.documentElement.dataset.theme), alt: '' }),
+    el('h2', {}, 'Tico', el('span', { class: 'vibes', style: 'color:var(--accent)' }, 'Vibes')));
+  const goLogin = () => { history.replaceState(null, '', '#/explorar'); load(); };
+  const info = await fetch(`/api/password/reset?token=${encodeURIComponent(token)}`);
+  const data = await info.json().catch(() => ({}));
+  if (!info.ok) {
+    box.append(brand, el('div', { class: 'login-box' }, el('strong', {}, 'Este link ya no sirve'),
+      el('span', { class: 'card-sub' }, data.error || 'Pide otro desde «¿Olvidaste tu contraseña?».'),
+      el('button', { class: 'primary', onclick: goLogin }, 'Ir a iniciar sesión')));
+    return;
+  }
+  const min = data.isAdmin ? 6 : 4;
+  const pin = el('input', { type: 'password', inputmode: 'numeric', autocomplete: 'new-password', placeholder: `Contraseña nueva (PIN de ${min} números o más)` });
+  const pin2 = el('input', { type: 'password', inputmode: 'numeric', autocomplete: 'new-password', placeholder: 'Repítela' });
+  const err = el('p', { class: 'error', role: 'alert' });
+  const form = el('form', { class: 'login-box' },
+    el('strong', {}, `Contraseña nueva para ${data.name}`),
+    el('span', { class: 'card-sub' }, 'Usa solo números: así también sirve en el teclado de la tele.'),
+    pin, pin2, err, el('button', { class: 'primary', type: 'submit' }, 'Guardar'));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!/^\d+$/.test(pin.value) || pin.value.length < min) { err.textContent = `Usa ${min} números o más`; return; }
+    if (pin.value !== pin2.value) { err.textContent = 'No coinciden'; return; }
+    const r = await fetch('/api/password/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, pin: pin.value }) });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) { err.textContent = body.error || 'No se pudo guardar'; return; }
+    box.replaceChildren(brand, el('div', { class: 'login-box' }, el('strong', {}, '¡Listo! Ya tienes contraseña nueva'),
+      el('span', { class: 'card-sub' }, 'Por seguridad se cerró tu sesión en los demás aparatos.'),
+      el('button', { class: 'primary', onclick: goLogin }, 'Iniciar sesión')));
+  });
+  box.append(brand, form);
 }
 
 async function pickUser(u, pinArea) {
@@ -279,6 +344,8 @@ async function logout() {
 
 // ---------- Datos ----------
 async function load() {
+  const reset = /^#\/recuperar\/([a-f0-9]{64})$/.exec(location.hash);
+  if (reset) return showResetForm(reset[1]);
   const libRes = await fetch('/api/library');
   if (libRes.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
   const [lib, progress] = await Promise.all([
@@ -1340,7 +1407,30 @@ function renderProfile(main) {
     if (r.ok) { state.me = body; cur.value = ''; pin.value = ''; }
   });
   main.append(form);
+  renderEmailForm(main, me);
   renderAlexaLink(main);
+}
+
+// Correo para recuperar la contraseña si se le olvida.
+function renderEmailForm(main, me) {
+  main.append(el('h2', { class: 'row-title' }, 'Correo para recuperar la contraseña'));
+  const email = el('input', { type: 'email', placeholder: 'tu@correo.com', value: me.email || '', autocomplete: 'email' });
+  const cur = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'Tu PIN actual (para cambiar el correo)' });
+  const msg = el('p', { class: 'card-sub' });
+  const form = el('form', { class: 'form' },
+    el('p', { class: 'card-sub' }, 'Si se te olvida la contraseña, te mandamos aquí un link para poner una nueva. Nadie más lo ve.'),
+    email, me.hasPin ? cur : null, msg,
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Guardar correo')));
+  form.querySelectorAll('input').forEach((i) => { i.style.width = '100%'; i.style.margin = '4px 0'; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await fetch('/api/me', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.value.trim(), currentPin: cur.value }) });
+    const body = await r.json();
+    msg.textContent = r.ok ? 'Listo, correo guardado.' : body.error;
+    if (r.ok) { state.me = body; cur.value = ''; }
+  });
+  main.append(form);
 }
 
 // Alexa: cada persona une su Echo a su perfil diciéndole un código de 4 números.
@@ -1391,23 +1481,26 @@ async function renderUsersAdmin(main) {
   for (const u of list) {
     section.append(el('div', { class: 'urow' }, avatar(u),
       el('div', { class: 'uname' }, el('strong', {}, u.name),
-        el('div', { class: 'card-sub' }, [u.isAdmin ? 'Administrador' : 'Usuario', u.hasPin ? 'con PIN' : 'sin PIN', themeName(u.theme)].join(' · '))),
+        el('div', { class: 'card-sub' }, [u.isAdmin ? 'Administrador' : 'Usuario', u.hasPin ? 'con PIN' : 'sin PIN', themeName(u.theme), u.email || 'sin correo'].join(' · '))),
       el('button', { onclick: () => pickPhoto(async (f) => { try { await uploadAvatar(f, `/api/admin/users/${u.id}/avatar`); } catch (e) { alert(e.message); } load(); }) }, 'Foto'),
       el('button', { onclick: () => { const v = prompt(`PIN nuevo para ${u.name}${u.isAdmin ? '' : ' (vacío = sin PIN)'}:`); if (v !== null) call('PUT', `/api/admin/users/${u.id}`, { pin: v }); } }, 'PIN'),
+      el('button', { onclick: () => { const v = prompt(`Correo de ${u.name} para recuperar la contraseña (vacío = sin correo):`, u.email || ''); if (v !== null) call('PUT', `/api/admin/users/${u.id}`, { email: v.trim() }); } }, 'Correo'),
       el('button', { onclick: () => call('PUT', `/api/admin/users/${u.id}`, { isAdmin: !u.isAdmin }) }, u.isAdmin ? 'Quitar admin' : 'Hacer admin'),
       u.id === state.me.id ? null : el('button', { onclick: () => { if (confirm(`¿Eliminar a ${u.name}? Se borra su progreso.`)) call('DELETE', `/api/admin/users/${u.id}`); } }, 'Eliminar')));
   }
   const name = el('input', { type: 'text', placeholder: 'Nombre' });
   const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN (opcional, mínimo 4 números; 6 si es administrador)' });
   const isAdmin = el('input', { type: 'checkbox' });
+  const email = el('input', { type: 'email', placeholder: 'Correo (opcional, para recuperar la contraseña)' });
+  email.style.width = '100%';
   const form = el('form', { class: 'form' }, el('h3', {}, 'Agregar usuario'),
-    el('label', {}, 'Nombre'), name, el('label', {}, 'PIN'), pin,
+    el('label', {}, 'Nombre'), name, el('label', {}, 'PIN'), pin, el('label', {}, 'Correo'), email,
     el('label', { class: 'check' }, isAdmin, ' Administrador'),
     el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Agregar')));
   pin.style.width = '100%';
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    call('POST', '/api/admin/users', { name: name.value, pin: pin.value, isAdmin: isAdmin.checked });
+    call('POST', '/api/admin/users', { name: name.value, pin: pin.value, isAdmin: isAdmin.checked, email: email.value.trim() });
   });
   section.append(form);
   main.append(section);
@@ -1459,6 +1552,7 @@ async function renderLibraries(main) {
   main.append(grid);
   await renderUsersAdmin(main);
   renderMetadataSettings(main, data.metadata);
+  renderMailSettings(main, data.mail || {});
   const optimizing = renderOptimize(main);
 
   // Mientras escanea o convierte, el avance se actualiza solo (ver poll()).
@@ -1504,6 +1598,41 @@ function renderMetadataSettings(main, md) {
     await fetch('/api/metadata', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     key.value = '';
     refreshMetadata(null, false);
+  });
+  main.append(form);
+}
+
+// Correo con Resend: para mandar el link de "olvidé mi contraseña".
+function renderMailSettings(main, ms) {
+  main.append(el('h2', { class: 'row-title' }, 'Correo (recuperar contraseñas)'));
+  const key = el('input', { type: 'password', autocomplete: 'off',
+    placeholder: ms.keySaved ? 'Clave guardada ✓ (escribe otra para cambiarla)' : 'Pega aquí tu clave de Resend (empieza con re_)' });
+  const from = el('input', { type: 'text', value: ms.from || '', placeholder: 'TicoVibes <no-responder@hernanshic.com>' });
+  const msg = el('p', { class: 'card-sub' }, ms.configured ? '✓ Listo para mandar correos.' : 'Todavía no manda correos.');
+  const form = el('form', { class: 'form' },
+    el('p', { class: 'card-sub' }, 'Con esto, quien olvide su contraseña recibe un link en el correo de su perfil. ',
+      'Se usa ', el('a', { href: 'https://resend.com', target: '_blank', rel: 'noopener' }, 'Resend'),
+      ' (gratis hasta 3.000 correos al mes) con tu dominio verificado.'),
+    el('label', {}, 'Clave de API de Resend'), key,
+    el('label', {}, 'Remitente'), from,
+    msg,
+    el('div', { class: 'toolbar' },
+      el('button', { class: 'primary', type: 'submit' }, 'Guardar'),
+      el('button', { type: 'button', onclick: async () => {
+        msg.textContent = 'Mandando…';
+        const r = await fetch('/api/admin/mail/test', { method: 'POST' });
+        const body = await r.json().catch(() => ({}));
+        msg.textContent = r.ok ? `✓ Mandé una prueba a ${body.to}. Revisa tu correo.` : `⚠ ${body.error || 'No se pudo mandar'}`;
+      } }, 'Mandarme una prueba')));
+  [key, from].forEach((i) => { i.style.width = '100%'; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { from: from.value.trim() };
+    if (key.value.trim()) body.resendKey = key.value.trim();
+    const r = await fetch('/api/admin/mail', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    key.value = '';
+    msg.textContent = r.ok ? (data.configured ? '✓ Guardado. Listo para mandar correos.' : 'Guardado. Falta la clave o el remitente.') : `⚠ ${data.error}`;
   });
   main.append(form);
 }
