@@ -15,7 +15,7 @@ class Requests {
   }
 
   list() { return this.store.get('list') || []; }
-  save(list) { this.store.set('list', list); }
+  save(list) { this.store.set('list', list); if (this.onChange) this.onChange(); }
 
   // El administrador ve todos; los demás, solo los suyos. Lo más nuevo primero.
   visibleTo(user) {

@@ -158,6 +158,11 @@ Para fuera de casa, Siri y Alexa: `voiceToken`, `publicPort`, `publicUrl` y `pri
 - Pedidos: `GET /api/requests` (el admin ve todos), `POST /api/requests` `{kind: album|cancion|artista,
   artist, title, note}`, `PUT /api/requests/:id` `{status: pendiente|agregado|rechazado, adminNote}` (admin),
   `DELETE /api/requests/:id` (el dueño mientras está pendiente, o el admin).
+- **Pedidos → TicoVibes Listas**: los pedidos *pendientes* se mandan solos como una lista (por defecto
+  «Pedidos TicoVibes») a TicoVibes Listas (`http://localhost:8765`, `POST /listas/<nombre>`). Allá aparecen como
+  «Falta» para buscarlos con la lupa; la descarga se sigue escogiendo a mano. Al marcar un pedido como agregado o
+  rechazado sale de la lista. Se ajusta en Música → Pedidos (solo admin) y se guarda en `data/listas.json`.
+  API admin: `GET|PUT /api/admin/listas` `{enabled, url, name}`, `POST /api/admin/listas/sync`.
 - Descargas de video: `POST /api/download/:id?q=original|2160|1080|720|480` empieza a prepararla,
   `GET /api/download/:id/status?q=` da `{ready, status, progress, size, error}` y `GET /download/:id?q=`
   la envía (409 si no está lista; 403 si llega por Cloudflare). La música se baja de `/stream/:id`.

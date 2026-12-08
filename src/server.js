@@ -16,6 +16,7 @@ const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
 const { Users } = require('./users');
 const { Requests } = require('./requests');
+const { Listas } = require('./listas');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
@@ -78,6 +79,10 @@ const online = new Online(config);
 const users = new Users(config);
 const mail = new Mail(config);
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
+// Los pedidos pendientes se mandan como lista a TicoVibes Listas (Soulseek); la descarga se escoge a mano allá.
+const listas = new Listas(path.join(config.dataDir, 'listas.json'), requests);
+requests.onChange = () => listas.schedule();
+listas.schedule(5000);
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
@@ -863,6 +868,15 @@ async function handle(req, res, { publicMode = false } = {}) {
       return sendJSON(res, 200, { ok: true, to: user.email });
     } catch (err) { return sendJSON(res, 502, { error: err.message }); }
   }
+  if (p === '/api/admin/listas' && req.method === 'GET') return sendJSON(res, 200, listas.publicSettings());
+  if (p === '/api/admin/listas' && req.method === 'PUT') {
+    try { return sendJSON(res, 200, listas.saveSettings(await readBody(req))); }
+    catch (err) { return sendJSON(res, 400, { error: err.message }); }
+  }
+  if (p === '/api/admin/listas/sync' && req.method === 'POST') {
+    await listas.sync();
+    return sendJSON(res, 200, listas.publicSettings());
+  }
   if (p === '/api/metadata' && req.method === 'GET') {
     return sendJSON(res, 200, { ...online.publicSettings(), status: online.status });
   }
@@ -1263,6 +1277,7 @@ function shutdown() {
   meta.progress.saveNow();
   users.sessions.saveNow();
   requests.store.saveNow();
+  listas.stop();
   optimizer.jobs.saveNow();
   downloads.jobs.saveNow();
   online.store.saveNow();

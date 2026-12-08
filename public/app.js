@@ -1187,6 +1187,7 @@ async function renderRequests(body) {
   });
   body.append(form);
   syncKind();
+  if (admin) body.append(listasBox());
 
   const list = await fetch('/api/requests').then((r) => r.json()).catch(() => []);
   if (route().sub !== 'pedidos') return;
@@ -1226,6 +1227,45 @@ async function renderRequests(body) {
     }
     body.append(box);
   }
+}
+
+// Solo admin: los pedidos pendientes se mandan solos como una lista a TicoVibes Listas (Soulseek).
+// Allá salen como "Falta" para buscarlos con la lupa; la descarga se sigue escogiendo a mano.
+function listasBox() {
+  const enabled = el('input', { type: 'checkbox' });
+  const url = el('input', { type: 'text', placeholder: 'http://localhost:8765', maxlength: 200 });
+  const name = el('input', { type: 'text', placeholder: 'Pedidos TicoVibes', maxlength: 60 });
+  const msg = el('p', { class: 'card-sub' }, 'Cargando…');
+  const err = el('p', { class: 'error' });
+  const show = (d) => {
+    enabled.checked = d.enabled; url.value = d.url; name.value = d.name;
+    const st = d.status || {};
+    const when = st.at ? new Date(st.at).toLocaleTimeString('es-CR', { hour: 'numeric', minute: '2-digit' }) : '';
+    msg.textContent = !d.enabled ? 'Apagado: los pedidos no se mandan a Listas.'
+      : st.ok === true ? `Enviado a las ${when}: ${st.count} ${st.count === 1 ? 'pedido pendiente' : 'pedidos pendientes'} en la lista «${d.name}».`
+      : st.ok === false ? `${st.error} (${when}). Se reintenta solo cada 10 minutos.`
+      : 'Todavía no se ha enviado.';
+  };
+  const send = async (method, pathname, data) => {
+    err.textContent = '';
+    const r = await fetch(pathname, { method, headers: { 'Content-Type': 'application/json' }, body: data ? JSON.stringify(data) : undefined });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { err.textContent = d.error || 'No se pudo'; return; }
+    show(d);
+  };
+  fetch('/api/admin/listas').then((r) => r.json()).then(show).catch(() => { msg.textContent = 'No se pudo leer el ajuste.'; });
+  const save = async () => {
+    await send('PUT', '/api/admin/listas', { enabled: enabled.checked, url: url.value, name: name.value });
+    setTimeout(() => fetch('/api/admin/listas').then((r) => r.json()).then(show).catch(() => {}), 2500);
+  };
+  const box = el('div', { class: 'form req-form' }, el('h3', {}, 'Mandar a TicoVibes Listas'),
+    el('p', { class: 'card-sub' }, 'Los pedidos pendientes aparecen solos en una lista de TicoVibes Listas para buscarlos en Soulseek. Allá tú escoges qué descargar.'),
+    el('label', { class: 'check' }, enabled, ' Mandar los pedidos pendientes'),
+    el('label', {}, 'Dirección de Listas'), url, el('label', {}, 'Nombre de la lista'), name, msg, err,
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', onclick: save }, 'Guardar'),
+      el('button', { onclick: () => send('POST', '/api/admin/listas/sync') }, 'Enviar ahora')));
+  box.querySelectorAll('input[type=text]').forEach((i) => { i.style.width = '100%'; });
+  return box;
 }
 
 function artistRow(name, als) {
