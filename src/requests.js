@@ -66,6 +66,15 @@ class Requests {
     this.save(this.list().filter((x) => x.id !== id));
   }
 
+  // Marca que el pedido ya quedó en la lista de descargas de TicoVibes Listas (ver listas.js).
+  markListed(id) {
+    const list = this.list();
+    const r = list.find((x) => x.id === id);
+    if (!r || r.listed) return;
+    r.listed = true;
+    this.save(list);
+  }
+
   removeUser(userId) { this.save(this.list().filter((r) => r.userId !== userId)); }
   pendingCount() { return this.list().filter((r) => r.status === 'pendiente').length; }
 }

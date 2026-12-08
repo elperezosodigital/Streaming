@@ -16,6 +16,7 @@ const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
 const { Users } = require('./users');
 const { Requests } = require('./requests');
+const { Listas } = require('./listas');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
@@ -54,6 +55,9 @@ function loadConfig() {
     dataDir: path.resolve(root, process.env.DATA_DIR || cfg.dataDir || 'data'),
     // Radio en vivo: "radio": false la apaga (p. ej. el server demo para la revisión de Apple).
     // Las apps esconden la pestaña Radio cuando /api/setup dice radio: false.
+    // TicoVibes Listas (página del celular en el mismo server): los pedidos de música se agregan a la
+    // lista de descargas de quien los pidió. "listasUrl": "" lo apaga. Solo agrega; nada se descarga solo.
+    listasUrl: String(process.env.LISTAS_URL ?? cfg.listasUrl ?? 'http://127.0.0.1:8765'),
     radio: !/^(0|false|no|off)$/i.test(String(process.env.RADIO ?? cfg.radio ?? true)),
   };
 }
@@ -78,6 +82,7 @@ const online = new Online(config);
 const users = new Users(config);
 const mail = new Mail(config);
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
+const listas = new Listas({ url: config.listasUrl, requests });
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
@@ -1000,7 +1005,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   // ----- Pedidos de música -----
   if (p === '/api/requests' && req.method === 'GET') return sendJSON(res, 200, requests.visibleTo(user));
   if (p === '/api/requests' && req.method === 'POST') {
-    try { return sendJSON(res, 201, requests.create(user, await readBody(req))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+    try { const r = requests.create(user, await readBody(req)); listas.sincronizar(); return sendJSON(res, 201, r); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   m = /^\/api\/requests\/([a-f0-9]{12})$/.exec(p);
   if (m && req.method === 'PUT') {
@@ -1228,6 +1233,7 @@ async function main() {
   } else {
     console.log('ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...) y sin elegir calidad.');
   }
+  if (listas.activo) { console.log(`Pedidos de música -> TicoVibes Listas en ${config.listasUrl} (solo agrega a las listas).`); listas.start(); }
   if (!library.libraries.length) console.log('Aún no hay bibliotecas: créalas desde la pantalla "Bibliotecas" en el navegador.');
   await library.scan();
 
