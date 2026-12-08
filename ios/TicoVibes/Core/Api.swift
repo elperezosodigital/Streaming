@@ -16,6 +16,8 @@ enum ApiError: LocalizedError {
 enum ServerKind {
     case profiles([UserProfile])
     case needsSetup
+    /// Fuera de casa (por internet): se entra escribiendo usuario y contraseña, sin lista de perfiles.
+    case loginForm
 }
 
 /// Calidades que el usuario puede elegir para el video.
@@ -80,15 +82,21 @@ struct Api {
     // MARK: Cuentas
 
     func serverKind() async throws -> ServerKind {
-        struct Setup: Codable { let needsSetup: Bool }
+        struct Setup: Codable { let needsSetup: Bool; var loginForm: Bool? = nil }
         let setup: Setup = try await get("/api/setup", auth: false)
         if setup.needsSetup { return .needsSetup }
+        if setup.loginForm == true { return .loginForm }
         let users: [UserProfile] = try await get("/api/users", auth: false)
         return .profiles(users)
     }
 
     func login(userId: String, pin: String) async throws -> LoginResponse {
         try await send("/api/login", method: "POST", body: ["userId": userId, "pin": pin, "device": "iPhone"], auth: false)
+    }
+
+    /// Iniciar sesión por nombre (fuera de casa, donde no se ve la lista de perfiles).
+    func login(name: String, password: String) async throws -> LoginResponse {
+        try await send("/api/login", method: "POST", body: ["name": name, "pin": password, "device": "iPhone"], auth: false)
     }
 
     func setup(name: String, pin: String) async throws -> LoginResponse {
@@ -113,7 +121,11 @@ struct Api {
     /// La foto se ve sin sesión (sale en "¿Quién está viendo?").
     func avatarURL(_ path: String?) -> URL? {
         guard let path, !path.isEmpty else { return nil }
-        return URL(string: path, relativeTo: baseURL)?.absoluteURL
+        guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else { return nil }
+        // Por internet la foto solo sale con sesión: se manda el token en la dirección.
+        guard !token.isEmpty, var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        c.queryItems = (c.queryItems ?? []) + [URLQueryItem(name: "token", value: token)]
+        return c.url ?? url
     }
 
     func logout() async {

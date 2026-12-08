@@ -39,6 +39,8 @@ sealed interface ServerKind {
     data class Profiles(val users: List<UserProfile>) : ServerKind
     data object NeedsSetup : ServerKind
     data object Legacy : ServerKind
+    /** Fuera de casa (por internet): usuario y contraseña, sin lista de perfiles. */
+    data object LoginForm : ServerKind
 }
 
 /** Cliente del servidor TicoVibes (src/server.js). */
@@ -58,6 +60,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun serverKind(): ServerKind {
         val setup = runCatching { JSONObject(request("/api/setup", "GET", auth = false)) }.getOrNull()
         if (setup?.optBoolean("needsSetup") == true) return ServerKind.NeedsSetup
+        if (setup?.optBoolean("loginForm") == true) return ServerKind.LoginForm
         return try {
             val arr = org.json.JSONArray(request("/api/users", "GET", auth = false))
             ServerKind.Profiles((0 until arr.length()).map { UserProfile.fromJson(arr.getJSONObject(it)) })
@@ -72,6 +75,20 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val body = JSONObject().put("userId", userId).put("pin", pin).put("device", "App Android")
         val o = JSONObject(request("/api/login", "POST", body, auth = false))
         return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
+    }
+
+    /** Iniciar sesión por nombre (fuera de casa, donde no se ve la lista de perfiles). */
+    suspend fun loginByName(name: String, password: String): Login {
+        val body = JSONObject().put("name", name).put("pin", password).put("device", "App Android")
+        val o = JSONObject(request("/api/login", "POST", body, auth = false))
+        return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
+    }
+
+    /** Foto de perfil. Por internet solo sale con sesión, así que va el token en la dirección. */
+    fun avatarUrl(path: String): String {
+        val url = absolute(path) ?: path
+        if (token.isEmpty()) return url
+        return url + (if ('?' in url) "&" else "?") + "token=" + java.net.URLEncoder.encode(token, "UTF-8")
     }
 
     suspend fun setup(name: String, pin: String): Login {
@@ -324,7 +341,11 @@ class Api(serverUrl: String, private val password: String, private val token: St
                 }
                 404 -> throw NotFoundException()
                 in 200..299 -> conn.inputStream.bufferedReader().use { it.readText() }
-                else -> throw Exception("El servidor respondió $code")
+                else -> {
+                    // El servidor explica el problema en {"error": "..."} (p. ej. 403 o 429 al entrar).
+                    val msg = runCatching { JSONObject(conn.errorStream.bufferedReader().use { it.readText() }).optString("error") }.getOrNull()
+                    throw Exception(msg?.takeIf { it.isNotBlank() } ?: "El servidor respondió $code")
+                }
             }
         } finally {
             conn.disconnect()

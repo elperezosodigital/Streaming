@@ -152,6 +152,7 @@ async function showLogin() {
     setTimeout(() => name.focus(), 0);
     return;
   }
+  if (setup.loginForm) return showLoginForm(box, brand);
   const list = await fetch('/api/users').then((r) => r.json());
   const profiles = el('div', { class: 'profiles' });
   const pinArea = el('div');
@@ -162,6 +163,35 @@ async function showLogin() {
   box.append(brand, el('h2', { style: 'font-size:22px' }, '¿Quién está viendo?'), profiles, pinArea);
   const first = profiles.querySelector('button');
   if (first) first.focus();
+}
+
+// Fuera de casa (por internet): iniciar sesión con usuario y contraseña, sin mostrar la lista de perfiles ni las fotos.
+function showLoginForm(box, brand) {
+  const name = el('input', { type: 'text', placeholder: 'Usuario', autocomplete: 'username', autocapitalize: 'off', style: 'letter-spacing:0' });
+  const pass = el('input', { type: 'password', placeholder: 'Contraseña', autocomplete: 'current-password', style: 'letter-spacing:0' });
+  const err = el('p', { class: 'error', role: 'alert' });
+  const btn = el('button', { class: 'primary', type: 'submit' }, 'Entrar');
+  const form = el('form', { class: 'login-box' },
+    el('strong', {}, 'Iniciar sesión'),
+    el('span', { class: 'card-sub' }, 'Estás fuera de casa: escribe tu usuario y tu contraseña de TicoVibes.'),
+    name, pass, err, btn,
+    el('span', { class: 'card-sub' }, '¿Olvidaste tu contraseña? Pídele al administrador que te la cambie.'));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    err.textContent = '';
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.value.trim(), pin: pass.value, device: navigator.userAgent.slice(0, 60) }) });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) { err.textContent = body.error || 'No se pudo entrar'; pass.value = ''; pass.focus(); return; }
+      if (body.user && body.user.theme) applyTheme(body.user.theme);
+      box.hidden = true;
+      load();
+    } finally { btn.disabled = false; }
+  });
+  box.append(brand, form);
+  setTimeout(() => name.focus(), 0);
 }
 
 async function pickUser(u, pinArea) {

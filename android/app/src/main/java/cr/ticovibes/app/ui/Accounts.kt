@@ -245,6 +245,47 @@ fun SetupScreen(api: Api, onLoggedIn: (Login) -> Unit) {
     }
 }
 
+/** Fuera de casa: usuario y contraseña (no se muestra la lista de perfiles ni las fotos). */
+@Composable
+fun LoginFormScreen(api: Api, onLoggedIn: (Login) -> Unit, onChangeServer: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(24.dp))
+        Text("Iniciar sesión", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Estás fuera de casa: escribe tu usuario y tu contraseña de TicoVibes.", color = CR.Texto2)
+        Spacer(Modifier.height(20.dp))
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()) {
+            OutlinedTextField(name, { name = it.take(30) }, label = { Text("Usuario") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(password, { password = it.take(64) }, label = { Text("Contraseña") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done), modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(18.dp))
+            if (busy) CircularProgressIndicator(color = CR.Rojo)
+            else TvButton("Entrar", Icons.Filled.ArrowForward, modifier = Modifier.fillMaxWidth()) {
+                if (name.isBlank() || password.isEmpty()) { error = "Escribe tu usuario y tu contraseña"; return@TvButton }
+                busy = true; error = null
+                scope.launch {
+                    try { onLoggedIn(api.loginByName(name.trim(), password)) }
+                    catch (e: AuthException) { error = "Usuario o contraseña incorrectos"; password = "" }
+                    catch (e: Exception) { error = e.message ?: "No se pudo entrar" }
+                    finally { busy = false }
+                }
+            }
+            error?.let { Spacer(Modifier.height(10.dp)); Text(it, color = MaterialTheme.colorScheme.error) }
+            Spacer(Modifier.height(16.dp))
+            Text("¿Olvidaste tu contraseña? Pídele al administrador que te la cambie.", color = CR.Texto2, fontSize = 13.sp)
+            Spacer(Modifier.height(16.dp))
+            TvButton("Cambiar servidor", Icons.Filled.Dns, primary = false, modifier = Modifier.fillMaxWidth(), onClick = onChangeServer)
+        }
+    }
+}
+
 /** Selector de los 5 temas, con una muestra de cada uno. */
 @Composable
 fun ThemePicker(selected: String, onPick: (TicoPalette) -> Unit) {
@@ -280,7 +321,7 @@ private fun Modifier.horizontalScrollCompat(): Modifier =
 fun Avatar(user: UserProfile, api: Api, size: androidx.compose.ui.unit.Dp) {
     Box(Modifier.size(size).clip(CircleShape).background(profileColor(user)), Alignment.Center) {
         Text(user.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.45f).sp)
-        user.avatar?.let { a -> AsyncImage(api.baseUrl + a, user.name, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+        user.avatar?.let { a -> AsyncImage(api.avatarUrl(a), user.name, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
     }
 }
 

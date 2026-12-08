@@ -11,7 +11,7 @@ struct ProfilesView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 28) {
-                    Text("¿Quién está viendo?").font(.largeTitle.weight(.bold)).foregroundStyle(pal.fg).padding(.top, 40)
+                    Text(isLoginForm ? "Iniciar sesión" : "¿Quién está viendo?").font(.largeTitle.weight(.bold)).foregroundStyle(pal.fg).padding(.top, 40)
                     switch kind {
                     case .none:
                         if let error {
@@ -22,6 +22,8 @@ struct ProfilesView: View {
                         }
                     case .needsSetup:
                         SetupForm()
+                    case .loginForm:
+                        LoginForm()
                     case let .profiles(users):
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 20)], spacing: 24) {
                             ForEach(users) { u in
@@ -42,6 +44,8 @@ struct ProfilesView: View {
         }
         .task { await load() }
     }
+
+    private var isLoginForm: Bool { if case .loginForm? = kind { return true } else { return false } }
 
     private func load() async {
         error = nil
@@ -288,6 +292,46 @@ struct SetupForm: View {
             }
             .buttonStyle(TicoButtonStyle(palette: pal))
             .disabled(name.isEmpty || pin.count < 4)
+        }
+    }
+}
+
+/// Fuera de casa: usuario y contraseña (no se muestra la lista de perfiles ni las fotos).
+struct LoginForm: View {
+    @State private var name = ""
+    @State private var password = ""
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        VStack(spacing: 14) {
+            Text("Estás fuera de casa: escribe tu usuario y tu contraseña de TicoVibes.")
+                .foregroundStyle(pal.muted).multilineTextAlignment(.center)
+            TextField("Usuario", text: $name)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
+                .padding(12).background(pal.panel, in: RoundedRectangle(cornerRadius: 8)).foregroundStyle(pal.fg)
+            SecureField("Contraseña", text: $password)
+                .textContentType(.password)
+                .padding(12).background(pal.panel, in: RoundedRectangle(cornerRadius: 8)).foregroundStyle(pal.fg)
+            if let error { Text(error).foregroundStyle(.red).font(.callout).multilineTextAlignment(.center) }
+            Button("Entrar") {
+                busy = true
+                Task {
+                    defer { busy = false }
+                    do {
+                        AppModel.shared.signedIn(try await AppModel.shared.api.login(name: name.trimmingCharacters(in: .whitespaces), password: password))
+                    } catch ApiError.unauthorized {
+                        error = "Usuario o contraseña incorrectos"; password = ""
+                    } catch {
+                        self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+                    }
+                }
+            }
+            .buttonStyle(TicoButtonStyle(palette: pal))
+            .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+            Text("¿Olvidaste tu contraseña? Pídele al administrador que te la cambie.")
+                .font(.footnote).foregroundStyle(pal.muted).multilineTextAlignment(.center)
         }
     }
 }

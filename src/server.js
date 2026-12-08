@@ -224,6 +224,8 @@ async function handlePublic(req, res, url, publicMode = false) {
   if (p === '/api/setup' && req.method === 'GET') {
     // Las apps guardan estas direcciones y se cambian solas: casa -> Tailscale (todo) -> internet (solo música).
     const info = { needsSetup: users.needsSetup };
+    // Desde internet no se muestra "¿Quién está viendo?": se entra escribiendo usuario y contraseña.
+    if (publicMode) info.loginForm = true;
     if (!config.radio) info.radio = false;
     if (config.publicUrl) info.publicUrl = config.publicUrl;
     if (config.privateUrl) info.privateUrl = config.privateUrl;
@@ -245,9 +247,11 @@ async function handlePublic(req, res, url, publicMode = false) {
   if (p === '/api/users' && req.method === 'GET') {
     return sendJSON(res, 200, users.list().map((u) => users.public(u))), true;
   }
-  // La foto de perfil se ve sin entrar (sale en "¿Quién está viendo?").
+  // La foto de perfil se ve sin entrar en la casa (sale en "¿Quién está viendo?").
+  // Desde internet solo con una sesión abierta: las fotos de la familia no quedan a la vista de cualquiera.
   const av = /^\/api\/users\/([a-f0-9]{12})\/avatar$/.exec(p);
   if (av && req.method === 'GET') {
+    if (publicMode && !users.fromToken(tokenOf(req, url))) return sendJSON(res, 404, { error: 'Sin foto' }), true;
     const found = users.avatarFile(av[1]);
     if (!found) return sendJSON(res, 404, { error: 'Sin foto' }), true;
     const data = fs.readFileSync(found.file);
@@ -265,14 +269,15 @@ async function handlePublic(req, res, url, publicMode = false) {
     // Desde internet (Cloudflare) solo entran perfiles con PIN: sin esto, cualquiera que abra la dirección
     // podría entrar al perfil de un familiar y hasta ponerle un PIN propio (auditoría n.º 1, hallazgo 1).
     if (user && publicMode && !user.hash) {
-      return sendJSON(res, 403, { error: 'Este perfil necesita PIN para entrar desde fuera de casa', needsPin: true }), true;
+      return sendJSON(res, 403, { error: 'Este perfil necesita contraseña para entrar desde fuera de casa. Póntela desde la casa o por Tailscale.', needsPin: true }), true;
     }
     const token = user && users.login(user.id, body.pin ?? body.password ?? '', body.device);
     if (!token) {
       noteLoginFail(who);
       if (user) noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
       await new Promise((r) => setTimeout(r, 400)); // frena intentos repetidos
-      return sendJSON(res, 401, { error: 'PIN incorrecto' }), true;
+      // Desde internet no se dice si el usuario existe: el mismo mensaje para nombre o contraseña.
+      return sendJSON(res, 401, { error: publicMode ? 'Usuario o contraseña incorrectos' : 'PIN incorrecto' }), true;
     }
     loginFails.delete(who);
     loginFails.delete(profileKey(user.id));
@@ -582,7 +587,8 @@ function publicAllowed(req, p) {
   // Página para bajar la app (teléfono y Fire TV): pública, para instalarla desde cualquier lado.
   if (p === '/apps' || p === '/apps/' || p === '/tv' || p === '/app/android.apk' || p === '/api/app/android') return m === 'GET' || m === 'HEAD';
   if (p === '/api/setup') return m === 'GET'; // crear el primer administrador solo desde casa
-  if (p === '/api/users' || p === '/api/login' || p === '/api/logout') return true;
+  // La lista de perfiles no sale a internet (se entra con usuario y contraseña); la foto sí, pero solo con sesión.
+  if (p === '/api/login' || p === '/api/logout') return true;
   if (p === '/api/me' || p === '/api/me/alexa' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
   if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos de música
   // Radio en vivo: escuchar sí; agregar o buscar emisoras solo desde casa.
