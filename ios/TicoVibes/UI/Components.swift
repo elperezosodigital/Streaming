@@ -27,7 +27,12 @@ struct ServerImage: View {
         let pal = AppModel.shared.palette
         AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
             switch phase {
-            case let .success(img): img.resizable().aspectRatio(contentMode: contentMode)
+            case let .success(img):
+                // La imagen se dibuja encima de un espacio flexible: así una imagen ancha (2,4:1) llena su
+                // lugar recortada y no empuja la pantalla hacia los lados.
+                Color.clear
+                    .overlay { img.resizable().aspectRatio(contentMode: contentMode) }
+                    .clipped()
             default:
                 ZStack {
                     LinearGradient(colors: [color(for: title, pal), pal.panel], startPoint: .topLeading, endPoint: .bottomTrailing)

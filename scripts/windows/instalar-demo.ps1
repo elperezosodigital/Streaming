@@ -48,7 +48,7 @@ function Bajar($url, $destino) {
   if ((Test-Path $destino) -and (Get-Item $destino).Length -gt 0) { Write-Host "  ya está: $(Split-Path $destino -Leaf)"; return }
   New-Item -ItemType Directory -Force -Path (Split-Path $destino) | Out-Null
   Write-Host "  bajando $(Split-Path $destino -Leaf)…"
-  & curl.exe -L --fail --retry 3 -s -S -o "$destino.part" $url
+  & curl.exe -L --fail --retry 3 -s -S -A 'TicoVibes-demo/1.0' -o "$destino.part" $url
   if ($LASTEXITCODE -ne 0) { Remove-Item "$destino.part" -ErrorAction SilentlyContinue; Write-Warning "No se pudo bajar $url"; return }
   Move-Item -Force "$destino.part" $destino
 }
@@ -109,12 +109,47 @@ try {
   }
 } catch { Write-Warning "No se pudo leer la lista de Musopen: $_" }
 
+Paso 'Etiquetas y portadas de la música'
+# Los FLAC de Musopen traen todos el mismo álbum ("Musopen Kickstarter Project"): se les pone el compositor y
+# la obra para que salgan como tres álbumes. Se hace una sola vez por carpeta (archivo .etiquetas-ok).
+function Etiquetar($dir, $artista, $album) {
+  $marca = Join-Path $dir '.etiquetas-ok'
+  if ((Test-Path $marca) -or -not (Test-Path $dir)) { return }
+  foreach ($f in Get-ChildItem $dir -Filter *.flac) {
+    $n = [int]$f.BaseName.Substring(0, 2)
+    $titulo = $f.BaseName.Substring(3)
+    $tmp = "$($f.FullName).tmp.flac"
+    & $ffmpeg -v error -y -i $f.FullName -map 0:a -c copy -map_metadata -1 -metadata "title=$titulo" -metadata "artist=$artista" `
+      -metadata "album_artist=$artista" -metadata "album=$album" -metadata "track=$n" $tmp
+    if ($LASTEXITCODE -eq 0) { Move-Item -Force $tmp $f.FullName } else { Remove-Item $tmp -ErrorAction SilentlyContinue; Write-Warning "No se pudo etiquetar $($f.Name)" }
+  }
+  New-Item -ItemType File -Force -Path $marca | Out-Null
+}
+# Retratos de dominio público (Wikimedia Commons) como portada de cada obra.
+$retratos = @{
+  'Edvard Grieg' = 'https://upload.wikimedia.org/wikipedia/commons/c/c0/Edvard_Grieg_%281888%29_by_Elliot_and_Fry_-_02.jpg'
+  'Wolfgang Amadeus Mozart' = 'https://upload.wikimedia.org/wikipedia/commons/1/1e/Wolfgang-amadeus-mozart_1.jpg'
+  'Felix Mendelssohn' = 'https://upload.wikimedia.org/wikipedia/commons/8/87/Mendelssohn_Bartholdy.jpg'
+}
+foreach ($o in $obras) {
+  $dir = Join-Path $mus "$($o.Artista)\$($o.Album)"
+  Etiquetar $dir $o.Artista $o.Album
+  if (Test-Path $dir) { Bajar $retratos[$o.Artista] (Join-Path $dir 'cover.jpg') }
+}
+# Portada de la banda sonora: un cuadro de la película Tears of Steel.
+$tos = Join-Path $pel 'Tears of Steel (2012)\Tears of Steel (2012).mov'
+$tosCover = Join-Path $ost 'cover.jpg'
+if ((Test-Path $tos) -and -not (Test-Path $tosCover)) {
+  & $ffmpeg -v error -y -ss 200 -i $tos -frames:v 1 -vf 'crop=ih:ih,scale=800:800' $tosCover
+}
+
 Paso 'Créditos'
 @'
 Contenido libre de derechos usado SOLO para la revisión de Apple:
 - Big Buck Bunny, Sintel, Tears of Steel y Caminandes: (c) Blender Foundation, CC BY 3.0 (blender.org).
 - Banda sonora de Tears of Steel: (c) Joram Letwory, CC BY-ND 3.0.
 - Grieg, Mozart y Mendelssohn: grabaciones de Musopen, dominio público (archive.org/details/MusopenCollectionAsFlac).
+- Portadas de música clásica: retratos de dominio público de Wikimedia Commons.
 '@ | Set-Content -Encoding UTF8 (Join-Path $Carpeta 'CREDITOS.txt')
 
 Paso 'Configuración'
