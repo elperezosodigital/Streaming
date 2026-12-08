@@ -65,7 +65,8 @@ jobs:
           BID=$(plutil -extract CFBundleIdentifier raw -o - $APP/Info.plist)
           RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "import json,sys;r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform']=='iOS' and x['isAvailable']];print(r[-1]['identifier'])")
           TYPES=$(xcrun simctl list devicetypes -j)
-          pick() { echo "$TYPES" | python3 -c "import json,sys,re;t=[d for d in json.load(sys.stdin)['devicetypes'] if re.search(sys.argv[1],d['name'])];print(t[-1]['identifier'])" "$1"; }
+          # El modelo más nuevo que coincida (número más alto): iPhone 17 Pro Max = 6,9" (1320 x 2868).
+          pick() { echo "$TYPES" | python3 -c "import json,sys,re;t=[d for d in json.load(sys.stdin)['devicetypes'] if re.search(sys.argv[1],d['name'])];t.sort(key=lambda d:[int(x) for x in re.findall(r'\d+',d['name'])]);print(t[-1]['identifier'],file=sys.stderr);print(t[-1]['identifier'])" "$1"; }
           mkdir -p capturas
           for dev in "iphone:iPhone [0-9]+ Pro Max" "ipad:iPad Pro 13"; do
             NAME=${dev%%:*}; TYPE=$(pick "${dev#*:}")
