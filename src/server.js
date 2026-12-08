@@ -20,6 +20,7 @@ const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
 const { Radio } = require('./radio');
+const { Mail } = require('./mail');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -75,6 +76,7 @@ const library = new Library({ libraries: libStore.get('list') });
 const optimizer = new Optimizer(config);
 const online = new Online(config);
 const users = new Users(config);
+const mail = new Mail(config);
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
@@ -167,7 +169,7 @@ function sessionCookie(token, req) {
 
 function loginResponse(res, req, user, token) {
   res.setHeader('Set-Cookie', sessionCookie(token, req));
-  return sendJSON(res, 200, { token, user: users.public(user) });
+  return sendJSON(res, 200, { token, user: users.private(user) });
 }
 
 // Bloqueo de PIN:
@@ -199,6 +201,27 @@ function noteLoginFail(key, max = CONN_MAX_FAILS) {
     // Limpiar sin soltar los bloqueos de perfil que siguen vigentes.
     for (const [k, v] of loginFails) if (!(k.startsWith('u:') && v.until > Date.now())) loginFails.delete(k);
   }
+}
+
+// Límite de pedidos de "olvidé mi contraseña" (por conexión y por persona), para no mandar correos sin fin.
+const forgotHits = new Map();
+function noteForgot(key, max, windowMs) {
+  const now = Date.now();
+  const hits = (forgotHits.get(key) || []).filter((t) => now - t < windowMs);
+  if (hits.length >= max) { forgotHits.set(key, hits); return false; }
+  hits.push(now);
+  forgotHits.set(key, hits);
+  if (forgotHits.size > 5000) forgotHits.clear();
+  return true;
+}
+// Dirección para el link del correo. Nunca sale de la cabecera Host (alguien podría poner la suya y robar el link):
+// la de internet (publicUrl) si existe; si no, la de la casa.
+function resetBase() {
+  if (config.publicUrl) return String(config.publicUrl).replace(/\/+$/, '');
+  return lanUrls()[0] || `http://localhost:${config.port}`;
+}
+function escapeHtml(t) {
+  return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 // Direcciones de la casa (Wi-Fi/cable) de esta PC, para que las apps la encuentren aunque tengan
@@ -282,6 +305,48 @@ async function handlePublic(req, res, url, publicMode = false) {
     loginFails.delete(who);
     loginFails.delete(profileKey(user.id));
     return loginResponse(res, req, user, token), true;
+  }
+  // ----- Recuperar la contraseña por correo (Resend) -----
+  if (p === '/api/password/forgot' && req.method === 'POST') {
+    if (!mail.configured) {
+      return sendJSON(res, 503, { error: 'Este servidor todavía no puede mandar correos. Pídele al administrador que te cambie la contraseña.' }), true;
+    }
+    const who = clientKey(req, publicMode);
+    if (!noteForgot(`ip:${who}`, 5, 3600000)) return sendJSON(res, 429, { error: 'Demasiados pedidos. Espera un rato.' }), true;
+    const body = await readBody(req);
+    const user = users.findForReset(body.user ?? body.name ?? body.email);
+    // Siempre la misma respuesta: así no se puede averiguar qué usuarios o correos existen.
+    const answer = { ok: true, message: 'Si el usuario existe y tiene un correo puesto, te mandamos un link. Revisa tu correo (y la carpeta de spam).' };
+    if (user && user.email && noteForgot(`u:${user.id}`, 1, 2 * 60000)) {
+      const link = `${resetBase()}/#/recuperar/${users.createReset(user.id)}`;
+      mail.send({
+        to: user.email,
+        subject: 'Recupera tu contraseña de TicoVibes',
+        text: `Hola, ${user.name}:\n\nPara poner una contraseña nueva en TicoVibes, abre este link:\n${link}\n\n` +
+          'El link sirve una sola vez y vence en 30 minutos. Si no lo pediste, ignora este correo: tu contraseña no cambia.\n\nTicoVibes',
+        html: `<p>Hola, ${escapeHtml(user.name)}:</p><p>Para poner una contraseña nueva en TicoVibes, toca este botón:</p>` +
+          `<p><a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;background:#ce1126;color:#fff;text-decoration:none;border-radius:6px">Poner contraseña nueva</a></p>` +
+          `<p>O copia este link: ${escapeHtml(link)}</p><p>El link sirve una sola vez y vence en 30 minutos. Si no lo pediste, ignora este correo: tu contraseña no cambia.</p>`,
+      }).catch((err) => console.error('[correo]', err.message));
+    }
+    return sendJSON(res, 200, answer), true;
+  }
+  if (p === '/api/password/reset') {
+    const who = clientKey(req, publicMode);
+    if (isLocked(who)) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
+    const body = req.method === 'POST' ? await readBody(req) : {};
+    const token = req.method === 'POST' ? body.token : url.searchParams.get('token');
+    const user = users.resetUser(token);
+    if (!user) {
+      noteLoginFail(who);
+      return sendJSON(res, 400, { error: 'El link venció o ya se usó. Pide otro.' }), true;
+    }
+    if (req.method === 'GET') return sendJSON(res, 200, { name: user.name, isAdmin: !!user.admin }), true;
+    try {
+      users.useReset(token, body.pin ?? body.password ?? '');
+      loginFails.delete(profileKey(user.id));
+      return sendJSON(res, 200, { ok: true, name: user.name }), true;
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }), true; }
   }
   if (p === '/api/logout' && req.method === 'POST') {
     const token = tokenOf(req, url);
@@ -589,6 +654,8 @@ function publicAllowed(req, p) {
   if (p === '/api/setup') return m === 'GET'; // crear el primer administrador solo desde casa
   // La lista de perfiles no sale a internet (se entra con usuario y contraseña); la foto sí, pero solo con sesión.
   if (p === '/api/login' || p === '/api/logout') return true;
+  if (p === '/api/password/forgot') return m === 'POST'; // recuperar la contraseña por correo
+  if (p === '/api/password/reset') return m === 'GET' || m === 'POST';
   if (p === '/api/me' || p === '/api/me/alexa' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
   if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos de música
   // Radio en vivo: escuchar sí; agregar o buscar emisoras solo desde casa.
@@ -639,7 +706,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (needsAdmin(p, req.method) && !user.admin) return sendJSON(res, 403, { error: 'Solo el administrador puede hacer esto' });
 
   // ----- Mi usuario -----
-  if (p === '/api/me' && req.method === 'GET') return sendJSON(res, 200, users.public(user));
+  if (p === '/api/me' && req.method === 'GET') return sendJSON(res, 200, users.private(user));
   if (p === '/api/me/alexa') {
     if (req.method === 'POST') return sendJSON(res, 200, { code: newAlexaCode(user.id), expiresIn: 600, linked: alexaLinksOf(user.id).length });
     if (req.method === 'DELETE') { for (const k of alexaLinksOf(user.id)) alexaLinks.delete(k); return sendJSON(res, 200, { linked: 0 }); }
@@ -649,6 +716,19 @@ async function handle(req, res, { publicMode = false } = {}) {
     const body = await readBody(req);
     const changes = {};
     if (body.theme != null) changes.theme = body.theme;
+    // El correo sirve para recuperar la contraseña: cambiarlo pide lo mismo que cambiar el PIN.
+    const emailChanged = body.email !== undefined &&
+      (users.validateEmail(body.email).email ?? String(body.email)) !== (user.email || '');
+    if (emailChanged) {
+      if (publicMode && !user.hash) {
+        return sendJSON(res, 403, { error: 'Para poner tu correo, entra desde la casa o por Tailscale' });
+      }
+      if (user.hash && body.pin === undefined && body.password === undefined &&
+          !users.checkCredentials(user.name, body.currentPin ?? body.currentPassword ?? '')) {
+        return sendJSON(res, 403, { error: 'Para cambiar el correo escribe tu contraseña actual' });
+      }
+      changes.email = body.email;
+    }
     if (body.pin !== undefined || body.password !== undefined) {
       // Un perfil sin PIN no puede ponerse uno desde internet: así nadie de afuera deja a su dueño sin entrar.
       if (publicMode && !user.hash) {
@@ -661,17 +741,17 @@ async function handle(req, res, { publicMode = false } = {}) {
       changes.password = body.pin ?? body.password;
       changes.keepToken = tokenOf(req, url);
     }
-    try { return sendJSON(res, 200, users.public(users.update(user.id, changes))); }
+    try { return sendJSON(res, 200, users.private(users.update(user.id, changes))); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
 
   // ----- Administración de usuarios -----
-  if (p === '/api/admin/users' && req.method === 'GET') return sendJSON(res, 200, users.list().map((u) => users.public(u)));
+  if (p === '/api/admin/users' && req.method === 'GET') return sendJSON(res, 200, users.list().map((u) => users.private(u)));
   if (p === '/api/admin/users' && req.method === 'POST') {
     const body = await readBody(req);
     try {
-      const created = users.create({ name: body.name, password: body.pin || body.password, admin: !!body.isAdmin, theme: body.theme });
-      return sendJSON(res, 201, users.public(created));
+      const created = users.create({ name: body.name, password: body.pin || body.password, admin: !!body.isAdmin, theme: body.theme, email: body.email });
+      return sendJSON(res, 201, users.private(created));
     } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
   // ----- Foto de perfil: la propia, o la de cualquiera si eres administrador -----
@@ -690,7 +770,8 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (body.theme != null) changes.theme = body.theme;
     if (body.isAdmin != null) changes.admin = body.isAdmin;
     if (body.pin !== undefined) changes.password = body.pin;
-    try { return sendJSON(res, 200, users.public(users.update(mu[1], changes))); }
+    if (body.email !== undefined) changes.email = body.email;
+    try { return sendJSON(res, 200, users.private(users.update(mu[1], changes))); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
   if (mu && req.method === 'DELETE') {
@@ -732,7 +813,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   // ----- Bibliotecas (pantalla de administración) -----
   if (p === '/api/libraries' && req.method === 'GET') {
     return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status, relocation,
-      metadata: { ...online.publicSettings(), status: online.status }, types: TYPE_LABELS });
+      metadata: { ...online.publicSettings(), status: online.status }, mail: mail.publicSettings(), types: TYPE_LABELS });
   }
   if (p === '/api/libraries' && req.method === 'POST') {
     const body = await readBody(req);
@@ -770,6 +851,18 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
 
   // ----- Metadatos de internet (TMDB y MusicBrainz) -----
+  // Correo (Resend) para recuperar contraseñas: solo el administrador.
+  if (p === '/api/admin/mail' && req.method === 'PUT') {
+    try { return sendJSON(res, 200, mail.saveSettings(await readBody(req))); }
+    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  if (p === '/api/admin/mail/test' && req.method === 'POST') {
+    if (!user.email) return sendJSON(res, 400, { error: 'Primero pon tu correo en tu perfil' });
+    try {
+      await mail.send({ to: user.email, subject: 'Prueba de TicoVibes', text: '¡Pura vida! Si te llegó este correo, TicoVibes ya puede mandar links para recuperar la contraseña.' });
+      return sendJSON(res, 200, { ok: true, to: user.email });
+    } catch (err) { return sendJSON(res, 502, { error: err.message }); }
+  }
   if (p === '/api/metadata' && req.method === 'GET') {
     return sendJSON(res, 200, { ...online.publicSettings(), status: online.status });
   }

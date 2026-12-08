@@ -46,10 +46,17 @@ function imageType(buf) {
   return null;
 }
 
+const RESET_MINUTES = 30;
+const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const sha256 = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+
 class Users {
   constructor({ dataDir }) {
     this.store = new JsonStore(path.join(dataDir, 'users.json'));
     this.sessions = new JsonStore(path.join(dataDir, 'sessions.json'));
+    // Links para recuperar la contraseña: se guarda solo el hash del token, vence en 30 minutos y sirve una vez.
+    this.resets = new JsonStore(path.join(dataDir, 'resets.json'));
+    for (const [h, r] of Object.entries(this.resets.all())) if (r.expires < Date.now()) this.resets.delete(h);
     this.avatarDir = path.join(dataDir, 'avatars');
     if (!this.store.get('list')) this.store.set('list', []);
     // Limpiar sesiones vencidas.
@@ -69,6 +76,51 @@ class Users {
     // avatar: URL de la foto de perfil (cambia con cada foto nueva, así no se queda la vieja en caché) o null.
     return { id: u.id, name: u.name, color: u.color, theme: u.theme, isAdmin: !!u.admin, hasPin: !!u.hash,
       avatar: u.avatar ? `/api/users/${u.id}/avatar?v=${u.avatar.v}` : null };
+  }
+
+  // Lo que ve la misma persona (o el administrador): además, su correo para recuperar la contraseña.
+  private(u) { return { ...this.public(u), email: u.email || null }; }
+
+  // ---------- Correo y recuperar la contraseña ----------
+  validateEmail(email) {
+    const e = String(email || '').trim().toLowerCase();
+    if (!e) return { email: '' };
+    if (e.length > 120 || !EMAIL_RE.test(e)) return { error: 'Ese correo no parece válido' };
+    return { email: e };
+  }
+
+  // Por nombre de usuario o por correo.
+  findForReset(who) {
+    const w = String(who || '').trim().toLowerCase();
+    if (!w) return null;
+    return this.list().find((u) => u.email && u.email === w) || this.findByName(w);
+  }
+
+  createReset(id) {
+    // Un link nuevo anula los anteriores de esa persona.
+    for (const [h, r] of Object.entries(this.resets.all())) if (r.userId === id) this.resets.delete(h);
+    const token = crypto.randomBytes(32).toString('hex');
+    this.resets.set(sha256(token), { userId: id, expires: Date.now() + RESET_MINUTES * 60000 });
+    this.resets.saveNow();
+    return token;
+  }
+
+  resetUser(token) {
+    if (!/^[a-f0-9]{64}$/.test(String(token || ''))) return null;
+    const r = this.resets.get(sha256(token));
+    if (!r || r.expires < Date.now()) return null;
+    return this.get(r.userId);
+  }
+
+  // Cambia la contraseña con el link: revisa el largo antes de gastar el link y cierra todas las sesiones.
+  useReset(token, password) {
+    const user = this.resetUser(token);
+    if (!user) throw Object.assign(new Error('El link venció o ya se usó. Pide otro.'), { status: 400 });
+    if (!password) throw Object.assign(new Error('Escribe la contraseña nueva'), { status: 400 });
+    const updated = this.update(user.id, { password });
+    for (const [h, r] of Object.entries(this.resets.all())) if (r.userId === user.id) this.resets.delete(h);
+    this.resets.saveNow();
+    return updated;
   }
 
   // ---------- Foto de perfil ----------
@@ -121,7 +173,7 @@ class Users {
     return null;
   }
 
-  create({ name, password, admin = false, theme }) {
+  create({ name, password, admin = false, theme, email }) {
     const err = this.validateName(name);
     if (err) throw Object.assign(new Error(err), { status: 400 });
     if (admin && !password) throw Object.assign(new Error('El administrador necesita contraseña'), { status: 400 });
@@ -137,6 +189,11 @@ class Users {
       createdAt: Date.now(),
     };
     if (password) Object.assign(user, hashPassword(password));
+    if (email) {
+      const v = this.validateEmail(email);
+      if (v.error) throw Object.assign(new Error(v.error), { status: 400 });
+      if (v.email) user.email = v.email;
+    }
     this.store.set('list', [...list, user]);
     this.store.saveNow();
     return user;
@@ -156,6 +213,11 @@ class Users {
       next.theme = changes.theme;
     }
     if (changes.admin != null) next.admin = !!changes.admin;
+    if (changes.email !== undefined) {
+      const v = this.validateEmail(changes.email);
+      if (v.error) throw Object.assign(new Error(v.error), { status: 400 });
+      if (v.email) next.email = v.email; else delete next.email;
+    }
     if (changes.password !== undefined) {
       const perr = changes.password ? pinError(changes.password, next.admin) : null;
       if (perr) throw Object.assign(new Error(perr), { status: 400 });
@@ -225,4 +287,4 @@ class Users {
   }
 }
 
-module.exports = { Users, THEMES, PIN_MIN, ADMIN_PIN_MIN };
+module.exports = { Users, THEMES, PIN_MIN, ADMIN_PIN_MIN, RESET_MINUTES };
