@@ -230,6 +230,25 @@ struct Api {
 
     func requests() async throws -> [MusicRequest] { try await get("/api/requests") }
 
+    // MARK: Bibliotecas (solo administrador): escanear cada una por separado
+
+    struct AdminLibrary: Decodable, Identifiable {
+        let id: String
+        let name: String
+        let type: String
+        let typeLabel: String?
+        let count: Int?
+        let shows: Int?
+    }
+    struct ScanStatus: Decodable { let scanning: Bool?; let library: String? }
+    struct AdminLibraries: Decodable { let libraries: [AdminLibrary]; let status: ScanStatus? }
+    func adminLibraries() async throws -> AdminLibraries { try await get("/api/libraries") }
+    /// Empieza a escanear una biblioteca en el servidor y contesta de una vez (no espera a que termine).
+    func scanLibrary(_ id: String) async throws {
+        struct Started: Decodable {}
+        let _: Started = try await send("/api/libraries/\(id)/scan?background=1", method: "POST", body: [:])
+    }
+
     // MARK: Alexa (vincular un Echo a este perfil)
 
     struct AlexaStatus: Codable { var linked: Int; var enabled: Bool?; var code: String?; var expiresIn: Int? }
