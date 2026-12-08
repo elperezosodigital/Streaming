@@ -60,3 +60,15 @@ La próxima auditoría empieza verificando lo que dice aquí.
 - Los tests y la guía del server demo (`docs/app-store/README.md`) usan PIN de administrador de 6 números.
 
 Pruebas: 83 de 83 (`npm test`).
+
+## Seguimiento (8-dic-2026): respuestas de Hernan
+
+- **Pregunta 1 → A, con usuario y contraseña.** Por el puerto público `GET /api/users` da 404 y `/api/setup`
+  anuncia `loginForm: true`; la web y las apps muestran «Iniciar sesión» (usuario + contraseña). La foto de
+  perfil por internet solo sale con sesión (cookie, Bearer o `?token=`). Usuario inexistente y contraseña mala
+  dan el mismo 401 «Usuario o contraseña incorrectos». En la casa sigue «¿Quién está viendo?».
+  Recuperar la contraseña por link: pendiente de cómo mandar el correo.
+- **Pregunta 2 → sí.** La corrida existió (5-dic 10:05 UTC, run 47507594346); su artefacto ya no aparece.
+  Hernan hace la llave nueva en la Mac (`docs/llave-android.md`) y actualiza los secretos.
+- **Pregunta 3 → sí.** La protección de `main` la pone Hernan en Settings → Branches (el proxy de Claude no
+  deja escribir la protección de rama). Verificar en la próxima auditoría.

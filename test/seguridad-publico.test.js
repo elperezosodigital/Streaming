@@ -76,7 +76,7 @@ after(async () => {
 test('hallazgo 1: por el puerto público un perfil sin PIN no entra (ni por id ni por nombre)', async () => {
   const byId = await raw(PUB, 'POST', '/api/login', { body: { userId: sinPin.id } });
   assert.strictEqual(byId.status, 403);
-  assert.match(byId.json.error, /necesita PIN para entrar desde fuera de casa/);
+  assert.match(byId.json.error, /necesita contraseña para entrar desde fuera de casa/);
   assert.strictEqual(byId.json.token, undefined);
   assert.strictEqual((await raw(PUB, 'POST', '/api/login', { body: { name: 'abuela' } })).status, 403);
   // Basic auth tampoco sirve de puerta trasera.
@@ -142,4 +142,29 @@ test('en el puerto de la casa CF-Connecting-IP no cuenta: no se salta el bloqueo
   const r = await raw(PORT, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '198.51.100.99' },
     body: { userId: a.id, pin: '1111' } });
   assert.strictEqual(r.status, 429, 'la conexión real (127.0.0.1) quedó bloqueada');
+});
+
+test('pregunta 1 (A): por internet se inicia sesión con usuario y contraseña, sin lista ni fotos', async () => {
+  assert.strictEqual((await raw(PUB, 'GET', '/api/setup')).json.loginForm, true);
+  assert.strictEqual((await raw(PORT, 'GET', '/api/setup')).json.loginForm, undefined, 'en la casa sigue la lista');
+  assert.strictEqual((await raw(PUB, 'GET', '/api/users')).status, 404);
+  assert.strictEqual((await raw(PORT, 'GET', '/api/users')).status, 200);
+  // Foto de perfil: por internet solo con sesión.
+  const auth = { Authorization: `Bearer ${adminToken}` };
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+  const up = await fetch(`http://127.0.0.1:${PORT}/api/admin/users/${conPin.id}/avatar`, { method: 'PUT',
+    headers: { ...auth, 'Content-Type': 'image/png' }, body: png });
+  assert.strictEqual(up.status, 200);
+  const avatar = `/api/users/${conPin.id}/avatar`;
+  assert.strictEqual((await raw(PUB, 'GET', avatar)).status, 404);
+  assert.strictEqual((await raw(PUB, 'GET', avatar, { headers: auth })).status, 200);
+  assert.strictEqual((await raw(PORT, 'GET', avatar)).status, 200);
+  // Usuario que no existe o contraseña mala: el mismo mensaje, para no revelar quién existe.
+  const noExiste = await raw(PUB, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '192.0.2.10' }, body: { name: 'Nadie', pin: '1234' } });
+  const mala = await raw(PUB, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '192.0.2.11' }, body: { name: 'Hijo', pin: '9999' } });
+  assert.strictEqual(noExiste.status, 401);
+  assert.strictEqual(mala.status, 401);
+  assert.strictEqual(noExiste.json.error, mala.json.error);
+  const ok = await raw(PUB, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '192.0.2.12' }, body: { name: 'hijo', pin: '1357' } });
+  assert.strictEqual(ok.status, 200);
 });

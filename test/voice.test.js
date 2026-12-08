@@ -195,7 +195,7 @@ test('flac para Alexa se pide como copia AAC estéreo', async () => {
 });
 
 test('PIN: 5 intentos fallidos bloquean por un rato', async () => {
-  const users = await (await fetch(`${vbase}/api/users`)).json();
+  const users = await (await fetch(`${base}/api/users`)).json();
   const login = (pin) => fetch(`${vbase}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.9' },
     body: JSON.stringify({ userId: users[0].id, pin }) });
   for (let i = 0; i < 5; i++) assert.strictEqual((await login('0000')).status, 401);

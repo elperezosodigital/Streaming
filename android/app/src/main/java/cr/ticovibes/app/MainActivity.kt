@@ -34,6 +34,7 @@ sealed interface Screen {
     data object Loading : Screen
     data class Profiles(val users: List<UserProfile>) : Screen
     data object Setup : Screen
+    data object LoginForm : Screen
     data object Home : Screen
     data class Movie(val id: String) : Screen
     data class Series(val key: String) : Screen
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
                             }
                             is Screen.Profiles -> ProfilesScreen(s.users, api, isTv, ::loggedIn) { stack.clear(); stack.add(Screen.Connect) }
                             Screen.Setup -> SetupScreen(api, ::loggedIn)
+                            Screen.LoginForm -> LoginFormScreen(api, ::loggedIn) { stack.clear(); stack.add(Screen.Connect) }
                             Screen.Home -> HomeScreen(
                                 library, loading, error, api, prefs, tab, { tab = it }, refreshTick, isTv, nav,
                                 onReload = ::reload,
@@ -153,7 +155,7 @@ class MainActivity : ComponentActivity() {
                                 Toast.makeText(this@MainActivity, "Descargando ${items.size} video(s) en ${qualityLabel(q)}", Toast.LENGTH_SHORT).show()
                             }, onCancel = { askQuality = null })
                         }
-                        if (stack.last() !is Screen.Connect && stack.last() !is Screen.Profiles && stack.last() != Screen.Setup) {
+                        if (stack.last() !is Screen.Connect && stack.last() !is Screen.Profiles && stack.last() != Screen.Setup && stack.last() != Screen.LoginForm) {
                             // En celular y tablet queda encima de la barra flotante de Radio, Explorar y Biblioteca.
                             val lift = if (!isTv && stack.last() == Screen.Home) 78.dp else 0.dp
                             MiniPlayer(musicPlayer, api, { startActivity(PlayerActivity.attachIntent(this@MainActivity)) },
@@ -271,6 +273,7 @@ class MainActivity : ComponentActivity() {
         when (kind) {
             is ServerKind.Profiles -> stack.add(Screen.Profiles(kind.users))
             ServerKind.NeedsSetup -> stack.add(Screen.Setup)
+            ServerKind.LoginForm -> stack.add(Screen.LoginForm)
             ServerKind.Legacy -> { stack.add(Screen.Home); reload() }
         }
     }
