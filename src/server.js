@@ -135,21 +135,27 @@ function tokenOf(req, url) {
   return url.searchParams.get('token') || parseCookies(req)[COOKIE] || null;
 }
 
-function currentUser(req, url) {
+function currentUser(req, url, publicMode = false) {
   const byToken = users.fromToken(tokenOf(req, url));
   if (byToken) return byToken;
   // Basic auth para clientes simples: usuario = nombre del perfil, contraseña = su PIN.
+  // Cuenta para el bloqueo de PIN igual que /api/login, y por internet no sirve para perfiles sin PIN.
   const header = req.headers.authorization || '';
   if (header.startsWith('Basic ')) {
     const [name, ...rest] = Buffer.from(header.slice(6), 'base64').toString().split(':');
     const pass = rest.join(':');
+    const who = clientKey(req, publicMode);
+    const named = users.findByName(name);
+    if (isLocked(who) || (named && isLocked(profileKey(named.id)))) return null;
     const user = users.checkCredentials(name, pass);
-    if (user) return user;
+    if (user && !(publicMode && !user.hash)) { loginFails.delete(who); return user; }
     // Compatibilidad: la contraseña única de config.json entra como el primer administrador.
     if (config.password && pass.length === config.password.length &&
         crypto.timingSafeEqual(Buffer.from(pass), Buffer.from(config.password))) {
       return users.list().find((u) => u.admin) || null;
     }
+    noteLoginFail(who);
+    if (named && named.hash) noteLoginFail(profileKey(named.id), PROFILE_MAX_FAILS);
   }
   return null;
 }
@@ -164,19 +170,35 @@ function loginResponse(res, req, user, token) {
   return sendJSON(res, 200, { token, user: users.public(user) });
 }
 
-// Bloqueo de PIN: 5 fallos seguidos desde la misma IP la bloquean 15 minutos.
-// Detrás de Cloudflare la IP real viene en CF-Connecting-IP (solo se le cree en conexiones locales, que es el túnel).
+// Bloqueo de PIN:
+// - por conexión: 5 fallos seguidos desde la misma IP la bloquean 15 minutos;
+// - por perfil: 10 fallos seguidos contra el mismo perfil (vengan de donde vengan) lo bloquean 15 minutos.
+//   Las sesiones ya abiertas (tele, celular) siguen funcionando: solo se frena entrar de nuevo.
+// La IP real de quien llega por Cloudflare viene en CF-Connecting-IP. Solo se le cree en el puerto público,
+// que es el único que usa el túnel: en el puerto de la casa, Tailscale serve también llega como 127.0.0.1
+// y desde ahí se podría inventar esa cabecera en cada intento para saltarse el bloqueo.
 const loginFails = new Map();
-function clientKey(req) {
+const CONN_MAX_FAILS = 5;
+const PROFILE_MAX_FAILS = 10;
+function clientKey(req, publicMode = false) {
   const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
-  return (local && req.headers['cf-connecting-ip']) || req.socket.remoteAddress || '?';
+  const cf = publicMode && local && req.headers['cf-connecting-ip'];
+  return cf ? `cf:${String(cf).slice(0, 64)}` : (req.socket.remoteAddress || '?');
 }
-function noteLoginFail(who) {
-  const f = loginFails.get(who) || { count: 0, until: 0 };
+function profileKey(id) { return `u:${id}`; }
+function isLocked(key) {
+  const f = loginFails.get(key);
+  return !!f && f.until > Date.now();
+}
+function noteLoginFail(key, max = CONN_MAX_FAILS) {
+  const f = loginFails.get(key) || { count: 0, until: 0 };
   f.count += 1;
-  if (f.count >= 5) { f.until = Date.now() + 15 * 60 * 1000; f.count = 0; }
-  loginFails.set(who, f);
-  if (loginFails.size > 5000) loginFails.clear();
+  if (f.count >= max) { f.until = Date.now() + 15 * 60 * 1000; f.count = 0; }
+  loginFails.set(key, f);
+  if (loginFails.size > 5000) {
+    // Limpiar sin soltar los bloqueos de perfil que siguen vigentes.
+    for (const [k, v] of loginFails) if (!(k.startsWith('u:') && v.until > Date.now())) loginFails.delete(k);
+  }
 }
 
 // Direcciones de la casa (Wi-Fi/cable) de esta PC, para que las apps la encuentren aunque tengan
@@ -197,7 +219,7 @@ function lanUrls() {
 }
 
 // Rutas que funcionan sin haber entrado.
-async function handlePublic(req, res, url) {
+async function handlePublic(req, res, url, publicMode = false) {
   const p = url.pathname;
   if (p === '/api/setup' && req.method === 'GET') {
     // Las apps guardan estas direcciones y se cambian solas: casa -> Tailscale (todo) -> internet (solo música).
@@ -233,20 +255,27 @@ async function handlePublic(req, res, url) {
     return res.end(data), true;
   }
   if (p === '/api/login' && req.method === 'POST') {
-    const who = clientKey(req);
-    const lock = loginFails.get(who);
-    if (lock && lock.until > Date.now()) {
-      return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
-    }
+    const who = clientKey(req, publicMode);
+    if (isLocked(who)) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
     const body = await readBody(req);
     const user = body.userId ? users.get(body.userId) : users.findByName(body.name);
+    if (user && isLocked(profileKey(user.id))) {
+      return sendJSON(res, 429, { error: 'Este perfil tuvo demasiados intentos. Espera unos minutos.' }), true;
+    }
+    // Desde internet (Cloudflare) solo entran perfiles con PIN: sin esto, cualquiera que abra la dirección
+    // podría entrar al perfil de un familiar y hasta ponerle un PIN propio (auditoría n.º 1, hallazgo 1).
+    if (user && publicMode && !user.hash) {
+      return sendJSON(res, 403, { error: 'Este perfil necesita PIN para entrar desde fuera de casa', needsPin: true }), true;
+    }
     const token = user && users.login(user.id, body.pin ?? body.password ?? '', body.device);
     if (!token) {
       noteLoginFail(who);
+      if (user) noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
       await new Promise((r) => setTimeout(r, 400)); // frena intentos repetidos
       return sendJSON(res, 401, { error: 'PIN incorrecto' }), true;
     }
     loginFails.delete(who);
+    loginFails.delete(profileKey(user.id));
     return loginResponse(res, req, user, token), true;
   }
   if (p === '/api/logout' && req.method === 'POST') {
@@ -584,8 +613,8 @@ async function handle(req, res, { publicMode = false } = {}) {
   // La voz usa su propio token y los enlaces firmados no llevan contraseña.
   if (await voice.route(req, res, url, { publicMode })) return;
   trackActivity(p, res);
-  if (await handlePublic(req, res, url)) return;
-  const user = currentUser(req, url);
+  if (await handlePublic(req, res, url, publicMode)) return;
+  const user = currentUser(req, url, publicMode);
   if (!user) return sendJSON(res, 401, { error: 'Elige tu usuario para entrar', needsLogin: true, needsSetup: users.needsSetup });
   if (publicMode && p === '/api/library') {
     // Desde internet solo se ve la música.
@@ -615,6 +644,10 @@ async function handle(req, res, { publicMode = false } = {}) {
     const changes = {};
     if (body.theme != null) changes.theme = body.theme;
     if (body.pin !== undefined || body.password !== undefined) {
+      // Un perfil sin PIN no puede ponerse uno desde internet: así nadie de afuera deja a su dueño sin entrar.
+      if (publicMode && !user.hash) {
+        return sendJSON(res, 403, { error: 'Para ponerle PIN a tu perfil, entra desde la casa o por Tailscale' });
+      }
       // Cambiar el propio PIN pide el actual (si tiene).
       if (user.hash && !users.checkCredentials(user.name, body.currentPin ?? body.currentPassword ?? '')) {
         return sendJSON(res, 403, { error: 'El PIN actual no es correcto' });

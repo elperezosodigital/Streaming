@@ -36,7 +36,7 @@ before(async () => {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
-  admin = (await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Admin', pin: '1234' }) })).json()).token;
+  admin = (await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json()).token;
   const u = await call('POST', '/api/admin/users', { token: admin, body: { name: 'Ana' } });
   ana = (await call('POST', '/api/login', { body: { userId: u.data.id } })).data.token;
 });

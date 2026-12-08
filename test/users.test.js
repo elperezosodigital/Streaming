@@ -54,7 +54,7 @@ test('primer arranque: hay que crear el administrador', async () => {
   assert.strictEqual((await call('GET', '/api/setup')).data.needsSetup, true);
   assert.strictEqual((await call('GET', '/api/library')).status, 401);
   assert.strictEqual((await call('POST', '/api/setup', { body: { name: 'Hernan' } })).status, 400, 'el admin necesita PIN');
-  const r = await call('POST', '/api/setup', { body: { name: 'Hernan', pin: '2468' } });
+  const r = await call('POST', '/api/setup', { body: { name: 'Hernan', pin: '246810' } });
   assert.strictEqual(r.status, 200);
   assert.strictEqual(r.data.user.isAdmin, true);
   assert.match(r.headers.get('set-cookie'), /tv_session=.*HttpOnly/);

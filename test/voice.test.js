@@ -16,7 +16,7 @@ const base = `http://127.0.0.1:${PORT}`;
 const vbase = `http://127.0.0.1:${VPORT}`;
 const TOKEN = 'secreto-de-prueba';
 const PASSWORD = '';
-const basic = { Authorization: 'Basic ' + Buffer.from('Hernan:1234').toString('base64') };
+const basic = { Authorization: 'Basic ' + Buffer.from('Hernan:123456').toString('base64') };
 const bearer = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
 let server;
 let root;
@@ -52,7 +52,7 @@ before(async () => {
     if (out.includes('listo') && out.includes('Puerto público')) resolve();
   }));
   // Primer arranque: se crea el administrador (con PIN) que usarán los reproductores.
-  const r = await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Hernan', pin: '1234' }) });
+  const r = await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Hernan', pin: '123456' }) });
   assert.strictEqual(r.status, 200);
 });
 
@@ -199,10 +199,10 @@ test('PIN: 5 intentos fallidos bloquean por un rato', async () => {
   const login = (pin) => fetch(`${vbase}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.9' },
     body: JSON.stringify({ userId: users[0].id, pin }) });
   for (let i = 0; i < 5; i++) assert.strictEqual((await login('0000')).status, 401);
-  assert.strictEqual((await login('1234')).status, 429, 'bloqueado aunque ahora acierte');
+  assert.strictEqual((await login('123456')).status, 429, 'bloqueado aunque ahora acierte');
   // Otra IP no queda bloqueada.
   const other = await fetch(`${vbase}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.7' },
-    body: JSON.stringify({ userId: users[0].id, pin: '1234' }) });
+    body: JSON.stringify({ userId: users[0].id, pin: '123456' }) });
   assert.strictEqual(other.status, 200);
 });
 

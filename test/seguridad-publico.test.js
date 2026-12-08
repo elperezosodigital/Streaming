@@ -1,0 +1,145 @@
+// Auditoría de seguridad n.º 1, hallazgo 1 (ticovibes/publico/perfil-sin-pin-tomado-desde-internet).
+// Prueba fija con pedidos crudos por socket contra el puerto público (el que sale a internet por Cloudflare):
+// un perfil sin PIN no entra ni se le puede poner PIN desde ahí; en la casa sigue igual.
+// También: largo mínimo del PIN, bloqueo por perfil y que CF-Connecting-IP solo cuente en el puerto público.
+'use strict';
+
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+const { spawn } = require('node:child_process');
+const net = require('node:net');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+let root;
+let server;
+const PORT = 23000 + Math.floor(Math.random() * 900);
+const PUB = PORT + 1000;
+
+// Pedido HTTP crudo por socket: así no hay cliente que "arregle" nada en el camino.
+function raw(port, method, p, { body, headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? '' : JSON.stringify(body);
+    const lines = [`${method} ${p} HTTP/1.1`, `Host: 127.0.0.1:${port}`, 'Connection: close'];
+    if (data) lines.push('Content-Type: application/json', `Content-Length: ${Buffer.byteLength(data)}`);
+    for (const [k, v] of Object.entries(headers)) lines.push(`${k}: ${v}`);
+    const sock = net.connect(port, '127.0.0.1', () => sock.write(`${lines.join('\r\n')}\r\n\r\n${data}`));
+    let buf = '';
+    sock.setEncoding('utf8');
+    sock.on('data', (d) => { buf += d; });
+    sock.on('error', reject);
+    sock.on('end', () => {
+      const status = Number(/^HTTP\/1\.1 (\d{3})/.exec(buf)?.[1]);
+      const text = buf.slice(buf.indexOf('\r\n\r\n') + 4);
+      // Puede venir en trozos (chunked): basta con buscar el JSON adentro.
+      const m = /\{[\s\S]*\}|\[[\s\S]*\]/.exec(text);
+      let json = null;
+      try { json = m ? JSON.parse(m[0]) : null; } catch { /* no era JSON */ }
+      resolve({ status, json });
+    });
+  });
+}
+
+let adminToken;
+let sinPin;
+let conPin;
+
+before(async () => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'ticovibes-seg-'));
+  fs.mkdirSync(path.join(root, 'Musica', 'Artista', 'Album'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'Musica', 'Artista', 'Album', '01 Uno.mp3'), '0123456789');
+  server = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
+    env: { ...process.env, PORT: String(PORT), PUBLIC_PORT: String(PUB), HOST: '127.0.0.1', CONFIG: '/nonexistent', PASSWORD: '',
+      DATA_DIR: path.join(root, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe',
+      MUSIC_DIRS: path.join(root, 'Musica') },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  let out = '';
+  await new Promise((resolve) => server.stdout.on('data', (d) => {
+    out += d;
+    if (out.includes('listo') && out.includes('Puerto público')) resolve();
+  }));
+  adminToken = (await raw(PORT, 'POST', '/api/setup', { body: { name: 'Hernan', pin: '246810' } })).json.token;
+  const auth = { Authorization: `Bearer ${adminToken}` };
+  sinPin = (await raw(PORT, 'POST', '/api/admin/users', { headers: auth, body: { name: 'Abuela' } })).json;
+  conPin = (await raw(PORT, 'POST', '/api/admin/users', { headers: auth, body: { name: 'Hijo', pin: '1357' } })).json;
+  assert.strictEqual(sinPin.hasPin, false);
+  assert.strictEqual(conPin.hasPin, true);
+});
+
+after(async () => {
+  if (server.exitCode === null) { const e = new Promise((r) => server.once('exit', r)); server.kill(); await e; }
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+test('hallazgo 1: por el puerto público un perfil sin PIN no entra (ni por id ni por nombre)', async () => {
+  const byId = await raw(PUB, 'POST', '/api/login', { body: { userId: sinPin.id } });
+  assert.strictEqual(byId.status, 403);
+  assert.match(byId.json.error, /necesita PIN para entrar desde fuera de casa/);
+  assert.strictEqual(byId.json.token, undefined);
+  assert.strictEqual((await raw(PUB, 'POST', '/api/login', { body: { name: 'abuela' } })).status, 403);
+  // Basic auth tampoco sirve de puerta trasera.
+  const basic = Buffer.from('Abuela:').toString('base64');
+  assert.strictEqual((await raw(PUB, 'GET', '/api/me', { headers: { Authorization: `Basic ${basic}` } })).status, 401);
+});
+
+test('hallazgo 1: por el puerto público no se le puede crear un PIN a un perfil que no tenía', async () => {
+  // La Abuela tiene una sesión abierta desde la casa (su tele); aun con ella, por internet no se pone PIN.
+  const token = (await raw(PORT, 'POST', '/api/login', { body: { userId: sinPin.id } })).json.token;
+  const r = await raw(PUB, 'PUT', '/api/me', { headers: { Authorization: `Bearer ${token}` }, body: { pin: '9999' } });
+  assert.strictEqual(r.status, 403);
+  const me = (await raw(PORT, 'GET', '/api/me', { headers: { Authorization: `Bearer ${token}` } })).json;
+  assert.strictEqual(me.hasPin, false, 'el perfil sigue sin PIN');
+});
+
+test('control: con PIN entra por internet; sin PIN entra igual en la casa', async () => {
+  const pub = await raw(PUB, 'POST', '/api/login', { body: { userId: conPin.id, pin: '1357' } });
+  assert.strictEqual(pub.status, 200);
+  assert.ok(pub.json.token);
+  const casa = await raw(PORT, 'POST', '/api/login', { body: { userId: sinPin.id } });
+  assert.strictEqual(casa.status, 200);
+  assert.ok(casa.json.token);
+});
+
+test('PIN mínimo: 4 números para todos y 6 para administradores', async () => {
+  const auth = { Authorization: `Bearer ${adminToken}` };
+  assert.strictEqual((await raw(PORT, 'POST', '/api/admin/users', { headers: auth, body: { name: 'Corto', pin: '1' } })).status, 400);
+  assert.strictEqual((await raw(PORT, 'POST', '/api/admin/users', { headers: auth, body: { name: 'Jefa', pin: '1234', isAdmin: true } })).status, 400);
+  const ok = await raw(PORT, 'POST', '/api/admin/users', { headers: auth, body: { name: 'Jefa', pin: '123456', isAdmin: true } });
+  assert.strictEqual(ok.status, 201);
+  assert.strictEqual((await raw(PORT, 'PUT', '/api/me', { headers: auth, body: { pin: '1234', currentPin: '246810' } })).status, 400);
+  assert.strictEqual((await raw(PORT, 'PUT', `/api/admin/users/${conPin.id}`, { headers: auth, body: { pin: '12' } })).status, 400);
+});
+
+test('bloqueo por perfil: 10 fallos lo frenan aunque cada intento venga de otra IP', async () => {
+  const victim = (await raw(PORT, 'POST', '/api/admin/users', { headers: { Authorization: `Bearer ${adminToken}` },
+    body: { name: 'Tia', pin: '4321' } })).json;
+  // Por el puerto público cada intento trae otra IP de Cloudflare: el bloqueo por conexión no lo frena.
+  for (let i = 0; i < 10; i++) {
+    const r = await raw(PUB, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': `203.0.113.${i + 1}` },
+      body: { userId: victim.id, pin: '0000' } });
+    assert.strictEqual(r.status, 401, `intento ${i + 1}`);
+  }
+  const locked = await raw(PUB, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '203.0.113.200' },
+    body: { userId: victim.id, pin: '4321' } });
+  assert.strictEqual(locked.status, 429, 'hasta con el PIN correcto espera');
+  // Otros perfiles siguen entrando.
+  assert.strictEqual((await raw(PUB, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '203.0.113.201' },
+    body: { userId: conPin.id, pin: '1357' } })).status, 200);
+});
+
+test('en el puerto de la casa CF-Connecting-IP no cuenta: no se salta el bloqueo cambiándola', async () => {
+  const auth = { Authorization: `Bearer ${adminToken}` };
+  const a = (await raw(PORT, 'POST', '/api/admin/users', { headers: auth, body: { name: 'Primo', pin: '1111' } })).json;
+  const b = (await raw(PORT, 'POST', '/api/admin/users', { headers: auth, body: { name: 'Prima', pin: '2222' } })).json;
+  // 5 fallos (a distintos perfiles para no tocar el bloqueo por perfil), cada uno con otra cabecera inventada.
+  for (let i = 0; i < 5; i++) {
+    const r = await raw(PORT, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': `198.51.100.${i + 1}` },
+      body: { userId: i % 2 ? a.id : b.id, pin: '0000' } });
+    assert.strictEqual(r.status, 401);
+  }
+  const r = await raw(PORT, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '198.51.100.99' },
+    body: { userId: a.id, pin: '1111' } });
+  assert.strictEqual(r.status, 429, 'la conexión real (127.0.0.1) quedó bloqueada');
+});

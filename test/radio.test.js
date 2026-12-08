@@ -72,7 +72,7 @@ before(async () => {
   await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
   await new Promise((r) => setTimeout(r, 200)); // el puerto público arranca justo después
   const setup = await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Admin', pin: '1234' }) })).json();
+    body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json();
   token = setup.token;
 });
 

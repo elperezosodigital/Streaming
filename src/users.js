@@ -10,6 +10,18 @@ const { JsonStore } = require('./store');
 const THEMES = ['volcan', 'carreta', 'guaria', 'yiguirro', 'ola'];
 const COLORS = ['#ce1126', '#f2a541', '#6b2c91', '#3e5c3a', '#0fa3b1', '#1d4e9e', '#d98e04', '#ff6b6b', '#2d6a4f', '#8c6239'];
 const SESSION_DAYS = 180;
+// Largo mínimo del PIN: 4 para todos y 6 para administradores (auditoría de seguridad n.º 1).
+// Solo se revisa al poner o cambiar un PIN: los que ya existen siguen sirviendo para entrar.
+const PIN_MIN = 4;
+const ADMIN_PIN_MIN = 6;
+
+function pinError(pin, admin) {
+  const min = admin ? ADMIN_PIN_MIN : PIN_MIN;
+  if (String(pin).length < min) {
+    return admin ? `El PIN de un administrador debe tener al menos ${ADMIN_PIN_MIN} números` : `El PIN debe tener al menos ${PIN_MIN} números`;
+  }
+  return null;
+}
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(String(password), salt, 32).toString('hex');
@@ -113,6 +125,8 @@ class Users {
     const err = this.validateName(name);
     if (err) throw Object.assign(new Error(err), { status: 400 });
     if (admin && !password) throw Object.assign(new Error('El administrador necesita contraseña'), { status: 400 });
+    const perr = password ? pinError(password, admin) : null;
+    if (perr) throw Object.assign(new Error(perr), { status: 400 });
     const list = this.list();
     const user = {
       id: crypto.randomBytes(6).toString('hex'),
@@ -143,6 +157,8 @@ class Users {
     }
     if (changes.admin != null) next.admin = !!changes.admin;
     if (changes.password !== undefined) {
+      const perr = changes.password ? pinError(changes.password, next.admin) : null;
+      if (perr) throw Object.assign(new Error(perr), { status: 400 });
       if (changes.password) Object.assign(next, hashPassword(changes.password));
       else { delete next.hash; delete next.salt; }
     }
@@ -209,4 +225,4 @@ class Users {
   }
 }
 
-module.exports = { Users, THEMES };
+module.exports = { Users, THEMES, PIN_MIN, ADMIN_PIN_MIN };

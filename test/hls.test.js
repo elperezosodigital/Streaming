@@ -39,7 +39,7 @@ before(async () => {
   });
   await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
   token = (await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Admin', pin: '1234' }) })).json()).token;
+    body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json()).token;
   const lib = await (await fetch(`${base}/api/library?token=${token}`)).json();
   movieId = lib.items[0].id;
 });

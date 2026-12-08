@@ -87,7 +87,7 @@ Una copia de TicoVibes aparte, en server-ticovibes, con contenido libre de derec
    irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar-demo.ps1 | iex
    ```
    Baja unos 2,5 GB y deja la tarea "TicoVibes Demo" en el puerto 8090.
-2. En el mismo server abre `http://127.0.0.1:8090`, crea el administrador del demo (con un PIN distinto al tuyo) y luego, en Usuarios, el usuario **Revisor** con un PIN de 4 dígitos.
+2. En el mismo server abre `http://127.0.0.1:8090`, crea el administrador del demo (con un PIN de 6 números o más, distinto al tuyo) y luego, en Usuarios, el usuario **Revisor** con un PIN de 4 dígitos.
 3. En Cloudflare → Zero Trust → Networks → Tunnels → túnel **ticovibes** → Public Hostname → Add: subdominio `demo-ticovibes`, tu dominio, servicio `http://127.0.0.1:8090`.
 4. Probar desde el iPhone con datos móviles: escribir `demo-ticovibes.<tu dominio>` en la app, entrar como Revisor y abrir una película.
 5. Poner esa dirección y el PIN de Revisor en las notas de la sección 6.
