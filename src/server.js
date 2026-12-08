@@ -982,8 +982,9 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (isApi && !m[2] && req.method === 'POST') {
       const ready = downloads.readyFile(item, q);
       if (!ready && !ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
-      return sendJSON(res, 200, downloads.request(item, q));
+      return sendJSON(res, 200, downloads.request(item, q, user && user.id));
     }
+    if (isApi && !m[2] && req.method === 'DELETE') return sendJSON(res, 200, downloads.cancel(item, q, user && user.id));
     if (!isApi && !m[2] && (req.method === 'GET' || req.method === 'HEAD')) {
       const ready = downloads.readyFile(item, q);
       if (!ready) return sendJSON(res, 409, { error: 'Todavía se está preparando', ...downloads.status(item, q) });

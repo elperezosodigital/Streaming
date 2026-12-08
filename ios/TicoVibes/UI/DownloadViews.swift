@@ -67,7 +67,8 @@ struct DownloadButton: View {
                     if case .downloading(let p)? = state { ProgressRing(value: p) } else { ProgressView().tint(pal.accent) }
                     Text(downloadStatusText(state) ?? "").font(.callout).foregroundStyle(pal.fg)
                     Spacer()
-                    Button("Cancelar") { dm.remove(item.id) }.foregroundStyle(pal.muted)
+                    Button("Cancelar") { dm.remove(item.id) }
+                        .buttonStyle(.borderless).foregroundStyle(pal.muted)
                 }
                 .padding(12)
                 .background(pal.panel, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -86,7 +87,7 @@ struct DownloadButton: View {
     }
 }
 
-/// Ícono pequeño para filas (episodios, canciones).
+/// Ícono pequeño para filas (episodios, canciones). Mientras baja, tocarlo la detiene.
 struct DownloadIcon: View {
     let item: MediaItem
     var body: some View {
@@ -96,9 +97,19 @@ struct DownloadIcon: View {
         case .done?:
             Image(systemName: "arrow.down.circle.fill").foregroundStyle(pal.accent).font(.callout)
         case .downloading(let p)?:
-            ProgressRing(value: p, size: 18)
+            Button { dm.remove(item.id) } label: { ProgressRing(value: p, size: 18).padding(6).contentShape(Rectangle()) }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Detener descarga")
         case .preparing?:
-            ProgressView().controlSize(.mini).tint(pal.accent)
+            Button { dm.remove(item.id) } label: {
+                ZStack {
+                    ProgressView().controlSize(.mini).tint(pal.accent)
+                    RoundedRectangle(cornerRadius: 1).fill(pal.accent).frame(width: 5, height: 5)
+                }
+                .frame(width: 18, height: 18).padding(6).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Detener descarga")
         case .failed?:
             Image(systemName: "exclamationmark.circle").foregroundStyle(Color(hex: 0xFF6B6B)).font(.callout)
         case nil:
@@ -120,7 +131,11 @@ func downloadMenu(_ item: MediaItem) -> some View {
             } label: { Label("Descargar", systemImage: "arrow.down.circle") }
         }
     } else {
-        Button(role: .destructive) { dm.remove(item.id) } label: { Label("Quitar descarga", systemImage: "trash") }
+        if dm.isActive(item.id) {
+            Button(role: .destructive) { dm.remove(item.id) } label: { Label("Detener descarga", systemImage: "stop.circle") }
+        } else {
+            Button(role: .destructive) { dm.remove(item.id) } label: { Label("Quitar descarga", systemImage: "trash") }
+        }
     }
 }
 
@@ -133,14 +148,17 @@ struct DownloadAllButton: View {
         let dm = DownloadManager.shared
         let pal = AppModel.shared.palette
         let done = items.filter { dm.isDownloaded($0.id) }.count
-        let busy = items.contains { if case .downloading? = dm.state($0.id) { return true }; if case .preparing? = dm.state($0.id) { return true }; return false }
+        let busy = items.contains { dm.isActive($0.id) }
         Group {
             if done == items.count && !items.isEmpty {
                 Menu {
                     Button(role: .destructive) { items.forEach { dm.remove($0.id) } } label: { Label("Quitar descargas", systemImage: "trash") }
                 } label: { Image(systemName: "arrow.down.circle.fill").foregroundStyle(pal.accent) }
             } else if busy {
-                ProgressRing(value: Double(done) / Double(max(1, items.count)), size: 26)
+                Menu {
+                    Button(role: .destructive) { dm.stop(items) } label: { Label("Detener descargas", systemImage: "stop.circle") }
+                } label: { ProgressRing(value: Double(done) / Double(max(1, items.count)), size: 26) }
+                .accessibilityLabel("Detener descargas")
             } else if asksQuality {
                 Menu {
                     Section("Calidad de la descarga") {

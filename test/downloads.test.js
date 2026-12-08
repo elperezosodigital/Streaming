@@ -166,3 +166,16 @@ test('pedidos de música: el usuario pide, el admin atiende', { skip }, async ()
   assert.equal((await call('DELETE', `/api/requests/${r.data.id}`, { token: ana })).status, 403, 'ya atendido');
   assert.equal((await call('DELETE', `/api/requests/${r.data.id}`, { token: admin })).status, 200);
 });
+
+test('Cancelar quita la preparación del servidor (DELETE)', { skip }, async () => {
+  const m = await movie('Hevc');
+  assert.equal((await call('POST', `/api/download/${m.id}?q=720`, { token: ana })).status, 200);
+  const r = await call('DELETE', `/api/download/${m.id}?q=720`, { token: ana });
+  assert.equal(r.status, 200);
+  // Si alcanzó a terminar antes de cancelar, queda lista; si no, desaparece sin error.
+  const st = (await call('GET', `/api/download/${m.id}/status?q=720`, { token: ana })).data;
+  if (r.data.cancelled) assert.equal(st.status, 'none');
+  await new Promise((res) => setTimeout(res, 300));
+  const after = (await call('GET', `/api/download/${m.id}/status?q=720`, { token: ana })).data;
+  assert.notEqual(after.status, 'error');
+});
