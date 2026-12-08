@@ -24,6 +24,10 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
 - **Pedidos de música**: en *Música → Pedidos* cualquiera pide un álbum, canción o artista (con una
   nota). El administrador ve todos los pedidos y los marca como agregados o rechazados; cada usuario ve
   el estado de los suyos.
+  Cada pedido nuevo también se **agrega solo a la lista de descargas de esa persona en TicoVibes Listas**
+  (la página del celular, puerto 8765 en el mismo server); si la persona no tiene lista, se crea. No repite
+  canciones que ya estén en la lista y no descarga nada: solo agrega. Si Listas está apagada, lo intenta de
+  nuevo cada 10 minutos. Para apagarlo: `"listasUrl": ""` en `config.json`.
 - **Descargas para ver sin conexión** (apps): las películas y episodios se preparan como MP4 completo
   por calidad, de a uno y con prioridad baja (`data/downloads/`, se borran solos si nadie los usa en 30
   días). Solo en la casa o por Tailscale, no por Cloudflare.
