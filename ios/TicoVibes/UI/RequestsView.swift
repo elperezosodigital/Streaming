@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// "Pedidos": cada usuario pide álbumes, canciones o artistas; el administrador los marca como agregados o no.
+/// "Pedidos": cada usuario pide álbumes, canciones, artistas, películas o series; el administrador los marca como agregados o no.
 struct RequestsView: View {
     @State private var list: [MusicRequest] = []
     @State private var loading = true
     @State private var error: String?
     @State private var showForm = false
+    @State private var showIdentify = false
     @State private var answering: MusicRequest?
 
     var body: some View {
@@ -14,9 +15,11 @@ struct RequestsView: View {
         let isAdmin = app.user?.isAdmin == true
         List {
             Section {
-                Button { showForm = true } label: { Label("Pedir música", systemImage: "plus.circle.fill").foregroundStyle(pal.accent) }
+                Button { showIdentify = true } label: { Label("Identificar y pedir", systemImage: "magnifyingglass.circle.fill").foregroundStyle(pal.accent) }
+                Button { showForm = true } label: { Label("Pedir a mano", systemImage: "plus.circle").foregroundStyle(pal.accent) }
             } footer: {
-                Text(isAdmin ? "Aquí ves los pedidos de todos. Toca uno para responder." : "Pide lo que quieres oír y te avisamos aquí cuando esté.")
+                Text(isAdmin ? "Aquí ves los pedidos de todos. Toca uno para responder."
+                     : "Busca la canción, película o serie en internet, toca la correcta y te avisamos aquí cuando esté.")
             }
             .listRowBackground(pal.panel)
 
@@ -50,6 +53,7 @@ struct RequestsView: View {
         .refreshable { await load() }
         .task { await load() }
         .sheet(isPresented: $showForm) { RequestForm { r in list.insert(r, at: 0) } }
+        .sheet(isPresented: $showIdentify, onDismiss: { Task { await load() } }) { IdentifySheet() }
         .sheet(item: $answering) { r in AnswerSheet(request: r) { status, note in update(r, status, note) } }
     }
 
@@ -80,10 +84,16 @@ struct RequestRow: View {
     var body: some View {
         let pal = AppModel.shared.palette
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: request.kind == "album" ? "square.stack" : request.kind == "cancion" ? "music.note" : "music.mic")
-                .foregroundStyle(pal.accent).frame(width: 24).padding(.top, 2)
+            if let img = request.image, let url = URL(string: img) {
+                ServerImage(url: url, icon: request.isVideo ? "film" : "music.note")
+                    .frame(width: 40, height: request.isVideo ? 60 : 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            } else {
+                Image(systemName: Self.icon(request.kind))
+                    .foregroundStyle(pal.accent).frame(width: 24).padding(.top, 2)
+            }
             VStack(alignment: .leading, spacing: 3) {
-                Text(request.title.map { "\($0) · \(request.artist)" } ?? request.artist).foregroundStyle(pal.fg)
+                Text(request.displayTitle).foregroundStyle(pal.fg)
                 Text([request.kindLabel, showUser ? request.userName : nil].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(pal.muted)
                 if let n = request.note, !n.isEmpty { Text("“\(n)”").font(.caption).foregroundStyle(pal.muted) }
@@ -92,6 +102,157 @@ struct RequestRow: View {
             Spacer()
             Image(systemName: request.status == "agregado" ? "checkmark.circle.fill" : request.status == "rechazado" ? "xmark.circle" : "clock")
                 .foregroundStyle(request.status == "agregado" ? pal.accent : pal.muted)
+        }
+    }
+}
+
+extension RequestRow {
+    static func icon(_ kind: String) -> String {
+        switch kind {
+        case "album": return "square.stack"
+        case "cancion": return "music.note"
+        case "pelicula": return "film"
+        case "serie": return "tv"
+        default: return "music.mic"
+        }
+    }
+}
+
+/// Identificar: se escribe lo que uno se acuerda, TicoVibes lo busca en internet y se toca el correcto para pedirlo.
+struct IdentifySheet: View {
+    @State private var type: String
+    @State private var query: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var results: [IdentifyResult] = []
+    @State private var searching = false
+    @State private var searched = false
+    @State private var error: String?
+    @State private var asked: Set<String> = []
+    @State private var sending: Set<String> = []
+
+    private let types = ["cancion", "pelicula", "serie"]
+    private func label(_ t: String) -> String { t == "cancion" ? "Canción" : t == "pelicula" ? "Película" : "Serie" }
+
+    init(type: String = "cancion", query: String = "") {
+        _type = State(initialValue: type)
+        _query = State(initialValue: query)
+    }
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Qué buscas", selection: $type) {
+                        ForEach(types, id: \.self) { Text(label($0)).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    HStack {
+                        TextField(placeholder, text: $query)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.search).onSubmit { search() }
+                        if searching { ProgressView() } else {
+                            Button("Buscar") { search() }.disabled(query.trimmingCharacters(in: .whitespaces).count < 2)
+                        }
+                    }
+                } footer: {
+                    Text(type == "cancion" ? "Escribe lo que te acuerdes: el nombre, un pedazo o «artista - canción»."
+                         : "Escribe el nombre en español o en inglés.")
+                }
+                .listRowBackground(pal.panel)
+
+                if let error { Text(error).foregroundStyle(Color(hex: 0xFF6B6B)).listRowBackground(pal.bg) }
+                if searched && !searching && results.isEmpty && error == nil {
+                    Text("No encontré nada con eso. Prueba con otras palabras o pídelo a mano.").foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                }
+                if !results.isEmpty {
+                    Section("Toca el correcto") {
+                        ForEach(results) { r in row(r, pal) }
+                    }
+                    .listRowBackground(pal.panel)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(ThemeBackground())
+            .navigationTitle("Identificar y pedir")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { dismiss() } } }
+            .onChange(of: type) { _, _ in results = []; searched = false; error = nil; if query.count >= 2 { search() } }
+            .task { if query.count >= 2 { search() } }
+        }
+        .presentationDetents([.large])
+    }
+
+    private var placeholder: String {
+        type == "cancion" ? "Ej.: Debi Nova - Gran Ola" : type == "pelicula" ? "Ej.: Coco" : "Ej.: La Casa de Papel"
+    }
+
+    @ViewBuilder private func row(_ r: IdentifyResult, _ pal: TicoPalette) -> some View {
+        let video = r.type != "cancion"
+        HStack(alignment: .top, spacing: 12) {
+            ServerImage(url: r.image.flatMap { URL(string: $0) }, icon: video ? "film" : "music.note")
+                .frame(width: 52, height: video ? 78 : 52)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(r.title).foregroundStyle(pal.fg).font(.body.weight(.semibold))
+                Text((video ? [r.year, r.original] : [r.artist, r.album, r.year]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(pal.muted)
+                if let o = r.overview { Text(o).font(.caption).foregroundStyle(pal.muted).lineLimit(2) }
+                if r.have == true { Text("Ya está en TicoVibes").font(.caption.weight(.bold)).foregroundStyle(.green) }
+                HStack(spacing: 10) {
+                    askButton(r, kind: r.type, label: "Pedir", pal)
+                    if r.type == "cancion", let album = r.album, album != r.title {
+                        askButton(r, kind: "album", label: "Pedir álbum", pal)
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func askButton(_ r: IdentifyResult, kind: String, label: String, _ pal: TicoPalette) -> some View {
+        let key = "\(kind)|\(r.id)"
+        let done = asked.contains(key)
+        return Button { ask(r, kind: kind, key: key) } label: {
+            Text(done ? "Pedido ✓" : label).font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .foregroundStyle(done ? pal.muted : pal.onAccent)
+                .background(done ? pal.panel : pal.accent, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.borderless)
+        .disabled(done || sending.contains(key))
+    }
+
+    private func search() {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard q.count >= 2 else { return }
+        searching = true; error = nil
+        let t = type
+        Task {
+            defer { searching = false; searched = true }
+            do {
+                let found = try await AppModel.shared.api.identify(type: t, query: q)
+                if t == type { results = found }
+            } catch { results = []; self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
+        }
+    }
+
+    private func ask(_ r: IdentifyResult, kind: String, key: String) {
+        sending.insert(key)
+        Task {
+            defer { sending.remove(key) }
+            do {
+                if kind == "album" {
+                    _ = try await AppModel.shared.api.createRequest(kind: "album", artist: r.artist ?? "", title: r.album, note: nil,
+                                                                    year: r.year, image: r.image)
+                } else {
+                    _ = try await AppModel.shared.api.createRequest(kind: kind, artist: r.artist ?? "", title: r.title, note: nil,
+                                                                    year: r.year, image: r.image, extId: r.extId)
+                }
+                asked.insert(key)
+                await AppModel.shared.refresh()
+            } catch { self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
         }
     }
 }
@@ -112,12 +273,16 @@ struct RequestForm: View {
             Form {
                 Picker("Qué pides", selection: $kind) {
                     Text("Álbum").tag("album"); Text("Canción").tag("cancion"); Text("Artista").tag("artista")
+                    Text("Película").tag("pelicula"); Text("Serie").tag("serie")
                 }
                 .pickerStyle(.segmented)
                 .listRowBackground(pal.panel)
                 Section {
-                    TextField("Artista", text: $artist)
-                    if kind != "artista" { TextField(kind == "album" ? "Nombre del álbum" : "Nombre de la canción", text: $title) }
+                    if !isVideo { TextField("Artista", text: $artist) }
+                    if kind != "artista" {
+                        TextField(kind == "album" ? "Nombre del álbum" : kind == "cancion" ? "Nombre de la canción"
+                                  : kind == "pelicula" ? "Nombre de la película" : "Nombre de la serie", text: $title)
+                    }
                     TextField("Nota (opcional)", text: $note, axis: .vertical)
                 }
                 .listRowBackground(pal.panel)
@@ -125,25 +290,27 @@ struct RequestForm: View {
             }
             .scrollContentBackground(.hidden)
             .background(ThemeBackground())
-            .navigationTitle("Pedir música")
+            .navigationTitle("Pedir a mano")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Pedir") { send() }
-                        .disabled(sending || artist.trimmingCharacters(in: .whitespaces).isEmpty || (kind != "artista" && title.isEmpty))
+                        .disabled(sending || (!isVideo && artist.trimmingCharacters(in: .whitespaces).isEmpty) || (kind != "artista" && title.isEmpty))
                 }
             }
         }
         .presentationDetents([.medium, .large])
     }
 
+    private var isVideo: Bool { kind == "pelicula" || kind == "serie" }
+
     private func send() {
         sending = true
         Task {
             defer { sending = false }
             do {
-                let r = try await AppModel.shared.api.createRequest(kind: kind, artist: artist, title: kind == "artista" ? nil : title, note: note)
+                let r = try await AppModel.shared.api.createRequest(kind: kind, artist: isVideo ? "" : artist, title: kind == "artista" ? nil : title, note: note)
                 onCreated(r)
                 dismiss()
             } catch { self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }

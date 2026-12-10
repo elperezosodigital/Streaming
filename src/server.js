@@ -16,6 +16,7 @@ const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
 const { Users } = require('./users');
 const { Requests } = require('./requests');
+const { Identify } = require('./identify');
 const { Listas } = require('./listas');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
@@ -86,6 +87,7 @@ const users = new Users(config);
 const mail = new Mail(config);
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const listas = new Listas({ url: config.listasUrl, requests });
+const identify = new Identify({ online, library });
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
@@ -671,7 +673,8 @@ function publicAllowed(req, p) {
   if (p === '/api/password/forgot') return m === 'POST'; // recuperar la contraseña por correo
   if (p === '/api/password/reset') return m === 'GET' || m === 'POST';
   if (p === '/api/me' || p === '/api/me/alexa' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
-  if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos de música
+  if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos
+  if (p === '/api/identify') return m === 'GET'; // buscar en internet para pedir (sin decir qué hay en la biblioteca)
   // Radio en vivo: escuchar sí; agregar o buscar emisoras solo desde casa.
   if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p)) return m === 'GET' || m === 'HEAD';
   if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
@@ -1057,7 +1060,15 @@ async function handle(req, res, { publicMode = false } = {}) {
     return sendJSON(res, 405, { error: 'Método no permitido' });
   }
 
-  // ----- Pedidos de música -----
+  // ----- Identificar (buscar en internet para pedir) -----
+  if (p === '/api/identify' && req.method === 'GET') {
+    try {
+      const results = await identify.search(url.searchParams.get('type'), url.searchParams.get('q'), { withLibrary: !publicMode });
+      return sendJSON(res, 200, { results });
+    } catch (e) { return sendJSON(res, e.status || 502, { error: e.status ? e.message : `No se pudo buscar en internet (${e.message})` }); }
+  }
+
+  // ----- Pedidos -----
   if (p === '/api/requests' && req.method === 'GET') return sendJSON(res, 200, requests.visibleTo(user));
   if (p === '/api/requests' && req.method === 'POST') {
     try { const r = requests.create(user, await readBody(req)); listas.sincronizar(); return sendJSON(res, 201, r); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }

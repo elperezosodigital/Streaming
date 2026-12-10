@@ -256,11 +256,25 @@ struct Api {
     func alexaCode() async throws -> AlexaStatus { try await send("/api/me/alexa", method: "POST", body: [:]) }
     func alexaUnlink() async throws -> AlexaStatus { try await send("/api/me/alexa", method: "DELETE", body: [:]) }
 
-    func createRequest(kind: String, artist: String, title: String?, note: String?) async throws -> MusicRequest {
+    func createRequest(kind: String, artist: String, title: String?, note: String?,
+                       year: String? = nil, image: String? = nil, extId: String? = nil) async throws -> MusicRequest {
         var body: [String: Any] = ["kind": kind, "artist": artist]
         if let title, !title.isEmpty { body["title"] = title }
         if let note, !note.isEmpty { body["note"] = note }
+        if let year { body["year"] = year }
+        if let image { body["image"] = image }
+        if let extId { body["extId"] = extId }
         return try await send("/api/requests", method: "POST", body: body)
+    }
+
+    /// Identificar: busca en internet (MusicBrainz o TMDB) para pedir con el nombre exacto.
+    func identify(type: String, query: String) async throws -> [IdentifyResult] {
+        struct Out: Decodable { let results: [IdentifyResult] }
+        var c = URLComponents()
+        c.queryItems = [URLQueryItem(name: "type", value: type), URLQueryItem(name: "q", value: query)]
+        let q = (c.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+        let out: Out = try await get("/api/identify?\(q)")
+        return out.results
     }
 
     func updateRequest(_ id: String, status: String, adminNote: String?) async throws -> MusicRequest {
@@ -376,7 +390,7 @@ struct Api {
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
         if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
-        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : 12)
+        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify") ? 30 : 12)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

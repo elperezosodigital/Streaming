@@ -156,3 +156,12 @@ test('actualizar álbum: olvida la búsqueda vieja (incluso "no encontrado") y v
   const local = { ...song, id: 's2', imageFile: '/x/cover.jpg' };
   assert.deepStrictEqual(await o.refreshAlbums(lib, [local], [local]), { cover: 'local', error: null });
 });
+
+test('Identificar: /api/identify busca en TMDB y avisa que Matrix ya está', async () => {
+  const r = await (await fetch(`${base}/api/identify?type=pelicula&q=matrix`)).json();
+  assert.strictEqual(r.results[0].title, 'Matrix');
+  assert.strictEqual(r.results[0].have, true);
+  assert.strictEqual(r.results[0].extId, 'tmdb:movie:603');
+  const bad = await fetch(`${base}/api/identify?type=pelicula&q=m`);
+  assert.strictEqual(bad.status, 400);
+});

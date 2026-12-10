@@ -272,19 +272,44 @@ class Api(serverUrl: String, private val password: String, private val token: St
     data class MusicRequest(
         val id: String, val userName: String, val kind: String, val artist: String, val title: String,
         val note: String?, val status: String, val adminNote: String?, val createdAt: Long,
+        val year: String? = null, val image: String? = null,
     )
+
+    /** Resultado de Identificar: una canción, película o serie encontrada en internet. */
+    data class IdentifyResult(
+        val type: String, val title: String, val artist: String?, val album: String?, val year: String?,
+        val original: String?, val overview: String?, val image: String?, val extId: String?, val have: Boolean,
+    )
+
+    /** Busca en internet (MusicBrainz para canciones, TMDB para películas y series) para pedir con el nombre exacto. */
+    suspend fun identify(type: String, query: String): List<IdentifyResult> {
+        val q = java.net.URLEncoder.encode(query, "UTF-8")
+        val arr = JSONObject(request("/api/identify?type=$type&q=$q", "GET")).optJSONArray("results") ?: return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            IdentifyResult(o.optString("type"), o.optString("title"), o.optStringOrNull("artist"), o.optStringOrNull("album"),
+                o.optStringOrNull("year"), o.optStringOrNull("original"), o.optStringOrNull("overview"), o.optStringOrNull("image"),
+                o.optStringOrNull("extId"), o.optBoolean("have"))
+        }
+    }
 
     suspend fun requests(): List<MusicRequest> {
         val arr = org.json.JSONArray(request("/api/requests", "GET"))
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            MusicRequest(o.optString("id"), o.optString("userName"), o.optString("kind"), o.optString("artist"), o.optString("title"),
-                o.optStringOrNull("note"), o.optString("status", "pendiente"), o.optStringOrNull("adminNote"), o.optLong("createdAt"))
+            MusicRequest(o.optString("id"), o.optString("userName"), o.optString("kind"), o.optStringOrNull("artist").orEmpty(), o.optStringOrNull("title").orEmpty(),
+                o.optStringOrNull("note"), o.optString("status", "pendiente"), o.optStringOrNull("adminNote"), o.optLong("createdAt"),
+                o.optStringOrNull("year"), o.optStringOrNull("image"))
         }.sortedByDescending { it.createdAt }
     }
 
-    suspend fun createRequest(kind: String, artist: String, title: String, note: String) {
-        request("/api/requests", "POST", JSONObject().put("kind", kind).put("artist", artist).put("title", title).put("note", note))
+    suspend fun createRequest(kind: String, artist: String, title: String, note: String,
+                              year: String? = null, image: String? = null, extId: String? = null) {
+        val body = JSONObject().put("kind", kind).put("artist", artist).put("title", title).put("note", note)
+        year?.let { body.put("year", it) }
+        image?.let { body.put("image", it) }
+        extId?.let { body.put("extId", it) }
+        request("/api/requests", "POST", body)
     }
 
     suspend fun updateRequest(id: String, status: String, adminNote: String = "") {
