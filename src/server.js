@@ -23,6 +23,7 @@ const { Listas } = require('./listas');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
+const { Escuchas, summary } = require('./resumen');
 const { Radio } = require('./radio');
 const { Mail } = require('./mail');
 const { AudioAnalysis } = require('./audio');
@@ -95,6 +96,7 @@ const shazam = new Shazam(config);
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
+const escuchas = new Escuchas(config.dataDir);
 const acoustid = new AcoustId(config);
 const audioAnalysis = new AudioAnalysis({ dataDir: config.dataDir, acoustid });
 const diskHistory = new DiskHistory(config);
@@ -702,6 +704,7 @@ function publicAllowed(req, p) {
   if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
   // Lo de cada usuario: su música, sus emisoras y Explorar (que por internet solo trae música).
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
+  if (p === '/api/me/resumen') return m === 'GET'; // Tu año en TicoVibes (por internet, solo la música)
   const played = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (played) { const it = library.items.get(played[1]); return !!it && it.kind === 'audio'; }
   const id = /^\/(?:stream|art|api\/info|api\/progress)\/([a-f0-9]{16})$/.exec(p);
@@ -815,7 +818,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   if (mu && req.method === 'DELETE') {
     if (mu[1] === user.id) return sendJSON(res, 400, { error: 'No puedes borrar tu propio usuario' });
-    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); requests.removeUser(mu[1]); return sendJSON(res, 200, { ok: true }); }
+    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); return sendJSON(res, 200, { ok: true }); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
 
@@ -1145,13 +1148,30 @@ async function handle(req, res, { publicMode = false } = {}) {
     const body = await readBody(req);
     if (!radio.get(String(body.id || ''))) return sendJSON(res, 404, { error: 'No existe esa emisora' });
     const r = p.endsWith('/favorite') ? personal.favorite(user.id, body.id, body.on !== false) : personal.listened(user.id, body.id);
+    if (!p.endsWith('/favorite')) escuchas.station(user.id, body.id);
     return sendJSON(res, 200, { favorites: radio.pick(r.favorites), recent: radio.pick(r.recent) });
   }
   m = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
     if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
+    const body = await readBody(req).catch(() => ({}));
+    const item = library.items.get(m[1]);
+    escuchas.seed(user.id, personal.of(user.id).plays, library.items); // lo de antes, una sola vez y antes de sumar esta
     personal.played(user.id, m[1]);
+    if (item.kind === 'audio') escuchas.song(user.id, item, { seconds: body && body.seconds });
     return sendJSON(res, 200, { ok: true });
+  }
+  // Tu año en TicoVibes: el resumen de lo que escuchó (y vio, si está en casa) en un año.
+  if (p === '/api/me/resumen' && req.method === 'GET') {
+    escuchas.seed(user.id, personal.of(user.id).plays, library.items);
+    const years = escuchas.years(user.id);
+    const now = new Date().getFullYear();
+    if (!years.includes(now)) years.unshift(now);
+    const year = Number(url.searchParams.get('year')) || now;
+    if (year < 2000 || year > now) return sendJSON(res, 400, { error: 'Año no válido' });
+    const out = summary({ escuchas, userId: user.id, year, items: library.items, radio,
+      progress: publicMode ? null : meta.progressFor(user.id) });
+    return sendJSON(res, 200, { ...out, years });
   }
   if (p === '/api/explore' && req.method === 'GET') {
     let items = [...library.items.values()];
