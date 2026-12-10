@@ -13,6 +13,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>TicoVibes escucha unos segundos para reconocer una canción con Shazam o el diálogo de una película o serie que quieres pedir.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>TicoVibes se conecta a tu servidor en la casa para ver tus películas y oír tu música.</string>
 	<key>CFBundleURLTypes</key>

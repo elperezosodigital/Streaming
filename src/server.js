@@ -17,6 +17,8 @@ const { Online } = require('./online');
 const { Users } = require('./users');
 const { Requests } = require('./requests');
 const { Identify } = require('./identify');
+const { Dialogo } = require('./dialogo');
+const { Shazam } = require('./shazam');
 const { Listas } = require('./listas');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
@@ -88,6 +90,8 @@ const mail = new Mail(config);
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const listas = new Listas({ url: config.listasUrl, requests });
 const identify = new Identify({ online, library });
+const dialogo = new Dialogo({ dataDir: config.dataDir, identify, online });
+const shazam = new Shazam(config);
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
@@ -593,6 +597,22 @@ function readRaw(req, limit) {
   });
 }
 
+// Guarda el cuerpo de la consulta en un archivo; corta si pasa de max bytes. Devuelve el tamaño.
+function saveUpload(req, file, max) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const out = fs.createWriteStream(file);
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > max) { req.destroy(); out.destroy(); reject(Object.assign(new Error('La grabación es muy larga'), { status: 413 })); }
+    });
+    req.on('error', reject);
+    out.on('error', reject);
+    out.on('finish', () => resolve(size));
+    req.pipe(out);
+  });
+}
+
 function readBody(req) {
   return new Promise((resolve) => {
     let data = '';
@@ -675,6 +695,8 @@ function publicAllowed(req, p) {
   if (p === '/api/me' || p === '/api/me/alexa' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
   if (p === '/api/requests' || /^\/api\/requests\/[\w-]+$/.test(p)) return true; // pedidos
   if (p === '/api/identify') return m === 'GET'; // buscar en internet para pedir (sin decir qué hay en la biblioteca)
+  if (p === '/api/identify/capabilities' || p === '/api/identify/shazam-token') return m === 'GET';
+  if (p === '/api/identify/audio') return m === 'POST';
   // Radio en vivo: escuchar sí; agregar o buscar emisoras solo desde casa.
   if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p)) return m === 'GET' || m === 'HEAD';
   if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
@@ -1063,9 +1085,37 @@ async function handle(req, res, { publicMode = false } = {}) {
   // ----- Identificar (buscar en internet para pedir) -----
   if (p === '/api/identify' && req.method === 'GET') {
     try {
-      const results = await identify.search(url.searchParams.get('type'), url.searchParams.get('q'), { withLibrary: !publicMode });
-      return sendJSON(res, 200, { results });
+      const type = url.searchParams.get('type');
+      const results = await identify.search(type, url.searchParams.get('q'), { withLibrary: !publicMode });
+      const related = type === 'cancion' ? await identify.related(results, { withLibrary: !publicMode }).catch(() => []) : [];
+      return sendJSON(res, 200, { results, related });
     } catch (e) { return sendJSON(res, e.status || 502, { error: e.status ? e.message : `No se pudo buscar en internet (${e.message})` }); }
+  }
+
+  // ----- Identificar por audio -----
+  if (p === '/api/identify/capabilities' && req.method === 'GET') {
+    if (dialogo.tool === undefined) await dialogo.detect();
+    return sendJSON(res, 200, { dialogue: dialogo.status().ready, shazamAndroid: shazam.publicSettings().configured });
+  }
+  if (p === '/api/identify/shazam-token' && req.method === 'GET') {
+    try { return sendJSON(res, 200, shazam.token()); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
+  }
+  if (p === '/api/identify/audio' && req.method === 'POST') {
+    // Unos segundos de audio (m4a, aac, wav, webm…), como mucho 4 MB.
+    const tmp = path.join(os.tmpdir(), `tv-audio-${crypto.randomBytes(6).toString('hex')}`);
+    try {
+      const size = await saveUpload(req, tmp, 4 * 1024 * 1024);
+      if (size < 2000) return sendJSON(res, 400, { error: 'La grabación salió vacía' });
+      const out = await dialogo.identifyFile(tmp, url.searchParams.get('type') || 'video', { withLibrary: !publicMode });
+      return sendJSON(res, 200, out);
+    } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
+    finally { fs.rm(tmp, { force: true }, () => {}); }
+  }
+  if (p === '/api/admin/identify' && req.method === 'GET') {
+    return sendJSON(res, 200, { dialogue: await dialogo.detect(), shazam: shazam.publicSettings() });
+  }
+  if (p === '/api/admin/identify/shazam' && req.method === 'PUT') {
+    try { return sendJSON(res, 200, shazam.saveSettings(await readBody(req))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
 
   // ----- Pedidos -----

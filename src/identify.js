@@ -39,6 +39,17 @@ function inLibrary(library, type, r) {
   return false;
 }
 
+// Álbumes de banda sonora: "Coco (Original Motion Picture Soundtrack)", "La Casa de Papel (Banda Sonora Original)"…
+const SOUNDTRACK = /\b(soundtrack|banda sonora|motion picture|music from( the)?|m[uú]sica de|original score|score from|o\.?s\.?t\.?)\b/i;
+function soundtrackTitle(album) {
+  if (!album || !SOUNDTRACK.test(album)) return null;
+  const t = String(album).split(/\s*:\s*/)[0]
+    .replace(/\s*[([][^)\]]*[)\]]\s*/g, ' ') // lo que va entre paréntesis
+    .replace(/\b(original|motion picture|soundtrack|banda sonora|music from( the)?( netflix| hbo| amazon| disney\+?)?( original)?( series| film| movie)?|m[uú]sica de la (pel[ií]cula|serie)|score|o\.?s\.?t\.?|vol(ume|\.)? ?\d+)\b/gi, ' ')
+    .replace(/[:\-–—]+\s*$/, '').replace(/\s+/g, ' ').trim();
+  return t.length >= 2 ? t : null;
+}
+
 class Identify {
   constructor({ online, library }) {
     this.online = online;
@@ -53,6 +64,26 @@ class Identify {
     const results = type === 'cancion' ? await this.songs(q) : await this.video(type, q);
     for (const r of results) r.have = withLibrary ? inLibrary(this.library, type, r) : false;
     return results;
+  }
+
+  // Si una canción encontrada es de una banda sonora, propone la película o serie (máximo 3).
+  // Así, al reconocer con Shazam una canción que suena en una película, se puede pedir la película.
+  async related(results, { withLibrary = true } = {}) {
+    if (!this.online.tmdbKey) return [];
+    const names = [...new Set(results.map((r) => r.soundtrack || soundtrackTitle(r.album)).filter(Boolean))].slice(0, 2);
+    const out = [];
+    for (const name of names) {
+      for (const type of ['pelicula', 'serie']) {
+        const found = await this.video(type, name).catch(() => []);
+        const best = found.find((f) => norm(f.title) === norm(name) || norm(f.original) === norm(name));
+        if (best && !out.some((o) => o.extId === best.extId)) {
+          best.have = withLibrary ? inLibrary(this.library, type, best) : false;
+          best.fromSoundtrack = name;
+          out.push(best);
+        }
+      }
+    }
+    return out.slice(0, 3);
   }
 
   // Canciones en MusicBrainz. Si se escribe "artista - canción", se busca cada parte en su campo.
@@ -76,6 +107,9 @@ class Identify {
       };
       const rel = [...rels].sort((x, y) => score(y) - score(x))[0];
       const group = rel && rel['release-group'];
+      // ¿Sale en una banda sonora? (aunque se haya preferido otro álbum para mostrar)
+      const st = rels.find((r) => ((r['release-group'] || {})['secondary-types'] || []).includes('Soundtrack') || SOUNDTRACK.test(r.title || ''));
+      const soundtrack = st ? (soundtrackTitle(st.title) || soundtrackTitle(`${st.title} (Soundtrack)`)) : null;
       const key = `${norm(rec.title)}|${norm(artist)}`;
       if (seen.has(key)) continue; // la misma canción sale repetida por cada grabación
       seen.add(key);
@@ -84,6 +118,7 @@ class Identify {
         year: yearOf(rec['first-release-date'] || (rel && rel.date)),
         image: group && group.id ? `${CAA}/release-group/${group.id}/front-250` : null,
         extId: `mb:${rec.id}`,
+        soundtrack,
       });
       if (out.length >= 12) break;
     }
@@ -106,4 +141,4 @@ class Identify {
   }
 }
 
-module.exports = { Identify, inLibrary, norm, TYPES };
+module.exports = { Identify, inLibrary, norm, soundtrackTitle, TYPES };

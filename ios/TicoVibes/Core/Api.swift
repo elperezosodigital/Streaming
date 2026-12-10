@@ -268,13 +268,23 @@ struct Api {
     }
 
     /// Identificar: busca en internet (MusicBrainz o TMDB) para pedir con el nombre exacto.
-    func identify(type: String, query: String) async throws -> [IdentifyResult] {
-        struct Out: Decodable { let results: [IdentifyResult] }
+    func identify(type: String, query: String) async throws -> IdentifySearch {
         var c = URLComponents()
         c.queryItems = [URLQueryItem(name: "type", value: type), URLQueryItem(name: "q", value: query)]
         let q = (c.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
-        let out: Out = try await get("/api/identify?\(q)")
-        return out.results
+        return try await get("/api/identify?\(q)")
+    }
+
+    /// Qué sabe hacer el server con audio (diálogos con Whisper).
+    func identifyCapabilities() async -> IdentifyCapabilities {
+        (try? await get("/api/identify/capabilities")) ?? IdentifyCapabilities(dialogue: false, shazamAndroid: false)
+    }
+
+    /// Diálogo grabado: el server lo pasa a texto y busca la frase entre las famosas de películas y series.
+    func identifyAudio(file: URL, type: String) async throws -> DialogueResult {
+        let data = try Data(contentsOf: file)
+        let out = try await raw("/api/identify/audio?type=\(type)", method: "POST", body: data, contentType: "audio/mp4")
+        return try JSONDecoder().decode(DialogueResult.self, from: out)
     }
 
     func updateRequest(_ id: String, status: String, adminNote: String?) async throws -> MusicRequest {
@@ -390,7 +400,7 @@ struct Api {
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
         if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
-        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify") ? 30 : 12)
+        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/identify") ? 30 : 12)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

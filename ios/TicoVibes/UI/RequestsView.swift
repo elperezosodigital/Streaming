@@ -129,6 +129,10 @@ struct IdentifySheet: View {
     @State private var error: String?
     @State private var asked: Set<String> = []
     @State private var sending: Set<String> = []
+    @State private var related: [IdentifyResult] = []
+    @State private var heard: String?
+    @State private var listening: String?   // "cancion" | "dialogo" | "pensando"
+    @State private var dialogueReady = false
 
     private let types = ["cancion", "pelicula", "serie"]
     private func label(_ t: String) -> String { t == "cancion" ? "Canción" : t == "pelicula" ? "Película" : "Serie" }
@@ -155,11 +159,21 @@ struct IdentifySheet: View {
                             Button("Buscar") { search() }.disabled(query.trimmingCharacters(in: .whitespaces).count < 2)
                         }
                     }
+                    if type == "cancion" || dialogueReady {
+                        Button { listen() } label: {
+                            Label(listenLabel, systemImage: listening == nil ? "mic.fill" : "waveform")
+                                .foregroundStyle(pal.accent)
+                        }
+                        .disabled(listening != nil)
+                    }
                 } footer: {
-                    Text(type == "cancion" ? "Escribe lo que te acuerdes: el nombre, un pedazo o «artista - canción»."
+                    Text(type == "cancion" ? "Escribe lo que te acuerdes, o toca Escuchar con el teléfono cerca de la música."
+                         : dialogueReady ? "Escribe el nombre, o graba el diálogo con el teléfono cerca de la tele. Solo acierta con frases conocidas."
                          : "Escribe el nombre en español o en inglés.")
                 }
                 .listRowBackground(pal.panel)
+
+                if let heard { Text(heard).font(.callout).foregroundStyle(pal.muted).listRowBackground(pal.bg) }
 
                 if let error { Text(error).foregroundStyle(Color(hex: 0xFF6B6B)).listRowBackground(pal.bg) }
                 if searched && !searching && results.isEmpty && error == nil {
@@ -171,16 +185,67 @@ struct IdentifySheet: View {
                     }
                     .listRowBackground(pal.panel)
                 }
+                if !related.isEmpty {
+                    Section("🎬 Sale en una banda sonora. ¿Buscabas esto?") {
+                        ForEach(related) { r in row(r, pal) }
+                    }
+                    .listRowBackground(pal.panel)
+                }
             }
             .scrollContentBackground(.hidden)
             .background(ThemeBackground())
             .navigationTitle("Identificar y pedir")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { dismiss() } } }
-            .onChange(of: type) { _, _ in results = []; searched = false; error = nil; if query.count >= 2 { search() } }
-            .task { if query.count >= 2 { search() } }
+            .onChange(of: type) { _, _ in results = []; related = []; heard = nil; searched = false; error = nil; if query.count >= 2 { search() } }
+            .task {
+                if query.count >= 2 { search() }
+                dialogueReady = await AppModel.shared.api.identifyCapabilities().dialogue
+            }
         }
         .presentationDetents([.large])
+    }
+
+    private var listenLabel: String {
+        switch listening {
+        case "cancion": return "Escuchando…"
+        case "dialogo": return "Grabando 12 segundos…"
+        case "pensando": return "Pasando el diálogo a texto…"
+        default: return type == "cancion" ? "Escuchar canción" : "Grabar diálogo"
+        }
+    }
+
+    /// Canción: Shazam la reconoce y se busca para pedirla. Película o serie: se graba el diálogo y lo revisa el server.
+    private func listen() {
+        error = nil; heard = nil
+        let t = type
+        if t == "cancion" {
+            listening = "cancion"
+            Task {
+                defer { listening = nil }
+                do {
+                    guard let song = try await AudioIdentify.listenSong() else {
+                        error = "Shazam no reconoció la canción. Acércate a la música y prueba otra vez."; return
+                    }
+                    heard = "Shazam: «\(song.title)» de \(song.artist)"
+                    query = song.artist.isEmpty ? song.title : "\(song.artist) - \(song.title)"
+                    search()
+                } catch { self.error = error.localizedDescription }
+            }
+        } else {
+            listening = "dialogo"
+            Task {
+                defer { listening = nil }
+                do {
+                    let file = try await AudioIdentify.recordDialogue()
+                    listening = "pensando"
+                    let out = try await AppModel.shared.api.identifyAudio(file: file, type: t)
+                    heard = out.text.isEmpty ? nil : "Se entendió: «\(out.text)»"
+                    results = out.results; related = []; searched = true
+                    if let note = out.note { error = note }
+                } catch { self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
+            }
+        }
     }
 
     private var placeholder: String {
@@ -233,8 +298,8 @@ struct IdentifySheet: View {
             defer { searching = false; searched = true }
             do {
                 let found = try await AppModel.shared.api.identify(type: t, query: q)
-                if t == type { results = found }
-            } catch { results = []; self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
+                if t == type { results = found.results; related = found.related ?? [] }
+            } catch { results = []; related = []; self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
         }
     }
 

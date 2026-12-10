@@ -366,6 +366,13 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
     var idBusy by remember { mutableStateOf(false) }
     var idError by remember { mutableStateOf<String?>(null) }
     var asked by remember { mutableStateOf(setOf<String>()) }
+    var idRelated by remember { mutableStateOf<List<Api.IdentifyResult>>(emptyList()) }
+    var heard by remember { mutableStateOf<String?>(null) } // lo que se entendió del audio
+    var listening by remember { mutableStateOf<String?>(null) } // "cancion" | "dialogo" mientras graba
+    var caps by remember { mutableStateOf(Api.IdentifyCaps(false, false)) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val hasMic = remember { cr.ticovibes.app.AudioCapture.hasMic(context) }
+    LaunchedEffect(Unit) { if (hasMic) caps = api.identifyCaps() }
     fun load() { scope.launch { runCatching { api.requests() }.onSuccess { list = it; error = null }.onFailure { error = "No se pudieron cargar los pedidos" } } }
     fun search() {
         val q = idQuery.trim()
@@ -373,11 +380,47 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
         idBusy = true; idError = null
         val t = idType
         scope.launch {
-            runCatching { api.identify(t, q) }
-                .onSuccess { if (t == idType) idResults = it }
-                .onFailure { idResults = null; idError = it.message ?: "No se pudo buscar" }
+            runCatching { api.identifyFull(t, q) }
+                .onSuccess { if (t == idType) { idResults = it.results; idRelated = it.related } }
+                .onFailure { idResults = null; idRelated = emptyList(); idError = it.message ?: "No se pudo buscar" }
             idBusy = false
         }
+    }
+    // Escuchar: canción con Shazam, o diálogo de película o serie (lo pasa a texto el server).
+    fun listen() {
+        val mode = if (idType == "cancion") "cancion" else "dialogo"
+        listening = mode; idError = null; heard = null
+        scope.launch {
+            if (mode == "cancion") {
+                runCatching { cr.ticovibes.app.AudioCapture.listenSong(context) { api.shazamToken() } }
+                    .onSuccess { m ->
+                        listening = null
+                        if (m == null) idError = "Shazam no reconoció la canción. Acércate a la música y prueba otra vez."
+                        else { heard = "Shazam: «${m.title}» de ${m.artist}"; idQuery = "${m.artist} - ${m.title}"; search() }
+                    }
+                    .onFailure { listening = null; idError = it.message ?: "No se pudo escuchar" }
+            } else {
+                runCatching {
+                    val file = cr.ticovibes.app.AudioCapture.recordDialogue(context)
+                    listening = "pensando"
+                    api.identifyAudio(file, idType)
+                }.onSuccess { d ->
+                    listening = null
+                    heard = if (d.text.isNotBlank()) "Se entendió: «${d.text}»" else null
+                    idResults = d.results; idRelated = emptyList()
+                    d.note?.let { idError = it }
+                }.onFailure { listening = null; idError = it.message ?: "No se pudo identificar" }
+            }
+        }
+    }
+    val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) listen() else idError = "Sin permiso para el micrófono no se puede escuchar."
+    }
+    fun askListen() {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (granted) listen() else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
     }
     fun ask(r: Api.IdentifyResult, k: String) {
         val key = "$k|${r.extId ?: r.title}|${r.artist}"
@@ -402,33 +445,28 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
                     singleLine = true, modifier = Modifier.weight(1f))
                 TvButton(if (idBusy) "Buscando…" else "Buscar", Icons.Filled.Search) { if (!idBusy) search() }
             }
+            val canSong = hasMic && caps.shazamAndroid && cr.ticovibes.app.AudioCapture.shazamAvailable
+            val canDialogue = hasMic && caps.dialogue
+            if ((idType == "cancion" && canSong) || (idType != "cancion" && canDialogue)) {
+                Row(Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvButton(when (listening) {
+                        "cancion" -> "Escuchando…"; "dialogo" -> "Grabando 12 s…"; "pensando" -> "Pasando a texto…"
+                        else -> if (idType == "cancion") "Escuchar canción" else "Grabar diálogo"
+                    }, Icons.Filled.Mic, primary = false) { if (listening == null) askListen() }
+                    Text(if (idType == "cancion") "Pon el teléfono cerca de la música." else "Acerca el teléfono a la tele mientras hablan. Solo acierta con frases conocidas.",
+                        style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                }
+            }
+            heard?.let { Text(it, color = CR.Texto2, modifier = Modifier.padding(6.dp)) }
             idError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(6.dp)) }
             if (idResults?.isEmpty() == true) Text("No encontré nada con eso. Prueba con otras palabras o pídelo a mano.", color = CR.Texto2, modifier = Modifier.padding(6.dp))
         }
         val found = idResults.orEmpty()
-        items(found.size) { i ->
-            val r = found[i]
-            val video = r.type != "cancion"
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).background(CR.AzulPanel, RoundedCornerShape(8.dp)).padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(width = 52.dp, height = if (video) 78.dp else 52.dp).clip(RoundedCornerShape(4.dp)).background(CR.AzulNoche)) {
-                    r.image?.let { coil.compose.AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(r.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text((if (video) listOf(r.year, r.original) else listOf(r.artist, r.album, r.year)).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    r.overview?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                    if (r.have) Text("Ya está en TicoVibes", style = MaterialTheme.typography.bodySmall, color = CR.Verde, fontWeight = FontWeight.Bold)
-                }
-                val key = "${r.type}|${r.extId ?: r.title}|${r.artist}"
-                TvButton(if (key in asked) "Pedido ✓" else "Pedir", null, primary = key !in asked) { if (key !in asked) ask(r, r.type) }
-                if (!video && !r.album.isNullOrBlank() && r.album != r.title) {
-                    val akey = "album|${r.extId ?: r.title}|${r.artist}"
-                    TvButton(if (akey in asked) "Álbum ✓" else "Pedir álbum", null, primary = false) { if (akey !in asked) ask(r, "album") }
-                }
-            }
+        items(found.size) { i -> IdentifyRow(found[i], asked) { r, k -> ask(r, k) } }
+        if (idRelated.isNotEmpty()) item {
+            Text("🎬 Esta canción sale en una banda sonora. ¿Buscabas la película o la serie?", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(6.dp))
         }
+        items(idRelated.size) { i -> IdentifyRow(idRelated[i], asked) { r, k -> ask(r, k) } }
         item {
             SectionTitle("Pedir a mano")
             Row { listOf("album" to "Álbum", "cancion" to "Canción", "artista" to "Artista", "pelicula" to "Película", "serie" to "Serie").forEach { (k, l) -> UnderlineTab(l, k == kind) { kind = k } } }
@@ -481,6 +519,31 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
                     }
                 }
             }
+        }
+    }
+}
+
+/** Una opción de Identificar, con su póster o carátula y los botones para pedir. */
+@Composable
+private fun IdentifyRow(r: Api.IdentifyResult, asked: Set<String>, ask: (Api.IdentifyResult, String) -> Unit) {
+    val video = r.type != "cancion"
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).background(CR.AzulPanel, RoundedCornerShape(8.dp)).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(width = 52.dp, height = if (video) 78.dp else 52.dp).clip(RoundedCornerShape(4.dp)).background(CR.AzulNoche)) {
+            r.image?.let { coil.compose.AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(r.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text((if (video) listOf(r.year, r.original) else listOf(r.artist, r.album, r.year)).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            r.overview?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            if (r.have) Text("Ya está en TicoVibes", style = MaterialTheme.typography.bodySmall, color = CR.Verde, fontWeight = FontWeight.Bold)
+        }
+        val key = "${r.type}|${r.extId ?: r.title}|${r.artist}"
+        TvButton(if (key in asked) "Pedido ✓" else "Pedir", null, primary = key !in asked) { if (key !in asked) ask(r, r.type) }
+        if (!video && !r.album.isNullOrBlank() && r.album != r.title) {
+            val akey = "album|${r.extId ?: r.title}|${r.artist}"
+            TvButton(if (akey in asked) "Álbum ✓" else "Pedir álbum", null, primary = false) { if (akey !in asked) ask(r, "album") }
         }
     }
 }
