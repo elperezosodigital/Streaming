@@ -236,26 +236,34 @@ struct AlbumGrid: View {
 struct AlbumsView: View {
     let title: String
     let albums: [Album]
+    /// Todo TicoVibes, para el selector "TicoVibes | Mi biblioteca" del buscador.
+    var allAlbums: [Album] = []
     var root = true
     var mine = false
     @State private var query = ""
+    @State private var scope: MusicScope = .mine
     var body: some View {
         let pal = AppModel.shared.palette
         let q = query.trimmingCharacters(in: .whitespaces)
+        let searchAll = !q.isEmpty && scope == .all && !allAlbums.isEmpty
+        let base = searchAll ? allAlbums : albums
         // No distingue mayúsculas ni tildes, igual que el buscador de Música.
-        let shown = q.isEmpty ? albums : albums.filter { $0.title.localizedStandardContains(q) || $0.artist.localizedStandardContains(q) }
+        let shown = q.isEmpty ? base : base.filter { $0.title.localizedStandardContains(q) || $0.artist.localizedStandardContains(q) }
         let v = ScrollView {
-            if mine && albums.isEmpty { EmptyMyLibrary().padding() }
-            else if !q.isEmpty && shown.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
+            if !q.isEmpty && shown.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
+            else if mine && shown.isEmpty { EmptyMyLibrary().padding() }
             else {
                 VStack(alignment: .leading) {
-                    if mine { DownloadAllButton(items: shown.flatMap(\.tracks)).padding(.horizontal) }
+                    if mine && !searchAll { DownloadAllButton(items: shown.flatMap(\.tracks)).padding(.horizontal) }
                     AlbumGrid(albums: shown)
                 }
                 .padding(.vertical)
             }
         }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar álbumes")
+            .searchScopes($scope, activation: .onSearchPresentation) {
+                ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
             .navigationTitle(title)
             .ticoScreen()
         if root { v.mediaDestinations() } else { v }
@@ -264,16 +272,19 @@ struct AlbumsView: View {
 
 struct ArtistsView: View {
     @State private var query = ""
+    @State private var scope: MusicScope = .mine
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         let mine = app.myLibrary
         let q = query.trimmingCharacters(in: .whitespaces)
-        let artists = q.isEmpty ? mine.artists : mine.artists.filter { $0.localizedStandardContains(q) }
+        // "TicoVibes" busca en todo el servidor; "Mi biblioteca", solo en lo que el usuario agregó.
+        let lib = !q.isEmpty && scope == .all ? app.library : mine
+        let artists = q.isEmpty ? lib.artists : lib.artists.filter { $0.localizedStandardContains(q) }
         List(artists, id: \.self) { name in
             NavigationLink(value: ArtistRef(name: name)) {
                 HStack(spacing: 12) {
-                    let first = mine.albums(by: name).first
+                    let first = lib.albums(by: name).first
                     ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
                         .frame(width: 48, height: 48).clipShape(Circle())
                     Text(name).foregroundStyle(pal.fg)
@@ -283,10 +294,13 @@ struct ArtistsView: View {
         }
         .listStyle(.plain)
         .overlay {
-            if mine.artists.isEmpty { EmptyMyLibrary().padding() }
-            else if artists.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
+            if !q.isEmpty && artists.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
+            else if artists.isEmpty { EmptyMyLibrary().padding() }
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar artistas")
+        .searchScopes($scope, activation: .onSearchPresentation) {
+            ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
         .navigationTitle("Artistas")
         .ticoScreen()
     }
@@ -318,12 +332,16 @@ struct ArtistView: View {
 
 struct SongsView: View {
     @State private var query = ""
+    @State private var scope: MusicScope = .mine
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let songs = app.myLibrary.songs.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.songArtist.localizedCaseInsensitiveContains(query) }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let searchAll = !q.isEmpty && scope == .all
+        let base = searchAll ? app.library.songs : app.myLibrary.songs
+        let songs = q.isEmpty ? base : base.filter { $0.title.localizedStandardContains(q) || $0.songArtist.localizedStandardContains(q) || $0.albumName.localizedStandardContains(q) }
         List {
-            if !songs.isEmpty { DownloadAllButton(items: songs).listRowBackground(pal.bg) }
+            if !songs.isEmpty && !searchAll { DownloadAllButton(items: songs).listRowBackground(pal.bg) }
             ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
                 Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
                     .listRowBackground(pal.bg)
@@ -331,8 +349,14 @@ struct SongsView: View {
             }
         }
         .listStyle(.plain)
-        .overlay { if app.myLibrary.music.isEmpty { EmptyMyLibrary().padding() } }
+        .overlay {
+            if !q.isEmpty && songs.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
+            else if songs.isEmpty { EmptyMyLibrary().padding() }
+        }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar canciones")
+        .searchScopes($scope, activation: .onSearchPresentation) {
+            ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
         .navigationTitle("Canciones")
         .ticoScreen()
     }

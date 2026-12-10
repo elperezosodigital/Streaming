@@ -507,7 +507,7 @@ function render() {
   const q = state.query.toLowerCase();
   // No hay pestaña Buscar: cada biblioteca (Música, Películas, Series y Radio) tiene su buscador.
   $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || (view === 'series' && !!arg);
-  $('#search').placeholder = view === 'musica' ? (sub === 'artistas' ? 'Buscar artistas' : sub === 'albumes' ? 'Buscar álbumes' : 'Artistas, álbumes, canciones…') : view === 'radio' ? 'Buscar emisora' : view === 'series' ? 'Buscar series' : 'Buscar películas';
+  $('#search').placeholder = view === 'musica' ? (sub === 'artistas' ? 'Buscar artistas' : sub === 'albumes' ? 'Buscar álbumes' : sub === 'canciones' ? 'Buscar canciones' : 'Artistas, álbumes, canciones…') : view === 'radio' ? 'Buscar emisora' : view === 'series' ? 'Buscar series' : 'Buscar películas';
   if (view === 'perfil') renderProfile(main);
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'estadisticas' && state.me && state.me.isAdmin) return renderStats(main);
@@ -838,8 +838,8 @@ function renderMusic(main, q, sub, arg) {
     return;
   }
   // Un álbum o artista abierto desde el buscador se muestra (antes el buscador lo tapaba y "no pasaba nada").
-  // En Artistas y Álbumes el buscador busca solo dentro de esa sección (como en el iPhone).
-  if (q && !['album', 'artista', 'artistas', 'albumes'].includes(sub)) {
+  // En Artistas, Álbumes y Canciones el buscador busca solo dentro de esa sección (como en el iPhone).
+  if (q && !['album', 'artista', 'artistas', 'albumes', 'canciones'].includes(sub)) {
     // Como en Apple Music: elegir dónde buscar.
     const seg = el('div', { class: 'scope' });
     for (const [k, label] of [['todo', 'TicoVibes'], ['mia', 'Mi biblioteca']]) {
@@ -858,27 +858,40 @@ function renderMusic(main, q, sub, arg) {
     body.append(grid);
     return;
   }
+  // Al buscar dentro de una sección: elegir entre todo TicoVibes y Mi biblioteca (empieza en Mi biblioteca).
+  let src = mine;
+  if (q && ['artistas', 'albumes', 'canciones'].includes(sub)) {
+    const scope = state.sectionScope || 'mia';
+    const seg = el('div', { class: 'scope' });
+    for (const [k, label] of [['todo', 'TicoVibes'], ['mia', 'Mi biblioteca']]) {
+      seg.append(el('button', { class: scope === k ? 'on' : '', onclick: () => { state.sectionScope = k; render(); } }, label));
+    }
+    body.append(seg);
+    if (scope === 'todo') src = all;
+  }
+  const noMatch = () => body.append(el('p', { class: 'card-sub' }, `Nada coincide con “${state.query.trim()}”.`));
   const empty = () => body.append(el('div', { class: 'empty-lib' }, el('h3', {}, 'Su biblioteca está vacía'),
     el('p', { class: 'card-sub' }, 'Busque música en TicoVibes o abra Agregado recientemente, y en cada álbum toque "Agregar a mi biblioteca".'),
     el('a', { class: 'button-link', href: '#/musica/recientes' }, 'Ver lo agregado recientemente')));
   if (sub === 'artistas') {
     body.append(el('h2', { class: 'music-h' }, 'Artistas'));
-    if (!mine.length) return empty();
+    if (!src.length) return q ? noMatch() : empty();
     const byArtist = new Map();
-    for (const al of mine) {
+    for (const al of src) {
       if (!byArtist.has(al.artist)) byArtist.set(al.artist, []);
       byArtist.get(al.artist).push(al);
     }
     const list = el('div', { class: 'artist-list' });
     const hits = [...byArtist].filter(([name]) => !q || matches(q, name)).sort((a, b) => cmp(a[0], b[0]));
-    if (!hits.length) return body.append(el('p', { class: 'card-sub' }, `Nada coincide con “${state.query.trim()}”.`));
+    if (!hits.length) return noMatch();
     for (const [name, als] of hits) list.append(artistRow(name, als));
     body.append(list);
     return;
   }
   if (sub === 'canciones') {
-    const songs = mine.flatMap((a) => a.songs.map((s) => ({ s, a }))).sort((x, y) => cmp(x.s.title, y.s.title));
-    if (!songs.length) { body.append(el('h2', { class: 'music-h' }, 'Canciones')); return empty(); }
+    const songs = src.flatMap((a) => a.songs.map((s) => ({ s, a })))
+      .filter(({ s }) => !q || matches(q, s.title, s.artist, s.album)).sort((x, y) => cmp(x.s.title, y.s.title));
+    if (!songs.length) { body.append(el('h2', { class: 'music-h' }, 'Canciones')); return q ? noMatch() : empty(); }
     body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Canciones'),
       el('div', { class: 'music-actions' },
         el('button', { class: 'primary', onclick: () => playItem(songs[0].s, songs.map((x) => x.s)) }, '▶ Reproducir'),
@@ -896,9 +909,9 @@ function renderMusic(main, q, sub, arg) {
   }
   if (sub === 'albumes') {
     body.append(el('h2', { class: 'music-h' }, 'Álbumes'));
-    if (!mine.length) return empty();
-    const hits = mine.filter((al) => !q || matches(q, al.title, al.artist));
-    if (!hits.length) return body.append(el('p', { class: 'card-sub' }, `Nada coincide con “${state.query.trim()}”.`));
+    if (!src.length) return q ? noMatch() : empty();
+    const hits = src.filter((al) => !q || matches(q, al.title, al.artist));
+    if (!hits.length) return noMatch();
     const grid = el('div', { class: 'grid square' });
     hits.sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
     body.append(grid);
