@@ -350,6 +350,21 @@ dialog h3 { margin: 0 0 8px; }
 
 /* ---------- Pedidos de música ---------- */
 .req-form { max-width: 520px; margin-bottom: 8px; }
+.req-pic { width: 48px; height: 48px; object-fit: cover; border-radius: 4px; flex: none; background: var(--panel2); }
+.req-pic.pelicula, .req-pic.serie { height: 72px; }
+.req-row .req-main { flex: 1; min-width: 0; }
+.id-toolbar { align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 16px; }
+.row-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.row-head .id-open { flex: none; }
+.identify-dialog .id-search { display: flex; gap: 8px; margin-bottom: 10px; }
+.identify-dialog .id-search input { flex: 1; min-width: 0; }
+.id-row { grid-template-columns: 56px 1fr auto; align-items: start; }
+.id-row img { width: 56px; height: 56px; object-fit: cover; background: var(--panel); }
+.id-row.pelicula img, .id-row.serie img { height: 84px; }
+.id-overview { font-size: 13px; color: var(--muted); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.id-actions { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.id-actions .req-status { margin: 0; text-align: center; }
+@media (max-width: 640px) { .id-row { grid-template-columns: 48px 1fr; } .id-row img { width: 48px; height: 48px; } .id-actions { grid-column: 1 / -1; flex-direction: row; justify-content: flex-end; } }
 .req-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); max-width: 900px; }
 .req-row { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 12px 4px; border-bottom: 1px solid var(--line); }
 .req-what { font-weight: 600; }

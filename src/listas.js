@@ -18,6 +18,7 @@ function nombreDeLista(userName) {
 // Lo que se escribe en la lista: { t: título, a: artista }. Un pedido de artista entero queda con el
 // artista como título, para que la lupa de Listas busque solo el nombre del artista.
 function itemDePedido(r) {
+  if (r.kind === 'pelicula' || r.kind === 'serie') return null; // Listas es solo para música
   const a = r.artist || '';
   const t = r.kind === 'artista' ? a : (r.title || '');
   if (!t) return null;

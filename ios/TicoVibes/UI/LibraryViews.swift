@@ -158,6 +158,7 @@ private func pickOfTheDay<T>(_ list: [T]) -> T? {
 
 struct MoviesView: View {
     @State private var query = ""
+    @State private var identifying = false
     var body: some View {
         let app = AppModel.shared
         let lib = app.videoLibrary
@@ -201,6 +202,12 @@ struct MoviesView: View {
                 }
                 if movies.isEmpty {
                     Text(query.isEmpty ? "No hay películas." : "Nada coincide con “\(query)”.").foregroundStyle(AppModel.shared.palette.muted).padding(.horizontal)
+                    if !query.isEmpty {
+                        Button { identifying = true } label: {
+                            Label("Pedir “\(query)”", systemImage: "magnifyingglass")
+                        }
+                        .foregroundStyle(AppModel.shared.palette.accent).padding(.horizontal)
+                    }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
                     ForEach(movies) { m in
@@ -218,6 +225,7 @@ struct MoviesView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar películas")
         .refreshable { await app.refresh() }
         .navigationTitle("Películas")
+        .sheet(isPresented: $identifying) { IdentifySheet(type: "pelicula", query: query) }
         .profileButton()
         .ticoScreen()
     }
@@ -225,6 +233,7 @@ struct MoviesView: View {
 
 struct ShowsView: View {
     @State private var query = ""
+    @State private var identifying = false
     var body: some View {
         let app = AppModel.shared
         let lib = app.videoLibrary
@@ -266,6 +275,12 @@ struct ShowsView: View {
                 }
                 if shows.isEmpty {
                     Text(query.isEmpty ? "No hay series." : "Nada coincide con “\(query)”.").foregroundStyle(AppModel.shared.palette.muted).padding(.horizontal)
+                    if !query.isEmpty {
+                        Button { identifying = true } label: {
+                            Label("Pedir “\(query)”", systemImage: "magnifyingglass")
+                        }
+                        .foregroundStyle(AppModel.shared.palette.accent).padding(.horizontal)
+                    }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
                     ForEach(shows) { s in
@@ -282,6 +297,7 @@ struct ShowsView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar series")
         .refreshable { await app.refresh() }
         .navigationTitle("Series")
+        .sheet(isPresented: $identifying) { IdentifySheet(type: "serie", query: query) }
         .profileButton()
         .ticoScreen()
     }

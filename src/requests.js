@@ -1,11 +1,16 @@
-// Pedidos de música: los usuarios piden un artista, álbum o canción; el administrador los marca
+// Pedidos: los usuarios piden un artista, álbum, canción, película o serie; el administrador los marca
 // como agregados o rechazados, y cada quien ve en qué va lo suyo.
 'use strict';
 
 const crypto = require('crypto');
 const { JsonStore } = require('./store');
 
-const KINDS = ['artista', 'album', 'cancion'];
+const KINDS = ['artista', 'album', 'cancion', 'pelicula', 'serie'];
+const VIDEO = ['pelicula', 'serie'];
+// Carátulas y pósters que vienen de Identificar: solo de estos sitios.
+const IMAGE_HOSTS = [process.env.CAA_URL || 'https://coverartarchive.org', process.env.TMDB_IMAGE_URL || 'https://image.tmdb.org/t/p'];
+const cleanImage = (v) => { const s = clip(v, 300); return s && IMAGE_HOSTS.some((h) => s.startsWith(h + '/')) && !/[\s"'<>]/.test(s) ? s : null; };
+const cleanExtId = (v) => { const s = clip(v, 80); return /^(mb:[0-9a-f-]{36}|tmdb:(movie|tv):\d{1,10})$/.test(s) ? s : null; };
 const STATUSES = ['pendiente', 'agregado', 'rechazado'];
 const clip = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
 
@@ -25,16 +30,25 @@ class Requests {
 
   create(user, body = {}) {
     const kind = KINDS.includes(body.kind) ? body.kind : 'album';
-    const artist = clip(body.artist, 120);
+    const video = VIDEO.includes(kind);
+    const artist = video ? '' : clip(body.artist, 120);
     const title = clip(body.title, 160);
     const note = clip(body.note, 500);
-    if (!artist && !title) throw new Error('Escribe al menos el artista o el nombre');
+    if (!artist && !title) throw new Error(video ? `Escribe el nombre de la ${kind === 'serie' ? 'serie' : 'película'}` : 'Escribe al menos el artista o el nombre');
     if (kind !== 'artista' && !title) throw new Error(kind === 'album' ? 'Escribe el nombre del álbum' : 'Escribe el nombre de la canción');
     const mine = this.list().filter((r) => r.userId === user.id && r.status === 'pendiente');
     if (mine.length >= 50) throw new Error('Tienes demasiados pedidos pendientes');
+    const extId = cleanExtId(body.extId);
+    const year = /^\d{4}$/.test(String(body.year || '')) ? String(body.year) : null;
+    if (mine.some((r) => r.kind === kind && ((extId && r.extId === extId)
+      || (r.title || '').toLowerCase() === title.toLowerCase() && (r.artist || '').toLowerCase() === artist.toLowerCase()))) {
+      throw new Error('Ya lo pediste: está en tus pedidos pendientes');
+    }
     const now = Date.now();
     const req = { id: crypto.randomBytes(6).toString('hex'), userId: user.id, userName: user.name, kind,
-      artist: artist || null, title: kind === 'artista' ? null : title, note: note || null,
+      // Película o serie: artista vacío (no null), así las apps viejas que esperan texto no fallan.
+      artist: video ? '' : (artist || null), title: kind === 'artista' ? null : title, note: note || null,
+      year, image: cleanImage(body.image), extId,
       status: 'pendiente', adminNote: null, createdAt: now, updatedAt: now };
     this.save([...this.list(), req]);
     return req;
@@ -79,4 +93,4 @@ class Requests {
   pendingCount() { return this.list().filter((r) => r.status === 'pendiente').length; }
 }
 
-module.exports = { Requests, KINDS, STATUSES };
+module.exports = { Requests, KINDS, STATUSES, VIDEO };

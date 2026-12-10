@@ -349,7 +349,7 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
     }
 }
 
-/** Pedidos de música: cada quien pide un álbum, canción o artista; el administrador los marca. */
+/** Pedidos: cada quien pide una canción, álbum, artista, película o serie; el administrador los marca. */
 @Composable
 fun RequestsView(api: Api, isAdmin: Boolean) {
     val scope = rememberCoroutineScope()
@@ -359,28 +359,98 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
     var artist by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    // Identificar: buscar en internet y tocar el correcto.
+    var idType by remember { mutableStateOf("cancion") }
+    var idQuery by remember { mutableStateOf("") }
+    var idResults by remember { mutableStateOf<List<Api.IdentifyResult>?>(null) }
+    var idBusy by remember { mutableStateOf(false) }
+    var idError by remember { mutableStateOf<String?>(null) }
+    var asked by remember { mutableStateOf(setOf<String>()) }
     fun load() { scope.launch { runCatching { api.requests() }.onSuccess { list = it; error = null }.onFailure { error = "No se pudieron cargar los pedidos" } } }
+    fun search() {
+        val q = idQuery.trim()
+        if (q.length < 2) { idError = "Escribe al menos dos letras"; return }
+        idBusy = true; idError = null
+        val t = idType
+        scope.launch {
+            runCatching { api.identify(t, q) }
+                .onSuccess { if (t == idType) idResults = it }
+                .onFailure { idResults = null; idError = it.message ?: "No se pudo buscar" }
+            idBusy = false
+        }
+    }
+    fun ask(r: Api.IdentifyResult, k: String) {
+        val key = "$k|${r.extId ?: r.title}|${r.artist}"
+        scope.launch {
+            runCatching {
+                if (k == "album") api.createRequest("album", r.artist.orEmpty(), r.album.orEmpty(), "", r.year, r.image)
+                else api.createRequest(k, r.artist.orEmpty(), r.title, "", r.year, r.image, r.extId)
+            }.onSuccess { asked = asked + key; load() }.onFailure { idError = it.message ?: "No se pudo pedir" }
+        }
+    }
     LaunchedEffect(Unit) { load() }
 
     LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
-            Text("Pide la música que quieres que se agregue.", color = CR.Texto2, modifier = Modifier.padding(6.dp))
-            Row { listOf("album" to "Álbum", "cancion" to "Canción", "artista" to "Artista").forEach { (k, l) -> UnderlineTab(l, k == kind) { kind = k } } }
+            SectionTitle("Identificar y pedir")
+            Text("¿No sabes el nombre exacto? Escribe lo que te acuerdes, búscalo en internet y toca el correcto.", color = CR.Texto2, modifier = Modifier.padding(6.dp))
+            Row { listOf("cancion" to "Canción", "pelicula" to "Película", "serie" to "Serie").forEach { (k, l) ->
+                UnderlineTab(l, k == idType) { idType = k; idResults = null; if (idQuery.trim().length >= 2) search() } } }
+            Row(Modifier.widthIn(max = 620.dp).padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(idQuery, { idQuery = it.take(150) },
+                    label = { Text(when (idType) { "pelicula" -> "Ej.: Coco"; "serie" -> "Ej.: La Casa de Papel"; else -> "Ej.: Debi Nova - Gran Ola" }) },
+                    singleLine = true, modifier = Modifier.weight(1f))
+                TvButton(if (idBusy) "Buscando…" else "Buscar", Icons.Filled.Search) { if (!idBusy) search() }
+            }
+            idError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(6.dp)) }
+            if (idResults?.isEmpty() == true) Text("No encontré nada con eso. Prueba con otras palabras o pídelo a mano.", color = CR.Texto2, modifier = Modifier.padding(6.dp))
+        }
+        val found = idResults.orEmpty()
+        items(found.size) { i ->
+            val r = found[i]
+            val video = r.type != "cancion"
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).background(CR.AzulPanel, RoundedCornerShape(8.dp)).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(width = 52.dp, height = if (video) 78.dp else 52.dp).clip(RoundedCornerShape(4.dp)).background(CR.AzulNoche)) {
+                    r.image?.let { coil.compose.AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(r.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text((if (video) listOf(r.year, r.original) else listOf(r.artist, r.album, r.year)).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    r.overview?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    if (r.have) Text("Ya está en TicoVibes", style = MaterialTheme.typography.bodySmall, color = CR.Verde, fontWeight = FontWeight.Bold)
+                }
+                val key = "${r.type}|${r.extId ?: r.title}|${r.artist}"
+                TvButton(if (key in asked) "Pedido ✓" else "Pedir", null, primary = key !in asked) { if (key !in asked) ask(r, r.type) }
+                if (!video && !r.album.isNullOrBlank() && r.album != r.title) {
+                    val akey = "album|${r.extId ?: r.title}|${r.artist}"
+                    TvButton(if (akey in asked) "Álbum ✓" else "Pedir álbum", null, primary = false) { if (akey !in asked) ask(r, "album") }
+                }
+            }
+        }
+        item {
+            SectionTitle("Pedir a mano")
+            Row { listOf("album" to "Álbum", "cancion" to "Canción", "artista" to "Artista", "pelicula" to "Película", "serie" to "Serie").forEach { (k, l) -> UnderlineTab(l, k == kind) { kind = k } } }
+            val video = kind == "pelicula" || kind == "serie"
             Column(Modifier.widthIn(max = 520.dp).padding(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(artist, { artist = it.take(100) }, label = { Text("Artista") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (kind != "artista") OutlinedTextField(title, { title = it.take(150) }, label = { Text(if (kind == "album") "Álbum" else "Canción") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (!video) OutlinedTextField(artist, { artist = it.take(100) }, label = { Text("Artista") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (kind != "artista") OutlinedTextField(title, { title = it.take(150) },
+                    label = { Text(when (kind) { "album" -> "Álbum"; "cancion" -> "Canción"; "pelicula" -> "Película"; else -> "Serie" }) },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(note, { note = it.take(300) }, label = { Text("Nota (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 TvButton("Pedir", Icons.Filled.Send) {
-                    if (artist.isBlank()) { error = "Escribe el artista"; return@TvButton }
+                    if (!video && artist.isBlank()) { error = "Escribe el artista"; return@TvButton }
+                    if (video && title.isBlank()) { error = "Escribe el nombre"; return@TvButton }
                     scope.launch {
-                        runCatching { api.createRequest(kind, artist.trim(), title.trim(), note.trim()) }
-                            .onSuccess { artist = ""; title = ""; note = ""; load() }
-                            .onFailure { error = "No se pudo enviar el pedido" }
+                        runCatching { api.createRequest(kind, if (video) "" else artist.trim(), title.trim(), note.trim()) }
+                            .onSuccess { artist = ""; title = ""; note = ""; error = null; load() }
+                            .onFailure { error = it.message ?: "No se pudo enviar el pedido" }
                     }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
-            SectionTitle(if (isAdmin) "Todos los pedidos" else "Mis pedidos")
+        SectionTitle(if (isAdmin) "Todos los pedidos" else "Mis pedidos")
         }
         val items = list.orEmpty()
         if (list != null && items.isEmpty()) item { Text("Todavía no hay pedidos.", color = CR.Texto2, modifier = Modifier.padding(6.dp)) }
@@ -389,8 +459,9 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
             Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).background(CR.AzulPanel, RoundedCornerShape(8.dp)).padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(listOf(r.artist, r.title).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(listOfNotNull(when (r.kind) { "album" -> "Álbum"; "cancion" -> "Canción"; else -> "Artista" },
+                    Text(if (r.kind == "pelicula" || r.kind == "serie") r.title + (r.year?.let { " ($it)" } ?: "")
+                         else listOf(r.artist, r.title).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(listOfNotNull(when (r.kind) { "album" -> "Álbum"; "cancion" -> "Canción"; "pelicula" -> "Película"; "serie" -> "Serie"; else -> "Artista" },
                         if (isAdmin) r.userName else null, r.note).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
                     Text(when (r.status) { "agregado" -> "Agregado"; "rechazado" -> "No se pudo agregar"; else -> "Pendiente" } + (r.adminNote?.let { ": $it" } ?: ""),
                         style = MaterialTheme.typography.bodySmall,

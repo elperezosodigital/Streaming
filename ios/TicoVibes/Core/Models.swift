@@ -207,15 +207,47 @@ struct MusicRequest: Codable, Identifiable, Hashable {
     let id: String
     let userId: String?
     let userName: String?
-    let kind: String          // album | cancion | artista
+    let kind: String          // album | cancion | artista | pelicula | serie
     let artist: String
     let title: String?
     let note: String?
     let status: String        // pendiente | agregado | rechazado
     let adminNote: String?
     let createdAt: Double?
+    var year: String? = nil
+    var image: String? = nil  // carátula o póster (viene de Identificar)
 
-    var kindLabel: String { kind == "album" ? "Álbum" : kind == "cancion" ? "Canción" : "Artista" }
+    var isVideo: Bool { kind == "pelicula" || kind == "serie" }
+    var kindLabel: String {
+        switch kind {
+        case "album": return "Álbum"
+        case "cancion": return "Canción"
+        case "pelicula": return "Película"
+        case "serie": return "Serie"
+        default: return "Artista"
+        }
+    }
+    /// Lo que se pidió, como se muestra en la lista.
+    var displayTitle: String {
+        if isVideo { return (title ?? "") + (year.map { " (\($0))" } ?? "") }
+        if let title, !title.isEmpty { return artist.isEmpty ? title : "\(title) · \(artist)" }
+        return artist
+    }
+}
+
+/// Resultado de Identificar: una canción, película o serie encontrada en internet.
+struct IdentifyResult: Codable, Identifiable, Hashable {
+    let type: String          // cancion | pelicula | serie
+    let title: String
+    var artist: String? = nil
+    var album: String? = nil
+    var year: String? = nil
+    var original: String? = nil
+    var overview: String? = nil
+    var image: String? = nil
+    var extId: String? = nil
+    var have: Bool? = nil
+    var id: String { extId ?? "\(type)|\(title)|\(artist ?? "")|\(year ?? "")" }
 }
 
 struct Show: Identifiable, Hashable {
