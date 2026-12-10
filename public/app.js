@@ -1459,7 +1459,36 @@ function shufflePlay(songs) {
   if (!songs.length) return;
   $('#shuffle').checked = true;
   syncMiniButtons();
-  playItem(songs[Math.floor(Math.random() * songs.length)], songs);
+  shuffleBag = shuffledOrder(songs);
+  playItem(shuffleBag.shift(), songs);
+}
+
+// Aleatorio sin repetir: suena toda la lista mezclada (lo que no se ha escuchado últimamente primero)
+// antes de volver a mezclar, y nunca se detiene. Antes se elegía al azar cada vez y se repetían canciones.
+let shuffleBag = [];
+const HEARD_KEY = 'tv-shuffle-heard';
+function heardList() { try { return JSON.parse(localStorage.getItem(HEARD_KEY)) || []; } catch { return []; } }
+function markHeard(id) {
+  const list = heardList().filter((x) => x !== id);
+  list.push(id);
+  try { localStorage.setItem(HEARD_KEY, JSON.stringify(list.slice(-2000))); } catch {}
+}
+function shuffleArr(a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+function shuffledOrder(songs) {
+  const rank = new Map(heardList().map((id, i) => [id, i]));
+  const fresh = shuffleArr(songs.filter((s) => !rank.has(s.id)));
+  const heard = songs.filter((s) => rank.has(s.id)).sort((a, b) => rank.get(a.id) - rank.get(b.id));
+  const half = Math.floor(heard.length / 2);
+  return [...fresh, ...shuffleArr(heard.slice(0, half)), ...shuffleArr(heard.slice(half))];
+}
+function nextShuffled() {
+  const inQueue = new Set(state.queue.map((x) => x.id));
+  shuffleBag = shuffleBag.filter((x) => inQueue.has(x.id) && x.id !== state.current.id);
+  if (!shuffleBag.length) shuffleBag = shuffledOrder(state.queue.filter((x) => x.id !== state.current.id));
+  return shuffleBag.shift();
 }
 
 // ---------- Mi perfil: tema y PIN ----------
@@ -2324,7 +2353,7 @@ function setSource(it, start) {
 
 async function playItem(it, queue) {
   // Para Explorar (lo más escuchado) y para Escuchadas recientemente en la radio.
-  if (it.kind === 'audio') fetch(`/api/played/${it.id}`, { method: 'POST' }).catch(() => {});
+  if (it.kind === 'audio') { fetch(`/api/played/${it.id}`, { method: 'POST' }).catch(() => {}); markHeard(it.id); }
   if (it.kind === 'radio') fetch('/api/me/radio/played', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id }) }).catch(() => {});
   if (state.current && state.current.kind === 'video') saveProgress(true);
   state.current = it;
@@ -2428,7 +2457,7 @@ function step(dir) {
   if (state.current.kind === 'radio') {
     i = (state.queue.findIndex((it) => it.id === state.current.id) + dir + state.queue.length) % state.queue.length;
   } else if (state.current.kind === 'audio' && $('#shuffle').checked && state.queue.length > 1) {
-    do { i = Math.floor(Math.random() * state.queue.length); } while (state.queue[i].id === state.current.id);
+    return playItem(nextShuffled());
   } else {
     i = state.queue.findIndex((it) => it.id === state.current.id) + dir;
     if (state.current.kind === 'audio' && repeat === 'all') i = (i + state.queue.length) % state.queue.length;

@@ -69,7 +69,7 @@ struct MusicHomeView: View {
                         EmptyMyLibrary().padding()
                     } else {
                         HStack(spacing: 12) {
-                            Button { AudioPlayer.shared.play(mine.music, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+                            Button { AudioPlayer.shared.play(mine.music, shuffle: true, endless: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
                                 .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                             DownloadAllButton(items: mine.music)
                         }
