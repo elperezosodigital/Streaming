@@ -613,13 +613,14 @@ async function renderExplore(main) {
     const seen = new Set();
     return ids.map((id) => state.byId.get(id)).filter((it) => it && it.kind === 'video').map(videoItem).filter((x) => (seen.has(x.id) ? false : seen.add(x.id)));
   };
-  const surprise = albums.filter((al) => !al.songs.some((s) => state.mySongs.has(s.id)));
+  // Sorpréndeme: una mezcla de canciones de toda la casa que no están en su biblioteca, parecidas a lo que escucha.
+  const surprise = (data.surprise || []).map((id) => state.byId.get(id)).filter((it) => it && it.kind === 'audio' && !state.mySongs.has(it.id));
   if (surprise.length) {
-    const al = surprise[Math.floor(Math.random() * surprise.length)];
+    const artists = [...new Set(surprise.map((s) => s.albumArtist || s.artist || String(s.folder || '').split(' / ')[0]).filter(Boolean))];
     main.append(el('div', { class: 'explore-hero' },
-      el('div', {}, el('div', { class: 'card-sub' }, 'Sal de tu rutina'), el('div', { class: 'featured-title' }, `Nunca ha escuchado ${al.title}`),
-        el('div', { class: 'card-sub' }, `de ${al.artist}`)),
-      el('button', { class: 'primary', onclick: () => { location.hash = `#/musica/album/${encodeURIComponent(al.key)}`; } }, 'Sorpréndeme')));
+      el('div', {}, el('div', { class: 'card-sub' }, 'Sal de tu rutina'), el('div', { class: 'featured-title' }, 'Música nueva para usted'),
+        el('div', { class: 'card-sub' }, `Canciones que no están en su biblioteca, parecidas a lo que escucha: ${artists.slice(0, 3).join(', ')}${artists.length > 3 ? ' y más' : ''}`)),
+      el('button', { class: 'primary', onclick: () => playSurprise(surprise) }, 'Sorpréndeme')));
   }
   renderRecent(main, data.newest.map((id) => state.byId.get(id)).filter(Boolean).reduce((acc, it) => {
     const x = it.kind === 'audio' ? (albumOf.get(it.id) && albumItem(albumOf.get(it.id))) : videoItem(it);
@@ -1458,6 +1459,14 @@ function songTable(songs, { numbered = false, showAlbum = false } = {}) {
     () => playItem(s, songs)));
   });
   return table;
+}
+
+// Sorpréndeme: la mezcla ya viene ordenada (sin dos seguidas del mismo artista), así que suena en orden.
+function playSurprise(songs) {
+  if (!songs.length) return;
+  $('#shuffle').checked = false;
+  syncMiniButtons();
+  playItem(songs[0], songs);
 }
 
 function shufflePlay(songs) {

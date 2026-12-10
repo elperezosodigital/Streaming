@@ -215,6 +215,8 @@ struct Api {
         let watching: [Watching]
         let family: [Family]
         let genres: [String]
+        /// Sorpréndeme: mezcla de canciones que no están en su biblioteca, parecidas a lo que escucha.
+        let surprise: [String]?
     }
     func explore() async throws -> Explore { try await get("/api/explore") }
 

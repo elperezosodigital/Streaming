@@ -119,7 +119,71 @@ function explore({ userId, items, personal, progressOf, userList, limit = 20 }) 
   for (const it of audio) for (const g of it.genres || []) genreCount.set(g, (genreCount.get(g) || 0) + 1);
   const genres = [...genreCount].filter(([g]) => (heard.get(g) || 0) < 3).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([g]) => g);
 
-  return { newest, topMusic, topVideo, watching: dedupe(watching).slice(0, limit), family, genres, counts: { audio: audio.length, video: video.length } };
+  const surprise = surpriseMix({ audio, mine, all, userId });
+
+  return { newest, topMusic, topVideo, watching: dedupe(watching).slice(0, limit), family, genres, surprise, counts: { audio: audio.length, video: video.length } };
+}
+
+// Sorpréndeme: una mezcla de canciones de toda la casa que NO están en la biblioteca de la persona,
+// parecidas a lo que escucha (sus artistas y géneros), de varios artistas y sin dos seguidas del mismo.
+const artistOf = (it) => String(it.albumArtist || it.artist || String(it.folder || '').split(' / ')[0] || '').trim().toLowerCase();
+
+function surpriseMix({ audio, mine, all, userId, size = 60, perArtist = 3, rand = Math.random }) {
+  const byId = new Map(audio.map((i) => [i.id, i]));
+  const inLib = new Set(mine.songs);
+  // Gusto de la persona: lo que escucha (cuántas veces) y lo que tiene en su biblioteca.
+  const artistW = new Map();
+  const genreW = new Map();
+  const add = (it, w) => {
+    const a = artistOf(it);
+    if (a) artistW.set(a, (artistW.get(a) || 0) + w);
+    for (const g of it.genres || []) genreW.set(g, (genreW.get(g) || 0) + w);
+  };
+  for (const [id, p] of Object.entries(mine.plays || {})) { const it = byId.get(id); if (it) add(it, Math.min(p.n || 1, 20)); }
+  for (const id of mine.songs) { const it = byId.get(id); if (it) add(it, 2); }
+  const maxA = Math.max(1, ...artistW.values());
+  const maxG = Math.max(1, ...genreW.values());
+  // Lo que escuchan los demás también suma un poquito (ayuda cuando la persona casi no tiene historial).
+  const house = new Map();
+  for (const u of all) if (u.userId !== userId) for (const [id, p] of Object.entries(u.plays || {})) house.set(id, (house.get(id) || 0) + (p.n || 0));
+  const maxH = Math.max(1, ...house.values());
+
+  const scored = [];
+  for (const it of audio) {
+    if (inLib.has(it.id)) continue;
+    const a = artistOf(it);
+    const myPlays = (mine.plays && mine.plays[it.id] && mine.plays[it.id].n) || 0;
+    let s = 0.15 + 0.2 * (house.get(it.id) || 0) / maxH;
+    s += 1.0 * (artistW.get(a) || 0) / maxA;
+    let g = 0;
+    for (const x of it.genres || []) g = Math.max(g, (genreW.get(x) || 0) / maxG);
+    s += 0.7 * g;
+    if (myPlays) s += 0.6; // ya la escuchó pero no la agregó: también es "lo que escucha"
+    // Orden aleatorio ponderado (Efraimidis-Spirakis): lo más parecido sale más, pero nunca igual.
+    scored.push({ id: it.id, a, k: Math.pow(rand(), 1 / s) });
+  }
+  scored.sort((x, y) => y.k - x.k);
+  const count = new Map();
+  const picked = [];
+  for (const x of scored) {
+    if (picked.length >= size) break;
+    if ((count.get(x.a) || 0) >= perArtist) continue;
+    count.set(x.a, (count.get(x.a) || 0) + 1);
+    picked.push(x);
+  }
+  // Sin dos seguidas del mismo artista cuando se puede.
+  const out = [];
+  const rest = picked.slice();
+  while (rest.length) {
+    const last = out.length ? out[out.length - 1].a : null;
+    const left = new Map();
+    for (const x of rest) left.set(x.a, (left.get(x.a) || 0) + 1);
+    const [big, bigN] = [...left].filter(([a]) => a !== last).sort((p, q) => q[1] - p[1])[0] || [];
+    let i = bigN * 2 > rest.length ? rest.findIndex((x) => x.a === big) : rest.findIndex((x) => x.a !== last);
+    if (i < 0) i = 0;
+    out.push(rest.splice(i, 1)[0]);
+  }
+  return out.map((x) => x.id);
 }
 
 function dedupe(list) {
@@ -127,4 +191,4 @@ function dedupe(list) {
   return list.filter((w) => { const k = w.user + w.id; if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
-module.exports = { Personal, explore };
+module.exports = { Personal, explore, surpriseMix };

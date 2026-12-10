@@ -108,6 +108,11 @@ test('Explorar: lo más escuchado, lo que tiene la familia, lo que ven los demá
   await post(admin, `${base}/api/me/music`, { add: [ids.Uno, ids.Tres] });
   const ex2 = await (await call(hijo, `${base}/api/explore`)).json();
   assert.deepStrictEqual(ex2.family, [{ user: ex2.family[0].user, name: 'Hernan', songs: [ids.Tres] }]);
+  // Sorpréndeme: solo canciones (nada de video) y nada de lo que la persona ya tiene en su biblioteca.
+  const exAdmin = await (await call(admin, `${base}/api/explore`)).json();
+  assert.deepStrictEqual(exAdmin.surprise, [ids.Dos]);
+  assert.strictEqual(ex2.surprise.length, 2);
+  assert.ok(!ex2.surprise.includes(ids.Uno) && !ex2.surprise.includes(ids.Matrix));
   // Por internet no sale nada de video.
   const exPub = await (await call(hijo, `${pub}/api/explore`)).json();
   assert.deepStrictEqual(exPub.topVideo, []);
