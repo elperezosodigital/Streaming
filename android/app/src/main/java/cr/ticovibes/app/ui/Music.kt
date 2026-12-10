@@ -58,12 +58,19 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
              onMyMusic: (add: List<String>, remove: List<String>) -> Unit = { _, _ -> }) {
     var view by rememberSaveable { mutableStateOf(if (library.albums.isEmpty()) MusicView.Pedidos else MusicView.Recientes) }
     var q by rememberSaveable { mutableStateOf("") }
+    // En Artistas y Álbumes la barra busca solo dentro de esa sección (como en el iPhone).
+    var sectionQ by rememberSaveable { mutableStateOf("") }
     var mine by rememberSaveable { mutableStateOf(false) }
     val myLib = remember(library, mySongs) { library.copy(items = library.items.filter { it.isAudio && mySongs.contains(it.id) }) }
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(q, { q = it }, placeholder = { Text("Artistas, álbumes, canciones…") }, singleLine = true,
+        val inSection = q.isBlank() && (view == MusicView.Artistas || view == MusicView.Albumes)
+        val text = if (inSection) sectionQ else q
+        val setText: (String) -> Unit = { if (inSection) sectionQ = it else q = it }
+        OutlinedTextField(text, setText,
+            placeholder = { Text(when { !inSection -> "Artistas, álbumes, canciones…"; view == MusicView.Artistas -> "Buscar artistas"; else -> "Buscar álbumes" }) },
+            singleLine = true,
             leadingIcon = { Icon(Icons.Filled.Search, null) },
-            trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
+            trailingIcon = { if (text.isNotEmpty()) IconButton({ setText("") }) { Icon(Icons.Filled.Close, "Borrar") } },
             shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
         if (q.isNotBlank()) {
             Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
@@ -76,7 +83,7 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
         Row(Modifier.padding(start = 4.dp, bottom = 6.dp).horizontalScroll(rememberScrollState())) {
             val hasAtmos = remember(library) { library.music.any { it.atmos } }
             MusicView.entries.filter { it != MusicView.Atmos || hasAtmos }.forEach { v ->
-                UnderlineTab(v.label, v == view) { view = v }
+                UnderlineTab(v.label, v == view) { if (v != view) sectionQ = ""; view = v }
             }
         }
         val needsMine = view == MusicView.Artistas || view == MusicView.Albumes || view == MusicView.Canciones
@@ -101,13 +108,22 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
         }
         when (view) {
             MusicView.Recientes -> AlbumGrid(library.albums.entries.sortedByDescending { e -> e.value.maxOf { it.mtime } }.take(60), api, nav)
-            MusicView.Albumes -> AlbumGrid(myLib.albums.entries.toList(), api, nav)
+            MusicView.Albumes -> {
+                val n = plain(sectionQ.trim())
+                val albums = remember(myLib, n) {
+                    myLib.albums.entries.filter { (folder, t) -> n.isEmpty() || plain(albumTitle(folder, t)).contains(n) || plain(t.first().artistName()).contains(n) }
+                }
+                if (albums.isEmpty()) NoMatch(sectionQ) else AlbumGrid(albums, api, nav)
+            }
             MusicView.Pedidos -> RequestsView(api, isAdmin)
             MusicView.Atmos -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             MusicView.Artistas -> {
                 val artists = remember(myLib) { myLib.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
-                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
-                    itemsIndexed(artists.keys.toList(), key = { _, it -> it }) { _, name -> ArtistRow(name, nav) }
+                val n = plain(sectionQ.trim())
+                val names = remember(artists, n) { artists.keys.filter { n.isEmpty() || plain(it).contains(n) } }
+                if (names.isEmpty()) NoMatch(sectionQ)
+                else LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
+                    itemsIndexed(names, key = { _, it -> it }) { _, name -> ArtistRow(name, nav) }
                 }
             }
             MusicView.Canciones -> {
@@ -120,6 +136,11 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
             }
         }
     }
+}
+
+@Composable
+private fun NoMatch(q: String) {
+    Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
 }
 
 /** Para buscar sin importar mayúsculas ni tildes ("cancion" encuentra "Canción"). */

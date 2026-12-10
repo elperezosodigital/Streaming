@@ -507,7 +507,7 @@ function render() {
   const q = state.query.toLowerCase();
   // No hay pestaña Buscar: cada biblioteca (Música, Películas, Series y Radio) tiene su buscador.
   $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || (view === 'series' && !!arg);
-  $('#search').placeholder = view === 'musica' ? 'Artistas, álbumes, canciones…' : view === 'radio' ? 'Buscar emisora' : view === 'series' ? 'Buscar series' : 'Buscar películas';
+  $('#search').placeholder = view === 'musica' ? (sub === 'artistas' ? 'Buscar artistas' : sub === 'albumes' ? 'Buscar álbumes' : 'Artistas, álbumes, canciones…') : view === 'radio' ? 'Buscar emisora' : view === 'series' ? 'Buscar series' : 'Buscar películas';
   if (view === 'perfil') renderProfile(main);
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'estadisticas' && state.me && state.me.isAdmin) return renderStats(main);
@@ -838,7 +838,8 @@ function renderMusic(main, q, sub, arg) {
     return;
   }
   // Un álbum o artista abierto desde el buscador se muestra (antes el buscador lo tapaba y "no pasaba nada").
-  if (q && sub !== 'album' && sub !== 'artista') {
+  // En Artistas y Álbumes el buscador busca solo dentro de esa sección (como en el iPhone).
+  if (q && !['album', 'artista', 'artistas', 'albumes'].includes(sub)) {
     // Como en Apple Music: elegir dónde buscar.
     const seg = el('div', { class: 'scope' });
     for (const [k, label] of [['todo', 'TicoVibes'], ['mia', 'Mi biblioteca']]) {
@@ -869,7 +870,9 @@ function renderMusic(main, q, sub, arg) {
       byArtist.get(al.artist).push(al);
     }
     const list = el('div', { class: 'artist-list' });
-    for (const [name, als] of [...byArtist].sort((a, b) => cmp(a[0], b[0]))) list.append(artistRow(name, als));
+    const hits = [...byArtist].filter(([name]) => !q || matches(q, name)).sort((a, b) => cmp(a[0], b[0]));
+    if (!hits.length) return body.append(el('p', { class: 'card-sub' }, `Nada coincide con “${state.query.trim()}”.`));
+    for (const [name, als] of hits) list.append(artistRow(name, als));
     body.append(list);
     return;
   }
@@ -894,8 +897,10 @@ function renderMusic(main, q, sub, arg) {
   if (sub === 'albumes') {
     body.append(el('h2', { class: 'music-h' }, 'Álbumes'));
     if (!mine.length) return empty();
+    const hits = mine.filter((al) => !q || matches(q, al.title, al.artist));
+    if (!hits.length) return body.append(el('p', { class: 'card-sub' }, `Nada coincide con “${state.query.trim()}”.`));
     const grid = el('div', { class: 'grid square' });
-    mine.sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
+    hits.sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
     body.append(grid);
     return;
   }

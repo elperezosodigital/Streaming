@@ -238,17 +238,24 @@ struct AlbumsView: View {
     let albums: [Album]
     var root = true
     var mine = false
+    @State private var query = ""
     var body: some View {
+        let pal = AppModel.shared.palette
+        let q = query.trimmingCharacters(in: .whitespaces)
+        // No distingue mayúsculas ni tildes, igual que el buscador de Música.
+        let shown = q.isEmpty ? albums : albums.filter { $0.title.localizedStandardContains(q) || $0.artist.localizedStandardContains(q) }
         let v = ScrollView {
             if mine && albums.isEmpty { EmptyMyLibrary().padding() }
+            else if !q.isEmpty && shown.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
             else {
                 VStack(alignment: .leading) {
-                    if mine { DownloadAllButton(items: albums.flatMap(\.tracks)).padding(.horizontal) }
-                    AlbumGrid(albums: albums)
+                    if mine { DownloadAllButton(items: shown.flatMap(\.tracks)).padding(.horizontal) }
+                    AlbumGrid(albums: shown)
                 }
                 .padding(.vertical)
             }
         }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar álbumes")
             .navigationTitle(title)
             .ticoScreen()
         if root { v.mediaDestinations() } else { v }
@@ -256,11 +263,14 @@ struct AlbumsView: View {
 }
 
 struct ArtistsView: View {
+    @State private var query = ""
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         let mine = app.myLibrary
-        List(mine.artists, id: \.self) { name in
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let artists = q.isEmpty ? mine.artists : mine.artists.filter { $0.localizedStandardContains(q) }
+        List(artists, id: \.self) { name in
             NavigationLink(value: ArtistRef(name: name)) {
                 HStack(spacing: 12) {
                     let first = mine.albums(by: name).first
@@ -272,7 +282,11 @@ struct ArtistsView: View {
             .listRowBackground(pal.bg)
         }
         .listStyle(.plain)
-        .overlay { if mine.artists.isEmpty { EmptyMyLibrary().padding() } }
+        .overlay {
+            if mine.artists.isEmpty { EmptyMyLibrary().padding() }
+            else if artists.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar artistas")
         .navigationTitle("Artistas")
         .ticoScreen()
     }
