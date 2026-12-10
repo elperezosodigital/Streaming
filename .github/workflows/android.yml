@@ -37,6 +37,25 @@ jobs:
             echo "::warning::Falta el secreto ANDROID_KEYSTORE_B64: el APK sale con firma de prueba y no se publica para actualizar."
           fi
 
+      # ShazamKit para Android (canciones por audio). Apple no deja publicarlo en un repo público: se baja de
+      # la dirección guardada en el secreto SHAZAMKIT_AAR_URL. Sin el secreto, la app sale sin «Escuchar canción».
+      - name: Bajar ShazamKit
+        env:
+          SHAZAMKIT_AAR_URL: ${{ secrets.SHAZAMKIT_AAR_URL }}
+        run: |
+          if [ -n "$SHAZAMKIT_AAR_URL" ]; then
+            mkdir -p app/libs
+            curl -fsSL "$SHAZAMKIT_AAR_URL" -o app/libs/shazamkit-android-release.aar
+            if unzip -l app/libs/shazamkit-android-release.aar | grep -q classes.jar; then
+              echo "ShazamKit incluido"
+            else
+              echo "::warning::SHAZAMKIT_AAR_URL no bajó un .aar válido: la app sale sin Shazam."
+              rm -f app/libs/shazamkit-android-release.aar
+            fi
+          else
+            echo "::notice::Sin el secreto SHAZAMKIT_AAR_URL: la app sale sin «Escuchar canción» (los diálogos sí funcionan)."
+          fi
+
       - name: Compilar APK
         env:
           TICOVIBES_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

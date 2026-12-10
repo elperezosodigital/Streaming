@@ -98,3 +98,22 @@ test('pedir película o serie: guarda año, póster de TMDB e id; no repite; no 
   assert.strictEqual(itemDePedido(r), null);
   assert.strictEqual(itemDePedido(s), null);
 });
+
+test('banda sonora: una canción de Coco propone la película Coco', async () => {
+  const { soundtrackTitle } = require('../src/identify');
+  assert.strictEqual(soundtrackTitle('Coco (Original Motion Picture Soundtrack)'), 'Coco');
+  assert.strictEqual(soundtrackTitle('Stranger Things: Music From the Netflix Original Series'), 'Stranger Things');
+  assert.strictEqual(soundtrackTitle('Soy'), null);
+  const online = fakeOnline([]);
+  online.musicbrainz = async () => ({ recordings: [{ id: '44444444-4444-4444-4444-444444444444', title: 'Recuérdame', score: 100,
+    'artist-credit': [{ name: 'Gael García Bernal' }],
+    releases: [{ title: 'Coco (Banda Sonora Original en Español)', status: 'Official', 'release-group': { id: 'rg-c', 'primary-type': 'Album', 'secondary-types': ['Soundtrack'] } }] }] });
+  const id = new Identify({ online, library });
+  const songs = await id.search('cancion', 'recuerdame');
+  assert.strictEqual(songs[0].soundtrack, 'Coco');
+  const rel = await id.related(songs);
+  assert.strictEqual(rel[0].title, 'Coco');
+  assert.strictEqual(rel[0].type, 'pelicula');
+  assert.strictEqual(rel[0].fromSoundtrack, 'Coco');
+  assert.strictEqual(rel[0].have, true);
+});

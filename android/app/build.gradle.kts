@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// ShazamKit de Apple (ver más abajo y docs/identificar-audio.md).
+val shazamAar = file("libs/shazamkit-android-release.aar")
+
 android {
     namespace = "cr.ticovibes.app"
     compileSdk = 35
@@ -42,6 +45,11 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     lint { checkReleaseBuilds = false }
+
+    // ShazamKit (canciones por audio): Apple lo entrega como archivo .aar que no se puede subir al repo público.
+    // Si está en app/libs/ (GitHub Actions lo baja del secreto SHAZAMKIT_AAR_URL), se compila con Shazam;
+    // si no, con una versión vacía y el botón no sale.
+    sourceSets["main"].java.srcDir(if (shazamAar.exists()) "src/shazam/java" else "src/noshazam/java")
 }
 
 dependencies {
@@ -61,4 +69,11 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3") // calidades más bajas (HLS del servidor)
     implementation("androidx.media3:media3-session:$media3")
+
+    if (shazamAar.exists()) {
+        implementation(files(shazamAar))
+        implementation("com.squareup.okhttp3:okhttp:4.12.0")
+        implementation("com.squareup.retrofit2:retrofit:2.11.0")
+        implementation("com.squareup.retrofit2:converter-gson:2.11.0")
+    }
 }

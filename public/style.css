@@ -362,6 +362,7 @@ dialog h3 { margin: 0 0 8px; }
 .id-row img { width: 56px; height: 56px; object-fit: cover; background: var(--panel); }
 .id-row.pelicula img, .id-row.serie img { height: 84px; }
 .id-overview { font-size: 13px; color: var(--muted); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.id-related { margin: 10px 4px 2px; font-weight: 600; }
 .id-actions { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
 .id-actions .req-status { margin: 0; text-align: center; }
 @media (max-width: 640px) { .id-row { grid-template-columns: 48px 1fr; } .id-row img { width: 48px; height: 48px; } .id-actions { grid-column: 1 / -1; flex-direction: row; justify-content: flex-end; } }

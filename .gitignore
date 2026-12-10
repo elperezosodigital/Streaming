@@ -7,3 +7,4 @@ apk/
 logs/
 iniciar-ticovibes.cmd
 iniciar-oculto.vbs
+android/app/libs/*.aar

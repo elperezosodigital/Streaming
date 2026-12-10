@@ -235,6 +235,18 @@ struct MusicRequest: Codable, Identifiable, Hashable {
     }
 }
 
+/// Respuesta de Identificar: las opciones y, para canciones de banda sonora, la película o serie.
+struct IdentifySearch: Decodable {
+    let results: [IdentifyResult]
+    var related: [IdentifyResult]? = nil
+}
+struct IdentifyCapabilities: Decodable { let dialogue: Bool; let shazamAndroid: Bool }
+struct DialogueResult: Decodable {
+    let text: String
+    let results: [IdentifyResult]
+    var note: String? = nil
+}
+
 /// Resultado de Identificar: una canción, película o serie encontrada en internet.
 struct IdentifyResult: Codable, Identifiable, Hashable {
     let type: String          // cancion | pelicula | serie

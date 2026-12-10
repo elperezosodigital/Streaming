@@ -1223,6 +1223,11 @@ function openIdentifyDialog(type = 'cancion', query = '') {
       return;
     }
     results.replaceChildren(...out.results.map(row));
+    // La canción es de una banda sonora: se propone la película o serie para pedirla.
+    if (out.related && out.related.length) {
+      results.append(el('div', { class: 'card-sub id-related' }, '🎬 Esta canción sale en una banda sonora. ¿Buscabas la película o la serie?'),
+        ...out.related.map(row));
+    }
   };
   for (const [v, label] of ID_TYPES) {
     const b = el('button', { class: 'radio-tab', type: 'button' }, label);
@@ -1692,6 +1697,7 @@ async function renderLibraries(main) {
   await renderUsersAdmin(main);
   renderMetadataSettings(main, data.metadata);
   renderMailSettings(main, data.mail || {});
+  renderIdentifySettings(main);
   const optimizing = renderOptimize(main);
 
   // Mientras escanea o convierte, el avance se actualiza solo (ver poll()).
@@ -2018,6 +2024,39 @@ function renderMailSettings(main, ms) {
     msg.textContent = r.ok ? (data.configured ? '✓ Guardado. Listo para mandar correos.' : 'Guardado. Falta la clave o el remitente.') : `⚠ ${data.error}`;
   });
   main.append(form);
+}
+
+// Identificar por audio: estado de Whisper (diálogos) y la llave de ShazamKit para Android.
+function renderIdentifySettings(main) {
+  main.append(el('h2', { class: 'row-title' }, 'Identificar por audio'));
+  const box = el('div', { class: 'form' }, el('p', { class: 'card-sub' }, 'Revisando…'));
+  main.append(box);
+  fetch('/api/admin/identify').then((r) => r.json()).then((d) => {
+    const w = d.dialogue || {};
+    const keyId = el('input', { type: 'text', value: (d.shazam && d.shazam.keyId) || '', placeholder: 'Key ID (10 letras y números)', maxlength: 10 });
+    const teamId = el('input', { type: 'text', value: (d.shazam && d.shazam.teamId) || '', placeholder: 'Team ID (10 letras y números)', maxlength: 10 });
+    const key = el('textarea', { rows: 4, placeholder: d.shazam && d.shazam.configured ? 'Llave guardada ✓ (pega otra para cambiarla)' : '-----BEGIN PRIVATE KEY-----…' });
+    const msg = el('p', { class: 'card-sub' }, d.shazam && d.shazam.configured ? '✓ Las apps de Android ya pueden reconocer canciones con Shazam.' : 'Todavía no hay llave: en Android no sale «Escuchar canción».');
+    [keyId, teamId, key].forEach((i) => { i.style.width = '100%'; });
+    const form = el('form', {},
+      el('p', { class: 'card-sub' }, w.ready
+        ? `✓ Diálogos de películas y series: Whisper listo (${w.model}).`
+        : `⚠ Diálogos de películas y series: falta ${w.tool ? 'el modelo de Whisper' : 'Whisper'} en el server. Ver docs/identificar-audio.md.`),
+      el('h3', {}, 'ShazamKit para Android'),
+      el('p', { class: 'card-sub' }, 'El iPhone no necesita nada. Para Android, crea en developer.apple.com una llave con «Media Services (MusicKit, ShazamKit)» y pega aquí sus datos. La llave se queda en el server.'),
+      el('label', {}, 'Key ID'), keyId, el('label', {}, 'Team ID'), teamId, el('label', {}, 'Contenido del archivo .p8'), key, msg,
+      el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Guardar')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = { keyId: keyId.value, teamId: teamId.value };
+      if (key.value.trim()) body.key = key.value;
+      const r = await fetch('/api/admin/identify/shazam', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const out = await r.json().catch(() => ({}));
+      key.value = '';
+      msg.textContent = r.ok ? '✓ Guardado. Las apps de Android ya pueden reconocer canciones con Shazam.' : `⚠ ${out.error || 'No se pudo guardar'}`;
+    });
+    box.replaceChildren(form);
+  }).catch(() => box.replaceChildren(el('p', { class: 'card-sub' }, 'No se pudo revisar.')));
 }
 
 const optChecked = new Set(); // se conserva al refrescar la pantalla cada pocos segundos

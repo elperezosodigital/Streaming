@@ -303,6 +303,55 @@ class Api(serverUrl: String, private val password: String, private val token: St
         }.sortedByDescending { it.createdAt }
     }
 
+    /** Qué sabe hacer el server con audio: diálogos (Whisper) y permiso de Shazam para Android. */
+    data class IdentifyCaps(val dialogue: Boolean, val shazamAndroid: Boolean)
+    suspend fun identifyCaps(): IdentifyCaps = runCatching {
+        val o = getJson("/api/identify/capabilities")
+        IdentifyCaps(o.optBoolean("dialogue"), o.optBoolean("shazamAndroid"))
+    }.getOrDefault(IdentifyCaps(false, false))
+
+    /** Permiso de ShazamKit (lo firma el server con la llave de Apple). */
+    suspend fun shazamToken(): String = getJson("/api/identify/shazam-token").getString("token")
+
+    /** Resultado de buscar una canción: las opciones y, si es de una banda sonora, la película o serie. */
+    data class IdentifySearch(val results: List<IdentifyResult>, val related: List<IdentifyResult>)
+    suspend fun identifyFull(type: String, query: String): IdentifySearch {
+        val q = java.net.URLEncoder.encode(query, "UTF-8")
+        val o = JSONObject(request("/api/identify?type=$type&q=$q", "GET"))
+        return IdentifySearch(parseResults(o.optJSONArray("results")), parseResults(o.optJSONArray("related")))
+    }
+
+    /** Diálogo grabado: el server lo pasa a texto y busca la frase. */
+    data class DialogueResult(val text: String, val results: List<IdentifyResult>, val note: String?)
+    suspend fun identifyAudio(file: java.io.File, type: String): DialogueResult = withContext(Dispatchers.IO) {
+        val conn = URL("$baseUrl/api/identify/audio?type=$type").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 6000
+            conn.readTimeout = 240000 // Whisper en el server puede tardar
+            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            conn.setRequestProperty("Content-Type", "audio/mp4")
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(file.length())
+            conn.outputStream.use { out -> file.inputStream().use { it.copyTo(out) } }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            val o = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+            if (code !in 200..299) throw Exception(o.optStringOrNull("error") ?: "El servidor respondió $code")
+            DialogueResult(o.optString("text"), parseResults(o.optJSONArray("results")), o.optStringOrNull("note"))
+        } finally { conn.disconnect() }
+    }
+
+    private fun parseResults(arr: org.json.JSONArray?): List<IdentifyResult> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            IdentifyResult(o.optString("type"), o.optString("title"), o.optStringOrNull("artist"), o.optStringOrNull("album"),
+                o.optStringOrNull("year"), o.optStringOrNull("original"), o.optStringOrNull("overview"), o.optStringOrNull("image"),
+                o.optStringOrNull("extId"), o.optBoolean("have"))
+        }
+    }
+
     suspend fun createRequest(kind: String, artist: String, title: String, note: String,
                               year: String? = null, image: String? = null, extId: String? = null) {
         val body = JSONObject().put("kind", kind).put("artist", artist).put("title", title).put("note", note)
