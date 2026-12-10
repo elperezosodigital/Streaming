@@ -20,6 +20,7 @@ const { Identify } = require('./identify');
 const { Dialogo } = require('./dialogo');
 const { Shazam } = require('./shazam');
 const { Listas } = require('./listas');
+const { Charts } = require('./charts');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
@@ -92,6 +93,7 @@ const listas = new Listas({ url: config.listasUrl, requests });
 const identify = new Identify({ online, library });
 const dialogo = new Dialogo({ dataDir: config.dataDir, identify, online });
 const shazam = new Shazam(config);
+const charts = new Charts({ dataDir: config.dataDir, requests, listas, library, shazam });
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
@@ -702,6 +704,7 @@ function publicAllowed(req, p) {
   if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
   // Lo de cada usuario: su música, sus emisoras y Explorar (que por internet solo trae música).
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
+  if (/^\/api\/charts\/[\w-]{1,40}$/.test(p)) return m === 'GET'; // Top 100 (solo nombres y carátulas de internet)
   const played = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (played) { const it = library.items.get(played[1]); return !!it && it.kind === 'audio'; }
   const id = /^\/(?:stream|art|api\/info|api\/progress)\/([a-f0-9]{16})$/.exec(p);
@@ -884,6 +887,13 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   if (p === '/api/admin/music/stats' && req.method === 'GET') {
     return sendJSON(res, 200, { ...musicStats(library, audioAnalysis), space: await spaceReport(library, diskHistory) });
+  }
+  // Top 100: estado, ajustes y "revisar ahora".
+  if (p === '/api/admin/charts' && req.method === 'GET') return sendJSON(res, 200, charts.status());
+  if (p === '/api/admin/charts' && req.method === 'PUT') return sendJSON(res, 200, charts.saveSettings(await readBody(req)));
+  if (p === '/api/admin/charts/refresh' && req.method === 'POST') {
+    charts.refresh().catch((e) => console.error('[top100]', e.message));
+    return sendJSON(res, 202, { ...charts.status(), running: true });
   }
   // Estadísticas de TicoVibes Listas (cuánto de cada lista ya está, qué red trae más canciones), si está en este server.
   if (p === '/api/admin/listas/stats' && req.method === 'GET') {
@@ -1159,7 +1169,14 @@ async function handle(req, res, { publicMode = false } = {}) {
     const list = users.list().map((u) => ({ id: u.id, name: u.name }));
     const out = explore({ userId: user.id, items, personal, progressOf: (id) => meta.progressFor(id), userList: list });
     if (publicMode) { out.topVideo = []; out.watching = []; }
+    out.charts = charts.summary();
     return sendJSON(res, 200, out);
+  }
+  // Top 100 de Apple Music y Spotify: la lista completa, con qué canciones ya están en la biblioteca.
+  m = /^\/api\/charts\/([\w-]{1,40})$/.exec(p);
+  if (m && req.method === 'GET') {
+    const l = charts.list(m[1]);
+    return l ? sendJSON(res, 200, l) : sendJSON(res, 404, { error: 'No existe esa lista' });
   }
 
   // ----- Radio en vivo -----
@@ -1362,6 +1379,7 @@ async function main() {
   if (!library.libraries.length) console.log('Aún no hay bibliotecas: créalas desde la pantalla "Bibliotecas" en el navegador.');
   await library.scan();
   snapshotDisks();
+  charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
 
   http.createServer((req, res) => {
     handle(req, res).catch((err) => {

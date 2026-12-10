@@ -366,6 +366,7 @@ struct ExploreView: View {
                             ForEach(watching, id: \.0) { w, v in videoCard(v, sub: "Lo está viendo \(w.name)") }
                         }
                     }
+                    ChartRows(charts: d.charts ?? [])
                     if !d.genres.isEmpty {
                         Row(title: "Géneros por descubrir") {
                             ForEach(d.genres, id: \.self) { g in

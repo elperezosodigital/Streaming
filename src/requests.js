@@ -54,6 +54,18 @@ class Requests {
     return req;
   }
 
+  // Pedidos que hace el propio sistema (p. ej. las canciones del Top 100 que no están en la biblioteca).
+  // Sin el tope de 50 pendientes: quien llama ya revisó que no estén repetidos.
+  createMany(owner, entries) {
+    const now = Date.now();
+    const made = entries.map((e, i) => ({ id: crypto.randomBytes(6).toString('hex'), userId: owner.id, userName: owner.name,
+      kind: KINDS.includes(e.kind) ? e.kind : 'cancion', artist: clip(e.artist, 120) || null, title: clip(e.title, 160) || null,
+      note: clip(e.note, 500) || null, year: null, image: cleanImage(e.image), extId: null, auto: true,
+      status: 'pendiente', adminNote: null, createdAt: now + i, updatedAt: now + i }));
+    this.save([...this.list(), ...made]);
+    return made;
+  }
+
   // Solo el administrador cambia el estado o deja una respuesta.
   update(user, id, body = {}) {
     if (!user.admin) throw Object.assign(new Error('Solo el administrador puede hacer esto'), { status: 403 });

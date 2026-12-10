@@ -517,6 +517,7 @@ function render() {
   else if (view === 'radio') renderRadio(main, q);
   else if (view === 'peliculas') renderMovies(main, q);
   else if (view === 'biblioteca') renderLibraryHome(main);
+  else if (view === 'explorar' && arg) renderChart(main, arg);
   else renderExplore(main);
 }
 
@@ -634,12 +635,62 @@ async function renderExplore(main) {
     const w = data.watching.map((x) => ({ x, it: state.byId.get(x.id) })).filter((y) => y.it);
     renderRecent(main, w.map(({ x, it }) => ({ ...videoItem(it), sub: `Lo está viendo ${x.name}` })), 'Lo que están viendo los demás');
   }
+  renderChartRows(main, data.charts || []);
   if (data.genres.length) {
     main.append(el('h2', { class: 'row-title' }, 'Géneros por descubrir'));
     const tiles = el('div', { class: 'tiles' });
     for (const g of data.genres) tiles.append(el('a', { class: 'tile', href: '#/musica/genero/' + encodeURIComponent(g) }, g));
     main.append(tiles);
   }
+}
+
+// ---------- Top 100 de Apple Music y Spotify (el server las revisa cada mañana) ----------
+const CHART_SOURCE = { apple: 'Apple Music', spotify: 'Spotify' };
+function chartCard(c) {
+  return activate(el('div', { class: 'card album-card chart-card' },
+    el('div', { class: 'thumb chart-thumb ' + c.source },
+      c.cover ? el('img', { src: c.cover, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: (e) => e.target.remove() }) : null,
+      el('span', { class: 'chart-label' }, el('small', {}, CHART_SOURCE[c.source] || ''), c.genre || c.title.replace('Top 100 ', ''))),
+    el('div', { class: 'card-title' }, c.genre ? `Top ${c.count}: ${c.genre}` : c.title),
+    el('div', { class: 'card-sub' }, `${c.inLibrary} de ${c.count} ya están en TicoVibes`)),
+  () => { location.hash = `#/explorar/${encodeURIComponent(c.id)}`; });
+}
+function renderChartRows(main, charts) {
+  const rows = [['Top 100', charts.filter((c) => !c.genre)], ['Top 100 por género (Apple Music, Costa Rica)', charts.filter((c) => c.genre)]];
+  for (const [title, list] of rows) {
+    if (!list.length) continue;
+    main.append(el('h2', { class: 'row-title' }, title));
+    const row = el('div', { class: 'row' });
+    list.forEach((c) => row.append(chartCard(c)));
+    main.append(row);
+  }
+}
+async function renderChart(main, id) {
+  const c = await fetch(`/api/charts/${encodeURIComponent(id)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (route().view !== 'explorar' || route().arg !== id) return;
+  if (!c) { main.append(el('p', { class: 'card-sub' }, 'Esa lista no existe todavía.')); return; }
+  const here = c.songs.map((s) => s.id && state.byId.get(s.id)).filter(Boolean);
+  const missing = c.songs.filter((s) => !s.id).length;
+  const updated = new Date(c.updatedAt).toLocaleDateString('es-CR', { day: 'numeric', month: 'long' });
+  main.append(el('div', { class: 'music-head' },
+    el('div', {}, el('div', { class: 'card-sub' }, `${CHART_SOURCE[c.source] || ''}${c.genre ? ' · Costa Rica' : ''}`),
+      el('h2', { class: 'music-h big' }, c.genre ? `Top ${c.songs.length}: ${c.genre}` : c.title),
+      el('div', { class: 'card-sub' }, `Actualizada el ${updated} · ${here.length} en TicoVibes${missing ? ` · ${missing} en pedidos o por pedir` : ''}`)),
+    el('div', { class: 'music-actions' },
+      el('button', { class: 'primary', disabled: !here.length, onclick: () => playSurprise(here) }, '▶ Reproducir'),
+      el('button', { class: 'secondary', disabled: !here.length, onclick: () => shufflePlay(here) }, '⤮ Aleatorio'))));
+  const table = el('div', { class: 'songs chart-songs' });
+  for (const s of c.songs) {
+    const it = s.id && state.byId.get(s.id);
+    const row = el('div', { class: 'song' + (it ? '' : ' missing') + (it && state.current && state.current.id === it.id ? ' playing' : ''), 'data-id': s.id || '' },
+      el('span', { class: 'n' }, s.rank),
+      el('span', { class: 'song-title chart-title' },
+        el('img', { class: 'song-art', src: it ? `/art/${it.id}` : (s.art || ''), alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: (e) => { e.target.style.visibility = 'hidden'; } }),
+        el('span', {}, el('span', {}, s.title), el('span', { class: 'song-artist' }, s.artist))),
+      el('span', { class: 'd' }, it ? (it.duration ? fmtTime(it.duration) : '') : el('span', { class: 'chart-state' }, s.requested ? 'En pedidos' : 'No está')));
+    table.append(it ? activate(row, () => playItem(it, here)) : row);
+  }
+  main.append(table);
 }
 
 function renderMovies(main, q) {
@@ -1725,6 +1776,7 @@ async function renderLibraries(main) {
   renderMetadataSettings(main, data.metadata);
   renderMailSettings(main, data.mail || {});
   renderIdentifySettings(main);
+  renderChartSettings(main);
   const optimizing = renderOptimize(main);
 
   // Mientras escanea o convierte, el avance se actualiza solo (ver poll()).
@@ -2084,6 +2136,41 @@ function renderIdentifySettings(main) {
     });
     box.replaceChildren(form);
   }).catch(() => box.replaceChildren(el('p', { class: 'card-sub' }, 'No se pudo revisar.')));
+}
+
+// Top 100 de Apple Music y Spotify: qué listas hay, cuándo se revisaron y qué se manda a Pedidos.
+function renderChartSettings(main) {
+  main.append(el('h2', { class: 'row-title' }, 'Top 100 en Explorar'));
+  const box = el('div', { class: 'form' }, el('p', { class: 'card-sub' }, 'Revisando…'));
+  main.append(box);
+  const draw = (d) => {
+    const check = (k, text) => { const i = el('input', { type: 'checkbox' }); i.checked = !!d[k]; i.dataset.k = k; return el('label', { class: 'check' }, i, ' ', text); };
+    const msg = el('p', { class: 'card-sub' }, d.running ? 'Revisando las listas…'
+      : d.lastRun ? `Última revisión: ${new Date(d.lastRun).toLocaleString('es-CR', { dateStyle: 'medium', timeStyle: 'short' })} · ${d.lists.length} listas.` : 'Todavía no se han revisado.');
+    const form = el('form', {},
+      el('p', { class: 'card-sub' }, 'Cada mañana después de las 6 se bajan el Top 100 Global y de Costa Rica de Apple Music y Spotify, y el Top de cada género de Apple Music en Costa Rica. Lo que no está en la biblioteca va a Pedidos (a nombre de «Top 100») y de ahí a la lista «Top 100» de TicoVibes Listas.'),
+      d.appleKey ? el('p', { class: 'card-sub' }, '✓ Con la llave de Media Services: también Apple Music Global y por género.')
+        : el('p', { class: 'card-sub' }, '⚠ Sin llave de Media Services (arriba, en ShazamKit) solo sale Apple Music Costa Rica. Con la llave salen también Global y los géneros (la llave necesita MusicKit).'),
+      check('enabled', 'Revisar las listas todos los días'),
+      check('sendToRequests', 'Mandar a Pedidos las canciones que no están'),
+      check('genresToRequests', 'Incluir las listas por género en Pedidos'),
+      d.lastError ? el('p', { class: 'card-sub' }, `⚠ ${d.lastError}`) : null, msg,
+      el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Guardar'),
+        el('button', { class: 'secondary', type: 'button', disabled: d.running, onclick: async () => {
+          await fetch('/api/admin/charts/refresh', { method: 'POST' });
+          msg.textContent = 'Revisando las listas… (tarda uno o dos minutos)';
+          setTimeout(() => fetch('/api/admin/charts').then((r) => r.json()).then(draw).catch(() => {}), 90000);
+        } }, 'Revisar ahora')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = {};
+      form.querySelectorAll('input[type=checkbox]').forEach((i) => { body[i.dataset.k] = i.checked; });
+      const r = await fetch('/api/admin/charts', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (r.ok) draw(await r.json()); else msg.textContent = '⚠ No se pudo guardar';
+    });
+    box.replaceChildren(form);
+  };
+  fetch('/api/admin/charts').then((r) => r.json()).then(draw).catch(() => box.replaceChildren(el('p', { class: 'card-sub' }, 'No se pudo revisar.')));
 }
 
 const optChecked = new Set(); // se conserva al refrescar la pantalla cada pocos segundos

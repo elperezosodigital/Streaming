@@ -217,8 +217,38 @@ struct Api {
         let genres: [String]
         /// Sorpréndeme: mezcla de canciones que no están en su biblioteca, parecidas a lo que escucha.
         let surprise: [String]?
+        /// Top 100 de Apple Music y Spotify (el server las revisa cada mañana).
+        let charts: [ChartSummary]?
     }
     func explore() async throws -> Explore { try await get("/api/explore") }
+
+    struct ChartSummary: Codable, Hashable, Identifiable {
+        let id: String
+        let source: String
+        let title: String
+        let genre: String?
+        let count: Int
+        let inLibrary: Int
+        let cover: String?
+    }
+    struct ChartSong: Codable, Hashable {
+        let rank: Int
+        let title: String
+        let artist: String
+        let art: String?
+        /// Canción de la biblioteca (nil si no está).
+        let id: String?
+        let requested: Bool?
+    }
+    struct ChartList: Codable {
+        let id: String
+        let source: String
+        let title: String
+        let genre: String?
+        let updatedAt: Double
+        let songs: [ChartSong]
+    }
+    func chart(_ id: String) async throws -> ChartList { try await get("/api/charts/\(id)") }
 
     /// Señal de la emisora (pasa por el servidor, así funciona en casa, por Tailscale o por internet).
     func radioURL(_ item: MediaItem) -> URL { url("/radio/\(item.stationId)") }
