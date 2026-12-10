@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.*
@@ -15,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cr.ticovibes.app.data.Api
@@ -30,6 +32,13 @@ import cr.ticovibes.app.data.Prefs
 fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav: Nav, mySongs: Set<String>) {
     var data by remember { mutableStateOf<Api.Explore?>(null) }
     var failed by remember { mutableStateOf(false) }
+    // Top 100 abierto (Apple Music o Spotify): se muestra en lugar de Explorar; Atrás vuelve.
+    var openChart by remember { mutableStateOf<Api.ChartSummary?>(null) }
+    openChart?.let { c ->
+        androidx.activity.compose.BackHandler { openChart = null }
+        ChartScreen(c, library, api, nav) { openChart = null }
+        return
+    }
     LaunchedEffect(api.baseUrl, api.authHeader) {
         runCatching { api.explore() }.onSuccess { data = it; failed = false }.onFailure { failed = true }
     }
@@ -112,6 +121,16 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
                 items(watching, key = { (w, v) -> "w${w.name}${v.id}" }) { (w, v) -> VideoCard(v, "Lo está viendo ${w.name}", api, nav) }
             }
         }
+        val mainCharts = d.charts.filter { it.genre == null }
+        val genreCharts = d.charts.filter { it.genre != null }
+        if (mainCharts.isNotEmpty()) item {
+            SectionTitle("Top 100")
+            LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(mainCharts, key = { "c" + it.id }) { c -> ChartCard(c) { openChart = c } } }
+        }
+        if (genreCharts.isNotEmpty()) item {
+            SectionTitle("Top 100 por género")
+            LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(genreCharts, key = { "c" + it.id }) { c -> ChartCard(c) { openChart = c } } }
+        }
         if (d.genres.isNotEmpty()) item {
             SectionTitle("Géneros por descubrir")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
@@ -139,5 +158,81 @@ private fun AlbumCard(folder: String, library: Library, api: Api, nav: Nav) {
 private fun VideoCard(v: MediaItem, sub: String?, api: Api, nav: Nav) {
     MediaCard(v.series ?: v.title, sub ?: if (v.isEpisode) "Serie" else v.year?.toString(), api.posterUrl(v), api) {
         if (v.isEpisode) nav.openSeries(v.seriesKey!!) else nav.openMovie(v)
+    }
+}
+
+// ---------- Top 100 de Apple Music y Spotify ----------
+private fun chartColors(source: String) = if (source == "spotify") listOf(Color(0xFF1ED760), Color(0xFF0B5F2A)) else listOf(Color(0xFFFA2D48), Color(0xFFA8183C))
+private fun sourceName(source: String) = if (source == "spotify") "Spotify" else "Apple Music"
+
+/** Imagen de internet (Apple o Spotify): sin los encabezados del server, para no mandar la sesión a otro sitio. */
+@Composable
+private fun WebImage(url: String?, modifier: Modifier, alpha: Float = 1f) {
+    if (url == null) return
+    coil.compose.AsyncImage(url, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, alpha = alpha, modifier = modifier)
+}
+
+@Composable
+private fun ChartCard(c: Api.ChartSummary, onClick: () -> Unit) {
+    Column(Modifier.width(150.dp).padding(6.dp)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).tvFocusable(RoundedCornerShape(8.dp), onClick = onClick)
+            .background(Brush.linearGradient(chartColors(c.source)), RoundedCornerShape(8.dp)), contentAlignment = Alignment.BottomStart) {
+            WebImage(c.cover, Modifier.fillMaxSize(), alpha = 0.45f)
+            Column(Modifier.padding(10.dp)) {
+                Text(sourceName(c.source).uppercase(), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                Text(c.genre ?: c.title.removePrefix("Top 100 "), fontWeight = FontWeight.Black, color = Color.White, maxLines = 2,
+                    style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(c.genre?.let { "Top ${c.count}: $it" } ?: c.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+        Text("${c.inLibrary} de ${c.count} ya están", style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
+    }
+}
+
+/** Una lista completa: lo que está en TicoVibes se toca; lo demás dice si ya está en Pedidos. */
+@Composable
+private fun ChartScreen(c: Api.ChartSummary, library: Library, api: Api, nav: Nav, onBack: () -> Unit) {
+    var list by remember(c.id) { mutableStateOf<Api.ChartList?>(null) }
+    var failed by remember(c.id) { mutableStateOf(false) }
+    LaunchedEffect(c.id) { runCatching { api.chart(c.id) }.onSuccess { list = it }.onFailure { failed = true } }
+    val songs = list?.songs.orEmpty()
+    val here = remember(list, library) { songs.mapNotNull { s -> s.id?.let { library.byId(it) } } }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 110.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                TvButton("Atrás", null, primary = false, onClick = onBack)
+            }
+            Text(sourceName(c.source) + if (c.genre != null) " · Costa Rica" else "", color = CR.Texto2, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp))
+            Text(c.genre?.let { "Top ${c.count}: $it" } ?: c.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("${here.size} en TicoVibes", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton("Reproducir", Icons.Filled.PlayArrow) { if (here.isNotEmpty()) nav.play(here, 0, false) }
+                TvButton("Aleatorio", Icons.Filled.Shuffle, primary = false) { if (here.isNotEmpty()) nav.play(here.shuffled(), 0, false) }
+            }
+            if (list == null) Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
+                if (failed) Text("No se pudo cargar la lista.", color = CR.Texto2) else CircularProgressIndicator(color = CR.Dorado)
+            }
+        }
+        items(songs, key = { "s" + it.rank }) { s ->
+            val item = s.id?.let { library.byId(it) }
+            val rowMod = if (item != null) Modifier.tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { nav.play(here, here.indexOf(item).coerceAtLeast(0), false) } else Modifier
+            Column {
+                Row(Modifier.fillMaxWidth().then(rowMod).padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${s.rank}", color = CR.Texto2, modifier = Modifier.width(34.dp))
+                    Box(Modifier.size(44.dp).background(CR.AzulPanel, RoundedCornerShape(4.dp))) {
+                        if (item != null) Poster(item.album ?: item.folder, api.posterUrl(item), api, Modifier.fillMaxSize(), Icons.Filled.Album)
+                        else WebImage(s.art, Modifier.fillMaxSize())
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(s.title, maxLines = 1, color = if (item != null) CR.Blanco else CR.Texto2)
+                        Text(s.artist, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
+                    }
+                    if (item == null) Text(if (s.requested) "En pedidos" else "No está", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                }
+                HorizontalDivider(Modifier.padding(start = 90.dp), color = CR.AzulPanel)
+            }
+        }
     }
 }

@@ -259,7 +259,22 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val watching: List<Watching>, val family: List<Family>, val genres: List<String>,
         /** Sorpréndeme: canciones que no están en su biblioteca, parecidas a lo que escucha. */
         val surprise: List<String> = emptyList(),
+        /** Top 100 de Apple Music y Spotify (el server las revisa cada mañana). */
+        val charts: List<ChartSummary> = emptyList(),
     )
+    data class ChartSummary(val id: String, val source: String, val title: String, val genre: String?, val count: Int, val inLibrary: Int, val cover: String?)
+    /** Canción de un Top 100: id es la canción de la biblioteca (null si no está). */
+    data class ChartSong(val rank: Int, val title: String, val artist: String, val art: String?, val id: String?, val requested: Boolean)
+    data class ChartList(val id: String, val source: String, val title: String, val genre: String?, val updatedAt: Long, val songs: List<ChartSong>)
+
+    private fun org.json.JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifEmpty { null }
+    suspend fun chart(id: String): ChartList {
+        val j = getJson("/api/charts/" + java.net.URLEncoder.encode(id, "UTF-8"))
+        val a = j.optJSONArray("songs")
+        return ChartList(j.optString("id"), j.optString("source"), j.optString("title"), j.str("genre"), j.optLong("updatedAt"),
+            (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { o ->
+                ChartSong(o.optInt("rank"), o.optString("title"), o.optString("artist"), o.str("art"), o.str("id"), o.optBoolean("requested")) } })
+    }
     suspend fun explore(): Explore {
         val j = getJson("/api/explore")
         val w = j.optJSONArray("watching")
@@ -270,6 +285,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
             (0 until (f?.length() ?: 0)).map { f!!.getJSONObject(it).let { o -> Family(o.optString("name"), o.optJSONArray("songs").strings()) } },
             j.optJSONArray("genres").strings(),
             j.optJSONArray("surprise").strings(),
+            j.optJSONArray("charts").let { c -> (0 until (c?.length() ?: 0)).map { i -> c!!.getJSONObject(i).let { o ->
+                ChartSummary(o.optString("id"), o.optString("source"), o.optString("title"), o.str("genre"), o.optInt("count"), o.optInt("inLibrary"), o.str("cover")) } } },
         )
     }
 

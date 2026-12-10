@@ -480,6 +480,18 @@ dialog h3 { margin: 0 0 8px; }
 }
 .stats-filter, .toolbar select { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 
+/* Top 100 de Apple Music y Spotify (Explorar) */
+.chart-thumb { position: relative; aspect-ratio: 1; display: flex; align-items: flex-end; overflow: hidden; }
+.chart-thumb.apple { background: linear-gradient(135deg, #fa2d48, #a8183c); }
+.chart-thumb.spotify { background: linear-gradient(135deg, #1ed760, #0b5f2a); }
+.chart-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .45; }
+.chart-label { position: relative; padding: 10px 12px; font-weight: 800; font-size: 20px; line-height: 1.1; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.chart-label small { display: block; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; opacity: .9; }
+.chart-songs .song { grid-template-columns: 34px 1fr auto; }
+.chart-title { display: flex; align-items: center; gap: 12px; }
+.chart-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.song.missing { cursor: default; opacity: .6; }
+.chart-state { font-size: 12px; color: var(--muted); }
 /* ---------- Tu año en TicoVibes (resumen anual) ---------- */
 .resumen-banner { display: flex; gap: 14px; align-items: center; padding: 14px 16px; margin: 6px 0 18px; border-radius: 14px; cursor: pointer;
   background: linear-gradient(90deg, var(--panel2), var(--panel)); border: 1px solid var(--line); position: relative; overflow: hidden; }
