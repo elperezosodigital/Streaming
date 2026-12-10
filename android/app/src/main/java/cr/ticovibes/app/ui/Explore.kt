@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,6 +50,18 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+        item {
+            val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+            Row(Modifier.fillMaxWidth().padding(6.dp).tvFocusable(RoundedCornerShape(12.dp), grow = 1.02f) { nav.openResumen() }
+                .background(CR.AzulPanel, RoundedCornerShape(12.dp)).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.AutoAwesome, null, tint = CR.Rojo, modifier = Modifier.size(32.dp))
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Tu $year en TicoVibes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Tus canciones, artistas y momentos del año", color = CR.Texto2)
+                }
+            }
+        }
         if (surprise.isNotEmpty()) {
             item {
                 val artists = surprise.map { it.artistName() }.distinct()

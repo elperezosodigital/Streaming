@@ -59,6 +59,8 @@ interface Nav {
     /** Descargar para ver sin conexión (en video pregunta la calidad). */
     fun download(items: List<MediaItem>)
     fun retry(d: cr.ticovibes.app.Download)
+    /** Tu año en TicoVibes (resumen anual). */
+    fun openResumen() {}
 }
 
 /** Pestaña de texto con una raya roja debajo cuando está elegida (sin forma de pastilla). */

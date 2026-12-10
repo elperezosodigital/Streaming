@@ -249,6 +249,9 @@ class Api(serverUrl: String, private val password: String, private val token: St
     /** Cuenta lo que escucha cada uno (para "Lo más escuchado" en Explorar). */
     suspend fun played(id: String) { runCatching { request("/api/played/$id", "POST") } }
 
+    /** Tu año en TicoVibes: resumen anual de lo que escuchó este usuario (el JSON tal cual del servidor). */
+    suspend fun resumen(year: Int? = null): JSONObject = getJson(if (year == null) "/api/me/resumen" else "/api/me/resumen?year=$year")
+
     data class Watching(val name: String, val id: String)
     data class Family(val name: String, val songs: List<String>)
     data class Explore(

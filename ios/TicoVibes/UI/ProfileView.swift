@@ -13,6 +13,16 @@ struct ProfileView: View {
                 }
             }
 
+            Section {
+                NavigationLink { ResumenView() } label: {
+                    Label("Tu \(String(Calendar.current.component(.year, from: Date()))) en TicoVibes", systemImage: "sparkles")
+                        .foregroundStyle(pal.fg)
+                }
+            } footer: {
+                Text("Tus canciones, artistas y momentos del año, hasta hoy.")
+            }
+            .listRowBackground(pal.panel)
+
             Section("Tu tema") {
                 ForEach(Themes.all) { t in
                     Button { app.choose(theme: t) } label: {

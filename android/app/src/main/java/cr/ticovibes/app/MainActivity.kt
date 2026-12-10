@@ -41,6 +41,7 @@ sealed interface Screen {
     data class Album(val folder: String) : Screen
     data class Artist(val name: String) : Screen
     data object Downloads : Screen
+    data object Resumen : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -73,6 +74,7 @@ class MainActivity : ComponentActivity() {
         override fun openAlbum(folder: String) { stack.add(Screen.Album(folder)) }
         override fun openArtist(name: String) { stack.add(Screen.Artist(name)) }
         override fun openDownloads() { if (stack.lastOrNull() != Screen.Downloads) stack.add(Screen.Downloads) }
+        override fun openResumen() { if (stack.lastOrNull() != Screen.Resumen) stack.add(Screen.Resumen) }
         override fun download(items: List<MediaItem>) {
             val (audio, video) = items.partition { it.isAudio }
             audio.forEach { Downloads.enqueue(this@MainActivity, it, "audio") }
@@ -142,6 +144,7 @@ class MainActivity : ComponentActivity() {
                             is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
                             Screen.Downloads -> DownloadsTab(api, nav) { d -> playDownload(d) }
+                            Screen.Resumen -> ResumenScreen(api, library, nav)
                         }
                         update?.let { u ->
                             UpdateDialog(u.versionName, updateProgress, updateError, onInstall = ::installUpdate, onLater = { update = null })

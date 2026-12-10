@@ -492,3 +492,58 @@ dialog h3 { margin: 0 0 8px; }
 .chart-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .song.missing { cursor: default; opacity: .6; }
 .chart-state { font-size: 12px; color: var(--muted); }
+/* ---------- Tu año en TicoVibes (resumen anual) ---------- */
+.resumen-banner { display: flex; gap: 14px; align-items: center; padding: 14px 16px; margin: 6px 0 18px; border-radius: 14px; cursor: pointer;
+  background: linear-gradient(90deg, var(--panel2), var(--panel)); border: 1px solid var(--line); position: relative; overflow: hidden; }
+.resumen-banner::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 6px; background: var(--band); }
+.resumen-banner img { width: 54px; height: 54px; border-radius: 12px; object-fit: cover; }
+.resumen-banner strong { display: block; font-family: var(--font-display); font-size: 1.25rem; }
+.resumen-banner:hover, .resumen-banner:focus { background: var(--hover); }
+.resumen { margin: -8px -16px 0; }
+.rs { min-height: calc(100vh - 140px); display: flex; align-items: center; justify-content: center; padding: 48px 24px; position: relative;
+  scroll-snap-align: start; text-align: center; overflow: hidden; border-bottom: 1px solid var(--line); }
+.rs::before { content: ''; position: absolute; inset: 0; background: var(--scene) var(--scene-pos) / cover no-repeat; opacity: .18; pointer-events: none; }
+.rs:nth-child(even)::before { opacity: .08; }
+.rs::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: var(--band); opacity: .8; }
+.rs-in { position: relative; max-width: 640px; width: 100%; }
+.rs h1, .rs h2 { font-family: var(--font-display); margin: 8px 0; }
+.rs h1 { font-size: clamp(2rem, 6vw, 3.4rem); }
+.rs h2 { font-size: clamp(1.5rem, 4vw, 2.2rem); }
+.rs p { color: var(--muted); font-size: 1.05rem; }
+.rs-kicker { text-transform: uppercase; letter-spacing: .14em; font-size: .8rem; color: var(--accent2); font-weight: 700; }
+.rs-logo { width: 112px; height: 112px; border-radius: 26px; box-shadow: 0 12px 40px rgba(0,0,0,.45); margin-bottom: 12px; }
+.rs-num { font-family: var(--font-display); font-size: clamp(4rem, 16vw, 8rem); line-height: 1; color: var(--accent); }
+.rs-huge { font-size: clamp(2.2rem, 8vw, 4rem) !important; color: var(--accent); }
+.rs-note { display: inline-block; padding: 8px 14px; border-left: 4px solid var(--accent); background: var(--panel); color: var(--text) !important; border-radius: 6px; }
+.rs-art { width: 220px; height: 220px; object-fit: cover; border-radius: 12px; box-shadow: 0 16px 50px rgba(0,0,0,.5); margin: 14px auto; display: block; background: var(--panel2); }
+.rs-art.small { width: 64px; height: 64px; margin: 0; border-radius: 10px; }
+.rs-list { list-style: none; padding: 0; margin: 16px 0; text-align: left; }
+.rs-list li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.rs-list .rs-art { width: 48px; height: 48px; margin: 0; border-radius: 6px; box-shadow: none; }
+.rs-list strong { display: block; }
+.rs-pos { width: 28px; font-family: var(--font-display); font-size: 1.4rem; color: var(--accent); text-align: center; }
+.rs-bars { margin: 18px 0; text-align: left; }
+.rs-bar { display: grid; grid-template-columns: 120px 1fr 48px; gap: 10px; align-items: center; margin: 10px 0; }
+.rs-bar i { height: 14px; background: var(--accent); border-radius: 3px; }
+.rs-bar b { color: var(--muted); }
+.rs-months { display: flex; gap: 6px; align-items: flex-end; height: 160px; margin: 18px 0; }
+.rs-month { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; }
+.rs-month i { width: 100%; min-height: 3px; background: var(--panel2); border-radius: 3px 3px 0 0; }
+.rs-month.on i { background: var(--accent); }
+.rs-month span { font-size: .72rem; color: var(--muted); margin-top: 4px; }
+.rs-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.rs-facts > div, .rs-fact { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; text-align: left; }
+.rs-facts b, .rs-fact b { display: block; font-size: 1.1rem; }
+.rs-facts span, .rs-fact span { color: var(--muted); font-size: .9rem; }
+.rs-fact { display: flex; gap: 12px; align-items: center; margin: 10px 0; }
+.rs-final { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 20px; text-align: left; position: relative; overflow: hidden; }
+.rs-final::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 8px; background: var(--band); }
+.rs-final-head { display: flex; gap: 12px; align-items: center; margin: 6px 0 14px; }
+.rs-final-head img { width: 56px; height: 56px; border-radius: 14px; }
+.rs-final-head strong { display: block; font-family: var(--font-display); font-size: 1.3rem; }
+.rs-final-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 10px 0; }
+.rs-final-grid ol { margin: 6px 0 0; padding-left: 20px; }
+.rs-final-grid b { display: block; font-size: 1.5rem; font-family: var(--font-display); color: var(--accent); }
+.rs-years { display: flex; gap: 8px; justify-content: center; margin-top: 18px; }
+.rs-years a { color: var(--muted); padding: 6px 10px; border-bottom: 2px solid transparent; text-decoration: none; }
+.rs-years a.on { color: var(--text); border-color: var(--accent); }

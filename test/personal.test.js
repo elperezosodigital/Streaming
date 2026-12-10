@@ -121,3 +121,29 @@ test('Explorar: lo más escuchado, lo que tiene la familia, lo que ven los demá
   assert.strictEqual((await post(hijo, `${pub}/api/played/${ids.Matrix}`, {})).status, 404);
   assert.strictEqual((await call(hijo, `${pub}/api/me/music`)).status, 200);
 });
+
+test('Tu año en TicoVibes: cuenta las reproducciones de cada persona y arma su resumen', async () => {
+  const year = new Date().getFullYear();
+  await post(admin, `${base}/api/played/${ids.Tres}`, { seconds: 120 });
+  await post(hijo, `${base}/api/played/${ids.Dos}`, { seconds: 30 });
+  const r = await (await call(admin, `${base}/api/me/resumen`)).json();
+  assert.strictEqual(r.year, year);
+  assert.ok(r.years.includes(year));
+  assert.strictEqual(r.plays, 3); // las dos del test de Explorar + esta
+  assert.strictEqual(r.topSongs[0].id, ids.Tres);
+  assert.strictEqual(r.topSongs[0].plays, 3);
+  assert.strictEqual(r.topArtists[0].name, 'Otra');
+  assert.strictEqual(r.songs, 1);
+  assert.ok(r.firstSong && r.firstSong.id === ids.Tres);
+  assert.strictEqual(r.house.people, 2);
+  assert.strictEqual(r.house.topFan, true);
+  assert.ok(r.style && r.style.name);
+  // Lo de otra persona no se mezcla.
+  const h = await (await call(hijo, `${base}/api/me/resumen`)).json();
+  assert.deepStrictEqual(h.topSongs.map((s) => s.id).sort(), [ids.Dos, ids.Uno].sort());
+  // Por internet también se puede ver (solo la música, sin películas ni series).
+  const p = await call(admin, `${pub}/api/me/resumen`);
+  assert.strictEqual(p.status, 200);
+  assert.strictEqual((await p.json()).video, null);
+  assert.strictEqual((await call(admin, `${base}/api/me/resumen?year=1999`)).status, 400);
+});

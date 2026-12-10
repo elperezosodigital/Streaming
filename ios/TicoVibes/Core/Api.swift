@@ -206,6 +206,11 @@ struct Api {
         let _: Ok? = try? await send("/api/played/\(id)", method: "POST", body: [:])
     }
 
+    /// Tu año en TicoVibes: resumen anual de lo que escuchó este usuario.
+    func resumen(year: Int? = nil) async throws -> Resumen {
+        try await get(year.map { "/api/me/resumen?year=\($0)" } ?? "/api/me/resumen")
+    }
+
     struct Explore: Codable {
         struct Watching: Codable, Hashable { let name: String; let id: String }
         struct Family: Codable, Hashable { let name: String; let songs: [String] }

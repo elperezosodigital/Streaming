@@ -324,6 +324,20 @@ struct ExploreView: View {
         let surprise: [MediaItem] = (data?.surprise ?? []).compactMap { lib.item($0) }.filter { $0.isAudio && !app.mySongs.contains($0.id) }
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                NavigationLink { ResumenView() } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles").font(.title2).foregroundStyle(pal.accent)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Tu \(String(Calendar.current.component(.year, from: Date()))) en TicoVibes").font(.headline).foregroundStyle(pal.fg)
+                            Text("Tus canciones, artistas y momentos del año").font(.subheadline).foregroundStyle(pal.muted)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(pal.muted)
+                    }
+                    .padding(14)
+                    .background(pal.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
                 if !surprise.isEmpty {
                     let artists = surprise.map(\.artistName).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
                     HStack(spacing: 12) {
