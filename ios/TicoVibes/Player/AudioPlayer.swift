@@ -41,6 +41,8 @@ final class AudioPlayer {
     @ObservationIgnored private var itemStatusObserver: NSKeyValueObservation?
     /// Canciones seguidas que no se pudieron reproducir: se saltan, pero si fallan muchas se detiene.
     @ObservationIgnored private var failedInARow = 0
+    /// El usuario quiere que suene (no la pausó él): tras una llamada u otra interrupción se reanuda sola.
+    @ObservationIgnored private var wantsToPlay = false
     @ObservationIgnored private lazy var icy = IcyReader { [weak self] title in
         MainActor.assumeIsolated {
             guard let self, self.current?.isRadio == true, self.liveTitle != title else { return }
@@ -76,11 +78,53 @@ final class AudioPlayer {
         setupRemoteCommands()
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
                                                queue: .main) { [weak self] note in
-            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  AVAudioSession.InterruptionType(rawValue: raw) == .ended,
-                  let opts = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
-                  AVAudioSession.InterruptionOptions(rawValue: opts).contains(.shouldResume) else { return }
-            MainActor.assumeIsolated { self?.player.play() }
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let opts = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let type = raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+            MainActor.assumeIsolated { self?.handleInterruption(type, shouldResume: AVAudioSession.InterruptionOptions(rawValue: opts).contains(.shouldResume)) }
+        }
+        // Audífonos desconectados: iOS pausa la música y no debe volver sola después.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil,
+                                               queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            guard raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .oldDeviceUnavailable else { return }
+            MainActor.assumeIsolated { self?.wantsToPlay = false }
+        }
+        // Si iOS reinicia el sistema de audio (pasa a veces tras una llamada), se rearma la sesión y sigue.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.wantsToPlay else { return }
+                AudioPlayer.configureSession()
+                try? AVAudioSession.sharedInstance().setActive(true)
+                self.loadCurrent(autoplay: true, keepPosition: true)
+            }
+        }
+    }
+
+    /// Llamadas, FaceTime, alarmas, Siri: iOS pausa la música. Al terminar, si sonaba antes, vuelve a sonar sola
+    /// (como Apple Music), aunque iOS no mande "shouldResume" (muchas llamadas terminan sin esa marca).
+    private func handleInterruption(_ type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
+        // Si el usuario la había pausado antes de la llamada, se queda pausada.
+        guard type == .ended, wantsToPlay, current != nil else { return }
+        resumeAfterCall(attempt: 0)
+    }
+
+    /// Justo al colgar, iOS a veces todavía no devuelve el audio: se reintenta unas veces.
+    private func resumeAfterCall(attempt: Int) {
+        Self.configureSession()
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            guard attempt < 5 else { return }
+            Task { try? await Task.sleep(for: .seconds(1)); self.resumeAfterCall(attempt: attempt + 1) }
+            return
+        }
+        // La radio en vivo se vuelve a sintonizar (la señal vieja ya quedó atrás); una canción sigue donde iba.
+        if isRadio || player.currentItem == nil || player.currentItem?.status == .failed {
+            loadCurrent(autoplay: true, keepPosition: !isRadio)
+        } else {
+            player.play()
         }
     }
 
@@ -125,15 +169,17 @@ final class AudioPlayer {
         if isPlaying { pause() } else { resume() }
     }
 
-    func pause() { player.pause() }
+    func pause() { wantsToPlay = false; player.pause() }
 
     func resume() {
         Self.configureSession()
         try? AVAudioSession.sharedInstance().setActive(true)
+        wantsToPlay = true
         if player.currentItem == nil { loadCurrent(autoplay: true) } else { player.play() }
     }
 
     func stop() {
+        wantsToPlay = false
         player.pause()
         player.replaceCurrentItem(with: nil)
         queue = []
@@ -207,10 +253,12 @@ final class AudioPlayer {
 
     // MARK: Carga
 
-    private func loadCurrent(autoplay: Bool) {
+    private func loadCurrent(autoplay: Bool, keepPosition: Bool = false) {
         guard let item = current else { return }
+        let resumeAt = keepPosition && !item.isRadio ? position : 0
         // Para Explorar ("Lo más escuchado") y la radio ("Escuchadas recientemente").
-        if autoplay {
+        if autoplay { wantsToPlay = true }
+        if autoplay && !keepPosition {
             let api = AppModel.shared.api
             if item.isRadio { Task { await api.stationPlayed(item.stationId) } }
             else if item.isAudio { Task { await api.played(item.id) }; ShuffleHistory.heard(item.id) }
@@ -221,6 +269,9 @@ final class AudioPlayer {
         let playerItem = AVPlayerItem(url: item.isRadio ? api.radioURL(item) : api.audioURL(item))
         // Deja que iOS dé el Dolby Atmos (multicanal) como Audio espacial con AirPods, HomePod o Apple TV.
         playerItem.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
+        // Canción: que baje bastante por adelantado. Así, si otra app (Google Maps bajando el mapa) o la
+        // misma TicoVibes usan la red un momento, la música no se queda sin datos y no se corta.
+        if !item.isRadio { playerItem.preferredForwardBufferDuration = 180 }
         liveTitle = nil
         if item.isRadio { icy.attach(to: playerItem) }
         let itemId = item.id
@@ -251,7 +302,8 @@ final class AudioPlayer {
             }
         }
         player.replaceCurrentItem(with: playerItem)
-        position = 0
+        if resumeAt > 1 { player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600)) }
+        position = resumeAt
         duration = item.seconds
         artwork = nil
         if autoplay { player.play() }
