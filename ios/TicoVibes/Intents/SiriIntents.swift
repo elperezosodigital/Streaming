@@ -106,7 +106,8 @@ struct PlayMusicIntent: AudioPlaybackIntent {
     func perform() async throws -> some IntentResult {
         try await MainActor.run {
             try requireLogin()
-            AudioPlayer.shared.play(AppModel.shared.library.music, shuffle: true)
+            let app = AppModel.shared
+            AudioPlayer.shared.play(app.myLibrary.music.isEmpty ? app.library.music : app.myLibrary.music, shuffle: true, endless: true)
         }
         return .result()
     }

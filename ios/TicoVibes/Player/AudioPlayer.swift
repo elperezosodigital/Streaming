@@ -20,6 +20,8 @@ final class AudioPlayer {
     /// Radio: la canción que está sonando, si la emisora la manda dentro de la señal (ICY).
     private(set) var liveTitle: String?
     var shuffled = false
+    /// Aleatorio "sin fin": al acabarse la fila se mezcla otra tanda de la misma música y sigue sonando.
+    private(set) var endless = false
     var repeatMode: RepeatMode = .off
 
     enum RepeatMode { case off, all, one }
@@ -35,6 +37,10 @@ final class AudioPlayer {
     @ObservationIgnored private var lastSnapshot: NowPlayingSnapshot?
     @ObservationIgnored private var failObserver: NSObjectProtocol?
     @ObservationIgnored private var radioRetries = 0
+    @ObservationIgnored private var wantsEndless = false
+    @ObservationIgnored private var itemStatusObserver: NSKeyValueObservation?
+    /// Canciones seguidas que no se pudieron reproducir: se saltan, pero si fallan muchas se detiene.
+    @ObservationIgnored private var failedInARow = 0
     @ObservationIgnored private lazy var icy = IcyReader { [weak self] title in
         MainActor.assumeIsolated {
             guard let self, self.current?.isRadio == true, self.liveTitle != title else { return }
@@ -84,15 +90,18 @@ final class AudioPlayer {
 
     // MARK: Controles
 
-    func play(_ items: [MediaItem], startAt: Int = 0, shuffle: Bool = false) {
+    /// `endless`: para el Aleatorio de toda la biblioteca: nunca se detiene, al acabarse vuelve a mezclar.
+    func play(_ items: [MediaItem], startAt: Int = 0, shuffle: Bool = false, endless: Bool = false) {
         guard !items.isEmpty else { return }
         original = items
         shuffled = shuffle
+        wantsEndless = endless && items.count > 1 && !items.contains(where: \.isRadio)
+        self.endless = shuffle && wantsEndless
+        failedInARow = 0
         if shuffle {
             var rest = items
             let first = startAt < items.count && startAt > 0 ? rest.remove(at: startAt) : nil
-            rest.shuffle()
-            queue = (first.map { [$0] } ?? []) + rest
+            queue = (first.map { [$0] } ?? []) + ShuffleHistory.order(rest)
             index = 0
         } else {
             queue = items
@@ -139,8 +148,20 @@ final class AudioPlayer {
     func next() {
         guard !queue.isEmpty else { return }
         if isRadio { index = (index + 1) % queue.count; loadCurrent(autoplay: true); return }
+        if index + 1 >= queue.count, endless { refillShuffle() }
         if index + 1 < queue.count { index += 1 } else if repeatMode == .all { index = 0 } else { pause(); seek(to: 0); return }
         loadCurrent(autoplay: true)
+    }
+
+    /// Agrega otra tanda mezclada al final de la fila (lo menos escuchado primero) y quita
+    /// de atrás lo ya sonado, para que la fila no crezca sin límite.
+    private func refillShuffle() {
+        var batch = ShuffleHistory.order(original)
+        // Que no se repita la canción que acaba de sonar.
+        if batch.count > 1, batch.first == current { batch.append(batch.removeFirst()) }
+        queue += batch
+        let drop = max(0, index - 50)
+        if drop > 0 { queue.removeFirst(drop); index -= drop }
     }
 
     func previous() {
@@ -170,10 +191,11 @@ final class AudioPlayer {
         if shuffled {
             var rest = queue
             rest.remove(at: index)
-            rest.shuffle()
-            queue = [cur] + rest
+            queue = [cur] + ShuffleHistory.order(rest)
             index = 0
+            endless = wantsEndless
         } else {
+            endless = false
             queue = original
             index = original.firstIndex(of: cur) ?? 0
         }
@@ -191,7 +213,7 @@ final class AudioPlayer {
         if autoplay {
             let api = AppModel.shared.api
             if item.isRadio { Task { await api.stationPlayed(item.stationId) } }
-            else if item.isAudio { Task { await api.played(item.id) } }
+            else if item.isAudio { Task { await api.played(item.id) }; ShuffleHistory.heard(item.id) }
         }
         Self.configureSession()
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -201,6 +223,7 @@ final class AudioPlayer {
         playerItem.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
         liveTitle = nil
         if item.isRadio { icy.attach(to: playerItem) }
+        let itemId = item.id
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem,
@@ -214,7 +237,18 @@ final class AudioPlayer {
         // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
         failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem,
                                                               queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if self?.isRadio == true { self?.retryRadio() } }
+            MainActor.assumeIsolated {
+                if self?.isRadio == true { self?.retryRadio() } else { self?.skipFailed(id: itemId) }
+            }
+        }
+        // Canción que no se puede abrir (archivo dañado, formato que el iPhone no lee, corte de red):
+        // antes la música se quedaba parada ahí; ahora se salta a la siguiente.
+        itemStatusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] it, _ in
+            let failed = it.status == .failed, ready = it.status == .readyToPlay
+            Task { @MainActor in
+                guard let self, self.current?.id == itemId, !self.isRadio else { return }
+                if failed { self.skipFailed(id: itemId) } else if ready { self.failedInARow = 0 }
+            }
         }
         player.replaceCurrentItem(with: playerItem)
         position = 0
@@ -238,6 +272,14 @@ final class AudioPlayer {
             self.updateNowPlaying()
             self.publishSnapshot(force: true)
         }
+    }
+
+    private func skipFailed(id: String) {
+        guard current?.id == id else { return }
+        failedInARow += 1
+        // Si fallan muchas seguidas (p. ej. se cayó la conexión con el servidor), se detiene en vez de dar vueltas.
+        guard failedInARow <= 5 else { failedInARow = 0; pause(); return }
+        next()
     }
 
     private func retryRadio() {
@@ -341,5 +383,33 @@ final class IcyReader: NSObject, AVPlayerItemMetadataOutputPushDelegate {
         let title = items.first { $0.identifier == .icyMetadataStreamTitle || $0.commonKey == .commonKeyTitle }?.stringValue?
             .trimmingCharacters(in: .whitespaces)
         onTitle(title?.isEmpty == false && title != "-" ? title : nil)
+    }
+}
+
+/// Recuerda qué canciones sonaron hace poco (en este aparato), para que cada vez que se toca
+/// Aleatorio empiece por lo que no se ha escuchado últimamente y no salgan siempre las mismas.
+enum ShuffleHistory {
+    private static let key = "shuffleHistory"
+    private static let limit = 2000
+
+    /// Lo nunca o hace mucho escuchado va primero (mezclado); lo reciente va al final, también mezclado.
+    static func order(_ items: [MediaItem]) -> [MediaItem] {
+        let recent = UserDefaults.standard.stringArray(forKey: key) ?? []
+        guard !recent.isEmpty else { return items.shuffled() }
+        var rank: [String: Int] = [:]
+        for (i, id) in recent.enumerated() { rank[id] = i }   // 0 = lo más viejo
+        let fresh = items.filter { rank[$0.id] == nil }.shuffled()
+        // Lo escuchado se divide en dos mitades (más viejo / más reciente) y cada mitad se mezcla.
+        let heard = items.filter { rank[$0.id] != nil }.sorted { rank[$0.id]! < rank[$1.id]! }
+        let half = heard.count / 2
+        return fresh + Array(heard[..<half]).shuffled() + Array(heard[half...]).shuffled()
+    }
+
+    static func heard(_ id: String) {
+        var recent = UserDefaults.standard.stringArray(forKey: key) ?? []
+        recent.removeAll { $0 == id }
+        recent.append(id)
+        if recent.count > limit { recent.removeFirst(recent.count - limit) }
+        UserDefaults.standard.set(recent, forKey: key)
     }
 }
