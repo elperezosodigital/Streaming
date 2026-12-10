@@ -219,7 +219,17 @@ final class AppModel {
 
     // MARK: Datos
 
+    @ObservationIgnored private var lastRefresh = Date.distantPast
+
+    /// Al volver a la app: solo si pasó un rato. Antes se recargaba todo (pruebas de red, biblioteca,
+    /// progreso) cada vez que se entraba, y esa ráfaga de datos le quitaba red a la canción que sonaba.
+    func refreshIfStale() async {
+        guard Date().timeIntervalSince(lastRefresh) > 300 else { return }
+        await refresh()
+    }
+
     func refresh() async {
+        lastRefresh = Date()
         guard !token.isEmpty else { return }
         loading = true
         defer { loading = false }

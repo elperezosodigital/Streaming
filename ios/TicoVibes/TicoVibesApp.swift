@@ -22,7 +22,7 @@ struct TicoVibesApp: App {
                 .onOpenURL { url in Deeplink.handle(url) }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, AppModel.shared.phase == .ready { Task { await AppModel.shared.refresh() } }
+            if phase == .active, AppModel.shared.phase == .ready { Task { await AppModel.shared.refreshIfStale() } }
         }
     }
 }

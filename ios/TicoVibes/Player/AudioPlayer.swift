@@ -95,7 +95,7 @@ final class AudioPlayer {
                                                queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.wantsToPlay else { return }
-                Self.configureSession()
+                AudioPlayer.configureSession()
                 try? AVAudioSession.sharedInstance().setActive(true)
                 self.loadCurrent(autoplay: true, keepPosition: true)
             }
@@ -269,6 +269,9 @@ final class AudioPlayer {
         let playerItem = AVPlayerItem(url: item.isRadio ? api.radioURL(item) : api.audioURL(item))
         // Deja que iOS dé el Dolby Atmos (multicanal) como Audio espacial con AirPods, HomePod o Apple TV.
         playerItem.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
+        // Canción: que baje bastante por adelantado. Así, si otra app (Google Maps bajando el mapa) o la
+        // misma TicoVibes usan la red un momento, la música no se queda sin datos y no se corta.
+        if !item.isRadio { playerItem.preferredForwardBufferDuration = 180 }
         liveTitle = nil
         if item.isRadio { icy.attach(to: playerItem) }
         let itemId = item.id
