@@ -58,16 +58,18 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
              onMyMusic: (add: List<String>, remove: List<String>) -> Unit = { _, _ -> }) {
     var view by rememberSaveable { mutableStateOf(if (library.albums.isEmpty()) MusicView.Pedidos else MusicView.Recientes) }
     var q by rememberSaveable { mutableStateOf("") }
-    // En Artistas y Álbumes la barra busca solo dentro de esa sección (como en el iPhone).
+    // En Artistas, Álbumes y Canciones la barra busca solo dentro de esa sección (como en el iPhone),
+    // en "Mi biblioteca" o en todo TicoVibes.
     var sectionQ by rememberSaveable { mutableStateOf("") }
+    var sectionMine by rememberSaveable { mutableStateOf(true) }
     var mine by rememberSaveable { mutableStateOf(false) }
     val myLib = remember(library, mySongs) { library.copy(items = library.items.filter { it.isAudio && mySongs.contains(it.id) }) }
     Column(Modifier.fillMaxSize()) {
-        val inSection = q.isBlank() && (view == MusicView.Artistas || view == MusicView.Albumes)
+        val inSection = q.isBlank() && (view == MusicView.Artistas || view == MusicView.Albumes || view == MusicView.Canciones)
         val text = if (inSection) sectionQ else q
         val setText: (String) -> Unit = { if (inSection) sectionQ = it else q = it }
         OutlinedTextField(text, setText,
-            placeholder = { Text(when { !inSection -> "Artistas, álbumes, canciones…"; view == MusicView.Artistas -> "Buscar artistas"; else -> "Buscar álbumes" }) },
+            placeholder = { Text(when { !inSection -> "Artistas, álbumes, canciones…"; view == MusicView.Artistas -> "Buscar artistas"; view == MusicView.Albumes -> "Buscar álbumes"; else -> "Buscar canciones" }) },
             singleLine = true,
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             trailingIcon = { if (text.isNotEmpty()) IconButton({ setText("") }) { Icon(Icons.Filled.Close, "Borrar") } },
@@ -87,7 +89,16 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
             }
         }
         val needsMine = view == MusicView.Artistas || view == MusicView.Albumes || view == MusicView.Canciones
-        if (needsMine && myLib.music.isEmpty()) {
+        val searching = needsMine && sectionQ.isNotBlank()
+        // Lo que se muestra o se busca en la sección: Mi biblioteca, o todo TicoVibes al buscar ahí.
+        val src = if (searching && !sectionMine) library else myLib
+        if (searching) {
+            Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
+                UnderlineTab("TicoVibes", !sectionMine) { sectionMine = false }
+                UnderlineTab("Mi biblioteca", sectionMine) { sectionMine = true }
+            }
+        }
+        if (needsMine && !searching && myLib.music.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Su biblioteca está vacía", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
@@ -99,7 +110,7 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
             return@Column
         }
         // "Descargar todo": baja de una vez toda la sección al aparato (en la tele no se descarga).
-        if (needsMine && !Device.isTv) {
+        if (needsMine && !searching && !Device.isTv) {
             val pending = myLib.music.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
             Box(Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
                 if (pending.isNotEmpty()) TvButton("Descargar todo (${pending.size})", Icons.Filled.Download, primary = false) { nav.download(pending) }
@@ -110,15 +121,15 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
             MusicView.Recientes -> AlbumGrid(library.albums.entries.sortedByDescending { e -> e.value.maxOf { it.mtime } }.take(60), api, nav)
             MusicView.Albumes -> {
                 val n = plain(sectionQ.trim())
-                val albums = remember(myLib, n) {
-                    myLib.albums.entries.filter { (folder, t) -> n.isEmpty() || plain(albumTitle(folder, t)).contains(n) || plain(t.first().artistName()).contains(n) }
+                val albums = remember(src, n) {
+                    src.albums.entries.filter { (folder, t) -> n.isEmpty() || plain(albumTitle(folder, t)).contains(n) || plain(t.first().artistName()).contains(n) }
                 }
                 if (albums.isEmpty()) NoMatch(sectionQ) else AlbumGrid(albums, api, nav)
             }
             MusicView.Pedidos -> RequestsView(api, isAdmin)
             MusicView.Atmos -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             MusicView.Artistas -> {
-                val artists = remember(myLib) { myLib.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
+                val artists = remember(src) { src.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
                 val n = plain(sectionQ.trim())
                 val names = remember(artists, n) { artists.keys.filter { n.isEmpty() || plain(it).contains(n) } }
                 if (names.isEmpty()) NoMatch(sectionQ)
@@ -127,8 +138,13 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
                 }
             }
             MusicView.Canciones -> {
-                val songs = remember(myLib) { myLib.music.sortedBy { it.title.lowercase() } }
-                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
+                val n = plain(sectionQ.trim())
+                val songs = remember(src, n) {
+                    src.music.filter { n.isEmpty() || plain(it.title).contains(n) || plain(it.artistName()).contains(n) || plain(it.album).contains(n) }
+                        .sortedBy { it.title.lowercase() }
+                }
+                if (songs.isEmpty()) NoMatch(sectionQ)
+                else LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
                     itemsIndexed(songs, key = { _, it -> it.id }) { i, t ->
                         SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(songs, i, false) }
                     }

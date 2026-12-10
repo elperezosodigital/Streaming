@@ -21,9 +21,9 @@ extension View {
                 let mine = AppModel.shared.myLibrary
                 switch list {
                 case .artists: ArtistsView()
-                case .albums: AlbumsView(title: "Álbumes", albums: mine.albums, root: false, mine: true)
+                case .albums: AlbumsView(title: "Álbumes", albums: mine.albums, allAlbums: AppModel.shared.library.albums, root: false, mine: true)
                 case .songs: SongsView()
-                case .atmos: AlbumsView(title: "Dolby Atmos", albums: mine.atmosAlbums, root: false, mine: true)
+                case .atmos: AlbumsView(title: "Dolby Atmos", albums: mine.atmosAlbums, allAlbums: AppModel.shared.library.atmosAlbums, root: false, mine: true)
                 }
             }
     }
