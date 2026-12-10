@@ -254,6 +254,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
     data class Explore(
         val newest: List<String>, val topMusic: List<String>, val topVideo: List<String>,
         val watching: List<Watching>, val family: List<Family>, val genres: List<String>,
+        /** Sorpréndeme: canciones que no están en su biblioteca, parecidas a lo que escucha. */
+        val surprise: List<String> = emptyList(),
     )
     suspend fun explore(): Explore {
         val j = getJson("/api/explore")
@@ -264,6 +266,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
             (0 until (w?.length() ?: 0)).map { w!!.getJSONObject(it).let { o -> Watching(o.optString("name"), o.optString("id")) } },
             (0 until (f?.length() ?: 0)).map { f!!.getJSONObject(it).let { o -> Family(o.optString("name"), o.optJSONArray("songs").strings()) } },
             j.optJSONArray("genres").strings(),
+            j.optJSONArray("surprise").strings(),
         )
     }
 

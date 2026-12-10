@@ -310,7 +310,6 @@ struct ShowsView: View {
 struct ExploreView: View {
     @State private var data: Api.Explore?
     @State private var failed = false
-    @State private var surpriseSeed = Int.random(in: 0..<10_000)
 
     var body: some View {
         let app = AppModel.shared
@@ -322,19 +321,20 @@ struct ExploreView: View {
             var seen = Set<String>()
             return ids.compactMap { albumOf[$0] }.filter { seen.insert($0.id).inserted }
         }
-        let fresh = lib.albums.filter { a in !a.tracks.contains { app.mySongs.contains($0.id) } }
+        let surprise: [MediaItem] = (data?.surprise ?? []).compactMap { lib.item($0) }.filter { $0.isAudio && !app.mySongs.contains($0.id) }
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                if !fresh.isEmpty {
-                    let a = fresh[surpriseSeed % fresh.count]
+                if !surprise.isEmpty {
+                    let artists = surprise.map(\.artistName).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Sal de tu rutina").font(.caption).foregroundStyle(pal.muted)
-                            Text("Nunca ha escuchado \(a.title)").font(.headline).foregroundStyle(pal.fg)
-                            Text("de \(a.artist)").font(.subheadline).foregroundStyle(pal.muted)
+                            Text("Música nueva para usted").font(.headline).foregroundStyle(pal.fg)
+                            Text("Lo que no está en su biblioteca, parecido a lo que escucha: \(artists.prefix(3).joined(separator: ", "))\(artists.count > 3 ? " y más" : "")")
+                                .font(.subheadline).foregroundStyle(pal.muted).lineLimit(2)
                         }
                         Spacer()
-                        NavigationLink(value: a) { Text("Sorpréndeme").font(.subheadline.weight(.semibold)) }
+                        Button { AudioPlayer.shared.play(surprise) } label: { Text("Sorpréndeme").font(.subheadline.weight(.semibold)) }
                             .buttonStyle(TicoButtonStyle(palette: pal))
                     }
                     .padding(14)

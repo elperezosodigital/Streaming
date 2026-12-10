@@ -34,21 +34,24 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
     }
     val folderOf = remember(library) { library.music.associate { it.id to it.folder } }
     fun albumsOf(ids: List<String>): List<String> = ids.mapNotNull { folderOf[it] }.distinct().filter { library.albums.containsKey(it) }
-    val surprise = remember(library, mySongs) {
-        library.albums.entries.filter { (_, t) -> t.none { mySongs.contains(it.id) } }.shuffled().firstOrNull()
+    // Sorpréndeme: la mezcla la arma el servidor (no está en su biblioteca, parecida a lo que escucha, varios artistas).
+    val surprise = remember(data, library, mySongs) {
+        data?.surprise.orEmpty().mapNotNull { library.byId(it) }.filter { it.isAudio && !mySongs.contains(it.id) }
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-        surprise?.let { (folder, tracks) ->
+        if (surprise.isNotEmpty()) {
             item {
+                val artists = surprise.map { it.artistName() }.distinct()
                 Row(Modifier.fillMaxWidth().padding(6.dp).background(Brush.horizontalGradient(listOf(CR.AzulPanel, CR.Rojo.copy(alpha = 0.35f))), RoundedCornerShape(12.dp))
                     .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Sal de tu rutina", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
-                        Text("Nunca ha escuchado ${albumTitle(folder, tracks)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("de ${tracks.first().artistName()}", color = CR.Texto2)
+                        Text("Música nueva para usted", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Lo que no está en su biblioteca, parecido a lo que escucha: " + artists.take(3).joinToString(", ") + (if (artists.size > 3) " y más" else ""),
+                            color = CR.Texto2, maxLines = 2)
                     }
-                    TvButton("Sorpréndeme", Icons.Filled.Shuffle) { nav.openAlbum(folder) }
+                    TvButton("Sorpréndeme", Icons.Filled.Shuffle) { nav.play(surprise, 0, false) }
                 }
             }
         }
