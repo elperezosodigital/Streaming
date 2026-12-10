@@ -418,7 +418,9 @@ class Library {
   // Escanea todas las bibliotecas, o solo una si se pasa su id.
   // beforeDone: se llama con lo recién escaneado y antes de onScanned (lo usa "Cambiar ruta").
   async scan(onlyId = null, { beforeDone = null } = {}) {
-    if (this.scanning) await this.scanning;
+    // "while": si varios escaneos esperan (p. ej. el administrador tocó dos bibliotecas seguidas),
+    // corren uno detrás del otro y nunca dos a la vez.
+    while (this.scanning) await this.scanning;
     this.scanning = (async () => {
       const started = Date.now();
       const out = { items: [], shows: new Map() };
@@ -467,7 +469,7 @@ class Library {
   // Vuelve a leer solo las carpetas de unas canciones (un álbum), sin escanear toda la biblioteca:
   // agrega canciones nuevas, quita las que ya no están y crea de nuevo las que siguen (para releer etiquetas).
   async refreshMusicFolders(songIds) {
-    if (this.scanning) await this.scanning;
+    while (this.scanning) await this.scanning;
     const songs = songIds.map((id) => this.items.get(id)).filter((it) => it && it.kind === 'audio');
     if (!songs.length) return null;
     const job = (async () => {

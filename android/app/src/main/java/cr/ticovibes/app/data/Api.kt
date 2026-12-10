@@ -124,7 +124,24 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     suspend fun library(): Library = Library.fromJson(getJson("/api/library"))
 
-    suspend fun rescan() { request("/api/rescan", "POST") }
+    // ---------- Bibliotecas (solo administrador): escanear cada una por separado ----------
+
+    data class AdminLibrary(val id: String, val name: String, val type: String, val typeLabel: String, val count: Int, val shows: Int)
+    data class AdminLibraries(val libraries: List<AdminLibrary>, val scanning: Boolean, val scanningName: String?)
+
+    suspend fun adminLibraries(): AdminLibraries {
+        val o = getJson("/api/libraries")
+        val arr = o.optJSONArray("libraries") ?: JSONArray()
+        val list = (0 until arr.length()).map { i ->
+            val l = arr.getJSONObject(i)
+            AdminLibrary(l.getString("id"), l.optString("name"), l.optString("type"), l.optString("typeLabel"), l.optInt("count"), l.optInt("shows"))
+        }
+        val st = o.optJSONObject("status")
+        return AdminLibraries(list, st?.optBoolean("scanning") == true, st?.optStringOrNull("library"))
+    }
+
+    /** Empieza a escanear una biblioteca en el servidor y contesta de una vez (no espera a que termine). */
+    suspend fun scanLibrary(id: String) { request("/api/libraries/$id/scan?background=1", "POST") }
 
     /** Duración en segundos (requiere ffmpeg en el servidor), o null. */
     suspend fun duration(id: String): Double? =

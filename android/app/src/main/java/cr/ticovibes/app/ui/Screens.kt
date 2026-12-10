@@ -109,7 +109,6 @@ fun HomeScreen(
     isTv: Boolean,
     nav: Nav,
     onReload: () -> Unit,
-    onRescan: () -> Unit,
     onChangeServer: () -> Unit,
     onDeviceName: (String) -> Unit,
     onTheme: (TicoPalette) -> Unit,
@@ -134,7 +133,7 @@ fun HomeScreen(
     }
     val content: @Composable () -> Unit = {
         when {
-            tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onRescan, onChangeServer, onDeviceName, onTheme, onSwitchUser, onCheckUpdate)
+            tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onReload, onChangeServer, onDeviceName, onTheme, onSwitchUser, onCheckUpdate)
             tab == Tab.Radio -> RadioTab(api)
             library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
             library == null -> ErrorBox(error ?: "No se pudo cargar la biblioteca", onReload)
@@ -404,7 +403,7 @@ private fun EmptyText(text: String) {
 
 @Composable
 private fun SettingsTab(
-    library: Library?, api: Api, prefs: Prefs, onRescan: () -> Unit, onChangeServer: () -> Unit,
+    library: Library?, api: Api, prefs: Prefs, onReload: () -> Unit, onChangeServer: () -> Unit,
     onDeviceName: (String) -> Unit, onTheme: (TicoPalette) -> Unit, onSwitchUser: () -> Unit,
     onCheckUpdate: () -> Unit = {},
 ) {
@@ -443,6 +442,7 @@ private fun SettingsTab(
                 }
             }
             photoMsg?.let { Text(it, color = CR.Texto2) }
+            if (prefs.isAdmin) LibrariesAdmin(api, onReload)
         }
         SectionTitle("Tema")
         Text("Cada usuario elige el suyo.", color = CR.Texto2)
@@ -456,7 +456,7 @@ private fun SettingsTab(
             if (!library.ffmpeg) Text("El servidor no tiene ffmpeg: algunos MKV/AVI podrían no reproducirse.", color = CR.Dorado)
         }
         Spacer(Modifier.height(18.dp))
-        // Las bibliotecas se agregan y escanean solo desde el servidor (la web), no desde las apps.
+        // Las bibliotecas se agregan desde la web; el administrador las escanea aquí arriba, una por una.
         TvButton("Cambiar servidor", Icons.Filled.Dns, primary = false, onClick = onChangeServer)
         SectionTitle("Siri y Alexa")
         if (prefs.isLoggedIn) AlexaLink(api)
@@ -474,6 +474,84 @@ private fun SettingsTab(
             TvButton("Buscar actualización", Icons.Filled.SystemUpdate, primary = false, onClick = onCheckUpdate)
         }
     }
+}
+
+/**
+ * Solo el administrador: cada biblioteca del servidor con su botón "Escanear", para que TicoVibes
+ * vuelva a leer sus carpetas. Pregunta cada 2 segundos hasta que termina y luego recarga todo.
+ */
+@Composable
+private fun LibrariesAdmin(api: Api, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var libs by remember { mutableStateOf<List<Api.AdminLibrary>?>(null) }
+    var current by remember { mutableStateOf<String?>(null) } // nombre de la que se está escaneando
+    var waiting by remember { mutableStateOf(setOf<String>()) } // ids tocados que esperan su turno
+    var msg by remember { mutableStateOf<String?>(null) }
+    var following by remember { mutableStateOf(false) }
+
+    suspend fun follow() {
+        if (following) return
+        following = true
+        try {
+            var misses = 0
+            while (true) {
+                val r = runCatching { api.adminLibraries() }.getOrNull()
+                if (r == null) {
+                    if (++misses >= 5) { msg = "Se perdió la conexión con el servidor."; waiting = emptySet(); current = null; return }
+                } else {
+                    misses = 0
+                    libs = r.libraries
+                    current = if (r.scanning) r.scanningName else null
+                    r.libraries.firstOrNull { it.name == current }?.let { waiting = waiting - it.id }
+                    if (!r.scanning) { waiting = emptySet(); break }
+                }
+                kotlinx.coroutines.delay(2000)
+            }
+            onDone() // que aparezca lo nuevo en Películas, Series y Música
+        } finally { following = false }
+    }
+
+    LaunchedEffect(Unit) {
+        runCatching { api.adminLibraries() }
+            .onSuccess { r -> libs = r.libraries; current = if (r.scanning) r.scanningName else null; if (r.scanning) follow() }
+            .onFailure { msg = "No se pudieron leer las bibliotecas: ${it.message}" }
+    }
+
+    SectionTitle("Bibliotecas")
+    Text("Escanear vuelve a leer las carpetas de esa biblioteca en el servidor, para que aparezca lo que agregaste o se quite lo que borraste.", color = CR.Texto2)
+    Spacer(Modifier.height(8.dp))
+    val list = libs
+    if (list == null && msg == null) Text("Revisando…", color = CR.Texto2)
+    if (list != null && list.isEmpty()) Text("Todavía no hay bibliotecas. Se agregan desde la página web del servidor, en Bibliotecas.", color = CR.Texto2)
+    list?.forEach { lib ->
+        val n = lib.count
+        val detail = when {
+            current == lib.name -> "Escaneando…"
+            lib.type == "shows" -> "${lib.shows} series · $n episodios"
+            lib.type == "music" -> if (n == 1) "1 canción" else "$n canciones"
+            lib.type == "movies" -> if (n == 1) "1 película" else "$n películas"
+            else -> lib.typeLabel
+        }
+        Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.widthIn(min = 200.dp).padding(end = 16.dp)) {
+                Text(lib.name, fontWeight = FontWeight.SemiBold)
+                Text(detail, color = CR.Texto2)
+            }
+            when {
+                current == lib.name -> CircularProgressIndicator(color = CR.Dorado, modifier = Modifier.size(28.dp))
+                lib.id in waiting -> Text("En espera", color = CR.Texto2)
+                else -> TvButton("Escanear", Icons.Filled.Refresh, primary = false) {
+                    waiting = waiting + lib.id
+                    scope.launch {
+                        runCatching { api.scanLibrary(lib.id) }
+                            .onSuccess { msg = null; follow() }
+                            .onFailure { waiting = waiting - lib.id; msg = "No se pudo escanear: ${it.message}" }
+                    }
+                }
+            }
+        }
+    }
+    msg?.let { Text(it, color = CR.Dorado) }
 }
 
 /** Alexa: dice si este perfil ya tiene un Echo vinculado y, si no, cómo vincularlo con un código. */

@@ -8,6 +8,9 @@ struct ProfileView: View {
         List {
             if let u = app.user {
                 ProfilePhotoSection(user: u).listRowBackground(pal.panel)
+                if u.isAdmin == true {
+                    LibrariesAdminSection().listRowBackground(pal.panel).foregroundStyle(pal.fg)
+                }
             }
 
             Section("Tu tema") {

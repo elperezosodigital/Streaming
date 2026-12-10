@@ -125,7 +125,6 @@ class MainActivity : ComponentActivity() {
                             Screen.Home -> HomeScreen(
                                 library, loading, error, api, prefs, tab, { tab = it }, refreshTick, isTv, nav,
                                 onReload = ::reload,
-                                onRescan = ::rescan,
                                 onChangeServer = { stack.add(Screen.Connect) },
                                 onDeviceName = { prefs.deviceName = it; RemoteControl.start(this@MainActivity) },
                                 onTheme = { t ->
@@ -319,12 +318,4 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun rescan() {
-        Toast.makeText(this, "Escaneando biblioteca…", Toast.LENGTH_SHORT).show()
-        lifecycleScope.launch {
-            runCatching { prefs.api().rescan() }
-                .onFailure { Toast.makeText(this@MainActivity, "No se pudo escanear", Toast.LENGTH_SHORT).show() }
-            reload()
-        }
-    }
 }
