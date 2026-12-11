@@ -407,6 +407,12 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
     var heard by remember { mutableStateOf<String?>(null) } // lo que se entendió del audio
     var listening by remember { mutableStateOf<String?>(null) } // "cancion" | "dialogo" mientras graba
     var caps by remember { mutableStateOf(Api.IdentifyCaps(false, false)) }
+    // Editar un pedido: corregir el nombre para que coincida con la biblioteca.
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editArtist by remember { mutableStateOf("") }
+    var editTitle by remember { mutableStateOf("") }
+    var editYear by remember { mutableStateOf("") }
+    var editError by remember { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val hasMic = remember { cr.ticovibes.app.AudioCapture.hasMic(context) }
     LaunchedEffect(Unit) { if (hasMic) caps = api.identifyCaps() }
@@ -531,6 +537,7 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
         if (list != null && items.isEmpty()) item { Text("Todavía no hay pedidos.", color = CR.Texto2, modifier = Modifier.padding(6.dp)) }
         items(items.size) { i ->
             val r = items[i]
+            Column {
             Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).background(CR.AzulPanel, RoundedCornerShape(8.dp)).padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -551,10 +558,37 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
                     }
                 }
                 if (isAdmin || r.status == "pendiente") {
+                    Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) {
+                        if (editingId == r.id) editingId = null
+                        else { editingId = r.id; editArtist = r.artist; editTitle = r.title; editYear = r.year.orEmpty(); editError = null }
+                    }.padding(8.dp)) {
+                        Icon(Icons.Filled.Edit, "Editar", tint = CR.Texto2)
+                    }
                     Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { scope.launch { runCatching { api.deleteRequest(r.id) }; load() } }.padding(8.dp)) {
                         Icon(Icons.Filled.Delete, "Borrar", tint = CR.Texto2)
                     }
                 }
+            }
+            if (editingId == r.id) {
+                val video = r.kind == "pelicula" || r.kind == "serie"
+                Column(Modifier.widthIn(max = 520.dp).padding(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Escríbelo igual que en la biblioteca: si coincide, pasa solo a Agregado.", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                    if (!video) OutlinedTextField(editArtist, { editArtist = it.take(120) }, label = { Text("Artista") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (r.kind != "artista") OutlinedTextField(editTitle, { editTitle = it.take(160) }, label = { Text("Nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (video) OutlinedTextField(editYear, { editYear = it.filter(Char::isDigit).take(4) }, label = { Text("Año") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvButton("Guardar", Icons.Filled.Check) {
+                            scope.launch {
+                                runCatching { api.editRequest(r.id, if (video) null else editArtist.trim(), if (r.kind == "artista") null else editTitle.trim(), if (video) editYear else null) }
+                                    .onSuccess { editingId = null; load() }
+                                    .onFailure { editError = it.message ?: "No se pudo guardar" }
+                            }
+                        }
+                        TvButton("Cancelar", null, primary = false) { editingId = null }
+                    }
+                    editError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            }
             }
         }
     }

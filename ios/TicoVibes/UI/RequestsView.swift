@@ -8,6 +8,7 @@ struct RequestsView: View {
     @State private var showForm = false
     @State private var showIdentify = false
     @State private var answering: MusicRequest?
+    @State private var editing: MusicRequest?
 
     var body: some View {
         let app = AppModel.shared
@@ -18,8 +19,8 @@ struct RequestsView: View {
                 Button { showIdentify = true } label: { Label("Identificar y pedir", systemImage: "magnifyingglass.circle.fill").foregroundStyle(pal.accent) }
                 Button { showForm = true } label: { Label("Pedir a mano", systemImage: "plus.circle").foregroundStyle(pal.accent) }
             } footer: {
-                Text(isAdmin ? "Aquí ves los pedidos de todos. Toca uno para responder."
-                     : "Busca la canción, película o serie en internet, toca la correcta y te avisamos aquí cuando esté.")
+                Text(isAdmin ? "Aquí ves los pedidos de todos. Toca uno para responder o desliza para editar el nombre. Lo que ya está en la biblioteca pasa solo a Agregados."
+                     : "Busca la canción, película o serie en internet, toca la correcta y te avisamos aquí cuando esté. Toca un pedido pendiente para corregir el nombre.")
             }
             .listRowBackground(pal.panel)
 
@@ -29,11 +30,12 @@ struct RequestsView: View {
                 if !items.isEmpty {
                     Section(status == "pendiente" ? "Pendientes" : status == "agregado" ? "Agregados" : "No se pudieron agregar") {
                         ForEach(items) { r in
-                            Button { if isAdmin { answering = r } } label: { RequestRow(request: r, showUser: isAdmin) }
+                            Button { if isAdmin { answering = r } else if r.status == "pendiente" { editing = r } } label: { RequestRow(request: r, showUser: isAdmin) }
                                 .buttonStyle(.plain)
                                 .swipeActions {
                                     if isAdmin || r.status == "pendiente" {
                                         Button("Borrar", role: .destructive) { delete(r) }
+                                        Button("Editar") { editing = r }.tint(.blue)
                                     }
                                     if isAdmin && r.status == "pendiente" {
                                         Button("Agregado") { update(r, "agregado", nil) }.tint(.green)
@@ -55,6 +57,12 @@ struct RequestsView: View {
         .sheet(isPresented: $showForm) { RequestForm { r in list.insert(r, at: 0) } }
         .sheet(isPresented: $showIdentify, onDismiss: { Task { await load() } }) { IdentifySheet() }
         .sheet(item: $answering) { r in AnswerSheet(request: r) { status, note in update(r, status, note) } }
+        .sheet(item: $editing) { r in
+            EditRequestSheet(request: r) { new in
+                if let i = list.firstIndex(where: { $0.id == new.id }) { list[i] = new }
+                Task { await AppModel.shared.refresh() }
+            }
+        }
     }
 
     private func load() async {
@@ -377,6 +385,64 @@ struct RequestForm: View {
             do {
                 let r = try await AppModel.shared.api.createRequest(kind: kind, artist: isVideo ? "" : artist, title: kind == "artista" ? nil : title, note: note)
                 onCreated(r)
+                dismiss()
+            } catch { self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
+        }
+    }
+}
+
+/// Corregir artista, nombre o año de un pedido para que coincida con cómo quedó en la biblioteca.
+/// Si coincide, el server lo devuelve ya como «agregado».
+struct EditRequestSheet: View {
+    let request: MusicRequest
+    let onSaved: (MusicRequest) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var artist = ""
+    @State private var title = ""
+    @State private var year = ""
+    @State private var error: String?
+    @State private var sending = false
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        NavigationStack {
+            Form {
+                Section {
+                    if !request.isVideo { TextField("Artista", text: $artist) }
+                    if request.kind != "artista" { TextField("Nombre", text: $title) }
+                    if request.isVideo { TextField("Año", text: $year).keyboardType(.numberPad) }
+                } footer: {
+                    Text("Escríbelo igual que en la biblioteca: si coincide, pasa solo a Agregado.")
+                }
+                .listRowBackground(pal.panel)
+                if let error { Text(error).foregroundStyle(Color(hex: 0xFF6B6B)).listRowBackground(pal.bg) }
+            }
+            .scrollContentBackground(.hidden)
+            .background(ThemeBackground())
+            .navigationTitle("Editar pedido")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Guardar") { save() }
+                        .disabled(sending || (request.kind == "artista" ? artist : title).trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+        .onAppear { artist = request.artist; title = request.title ?? ""; year = request.year ?? "" }
+    }
+
+    private func save() {
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                let new = try await AppModel.shared.api.editRequest(request.id,
+                    artist: request.isVideo ? nil : artist,
+                    title: request.kind == "artista" ? nil : title,
+                    year: request.isVideo ? year : nil)
+                onSaved(new)
                 dismiss()
             } catch { self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
         }

@@ -330,6 +330,15 @@ struct Api {
         return try await send("/api/requests/\(id)", method: "PUT", body: body)
     }
 
+    /// Corrige artista, nombre o año de un pedido. Si con el nombre nuevo ya está en la biblioteca, vuelve como «agregado».
+    func editRequest(_ id: String, artist: String?, title: String?, year: String?) async throws -> MusicRequest {
+        var body: [String: Any] = [:]
+        if let artist { body["artist"] = artist }
+        if let title { body["title"] = title }
+        if let year { body["year"] = year }
+        return try await send("/api/requests/\(id)", method: "PUT", body: body)
+    }
+
     func deleteRequest(_ id: String) async throws {
         struct Ok: Codable {}
         let _: Ok = try await send("/api/requests/\(id)", method: "DELETE", body: [:])

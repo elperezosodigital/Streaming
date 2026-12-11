@@ -77,7 +77,8 @@ class Requests {
     }
     const before = { ...r };
     const video = VIDEO.includes(r.kind);
-    if (body.artist !== undefined && !video) r.artist = clip(body.artist, 120) || null;
+    // Texto vacío y no null: las apps esperan texto en artista.
+    if (body.artist !== undefined && !video) r.artist = clip(body.artist, 120);
     if (body.title !== undefined && r.kind !== 'artista') r.title = clip(body.title, 160) || null;
     if (body.year !== undefined) r.year = /^\d{4}$/.test(String(body.year || '')) ? String(body.year) : null;
     if (r.kind === 'artista' ? !r.artist : !r.title) {
