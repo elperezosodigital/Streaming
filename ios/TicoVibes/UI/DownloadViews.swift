@@ -24,7 +24,7 @@ struct ProgressRing: View {
     case .preparing(let p)?: return p > 0 ? "La PC la está preparando… \(Int(p * 100)) %" : "La PC la está preparando…"
     case .downloading(let p)?: return "Descargando… \(Int(p * 100)) %"
     case .done?: return "Descargado"
-    case .failed(let m)?: return m
+    case .failed(let m)?: return "Se reintentará sola · \(m)"
     case nil: return nil
     }
 }
@@ -82,7 +82,7 @@ struct DownloadButton: View {
                 .padding(12)
                 .background(pal.panel, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            if case .failed(let m)? = state { Text(m).font(.caption).foregroundStyle(Color(hex: 0xFF6B6B)) }
+            if case .failed? = state { Text(downloadStatusText(state) ?? "").font(.caption).foregroundStyle(pal.muted) }
         }
     }
 }
@@ -111,7 +111,13 @@ struct DownloadIcon: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("Detener descarga")
         case .failed?:
-            Image(systemName: "exclamationmark.circle").foregroundStyle(Color(hex: 0xFF6B6B)).font(.callout)
+            // Falló, pero se vuelve a intentar sola; tocarla la reintenta ya.
+            Button { dm.retryFailed() } label: {
+                Image(systemName: "arrow.clockwise.circle").foregroundStyle(pal.muted).font(.callout)
+                    .padding(6).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Reintentar descarga")
         case nil:
             EmptyView()
         }

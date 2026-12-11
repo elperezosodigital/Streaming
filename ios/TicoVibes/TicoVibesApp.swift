@@ -23,6 +23,7 @@ struct TicoVibesApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, AppModel.shared.phase == .ready { Task { await AppModel.shared.refreshIfStale() } }
+            if phase == .active { DownloadManager.shared.retryFailed() } // lo que no bajó se vuelve a intentar solo
         }
     }
 }

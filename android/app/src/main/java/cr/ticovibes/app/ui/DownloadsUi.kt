@@ -26,7 +26,7 @@ fun Download.stateLabel(): String = when (state) {
     "preparing" -> "Preparando en el servidor ${(progress * 100).toInt()}%"
     "downloading" -> "Descargando ${(progress * 100).toInt()}%"
     "done" -> "Descargado"
-    else -> error ?: "Error"
+    else -> "Se reintentará sola" + (error?.let { " · $it" } ?: "")
 }
 
 fun qualityLabel(q: String) = when (q) { "original" -> "Original"; "audio" -> "Música"; else -> "${q}p" }
@@ -50,7 +50,8 @@ fun DownloadIcon(item: MediaItem, nav: Nav) {
     if (Device.isTv) return
     val d = Downloads.list.firstOrNull { it.id == item.id }
     val (icon, tint) = when {
-        d == null || d.state == "error" -> Icons.Filled.Download to CR.Texto2
+        d == null -> Icons.Filled.Download to CR.Texto2
+        d.state == "error" -> Icons.Filled.Refresh to CR.Texto2 // falló: se reintentará sola
         d.isDone -> Icons.Filled.DownloadDone to CR.Verde
         else -> Icons.Filled.Downloading to CR.Rojo
     }
@@ -137,7 +138,7 @@ fun DownloadsTab(api: Api, nav: Nav, onPlay: (Download) -> Unit) {
                         Text(d.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(sub, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1)
                         Text(d.stateLabel(), style = MaterialTheme.typography.bodySmall,
-                            color = when (d.state) { "done" -> CR.Verde; "error" -> MaterialTheme.colorScheme.error; else -> CR.Rojo })
+                            color = when (d.state) { "done" -> CR.Verde; "error" -> CR.Texto2; else -> CR.Rojo })
                         if (d.state == "preparing" || d.state == "downloading") {
                             Spacer(Modifier.height(4.dp))
                             LinearProgressIndicator(progress = { d.progress }, color = CR.Rojo, trackColor = CR.AzulNoche, modifier = Modifier.fillMaxWidth().height(3.dp))

@@ -191,6 +191,7 @@ class MainActivity : ComponentActivity() {
         musicPlayer = MusicService.instance
         // Volviendo de dar permiso para instalar apps: seguir con la instalación.
         pendingApk?.let { apk -> if (Updater.ensurePermissionQuiet(this)) { pendingApk = null; Updater.install(this, apk) } }
+        Downloads.retryFailed(this) // lo que no bajó se vuelve a intentar solo
         refreshTick++ // al volver del reproductor, actualizar "Continuar viendo" y barras de progreso
         if (library != null) syncProgress()
         // ¿Saliste de la casa o volviste? Cambiar de dirección y recargar.
