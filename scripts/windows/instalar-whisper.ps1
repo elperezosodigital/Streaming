@@ -3,7 +3,7 @@
 #   irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar-whisper.ps1 | iex
 #
 # Que hace (se puede volver a correr sin problema: lo que ya esta bien no se vuelve a bajar):
-#   1. Baja whisper-bin-x64.zip de la ultima version oficial (github.com/ggml-org/whisper.cpp), revisa su huella
+#   1. Baja whisper-bin-x64.zip de la compilacion oficial mas nueva (github.com/ggml-org/whisper.cpp), revisa su huella
 #      SHA256 con la que publica GitHub y deja whisper-cli.exe con sus .dll en C:\TicoVibes\data\bin\whisper\.
 #      Es la version solo-procesador: no necesita tarjeta grafica.
 #   2. Si a whisper-cli le falta el runtime de Visual C++, lo instala (vc_redist oficial de Microsoft).
@@ -53,9 +53,16 @@ Paso 'Whisper (whisper-cli.exe)'
 if ((Probar-Cli) -eq 'ok') {
   Ok "ya estaba en $binDir"
 } else {
-  $rel = Invoke-RestMethod 'https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest' -Headers @{ 'User-Agent' = 'TicoVibes' }
-  $asset = $rel.assets | Where-Object { $_.name -eq 'whisper-bin-x64.zip' } | Select-Object -First 1
-  if (-not $asset) { throw "La version $($rel.tag_name) no trae whisper-bin-x64.zip. Avisale a Claude." }
+  # Las versiones vX.Y.Z ya no traen programas armados: van en compilaciones "bNNNN" publicadas el mismo dia.
+  # Se toma la mas nueva (de la lista oficial, en orden) que traiga whisper-bin-x64.zip.
+  $rels = Invoke-RestMethod 'https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30' -Headers @{ 'User-Agent' = 'TicoVibes' }
+  $rel = $null; $asset = $null
+  foreach ($r in $rels) {
+    if ($r.draft) { continue }
+    $a = $r.assets | Where-Object { $_.name -eq 'whisper-bin-x64.zip' } | Select-Object -First 1
+    if ($a) { $rel = $r; $asset = $a; break }
+  }
+  if (-not $asset) { throw 'Ninguna version reciente de whisper.cpp trae whisper-bin-x64.zip. Avisale a Claude.' }
   Write-Host "    Bajando $($asset.name) de la version $($rel.tag_name) ($([math]::Round($asset.size / 1MB, 1)) MB)..."
   $zip = Join-Path $env:TEMP 'whisper-bin-x64.zip'
   Remove-Item $zip -Force -ErrorAction SilentlyContinue
