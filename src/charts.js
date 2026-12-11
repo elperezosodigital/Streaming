@@ -20,7 +20,7 @@ const APPLE_API = process.env.APPLE_MUSIC_API_URL || 'https://api.music.apple.co
 const KWORB = process.env.KWORB_URL || 'https://kworb.net';
 const SPOTIFY_OEMBED = process.env.SPOTIFY_OEMBED_URL || 'https://open.spotify.com';
 // Lista "Top 100: Global" de Apple Music.
-const APPLE_GLOBAL_PLAYLIST = 'pl.d25f5d1181894928af76c85c967f1f31';
+const APPLE_GLOBAL_PLAYLIST = 'pl.d25f5d1181894928af76c85c967f8f31';
 const SIZE = 100;
 const MAX_GENRES = 16;
 const DAY_HOUR = 6; // hora de Costa Rica desde la que se revisa cada día
@@ -155,8 +155,22 @@ class Charts {
       genre: ((r.genres || []).find((g) => g.genreId !== '34') || {}).name || null, appleId: r.id }));
   }
   async appleGlobal() {
+    try {
+      return await this.applePlaylist(APPLE_GLOBAL_PLAYLIST);
+    } catch (e) {
+      // Si Apple cambia el número de la lista, se busca por nombre en el catálogo.
+      if (e.status !== 404) throw e;
+      const j = await this.appleApi(`/v1/catalog/us/search?types=playlists&limit=25&term=${encodeURIComponent('Top 100 Global')}`);
+      const found = ((((j.results || {}).playlists || {}).data) || [])
+        .find((p) => /^top 100:?\s*global$/i.test(((p.attributes || {}).name || '').trim()));
+      if (!found) throw e;
+      this.log(`La lista Top 100: Global de Apple cambió de número: ${found.id}`);
+      return this.applePlaylist(found.id);
+    }
+  }
+  async applePlaylist(id) {
     const out = [];
-    let next = `/v1/catalog/us/playlists/${APPLE_GLOBAL_PLAYLIST}/tracks?limit=100`;
+    let next = `/v1/catalog/us/playlists/${id}/tracks?limit=100`;
     while (next && out.length < SIZE) {
       const j = await this.appleApi(next);
       out.push(...(j.data || []).map(Charts.appleSong));
@@ -327,7 +341,10 @@ class Charts {
   due() {
     if (!this.settings.enabled) return false;
     const last = this.store.get('lastRun');
-    return !last || last < this.lastSlot();
+    if (!last || last < this.lastSlot()) return true;
+    // Si falta alguna lista principal (falló o es nueva), se vuelve a probar cada hora en vez de esperar a mañana.
+    const have = new Set((this.store.get('lists') || []).map((l) => l.id));
+    return this.plan().some((d) => !have.has(d.id)) && this.now() - last >= 3600 * 1000;
   }
   tick() {
     if (!this.due()) return;

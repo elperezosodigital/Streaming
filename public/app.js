@@ -630,6 +630,7 @@ async function renderExplore(main) {
     if (x && !acc.some((y) => y.id === x.id)) acc.push(x);
     return acc;
   }, []).slice(0, 20), 'Lo nuevo en TicoVibes');
+  renderChartRows(main, data.charts || []); // los Top 100 van justo después de lo nuevo (pedido de Hernan)
   for (const f of data.family) renderRecent(main, albumsFrom(f.songs).slice(0, 20).map(albumItem), `Lo que escucha ${f.name}`);
   renderRecent(main, albumsFrom(data.topMusic).map(albumItem), 'Lo más escuchado en la casa');
   if (!state.publicMode) {
@@ -637,7 +638,6 @@ async function renderExplore(main) {
     const w = data.watching.map((x) => ({ x, it: state.byId.get(x.id) })).filter((y) => y.it);
     renderRecent(main, w.map(({ x, it }) => ({ ...videoItem(it), sub: `Lo está viendo ${x.name}` })), 'Lo que están viendo los demás');
   }
-  renderChartRows(main, data.charts || []);
   if (data.genres.length) {
     main.append(el('h2', { class: 'row-title' }, 'Géneros por descubrir'));
     const tiles = el('div', { class: 'tiles' });

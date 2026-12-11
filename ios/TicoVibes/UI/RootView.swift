@@ -60,7 +60,13 @@ struct MainTabs: View {
 
 extension View {
     func withMiniPlayer() -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
+        modifier(MiniPlayerInset())
+    }
+
+    /// Esconde el mini reproductor cuando esta lista llega al fondo (como la barra de búsqueda al bajar),
+    /// para que no tape la última fila. Vuelve apenas se sube un poco.
+    func hidesMiniPlayerAtBottom() -> some View {
+        modifier(MiniPlayerBottomWatcher())
     }
 
     /// La barra de abajo se esconde al bajar y vuelve al subir (iOS 26 en adelante).
@@ -106,5 +112,36 @@ private struct ProfileAvatarButton: View {
             .frame(width: size, height: size)
             .accessibilityLabel("Perfil")
         }
+    }
+}
+
+// MARK: Mini reproductor que se esconde al llegar al fondo
+
+private struct MiniPlayerInset: ViewModifier {
+    func body(content: Content) -> some View {
+        let hidden = AppModel.shared.miniPlayerHidden
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !hidden {
+                    MiniPlayer().transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: hidden)
+    }
+}
+
+private struct MiniPlayerBottomWatcher: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { g in
+                // Solo si la página es más larga que la pantalla, y ya se ve el final.
+                let visible = g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom
+                guard g.contentSize.height > visible + 40 else { return false }
+                return g.contentOffset.y + g.containerSize.height >= g.contentSize.height + g.contentInsets.bottom - 24
+            } action: { _, atBottom in
+                if AppModel.shared.miniPlayerHidden != atBottom { AppModel.shared.miniPlayerHidden = atBottom }
+            }
+            // Al abrir otra página o cambiar de pestaña, el reproductor vuelve.
+            .onDisappear { AppModel.shared.miniPlayerHidden = false }
     }
 }

@@ -92,6 +92,7 @@ struct MusicHomeView: View {
         }
         .navigationDestination(item: $openArtist) { ArtistView(name: $0.name) }
         .navigationDestination(item: $openAlbum) { AlbumView(album: $0) }
+        .hidesMiniPlayerAtBottom()
         .navigationTitle("Música")
         .profileButton()
         .ticoScreen()
@@ -456,6 +457,7 @@ struct AlbumView: View {
             .padding(.horizontal)
             .padding(.bottom, 20)
         }
+        .hidesMiniPlayerAtBottom()
         .navigationBarTitleDisplayMode(.inline)
         .ticoScreen()
     }

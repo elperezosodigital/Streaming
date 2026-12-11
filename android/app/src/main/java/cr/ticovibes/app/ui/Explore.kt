@@ -97,6 +97,17 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
                 items(newVideos.take(20), key = { "nv" + it.id }) { v -> VideoCard(v, null, api, nav) }
             }
         }
+        // Los Top 100 van justo después de lo nuevo.
+        val mainCharts = d.charts.filter { it.genre == null }
+        val genreCharts = d.charts.filter { it.genre != null }
+        if (mainCharts.isNotEmpty()) item {
+            SectionTitle("Top 100")
+            LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(mainCharts, key = { "c" + it.id }) { c -> ChartCard(c) { openChart = c } } }
+        }
+        if (genreCharts.isNotEmpty()) item {
+            SectionTitle("Top 100 por género")
+            LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(genreCharts, key = { "c" + it.id }) { c -> ChartCard(c) { openChart = c } } }
+        }
         d.family.forEach { f ->
             val albums = albumsOf(f.songs)
             if (albums.isNotEmpty()) item {
@@ -120,16 +131,6 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
                 items(watching, key = { (w, v) -> "w${w.name}${v.id}" }) { (w, v) -> VideoCard(v, "Lo está viendo ${w.name}", api, nav) }
             }
-        }
-        val mainCharts = d.charts.filter { it.genre == null }
-        val genreCharts = d.charts.filter { it.genre != null }
-        if (mainCharts.isNotEmpty()) item {
-            SectionTitle("Top 100")
-            LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(mainCharts, key = { "c" + it.id }) { c -> ChartCard(c) { openChart = c } } }
-        }
-        if (genreCharts.isNotEmpty()) item {
-            SectionTitle("Top 100 por género")
-            LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(genreCharts, key = { "c" + it.id }) { c -> ChartCard(c) { openChart = c } } }
         }
         if (d.genres.isNotEmpty()) item {
             SectionTitle("Géneros por descubrir")
