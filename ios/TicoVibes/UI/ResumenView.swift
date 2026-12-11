@@ -22,7 +22,9 @@ struct ResumenView: View {
                 }
             }
             .padding(16)
+            .frame(maxWidth: .infinity) // que ocupe todo el ancho aunque solo haya un mensaje
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle("Tu \(String(year))")
         .ticoScreen()
         .task(id: year) {
