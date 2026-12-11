@@ -311,7 +311,7 @@ final class AudioPlayer {
         }
         // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
         failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem,
-                                                              queue: .main) { [weak self] _ in
+                                                              queue: .main) { [weak self] note in
             let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             MainActor.assumeIsolated {
                 if self?.isRadio == true { self?.retryRadio() } else { self?.skipFailed(id: itemId, error: error) }
