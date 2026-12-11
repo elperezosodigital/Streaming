@@ -533,13 +533,16 @@ struct NowPlayingView: View {
                 }
 
                 if let song = player.current {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(song.title).font(.title3.weight(.bold)).lineLimit(1)
-                        Text(song.isRadio ? (player.liveTitle ?? song.songArtist) : song.songArtist)
-                            .font(.title3).foregroundStyle(pal.fg.opacity(0.7)).lineLimit(song.isRadio ? 2 : 1)
-                        if song.isAtmos { AtmosBadge().padding(.top, 4) }
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(song.title).font(.title3.weight(.bold)).lineLimit(1)
+                            Text(song.isRadio ? (player.liveTitle ?? song.songArtist) : song.songArtist)
+                                .font(.title3).foregroundStyle(pal.fg.opacity(0.7)).lineLimit(song.isRadio ? 2 : 1)
+                            if song.isAtmos { AtmosBadge().padding(.top, 4) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if !song.isRadio { NowPlayingLibraryButtons(song: song) }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 if player.isRadio {
@@ -611,6 +614,67 @@ struct NowPlayingView: View {
         }
         .presentationDragIndicator(.hidden)
         .onChange(of: player.current == nil) { _, empty in if empty { dismiss() } }
+    }
+}
+
+/// Botones de "Reproduciendo": agregar la canción a "Mi biblioteca" (ya agregada, el mismo botón la quita)
+/// y, una vez agregada, descargarla al aparato.
+struct NowPlayingLibraryButtons: View {
+    let song: MediaItem
+    @State private var askRemove = false
+    @State private var busy = false
+
+    var body: some View {
+        let app = AppModel.shared
+        let dm = DownloadManager.shared
+        let pal = app.palette
+        let inMine = app.mySongs.contains(song.id)
+        HStack(spacing: 6) {
+            if inMine {
+                switch dm.state(song.id) {
+                case nil, .failed?:
+                    Button { dm.download(song, quality: .original) } label: {
+                        Image(systemName: "arrow.down.circle").font(.system(size: 28)).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Descargar")
+                case .done?:
+                    Image(systemName: "arrow.down.circle.fill").font(.system(size: 28)).foregroundStyle(pal.accent)
+                        .frame(width: 44, height: 44)
+                        .accessibilityLabel("Descargada")
+                case .preparing?, .downloading?:
+                    Button { dm.remove(song.id) } label: {
+                        Group {
+                            if case .downloading(let p)? = dm.state(song.id) { ProgressRing(value: p, size: 26) }
+                            else { ProgressView().tint(pal.accent) }
+                        }
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Detener descarga")
+                }
+            }
+            Button {
+                if inMine { askRemove = true }
+                else { busy = true; Task { await app.changeMyMusic(add: [song.id]); busy = false } }
+            } label: {
+                Image(systemName: inMine ? "minus.circle" : "plus.circle.fill")
+                    .font(.system(size: 28)).frame(width: 44, height: 44)
+                    .foregroundStyle(inMine ? pal.fg.opacity(0.8) : pal.accent)
+            }
+            .disabled(busy)
+            .accessibilityLabel(inMine ? "Quitar de mi biblioteca" : "Agregar a mi biblioteca")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(pal.fg)
+        .confirmationDialog("¿Quitar “\(song.title)” de su biblioteca?", isPresented: $askRemove, titleVisibility: .visible) {
+            Button("Quitar de mi biblioteca", role: .destructive) {
+                // Como en Apple Music: si se quita de la biblioteca, también se borra la descarga.
+                dm.remove(song.id)
+                busy = true
+                Task { await app.changeMyMusic(remove: [song.id]); busy = false }
+            }
+        } message: {
+            Text(dm.state(song.id) == nil ? "Puede volver a agregarla cuando quiera." : "También se borrará la descarga de este aparato.")
+        }
     }
 }
 
