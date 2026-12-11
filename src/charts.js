@@ -9,6 +9,9 @@
 //    (MusicKit) que ya usa ShazamKit (data/shazam.json). Sin llave, esas listas no aparecen.
 //  - Spotify Global y Costa Rica: la tabla diaria de kworb.net, que copia las listas oficiales de
 //    Spotify (Spotify ya no deja leer sus listas con su API). Las carátulas salen del oEmbed de Spotify.
+//  - Spotify por género: Spotify no publica rankings por género; se usa una playlist oficial de Spotify por
+//    género (la lista pública de su reproductor "embed"). Cada género tiene repuestos: si una playlist
+//    desaparece o cambia de formato, se usa la siguiente del mismo género.
 'use strict';
 
 const path = require('path');
@@ -19,6 +22,27 @@ const APPLE_RSS = process.env.APPLE_RSS_URL || 'https://rss.marketingtools.apple
 const APPLE_API = process.env.APPLE_MUSIC_API_URL || 'https://api.music.apple.com';
 const KWORB = process.env.KWORB_URL || 'https://kworb.net';
 const SPOTIFY_OEMBED = process.env.SPOTIFY_OEMBED_URL || 'https://open.spotify.com';
+const SPOTIFY_EMBED = process.env.SPOTIFY_EMBED_URL || 'https://open.spotify.com';
+// Playlists oficiales de Spotify por género (revisadas el 2026-12-11), en orden de preferencia.
+// match: cómo se reconoce el mismo género en los nombres de Apple Music (es-MX), para que la tarjeta
+// lleve el mismo nombre y salga junto a la de Apple.
+const SPOTIFY_GENRES = [
+  { name: 'Pop', match: /^pop$/i, ids: ['37i9dQZF1DXcBWIGoYBM5M', '37i9dQZF1DWUa8ZRTfalHk'] }, // Today's Top Hits, Pop Rising
+  { name: 'Música latina', match: /latin/i, ids: ['37i9dQZF1DX10zKzsJ2jva', '37i9dQZF1DWY7IeIP1cdjF'] }, // Viva Latino, Baila Reggaeton
+  { name: 'Hip-Hop/Rap', match: /hip.?hop|rap/i, ids: ['37i9dQZF1DX0XUsuxWHRQd', '37i9dQZF1DX2RxBh64BHjQ'] }, // RapCaviar, Most Necessary
+  { name: 'Rock', match: /^rock$/i, ids: ['37i9dQZF1DWXRqgorJj26U'] }, // Rock Classics
+  { name: 'Alternativa', match: /alternativ/i, ids: ['37i9dQZF1DX9GRpeH4CL0S', '37i9dQZF1DXdwmD5Q7Gxah'] }, // Essential Alternative, Lorem
+  { name: 'Electrónica', match: /electr/i, ids: ['37i9dQZF1DX4dyzvuaRJ0n'] }, // mint
+  { name: 'Dance', match: /^dance$/i, ids: ['37i9dQZF1DX0BcQWzuB7ZO', '37i9dQZF1DX4dyzvuaRJ0n'] }, // Dance Hits, mint
+  { name: 'R&B/Soul', match: /r&b|soul/i, ids: ['37i9dQZF1DX4SBhb3fqCJd'] }, // RNB X
+  { name: 'Country', match: /country/i, ids: ['37i9dQZF1DX1lVhptIYRda'] }, // Hot Country
+  { name: 'Jazz', match: /^jazz$/i, ids: ['37i9dQZF1DX0SM0LYsmbMT'] }, // Jazz Vibes
+  { name: 'Blues', match: /^blues$/i, ids: ['37i9dQZF1DXd9rSDyQguIk'] }, // Blues Classics
+  { name: 'Reggae', match: /^reggae$/i, ids: ['37i9dQZF1DXbSbnqxMTGx9'] }, // Reggae Classics
+  { name: 'Clásica', match: /cl[aá]sica/i, ids: ['37i9dQZF1DWWEJlAGA9gs0'] }, // Classical Essentials
+  { name: 'Metal', match: /metal/i, ids: ['37i9dQZF1DWTcqUzwhNmKv'] }, // Kickass Metal
+  { name: 'Época festiva', match: /festiv|navid|holiday/i, ids: ['37i9dQZF1DX0Yxoavh5qJV'] }, // Christmas Hits
+];
 // Lista "Top 100: Global" de Apple Music.
 const APPLE_GLOBAL_PLAYLIST = 'pl.d25f5d1181894928af76c85c967f8f31';
 const SIZE = 100;
@@ -90,6 +114,33 @@ function parseKworb(html) {
     if (!main.length) continue;
     out.push({ title: decode(track[2]).trim(), artist: main.join(', '), guests, spotifyId: track[1] });
     if (out.length >= SIZE) break;
+  }
+  return out;
+}
+
+// Reproductor "embed" de una playlist de Spotify: la página trae sus canciones en un JSON (__NEXT_DATA__).
+// Se busca la lista "trackList" donde esté, para aguantar cambios pequeños de formato.
+function parseSpotifyEmbed(html) {
+  const out = [];
+  const scripts = [...String(html).matchAll(/<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  const walk = (o, depth = 0) => {
+    if (!o || typeof o !== 'object' || depth > 12 || out.length) return;
+    if (Array.isArray(o.trackList) && o.trackList.length) {
+      for (const t of o.trackList) {
+        const title = t && (t.title || t.name);
+        const artist = t && (t.subtitle || (Array.isArray(t.artists) ? t.artists.map((a) => a.name).join(', ') : ''));
+        const id = t && /spotify:track:(\w+)/.exec(t.uri || '');
+        if (title && artist) out.push({ title: String(title).trim(), artist: String(artist).replace(/\u00a0/g, ' ').trim(), spotifyId: id ? id[1] : null });
+      }
+      return;
+    }
+    for (const v of Object.values(o)) walk(v, depth + 1);
+  };
+  for (const raw of scripts) {
+    let j;
+    try { j = JSON.parse(raw); } catch { try { j = JSON.parse(Buffer.from(raw.trim(), 'base64').toString('utf8')); } catch { continue; } }
+    walk(j);
+    if (out.length) break;
   }
   return out;
 }
@@ -199,8 +250,18 @@ class Charts {
     const html = await (await this.get(`${KWORB}/spotify/country/${country}_daily.html`)).text();
     const songs = parseKworb(html);
     if (!songs.length) throw new Error(`la tabla de Spotify (${country}) vino vacía o cambió de formato`);
+    await this.spotifyArt(songs);
+    for (const s of songs) {
+      if (s.guests.length) s.artist = [s.artist, ...s.guests].join(', ');
+      delete s.guests;
+    }
+    return songs;
+  }
+  // Carátulas de Spotify (oEmbed), guardadas para no volver a pedirlas.
+  async spotifyArt(songs) {
     const cache = this.store.get('spotifyArt') || {};
     for (const s of songs) {
+      if (!s.spotifyId) { s.art = null; continue; }
       if (!(s.spotifyId in cache)) {
         try {
           const j = await (await this.get(`${SPOTIFY_OEMBED}/oembed?url=${encodeURIComponent('https://open.spotify.com/track/' + s.spotifyId)}`)).json();
@@ -208,11 +269,23 @@ class Charts {
         } catch { /* sin carátula: se intenta mañana */ }
       }
       s.art = cache[s.spotifyId] || null;
-      if (s.guests.length) s.artist = [s.artist, ...s.guests].join(', ');
-      delete s.guests;
     }
     this.store.set('spotifyArt', cache);
+  }
+  async spotifyPlaylist(id) {
+    const html = await (await this.get(`${SPOTIFY_EMBED}/embed/playlist/${id}`)).text();
+    const songs = parseSpotifyEmbed(html).slice(0, SIZE);
+    if (songs.length < 10) throw new Error(`la playlist ${id} de Spotify vino vacía o cambió de formato`);
+    await this.spotifyArt(songs);
     return songs;
+  }
+  // Una playlist por género; si la primera falla, la siguiente del mismo género.
+  async spotifyGenre(g) {
+    let last;
+    for (const id of g.ids) {
+      try { return await this.spotifyPlaylist(id); } catch (e) { last = e; }
+    }
+    throw last || new Error('sin playlists');
   }
 
   // ---------- Revisar todo ----------
@@ -256,8 +329,18 @@ class Charts {
         }
       } catch (e) {
         errors.push(`apple géneros: ${e.message}`);
-        for (const l of old.values()) if (l.genre) lists.push(l);
+        for (const l of old.values()) if (l.genre && l.source === 'apple') lists.push(l);
       }
+    }
+    // Spotify por género, con el mismo nombre que el género de Apple para que salgan juntas.
+    const appleNames = lists.filter((l) => l.genre && l.source === 'apple').map((l) => l.genre);
+    for (const g of SPOTIFY_GENRES) {
+      const id = `spotify-genre-${g.ids[0]}`;
+      const name = appleNames.find((n) => g.match.test(n)) || g.name;
+      try {
+        const songs = await this.spotifyGenre(g);
+        lists.push({ id, source: 'spotify', title: name, genre: name, updatedAt: this.now(), songs: songs.map((s, i) => ({ rank: i + 1, ...s })) });
+      } catch (e) { errors.push(`spotify ${g.name}: ${e.message}`); keep({ id }); }
     }
     this.store.set('lists', lists);
     this.store.set('lastRun', this.now());
@@ -311,8 +394,16 @@ class Charts {
     const idx = libraryIndex(this.libraryItems());
     // Intercaladas: Global Apple, Global Spotify, Costa Rica Apple, Costa Rica Spotify; después los géneros.
     const ORDER = ['apple-global', 'spotify-global', 'apple-cr', 'spotify-cr'];
-    const rank = (l) => { const i = ORDER.indexOf(l.id); return i < 0 ? ORDER.length : i; };
-    const lists = [...(this.store.get('lists') || [])].sort((a, b) => rank(a) - rank(b));
+    // Géneros: cada uno con Apple y luego Spotify, en el orden en que llegaron los de Apple.
+    const all = this.store.get('lists') || [];
+    const genreOrder = [...new Set(all.filter((l) => l.genre).map((l) => l.genre))];
+    const rank = (l) => {
+      const i = ORDER.indexOf(l.id);
+      if (i >= 0) return i;
+      if (!l.genre) return ORDER.length;
+      return ORDER.length + 1 + genreOrder.indexOf(l.genre) * 2 + (l.source === 'spotify' ? 1 : 0);
+    };
+    const lists = [...all].sort((a, b) => rank(a) - rank(b));
     return lists.map((l) => ({
       id: l.id, source: l.source, title: l.title, genre: l.genre, updatedAt: l.updatedAt, count: l.songs.length,
       inLibrary: l.songs.filter((s) => findInLibrary(idx, s.title, s.artist)).length,
@@ -365,4 +456,4 @@ class Charts {
   stop() { clearInterval(this.timer); this.timer = null; }
 }
 
-module.exports = { Charts, parseKworb, normTitle, artistsOf, libraryIndex, findInLibrary, songKey, SYSTEM_USER };
+module.exports = { Charts, parseKworb, parseSpotifyEmbed, SPOTIFY_GENRES, normTitle, artistsOf, libraryIndex, findInLibrary, songKey, SYSTEM_USER };

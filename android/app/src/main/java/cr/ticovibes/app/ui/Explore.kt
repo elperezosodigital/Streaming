@@ -204,7 +204,7 @@ private fun ChartScreen(c: Api.ChartSummary, library: Library, api: Api, nav: Na
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 TvButton("Atrás", null, primary = false, onClick = onBack)
             }
-            Text(sourceName(c.source) + if (c.genre != null) " · Costa Rica" else "", color = CR.Texto2, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp))
+            Text(sourceName(c.source) + if (c.genre != null && c.source == "apple") " · Costa Rica" else "", color = CR.Texto2, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp))
             Text(c.genre?.let { "Top ${c.count}: $it" } ?: c.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text("${here.size} en TicoVibes", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
