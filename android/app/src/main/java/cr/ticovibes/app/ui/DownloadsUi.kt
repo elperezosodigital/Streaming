@@ -92,17 +92,26 @@ fun DownloadsTab(api: Api, nav: Nav, onPlay: (Download) -> Unit) {
     val list = Downloads.list.sortedByDescending { it.addedAt }
     val used = remember(list.map { it.state to it.bytes }) { Downloads.usedBytes() }
     val free = remember(list.size) { Downloads.freeBytes() }
+    var confirmAll by remember { mutableStateOf(false) }
+    if (confirmAll) AlertDialog(
+        onDismissRequest = { confirmAll = false },
+        containerColor = CR.AzulPanel,
+        shape = RoundedCornerShape(8.dp),
+        title = { Text("¿Borrar todas las descargas?") },
+        confirmButton = { TvButton("Borrar todo", Icons.Filled.DeleteSweep) { confirmAll = false; Downloads.deleteAll() } },
+        dismissButton = { TvButton("Cancelar", null, primary = false) { confirmAll = false } },
+    )
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Descargas", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("Usado ${formatSize(used)} · Libre ${formatSize(free)}", color = CR.Texto2)
             }
-            if (list.isNotEmpty()) TvButton("Borrar todo", Icons.Filled.DeleteSweep, primary = false) { Downloads.deleteAll() }
+            if (list.isNotEmpty()) TvButton("Borrar todas las descargas", Icons.Filled.DeleteSweep, primary = false) { confirmAll = true }
         }
         if (list.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) {
-                Text("Todavía no has descargado nada. Usa el botón Descargar en una película, serie o álbum para verla sin conexión.", color = CR.Texto2)
+                Text("Todavía no has descargado nada. Busca el botón Descargar en una película, un episodio o un álbum.", color = CR.Texto2)
             }
             return
         }

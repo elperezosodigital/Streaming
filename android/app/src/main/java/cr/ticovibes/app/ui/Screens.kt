@@ -56,6 +56,8 @@ interface Nav {
     fun openArtist(name: String)
     fun openDownloads()
     fun play(queue: List<MediaItem>, index: Int, resume: Boolean)
+    /** Aleatorio de toda la biblioteca de música: no se detiene, al acabarse vuelve a mezclar. */
+    fun shuffleAll(items: List<MediaItem>) { play(items.shuffled(), 0, false) }
     /** Descargar para ver sin conexión (en video pregunta la calidad). */
     fun download(items: List<MediaItem>)
     fun retry(d: cr.ticovibes.app.Download)
@@ -625,11 +627,11 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
             Spacer(Modifier.height(22.dp))
             Row {
                 if (pos > 0) {
-                    TvButton("Continuar desde ${formatTime(pos)}", Icons.Filled.PlayArrow, modifier = Modifier.focusRequester(focus)) {
+                    TvButton("Seguir desde ${formatTime(pos)}", Icons.Filled.PlayArrow, modifier = Modifier.focusRequester(focus)) {
                         nav.play(listOf(item), 0, true)
                     }
                     Spacer(Modifier.width(12.dp))
-                    TvButton("Desde el inicio", Icons.Filled.Replay, primary = false) { nav.play(listOf(item), 0, false) }
+                    TvButton("Desde el principio", Icons.Filled.Replay, primary = false) { nav.play(listOf(item), 0, false) }
                     Spacer(Modifier.width(12.dp))
                     DownloadButton(item, nav)
                 } else {

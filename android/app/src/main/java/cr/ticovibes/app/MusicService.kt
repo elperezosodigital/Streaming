@@ -92,6 +92,7 @@ class MusicService : MediaSessionService() {
                 .also { p ->
                     instance = p
                     p.addListener(OfflineGuard(app, p))
+                    p.addListener(EndlessShuffle(app, p))
                 }
         }
 
@@ -101,6 +102,74 @@ class MusicService : MediaSessionService() {
         }
 
         fun pause() { instance?.pause() }
+
+        /**
+         * Aleatorio "sin fin" de Mi biblioteca (como en el iPhone): al acabarse la fila se mezcla otra tanda
+         * de la misma música y sigue sonando. null = la fila termina normal.
+         */
+        @Volatile var endlessPool: List<cr.ticovibes.app.data.MediaItem>? = null
+
+        /** "Reproducir después": la canción va justo después de la que suena. */
+        fun playNext(context: Context, item: cr.ticovibes.app.data.MediaItem) = enqueue(context, item, next = true)
+
+        /** "Agregar a la cola": la canción va al final de la fila. */
+        fun addToQueue(context: Context, item: cr.ticovibes.app.data.MediaItem) = enqueue(context, item, next = false)
+
+        private fun enqueue(context: Context, item: cr.ticovibes.app.data.MediaItem, next: Boolean) {
+            val p = instance
+            val radio = p?.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true
+            if (p == null || p.mediaItemCount == 0 || radio) {
+                // No suena nada (o suena la radio): la canción empieza a sonar sola.
+                context.startActivity(PlayerActivity.intent(context, listOf(item), 0, false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            }
+            val m = PlayerActivity.musicItem(context, item)
+            if (next) p.addMediaItem(p.currentMediaItemIndex + 1, m) else p.addMediaItem(m)
+        }
+    }
+}
+
+/** Mantiene sonando el Aleatorio de Mi biblioteca y recuerda lo escuchado para no repetir siempre lo mismo. */
+@OptIn(UnstableApi::class)
+private class EndlessShuffle(private val app: Context, private val p: ExoPlayer) : Player.Listener {
+    override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+        if (mediaItem == null || mediaItem.mediaMetadata.extras?.getBoolean("radio") == true) return
+        ShuffleHistory.heard(app, mediaItem.mediaId)
+        val pool = MusicService.endlessPool ?: return
+        val idx = p.currentMediaItemIndex
+        if (pool.size < 2 || idx < p.mediaItemCount - 2) return
+        // Otra tanda mezclada al final (lo menos escuchado primero), sin repetir la que acaba de sonar.
+        val batch = ShuffleHistory.order(app, pool).toMutableList()
+        if (batch.first().id == mediaItem.mediaId) batch.add(batch.removeAt(0))
+        p.addMediaItems(batch.map { PlayerActivity.musicItem(app, it) })
+        // Se quita lo ya sonado de atrás para que la fila no crezca sin límite.
+        val drop = idx - 50
+        if (drop > 0) p.removeMediaItems(0, drop)
+    }
+}
+
+/**
+ * Recuerda qué canciones sonaron hace poco en este aparato, para que cada Aleatorio empiece por
+ * lo que no se ha escuchado últimamente y no salgan siempre las mismas (igual que en el iPhone).
+ */
+object ShuffleHistory {
+    private const val LIMIT = 2000
+    private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("shuffle", Context.MODE_PRIVATE)
+    private fun recent(ctx: Context): List<String> = prefs(ctx).getString("recent", "").orEmpty().split('\n').filter { it.isNotEmpty() }
+
+    /** Lo nunca o hace mucho escuchado va primero (mezclado); lo reciente al final, también mezclado. */
+    fun order(ctx: Context, items: List<cr.ticovibes.app.data.MediaItem>): List<cr.ticovibes.app.data.MediaItem> {
+        val rank = recent(ctx).withIndex().associate { it.value to it.index } // 0 = lo más viejo
+        if (rank.isEmpty()) return items.shuffled()
+        val fresh = items.filter { it.id !in rank }.shuffled()
+        val heard = items.filter { it.id in rank }.sortedBy { rank[it.id] }
+        val half = heard.size / 2
+        return fresh + heard.subList(0, half).shuffled() + heard.subList(half, heard.size).shuffled()
+    }
+
+    @Synchronized fun heard(ctx: Context, id: String) {
+        val list = recent(ctx).filter { it != id } + id
+        prefs(ctx).edit().putString("recent", list.takeLast(LIMIT).joinToString("\n")).apply()
     }
 }
 
@@ -168,7 +237,19 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (isPlaying) { radioRetries = 0; main.removeCallbacks(stallCheck) }
+        if (isPlaying) { radioRetries = 0; failedInARow = 0; main.removeCallbacks(stallCheck) }
+    }
+
+    /** Canciones seguidas que no se pudieron tocar: se saltan, pero si fallan muchas se detiene. */
+    private var failedInARow = 0
+
+    /** Canción que no se puede abrir (archivo dañado, formato que el aparato no lee): se salta a la siguiente. */
+    private fun skipFailed() {
+        failedInARow++
+        if (failedInARow > 5 || !p.hasNextMediaItem()) { failedInARow = 0; return }
+        p.seekToNextMediaItem()
+        p.prepare()
+        p.play()
     }
 
     /** Al pasar a otra canción: si ya está descargada se toca del archivo; sin red se salta lo que no lo está. */
@@ -210,7 +291,7 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
             if (continueOffline(keepPosition = true)) return
             if (!online()) return // nada descargado más adelante: se queda en pausa
         }
-        if ("stereo=1" in uri || "/stream/" !in uri) return
+        if ("stereo=1" in uri || "/stream/" !in uri) { skipFailed(); return }
         val stereo = uri.substringBefore('?') + "?stereo=1"
         p.replaceMediaItem(idx, item.buildUpon().setUri(stereo).build())
         p.seekTo(idx, 0)

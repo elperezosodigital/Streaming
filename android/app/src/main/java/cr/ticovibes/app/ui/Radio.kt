@@ -203,6 +203,7 @@ fun playRadio(ctx: Context, api: Api, stations: List<Station>, index: Int) {
             )
             .build()
     }
+    MusicService.endlessPool = null
     p.shuffleModeEnabled = false
     p.repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL // "siguiente" en la última vuelve a la primera
     p.setMediaItems(items, index, 0L)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -109,12 +110,16 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
             }
             return@Column
         }
-        // "Descargar todo": baja de una vez toda la sección al aparato (en la tele no se descarga).
-        if (needsMine && !searching && !Device.isTv) {
-            val pending = myLib.music.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
-            Box(Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
-                if (pending.isNotEmpty()) TvButton("Descargar todo (${pending.size})", Icons.Filled.Download, primary = false) { nav.download(pending) }
-                else Text("Todo descargado", color = CR.Verde, style = MaterialTheme.typography.bodySmall)
+        // Aleatorio de toda su biblioteca (no se detiene) y "Descargar todo" (en la tele no se descarga), como en el iPhone.
+        if (needsMine && !searching) {
+            Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                TvButton("Aleatorio", Icons.Filled.Shuffle, primary = false) { nav.shuffleAll(myLib.music) }
+                if (!Device.isTv) {
+                    Spacer(Modifier.width(10.dp))
+                    val pending = myLib.music.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
+                    if (pending.isNotEmpty()) TvButton("Descargar todo (${pending.size})", Icons.Filled.Download, primary = false) { nav.download(pending) }
+                    else Text("Todo descargado", color = CR.Verde, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
         when (view) {
@@ -338,8 +343,33 @@ fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, nav: Nav?
             }
             if (t.durationSec > 0) Text(formatTime(t.durationSec * 1000), color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             if (nav != null) DownloadIcon(t, nav)
+            QueueMenuButton(t)
         }
         HorizontalDivider(Modifier.padding(start = if (leadingArt) 62.dp else 38.dp), color = CR.AzulPanel)
+    }
+}
+
+/** Botón ⋮ de cada canción: "Reproducir después" y "Agregar a la cola" (como el menú de la canción en el iPhone). */
+@Composable
+fun QueueMenuButton(t: MediaItem) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { open = true }.padding(8.dp)) {
+            Icon(Icons.Filled.MoreVert, "Más opciones", tint = CR.Texto2, modifier = Modifier.size(22.dp))
+        }
+        DropdownMenu(open, { open = false }, Modifier.background(CR.AzulPanel)) {
+            DropdownMenuItem(
+                text = { Text("Reproducir después") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+                onClick = { open = false; cr.ticovibes.app.MusicService.playNext(ctx, t) },
+            )
+            DropdownMenuItem(
+                text = { Text("Agregar a la cola") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+                onClick = { open = false; cr.ticovibes.app.MusicService.addToQueue(ctx, t) },
+            )
+        }
     }
 }
 
@@ -413,6 +443,9 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
     var editTitle by remember { mutableStateOf("") }
     var editYear by remember { mutableStateOf("") }
     var editError by remember { mutableStateOf<String?>(null) }
+    // Responder un pedido (administrador): nota opcional y el estado, como en el iPhone.
+    var answeringId by remember { mutableStateOf<String?>(null) }
+    var answerNote by remember { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
     val hasMic = remember { cr.ticovibes.app.AudioCapture.hasMic(context) }
     LaunchedEffect(Unit) { if (hasMic) caps = api.identifyCaps() }
@@ -557,6 +590,14 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
                         Icon(Icons.Filled.Close, "Rechazar", tint = CR.Texto2)
                     }
                 }
+                if (isAdmin) {
+                    Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) {
+                        if (answeringId == r.id) answeringId = null
+                        else { answeringId = r.id; answerNote = r.adminNote.orEmpty(); editingId = null }
+                    }.padding(8.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.Reply, "Responder", tint = CR.Texto2)
+                    }
+                }
                 if (isAdmin || r.status == "pendiente") {
                     Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) {
                         if (editingId == r.id) editingId = null
@@ -566,6 +607,20 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
                     }
                     Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { scope.launch { runCatching { api.deleteRequest(r.id) }; load() } }.padding(8.dp)) {
                         Icon(Icons.Filled.Delete, "Borrar", tint = CR.Texto2)
+                    }
+                }
+            }
+            if (answeringId == r.id) {
+                val answer: (String) -> Unit = { status ->
+                    scope.launch { runCatching { api.updateRequest(r.id, status, answerNote.trim()) }; answeringId = null; load() }
+                }
+                Column(Modifier.widthIn(max = 520.dp).padding(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(answerNote, { answerNote = it.take(300) }, label = { Text("Respuesta (opcional)") }, modifier = Modifier.fillMaxWidth())
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvButton("Ya está agregado", Icons.Filled.CheckCircle) { answer("agregado") }
+                        TvButton("No se pudo agregar", Icons.Filled.Cancel, primary = false) { answer("rechazado") }
+                        if (r.status != "pendiente") TvButton("Volver a pendiente", Icons.Filled.Schedule, primary = false) { answer("pendiente") }
+                        TvButton("Cerrar", null, primary = false) { answeringId = null }
                     }
                 }
             }
