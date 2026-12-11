@@ -147,3 +147,28 @@ test('Tu año en TicoVibes: cuenta las reproducciones de cada persona y arma su 
   assert.strictEqual((await p.json()).video, null);
   assert.strictEqual((await call(admin, `${base}/api/me/resumen?year=1999`)).status, 400);
 });
+
+test('playlists de cada usuario: crear, agregar, ordenar, renombrar y borrar', async () => {
+  assert.deepStrictEqual((await (await call(admin, `${base}/api/me/playlists`)).json()).playlists, []);
+  assert.strictEqual((await post(admin, `${base}/api/me/playlists`, { name: '   ' })).status, 400);
+  // Solo entran canciones (la película no) y sin repetir.
+  const pl = await (await post(admin, `${base}/api/me/playlists`, { name: 'Para el carro', songs: [ids.Uno, ids.Uno, ids.Matrix] })).json();
+  assert.match(pl.id, /^[a-f0-9]{12}$/);
+  assert.deepStrictEqual(pl.songs, [ids.Uno]);
+  // Lo que entra a una playlist también queda en Mi biblioteca.
+  assert.ok((await (await call(admin, `${base}/api/me/music`)).json()).songs.includes(ids.Uno));
+  const u = `${base}/api/me/playlists/${pl.id}`;
+  let r = await (await call(admin, u, { method: 'PUT', body: JSON.stringify({ add: [ids.Tres, ids.Dos, ids.Uno] }) })).json();
+  assert.deepStrictEqual(r.songs, [ids.Uno, ids.Tres, ids.Dos]);
+  r = await (await call(admin, u, { method: 'PUT', body: JSON.stringify({ songs: [ids.Dos, ids.Uno, ids.Tres], remove: [ids.Uno], name: 'Viaje' }) })).json();
+  assert.deepStrictEqual(r.songs, [ids.Dos, ids.Tres]);
+  assert.strictEqual(r.name, 'Viaje');
+  // Cada quien ve solo las suyas; por internet también se pueden usar.
+  assert.deepStrictEqual((await (await call(hijo, `${base}/api/me/playlists`)).json()).playlists, []);
+  assert.strictEqual((await call(hijo, u)).status, 404);
+  assert.strictEqual((await call(hijo, u, { method: 'DELETE' })).status, 404);
+  assert.strictEqual((await (await call(admin, `${pub}/api/me/playlists`)).json()).playlists[0].name, 'Viaje');
+  assert.strictEqual((await call(admin, `${pub}/api/me/playlists/${pl.id}`)).status, 200);
+  assert.strictEqual((await call(admin, u, { method: 'DELETE' })).status, 200);
+  assert.deepStrictEqual((await (await call(admin, `${base}/api/me/playlists`)).json()).playlists, []);
+});

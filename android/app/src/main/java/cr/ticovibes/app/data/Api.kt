@@ -246,6 +246,23 @@ class Api(serverUrl: String, private val password: String, private val token: St
         JSONObject(request("/api/me/music", "POST", JSONObject().put("add", JSONArray(add)).put("remove", JSONArray(remove))))
             .optJSONArray("songs").strings().toSet()
 
+    // ----- Playlists de cada usuario -----
+    suspend fun playlists(): List<Playlist> {
+        val a = getJson("/api/me/playlists").optJSONArray("playlists") ?: return emptyList()
+        return (0 until a.length()).map { Playlist.fromJson(a.getJSONObject(it)) }
+    }
+    suspend fun createPlaylist(name: String, songs: List<String> = emptyList()): Playlist =
+        Playlist.fromJson(JSONObject(request("/api/me/playlists", "POST", JSONObject().put("name", name).put("songs", JSONArray(songs)))))
+    /** name: nombre nuevo. add: al final. remove: quitar. order: el orden completo nuevo. */
+    suspend fun changePlaylist(id: String, name: String? = null, add: List<String> = emptyList(), remove: List<String> = emptyList(),
+                               order: List<String>? = null): Playlist {
+        val body = JSONObject().put("add", JSONArray(add)).put("remove", JSONArray(remove))
+        if (name != null) body.put("name", name)
+        if (order != null) body.put("songs", JSONArray(order))
+        return Playlist.fromJson(JSONObject(request("/api/me/playlists/$id", "PUT", body)))
+    }
+    suspend fun deletePlaylist(id: String) { request("/api/me/playlists/$id", "DELETE") }
+
     /** Cuenta lo que escucha cada uno (para "Lo más escuchado" en Explorar). */
     suspend fun played(id: String) { runCatching { request("/api/played/$id", "POST") } }
 

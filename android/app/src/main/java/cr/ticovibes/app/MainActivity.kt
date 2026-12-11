@@ -41,6 +41,7 @@ sealed interface Screen {
     data class Series(val key: String) : Screen
     data class Album(val folder: String) : Screen
     data class Artist(val name: String) : Screen
+    data class Playlist(val id: String) : Screen
     data object Downloads : Screen
     data object Resumen : Screen
 }
@@ -77,6 +78,7 @@ class MainActivity : ComponentActivity() {
         override fun openSeries(key: String) { stack.add(Screen.Series(key)) }
         override fun openAlbum(folder: String) { stack.add(Screen.Album(folder)) }
         override fun openArtist(name: String) { stack.add(Screen.Artist(name)) }
+        override fun openPlaylist(id: String) { stack.add(Screen.Playlist(id)) }
         override fun openDownloads() { if (stack.lastOrNull() != Screen.Downloads) stack.add(Screen.Downloads) }
         override fun openResumen() { if (stack.lastOrNull() != Screen.Resumen) stack.add(Screen.Resumen) }
         override fun download(items: List<MediaItem>) {
@@ -152,12 +154,14 @@ class MainActivity : ComponentActivity() {
                             is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
                             is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
+                            is Screen.Playlist -> library?.let { PlaylistScreen(s.id, it, api, nav) { stack.removeAt(stack.lastIndex) } }
                             Screen.Downloads -> DownloadsTab(api, nav) { d -> playDownload(d) }
                             Screen.Resumen -> ResumenScreen(api, library, nav)
                         }
                         update?.let { u ->
                             UpdateDialog(u.versionName, updateProgress, updateError, onInstall = ::installUpdate, onLater = { update = null })
                         }
+                        MyMusic.pick?.let { ids -> PlaylistPickerDialog(ids, api) }
                         askQuality?.let { items ->
                             QualityDialog(items.size, prefs.downloadQuality, onPick = { q ->
                                 prefs.downloadQuality = q
@@ -217,6 +221,7 @@ class MainActivity : ComponentActivity() {
                 val api = prefs.api()
                 library = api.library()
                 runCatching { mySongs = api.myMusic(); MyMusic.loaded = true }
+                runCatching { MyMusic.playlists = api.playlists() }
                 offline = false
                 if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
                 launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
@@ -300,7 +305,7 @@ class MainActivity : ComponentActivity() {
     private fun loggedIn(login: Login) {
         prefs.saveLogin(login)
         Themes.current = Themes.byId(prefs.theme)
-        library = null; tab = Tab.Explorar; mySongs = emptySet(); MyMusic.loaded = false
+        library = null; tab = Tab.Explorar; mySongs = emptySet(); MyMusic.loaded = false; MyMusic.playlists = emptyList()
         stack.clear(); stack.add(Screen.Home)
         reload()
     }

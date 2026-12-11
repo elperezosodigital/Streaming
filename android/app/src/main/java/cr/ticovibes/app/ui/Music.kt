@@ -40,7 +40,7 @@ import cr.ticovibes.app.data.MediaItem
 fun MediaItem.artistName(): String = artist ?: folder.split(" / ").first()
 fun albumTitle(folder: String, tracks: List<MediaItem>): String = tracks.first().album ?: folder.substringAfterLast(" / ")
 
-private enum class MusicView(val label: String) { Recientes("Agregado recientemente"), Artistas("Artistas"), Albumes("Álbumes"), Canciones("Canciones"), Atmos("Dolby Atmos"), Pedidos("Hacer un pedido") }
+private enum class MusicView(val label: String) { Recientes("Agregado recientemente"), Playlists("Playlists"), Artistas("Artistas"), Albumes("Álbumes"), Canciones("Canciones"), Atmos("Dolby Atmos"), Pedidos("Hacer un pedido") }
 
 /** Etiqueta "Dolby Atmos" (rectángulo pequeño, sin forma de pastilla). */
 @Composable
@@ -132,6 +132,7 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
                 if (albums.isEmpty()) NoMatch(sectionQ) else AlbumGrid(albums, api, nav)
             }
             MusicView.Pedidos -> RequestsView(api, isAdmin)
+            MusicView.Playlists -> PlaylistsList(library, api, nav)
             MusicView.Atmos -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             MusicView.Artistas -> {
                 val artists = remember(src) { src.music.groupBy { it.artistName() }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
@@ -280,6 +281,10 @@ fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean
             val have = ids.all { mySongs.contains(it) }
             TvButton(if (have) "En mi biblioteca" else "Agregar a mi biblioteca", if (have) Icons.Filled.Check else Icons.Filled.Add, primary = false,
                 modifier = Modifier.fillMaxWidth()) { if (have) onMyMusic(emptyList(), ids) else onMyMusic(ids, emptyList()) }
+            Spacer(Modifier.height(10.dp))
+            TvButton("Agregar a una playlist", Icons.Filled.LibraryAdd, primary = false, modifier = Modifier.fillMaxWidth()) {
+                cr.ticovibes.app.MyMusic.pick = ids
+            }
             if (!isTv) {
                 val pending = tracks.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
                 Spacer(Modifier.height(10.dp))
@@ -321,7 +326,8 @@ fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean
 }
 
 @Composable
-fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, nav: Nav? = null, onClick: () -> Unit) {
+fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, nav: Nav? = null,
+            extraMenu: List<SongAction> = emptyList(), onClick: () -> Unit) {
     Column {
         Row(
             Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f, onClick = onClick)
@@ -343,15 +349,19 @@ fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, nav: Nav?
             }
             if (t.durationSec > 0) Text(formatTime(t.durationSec * 1000), color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             if (nav != null) DownloadIcon(t, nav)
-            QueueMenuButton(t)
+            QueueMenuButton(t, extraMenu)
         }
         HorizontalDivider(Modifier.padding(start = if (leadingArt) 62.dp else 38.dp), color = CR.AzulPanel)
     }
 }
 
-/** Botón ⋮ de cada canción: "Reproducir después" y "Agregar a la cola" (como el menú de la canción en el iPhone). */
+/** Opción extra del menú ⋮ de una canción (p. ej. "Quitar de esta playlist"). */
+data class SongAction(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val run: () -> Unit)
+
+/** Botón ⋮ de cada canción: "Reproducir después", "Agregar a la cola" y "Agregar a una playlist…"
+ *  (como el menú de la canción en el iPhone). */
 @Composable
-fun QueueMenuButton(t: MediaItem) {
+fun QueueMenuButton(t: MediaItem, extra: List<SongAction> = emptyList()) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var open by remember { mutableStateOf(false) }
     Box {
@@ -369,6 +379,14 @@ fun QueueMenuButton(t: MediaItem) {
                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
                 onClick = { open = false; cr.ticovibes.app.MusicService.addToQueue(ctx, t) },
             )
+            DropdownMenuItem(
+                text = { Text("Agregar a una playlist…") },
+                leadingIcon = { Icon(Icons.Filled.LibraryAdd, null) },
+                onClick = { open = false; cr.ticovibes.app.MyMusic.pick = listOf(t.id) },
+            )
+            extra.forEach { a ->
+                DropdownMenuItem(text = { Text(a.label) }, leadingIcon = { Icon(a.icon, null) }, onClick = { open = false; a.run() })
+            }
         }
     }
 }
