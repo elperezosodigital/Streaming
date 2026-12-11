@@ -66,6 +66,30 @@ class Requests {
     return made;
   }
 
+  // Corregir el nombre de un pedido (p. ej. para que coincida con cómo quedó en la biblioteca).
+  // El dueño puede mientras está pendiente; el administrador, siempre. Devuelve { before, after }.
+  edit(user, id, body = {}) {
+    const list = this.list();
+    const r = list.find((x) => x.id === id);
+    if (!r) throw Object.assign(new Error('No existe'), { status: 404 });
+    if (!user.admin && (r.userId !== user.id || r.status !== 'pendiente')) {
+      throw Object.assign(new Error('Solo puedes editar tus pedidos pendientes'), { status: 403 });
+    }
+    const before = { ...r };
+    const video = VIDEO.includes(r.kind);
+    if (body.artist !== undefined && !video) r.artist = clip(body.artist, 120) || null;
+    if (body.title !== undefined && r.kind !== 'artista') r.title = clip(body.title, 160) || null;
+    if (body.year !== undefined) r.year = /^\d{4}$/.test(String(body.year || '')) ? String(body.year) : null;
+    if (r.kind === 'artista' ? !r.artist : !r.title) {
+      throw new Error(r.kind === 'artista' ? 'Escribe el nombre del artista' : 'El nombre no puede quedar vacío');
+    }
+    // Si cambió el nombre, el id de internet (Identificar) ya no corresponde.
+    if (r.title !== before.title || r.artist !== before.artist) r.extId = null;
+    r.updatedAt = Date.now();
+    this.save(list);
+    return { before, after: r };
+  }
+
   // Solo el administrador cambia el estado o deja una respuesta.
   update(user, id, body = {}) {
     if (!user.admin) throw Object.assign(new Error('Solo el administrador puede hacer esto'), { status: 403 });
@@ -93,11 +117,11 @@ class Requests {
   }
 
   // Marca que el pedido ya quedó en la lista de descargas de TicoVibes Listas (ver listas.js).
-  markListed(id) {
+  markListed(id, listed = true) {
     const list = this.list();
     const r = list.find((x) => x.id === id);
-    if (!r || r.listed) return;
-    r.listed = true;
+    if (!r || !!r.listed === listed) return;
+    r.listed = listed;
     this.save(list);
   }
 

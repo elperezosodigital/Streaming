@@ -16,6 +16,7 @@ const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
 const { Users } = require('./users');
 const { Requests } = require('./requests');
+const { markArrived } = require('./llegados');
 const { Identify } = require('./identify');
 const { Dialogo } = require('./dialogo');
 const { Shazam } = require('./shazam');
@@ -112,12 +113,15 @@ downloads.library = library;
 optimizer.onIdle = () => downloads.next();
 // Después de cada escaneo: etiquetas de los archivos, luego metadatos de internet, luego la cola de versiones livianas.
 // Al final, el análisis del audio de la música (FLAC falsos, volumen, BPM y tono), en segundo plano.
+// Los pedidos pendientes que ya están en la biblioteca pasan solos a «Agregado» (con etiquetas leídas y otra
+// vez con los nombres de TMDB, que pueden cambiar el título de una película).
+const arrived = (lib) => { try { markArrived({ requests, library: lib, listas }); } catch (err) { console.error('[pedidos]', err); } };
 library.onScanned = (lib) => {
   meta.enrich(lib)
     .catch((err) => console.error('[etiquetas]', err))
-    .then(() => { audioAnalysis.applyAll(lib); online.apply(lib); return online.fetchAll(lib); })
+    .then(() => { audioAnalysis.applyAll(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
     .catch((err) => console.error('[internet]', err))
-    .finally(() => { optimizer.next(); audioAnalysis.start(lib); });
+    .finally(() => { arrived(lib); optimizer.next(); audioAnalysis.start(lib); });
 };
 // El análisis espera mientras se convierte video (ver, preparar versiones livianas o descargas).
 audioAnalysis.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0;
@@ -1138,7 +1142,25 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   m = /^\/api\/requests\/([a-f0-9]{12})$/.exec(p);
   if (m && req.method === 'PUT') {
-    try { return sendJSON(res, 200, requests.update(user, m[1], await readBody(req))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+    try {
+      const body = await readBody(req);
+      let r = null;
+      if (body.artist !== undefined || body.title !== undefined || body.year !== undefined) {
+        const { before, after } = requests.edit(user, m[1], body);
+        r = after;
+        // Nombre nuevo en la lista de Listas: se quita el viejo y se agrega el corregido.
+        if (before.listed && (before.title !== after.title || before.artist !== after.artist)) {
+          listas.quitar(before);
+          requests.markListed(after.id, false);
+          listas.sincronizar();
+        }
+      }
+      if (body.status !== undefined || body.adminNote !== undefined) r = requests.update(user, m[1], body);
+      if (!r) throw new Error('Nada que cambiar');
+      // Con el nombre corregido puede que ya coincida con algo de la biblioteca.
+      if (r.status === 'pendiente') arrived(library);
+      return sendJSON(res, 200, requests.list().find((x) => x.id === r.id));
+    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   if (m && req.method === 'DELETE') {
     try { requests.remove(user, m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }

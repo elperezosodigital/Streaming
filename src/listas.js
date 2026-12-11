@@ -80,6 +80,34 @@ class Listas {
     return true;
   }
 
+  // El pedido ya llegó a la biblioteca: se quita de la lista de su dueño para no bajarlo otra vez.
+  // Si Listas no responde, se deja: es solo para no repetir descargas.
+  quitar(r) {
+    const item = itemDePedido(r);
+    if (!this.activo || !item) return Promise.resolve(false);
+    const tarea = this.cola.then(async () => {
+      try {
+        const nombre = await this.listaDe(r.userName);
+        if (!nombre) return false;
+        const ruta = `/listas/${encodeURIComponent(nombre)}`;
+        const actual = await this.pedir('GET', ruta);
+        if (actual.code !== 200) return false;
+        const lista = Array.isArray(actual.datos) ? actual.datos : (actual.datos ? [actual.datos] : []);
+        const queda = lista.filter((x) => !(x && clave(x) === clave(item)));
+        if (queda.length === lista.length) return false;
+        const guardar = await this.pedir('POST', ruta, queda);
+        if (guardar.code !== 200) throw new Error(`Listas no guardó (${guardar.code})`);
+        this.log(`Lista "${nombre}": - ${item.a ? item.a + ' - ' : ''}${item.t} (ya está en la biblioteca)`);
+        return true;
+      } catch (e) {
+        this.log(`No se pudo quitar el pedido ${r.id} de la lista: ${e.message}`);
+        return false;
+      }
+    });
+    this.cola = tarea.then(() => {}, () => {});
+    return tarea;
+  }
+
   // Pasa todos los pedidos pendientes que todavía no están en una lista. Si Listas está apagada,
   // se intenta de nuevo más tarde.
   sincronizar() {

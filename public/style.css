@@ -375,6 +375,11 @@ dialog h3 { margin: 0 0 8px; }
 .req-status.pendiente { color: var(--accent); }
 .req-note { font-size: 14px; color: var(--muted); margin-top: 4px; font-style: italic; }
 .req-note.admin { font-style: normal; color: var(--text); }
+.req-edit { margin-top: 10px; display: grid; gap: 8px; }
+.req-edit[hidden] { display: none; }
+.req-edit-fields { display: flex; gap: 8px; flex-wrap: wrap; }
+.req-edit-fields input { flex: 1 1 180px; min-width: 0; }
+.req-edit-fields input.req-year { flex: 0 0 80px; }
 .req-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
 @media (max-width: 640px) { .req-row { flex-direction: column; align-items: stretch; } .req-actions { justify-content: flex-start; } }
 
