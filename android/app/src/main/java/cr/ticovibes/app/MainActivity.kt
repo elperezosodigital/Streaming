@@ -53,7 +53,10 @@ class MainActivity : ComponentActivity() {
     private var refreshTick by mutableIntStateOf(0)
     private val stack = mutableStateListOf<Screen>()
     private var tab by mutableStateOf(Tab.Explorar)
-    private var mySongs by mutableStateOf<Set<String>>(emptySet())
+    // Las canciones de "Mi biblioteca" viven en MyMusic para que "Reproduciendo" (otra pantalla) también las vea.
+    private var mySongs: Set<String>
+        get() = MyMusic.songs
+        set(v) { MyMusic.songs = v }
     private var musicPlayer by mutableStateOf<androidx.media3.common.Player?>(null)
     private var offline by mutableStateOf(false)
     private var askQuality by mutableStateOf<List<MediaItem>?>(null)
@@ -85,6 +88,10 @@ class MainActivity : ComponentActivity() {
             val item = MediaItem.fromJson(d.item)
             Downloads.delete(d.id)
             Downloads.enqueue(this@MainActivity, item, d.quality)
+        }
+        override fun shuffleAll(items: List<MediaItem>) {
+            if (items.isEmpty()) return
+            startActivity(PlayerActivity.shuffleIntent(this@MainActivity, items))
         }
         override fun play(queue: List<MediaItem>, index: Int, resume: Boolean) {
             if (queue.isEmpty()) return
@@ -199,7 +206,7 @@ class MainActivity : ComponentActivity() {
                 prefs.pickRoute()
                 val api = prefs.api()
                 library = api.library()
-                runCatching { mySongs = api.myMusic() }
+                runCatching { mySongs = api.myMusic(); MyMusic.loaded = true }
                 offline = false
                 if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
                 launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
@@ -283,7 +290,7 @@ class MainActivity : ComponentActivity() {
     private fun loggedIn(login: Login) {
         prefs.saveLogin(login)
         Themes.current = Themes.byId(prefs.theme)
-        library = null; tab = Tab.Explorar; mySongs = emptySet()
+        library = null; tab = Tab.Explorar; mySongs = emptySet(); MyMusic.loaded = false
         stack.clear(); stack.add(Screen.Home)
         reload()
     }

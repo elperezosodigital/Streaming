@@ -86,6 +86,8 @@ class PlayerActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = Prefs(this)
         Downloads.init(this)
+        cr.ticovibes.app.ui.Device.isTv = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            packageManager.hasSystemFeature("amazon.hardware.fire_tv")
         cr.ticovibes.app.ui.Themes.current = cr.ticovibes.app.ui.Themes.byId(prefs.theme)
         queue = parseQueue(intent.getStringExtra(EXTRA_QUEUE) ?: "[]")
 
@@ -210,6 +212,7 @@ class PlayerActivity : ComponentActivity() {
         val p = MusicService.player(this)
         MusicService.refreshAuth(this)
         val start = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(queue.indices)
+        if (!intent.getBooleanExtra(EXTRA_ENDLESS, false)) MusicService.endlessPool = null
         p.setMediaItems(queue.map { mediaItemFor(it, direct = true) }, start, 0L)
         p.prepare()
         p.play()
@@ -283,43 +286,8 @@ class PlayerActivity : ComponentActivity() {
 
     private var fallbackStart = 0L
 
-    private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem {
-        val api = prefs.api()
-        val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
-            e.needsTranscode, null, null, null, null, null, null, null)
-        // Subtítulos .srt/.vtt que el servidor encuentra junto al video (convertidos a WebVTT).
-        // En la versión convertida al vuelo el video arranca en "startSeconds", así que se desplazan.
-        val local = Downloads.localFile(e.id)
-        val subs = e.subs.mapIndexed { i, (lang, label) ->
-            val localSub = Downloads.subFile(e.id, i).takeIf { local != null && it.exists() }
-            val url = localSub?.let { Uri.fromFile(it).toString() }
-                ?: (api.subtitleUrl(e.id, i) + if (!direct && startSeconds > 0) "?offset=$startSeconds" else "")
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
-                .setMimeType(MimeTypes.TEXT_VTT)
-                .setLanguage(lang)
-                .setLabel(label)
-                .build()
-        }
-        // Música: si el aparato no puede con Atmos/TrueHD/AC-3, el servidor manda AAC estéreo.
-        // Descargado: se reproduce del archivo, sin conexión.
-        val hls = local == null && !e.audio && direct && quality != "original"
-        val url = if (local != null) Uri.fromFile(local).toString()
-            else if (e.audio && !AudioSupport.canPlay(this, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
-            else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$quality/index.m3u8")
-            else api.streamUrl(item, direct, startSeconds)
-        return MediaItem.Builder()
-            .setMediaId(e.id)
-            .setUri(Uri.parse(url))
-            .apply { if (hls) setMimeType(MimeTypes.APPLICATION_M3U8) }
-            .setSubtitleConfigurations(subs)
-            .setMediaMetadata(
-                MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
-                    .setExtras(Bundle().apply { putBoolean("atmos", e.atmos) })
-                    .setArtworkUri(Downloads.posterFile(e.id).takeIf { local != null && it.exists() }?.let { Uri.fromFile(it) }
-                        ?: Uri.parse(api.withToken("${api.baseUrl}/art/${e.id}"))).build()
-            )
-            .build()
-    }
+    private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem =
+        buildItem(this, prefs, e, direct, startSeconds, quality)
 
     /**
      * Si el dispositivo no puede leer el MKV original (p. ej. audio DTS), se pide al servidor
@@ -403,10 +371,66 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_RESUME = "resume"
         const val EXTRA_START_SECONDS = "startSeconds"
         private const val EXTRA_ATTACH = "attach"
+        private const val EXTRA_ENDLESS = "endless"
+
+        /** Arma lo que el reproductor toca para una película, episodio o canción. */
+        private fun buildItem(ctx: Context, prefs: Prefs, e: QueueEntry, direct: Boolean, startSeconds: Long, quality: String): MediaItem {
+            val api = prefs.api()
+            val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
+                e.needsTranscode, null, null, null, null, null, null, null)
+            // Subtítulos .srt/.vtt que el servidor encuentra junto al video (convertidos a WebVTT).
+            // En la versión convertida al vuelo el video arranca en "startSeconds", así que se desplazan.
+            val local = Downloads.localFile(e.id)
+            val subs = e.subs.mapIndexed { i, (lang, label) ->
+                val localSub = Downloads.subFile(e.id, i).takeIf { local != null && it.exists() }
+                val url = localSub?.let { Uri.fromFile(it).toString() }
+                    ?: (api.subtitleUrl(e.id, i) + if (!direct && startSeconds > 0) "?offset=$startSeconds" else "")
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+                    .setMimeType(MimeTypes.TEXT_VTT)
+                    .setLanguage(lang)
+                    .setLabel(label)
+                    .build()
+            }
+            // Música: si el aparato no puede con Atmos/TrueHD/AC-3, el servidor manda AAC estéreo.
+            // Descargado: se reproduce del archivo, sin conexión.
+            val hls = local == null && !e.audio && direct && quality != "original"
+            val url = if (local != null) Uri.fromFile(local).toString()
+                else if (e.audio && !AudioSupport.canPlay(ctx, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
+                else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$quality/index.m3u8")
+                else api.streamUrl(item, direct, startSeconds)
+            return MediaItem.Builder()
+                .setMediaId(e.id)
+                .setUri(Uri.parse(url))
+                .apply { if (hls) setMimeType(MimeTypes.APPLICATION_M3U8) }
+                .setSubtitleConfigurations(subs)
+                .setMediaMetadata(
+                    MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
+                        .setExtras(Bundle().apply { putBoolean("atmos", e.atmos) })
+                        .setArtworkUri(Downloads.posterFile(e.id).takeIf { local != null && it.exists() }?.let { Uri.fromFile(it) }
+                            ?: Uri.parse(api.withToken("${api.baseUrl}/art/${e.id}"))).build()
+                )
+                .build()
+        }
+
+        /** Canción lista para la fila de música ("Reproducir después" y "Agregar a la cola"). */
+        fun musicItem(ctx: Context, it: Item): MediaItem =
+            buildItem(ctx, Prefs(ctx), QueueEntry(it.id, it.title, it.series ?: it.folder, it.needsTranscode, true,
+                audioCodec = it.audioCodec, atmos = it.atmos), direct = true, startSeconds = 0, quality = "original")
 
         fun attachIntent(ctx: Context): Intent =
             Intent(ctx, PlayerActivity::class.java).putExtra(EXTRA_ATTACH, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+        /**
+         * Aleatorio de toda la biblioteca: nunca se detiene; al acabarse la fila vuelve a mezclar
+         * (empieza por lo no escuchado últimamente).
+         */
+        fun shuffleIntent(ctx: Context, items: List<Item>): Intent {
+            val order = ShuffleHistory.order(ctx, items)
+            MusicService.endlessPool = items.takeIf { it.size > 1 }
+            // La fila empieza con una tanda de 200; las demás se agregan solas al acercarse el final.
+            return intent(ctx, order.take(200), 0, false).putExtra(EXTRA_ENDLESS, true)
+        }
 
         fun intent(ctx: Context, items: List<Item>, index: Int, resume: Boolean): Intent {
             val arr = JSONArray()
