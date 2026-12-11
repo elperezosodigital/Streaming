@@ -104,9 +104,9 @@ Ok 'whisper-cli.exe arranca'
 
 # 3. Modelo
 Paso "Modelo ggml-$Modelo.bin"
-$modelo = Join-Path $modDir "ggml-$Modelo.bin"
-if ((Test-Path $modelo) -and (Get-Item $modelo).Length -gt 50MB) {
-  Ok "ya estaba ($([math]::Round((Get-Item $modelo).Length / 1MB)) MB)"
+$rutaModelo = Join-Path $modDir "ggml-$Modelo.bin"
+if ((Test-Path $rutaModelo) -and (Get-Item $rutaModelo).Length -gt 50MB) {
+  Ok "ya estaba ($([math]::Round((Get-Item $rutaModelo).Length / 1MB)) MB)"
 } else {
   $url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$Modelo.bin"
   # Hugging Face publica la huella SHA256 de cada modelo en el encabezado X-Linked-Etag.
@@ -114,12 +114,12 @@ if ((Test-Path $modelo) -and (Get-Item $modelo).Length -gt 50MB) {
   $sha = if ($head -match '(?im)^x-linked-etag:\s*"?([0-9a-f]{64})"?') { $Matches[1].ToUpper() } else { $null }
   if (-not $sha) { throw "Hugging Face no dio la huella de ggml-$Modelo.bin. Revisa el nombre del modelo o la conexion." }
   Write-Host '    Bajando (si se corta, vuelve a correr el comando: sigue donde quedo)...'
-  $parte = "$modelo.part"
+  $parte = "$rutaModelo.part"
   $yaCompleto = (Test-Path $parte) -and ((Get-FileHash $parte -Algorithm SHA256).Hash -eq $sha)
   if (-not $yaCompleto) { Bajar $url $parte }
   if ((Get-FileHash $parte -Algorithm SHA256).Hash -ne $sha) { Remove-Item $parte -Force; throw 'La huella SHA256 del modelo no coincide con la de Hugging Face: se borro. Vuelve a correr el comando.' }
-  Move-Item $parte $modelo -Force
-  Ok "huella SHA256 revisada; $([math]::Round((Get-Item $modelo).Length / 1MB)) MB en $modDir"
+  Move-Item $parte $rutaModelo -Force
+  Ok "huella SHA256 revisada; $([math]::Round((Get-Item $rutaModelo).Length / 1MB)) MB en $modDir"
 }
 
 # 4. Prueba de punta a punta con la voz de Windows
@@ -137,7 +137,7 @@ try {
   $hilos = [Math]::Max(1, [Math]::Min(8, [Environment]::ProcessorCount - 1))
   $t = [Diagnostics.Stopwatch]::StartNew()
   $ErrorActionPreference = 'Continue'
-  $texto = (& $cli -m $modelo -f $wav -l auto -nt -np -t $hilos 2>$null | Out-String).Trim()
+  $texto = (& $cli -m $rutaModelo -f $wav -l auto -nt -np -t $hilos 2>$null | Out-String).Trim()
   $t.Stop()
   if ($LASTEXITCODE -ne 0) { throw "whisper-cli fallo ($LASTEXITCODE)" }
   Write-Host "    Escribio: $texto"
