@@ -1111,8 +1111,7 @@ async function handle(req, res, { publicMode = false } = {}) {
 
   // ----- Identificar por audio -----
   if (p === '/api/identify/capabilities' && req.method === 'GET') {
-    if (dialogo.tool === undefined) await dialogo.detect();
-    return sendJSON(res, 200, { dialogue: dialogo.status().ready, shazamAndroid: shazam.publicSettings().configured });
+    return sendJSON(res, 200, { dialogue: (await dialogo.ensure()).ready, shazamAndroid: shazam.publicSettings().configured });
   }
   if (p === '/api/identify/shazam-token' && req.method === 'GET') {
     try { return sendJSON(res, 200, shazam.token()); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }

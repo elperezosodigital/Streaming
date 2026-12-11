@@ -50,7 +50,15 @@ class Dialogo {
     this.busy = Promise.resolve();
   }
 
+  // Si todavía no está listo, vuelve a buscar (como mucho una vez por minuto): así, al instalar Whisper,
+  // las apps ven el botón sin reiniciar el server.
+  async ensure() {
+    if (this.tool === undefined || (!this.status().ready && Date.now() - (this.checkedAt || 0) > 60000)) await this.detect();
+    return this.status();
+  }
+
   async detect() {
+    this.checkedAt = Date.now();
     const exe = process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli';
     const bins = [process.env.WHISPER_PATH, path.join(this.dataDir, 'bin', 'whisper', exe), path.join(this.dataDir, 'bin', exe), exe].filter(Boolean);
     this.tool = null;
@@ -70,7 +78,7 @@ class Dialogo {
   }
 
   async transcribe(file) {
-    if (this.tool === undefined) await this.detect();
+    await this.ensure();
     if (!this.tool || !this.model) throw Object.assign(new Error('Falta instalar Whisper en el server (ver docs/identificar-audio.md)'), { status: 409 });
     const wav = path.join(os.tmpdir(), `tv-dialogo-${crypto.randomBytes(6).toString('hex')}.wav`);
     try {

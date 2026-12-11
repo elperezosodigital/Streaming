@@ -42,10 +42,15 @@ Apple lo entrega como `shazamkit-android-release.aar` y no permite subirlo al re
 
 Whisper corre en el server (el audio no sale de la casa). En el Lenovo sin tarjeta gráfica, 12 s de diálogo tardan unos 10 a 30 s con el modelo `small`.
 
-1. Baja `whisper-bin-x64.zip` de la última versión en [github.com/ggml-org/whisper.cpp/releases](https://github.com/ggml-org/whisper.cpp/releases).
-2. Descomprímelo en `C:\TicoVibes\data\bin\whisper\` (ahí debe quedar `whisper-cli.exe` con sus `.dll`).
-3. Baja el modelo `ggml-small.bin` (unos 466 MB) de [huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp/tree/main) y ponlo en `C:\TicoVibes\data\models\`. Si tarda mucho, usa `ggml-base.bin` (142 MB, más rápido y acierta menos).
-4. En **⚙ Bibliotecas → Identificar por audio** debe decir «Whisper listo». No hace falta reiniciar.
+En el server, abre PowerShell **como administrador** y pega:
+
+```powershell
+irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/instalar-whisper.ps1 | iex
+```
+
+El script (`scripts/windows/instalar-whisper.ps1`) baja `whisper-bin-x64.zip` de la última versión oficial de [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases) a `C:\TicoVibes\data\bin\whisper\` y el modelo `ggml-small.bin` (unos 466 MB) de [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/tree/main) a `C:\TicoVibes\data\models\`, revisando la huella SHA256 de cada uno. Si falta el runtime de Visual C++, lo instala. Al final hace una prueba: Windows dice una frase y Whisper la escribe. Se puede volver a correr: lo que ya está bien no se vuelve a bajar. Para el modelo `base` (142 MB, más rápido y acierta menos), antes de pegar el comando: `$env:TICOVIBES_WHISPER_MODELO='base'`.
+
+En **⚙ Bibliotecas → Identificar por audio** debe decir «Whisper listo». No hace falta reiniciar: las apps ven el botón en un minuto.
 
 También se pueden indicar otras rutas con las variables `WHISPER_PATH` y `WHISPER_MODEL`.
 
