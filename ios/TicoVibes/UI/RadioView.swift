@@ -71,6 +71,7 @@ struct RadioView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity) // de borde a borde aunque solo haya un mensaje
         .background(pal.bg)
+        .hidesMiniPlayerAtBottom()
         .navigationTitle("Radio")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar emisora")
         .profileButton()

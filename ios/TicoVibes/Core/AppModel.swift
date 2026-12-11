@@ -53,6 +53,8 @@ final class AppModel {
     var watching: MediaItem?
     /// Pantalla grande de "Reproduciendo" (música).
     var showNowPlaying = false
+    /// La página que se está viendo llegó al fondo: el mini reproductor se esconde para no tapar la última fila.
+    var miniPlayerHidden = false
     var errorMessage: String?
     /// id -> (segundos, duración, terminado, cuándo)
     private(set) var progress: [String: ServerProgress] = [:]

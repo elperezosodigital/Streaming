@@ -224,6 +224,7 @@ struct MoviesView: View {
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar películas")
         .refreshable { await app.refresh() }
+        .hidesMiniPlayerAtBottom()
         .navigationTitle("Películas")
         .sheet(isPresented: $identifying) { IdentifySheet(type: "pelicula", query: query) }
         .profileButton()
@@ -296,6 +297,7 @@ struct ShowsView: View {
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar series")
         .refreshable { await app.refresh() }
+        .hidesMiniPlayerAtBottom()
         .navigationTitle("Series")
         .sheet(isPresented: $identifying) { IdentifySheet(type: "serie", query: query) }
         .profileButton()
@@ -366,6 +368,8 @@ struct ExploreView: View {
                             ForEach(newVideos.prefix(20)) { videoCard($0, sub: nil) }
                         }
                     }
+                    // Los Top 100 van justo después de lo nuevo.
+                    ChartRows(charts: d.charts ?? [])
                     ForEach(d.family, id: \.self) { f in
                         let list = albums(f.songs)
                         if !list.isEmpty { Row(title: "Lo que escucha \(f.name)") { ForEach(list.prefix(20)) { albumCard($0) } } }
@@ -380,7 +384,6 @@ struct ExploreView: View {
                             ForEach(watching, id: \.0) { w, v in videoCard(v, sub: "Lo está viendo \(w.name)") }
                         }
                     }
-                    ChartRows(charts: d.charts ?? [])
                     if !d.genres.isEmpty {
                         Row(title: "Géneros por descubrir") {
                             ForEach(d.genres, id: \.self) { g in
@@ -400,6 +403,7 @@ struct ExploreView: View {
             }
             .padding(.vertical)
         }
+        .hidesMiniPlayerAtBottom()
         .refreshable { await load() }
         .task { await load() }
         .navigationTitle("Explorar")

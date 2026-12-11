@@ -57,7 +57,13 @@ function fakeInternet(state) {
     if (u.pathname.startsWith('/v1/')) {
       if (!/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(req.headers.authorization || '')) return send(401, { errors: [] });
       const song = (s, i) => ({ id: `s${i}`, attributes: { name: s[0], artistName: s[1], genreNames: ['Pop', 'Música'], artwork: { url: 'https://is1-ssl.mzstatic.com/a/{w}x{h}bb.jpg' } } });
-      if (u.pathname.includes('/playlists/')) return send(200, { data: state.appleGlobal.map(song) });
+      if (u.pathname.includes('/playlists/')) {
+        if (state.globalId && !u.pathname.includes(`/playlists/${state.globalId}/`)) return send(404, { errors: [] });
+        return send(200, { data: state.appleGlobal.map(song) });
+      }
+      if (u.pathname === '/v1/catalog/us/search') {
+        return send(200, { results: { playlists: { data: [{ id: 'pl.otra', attributes: { name: 'Top 100: Global Remix' } }, { id: state.globalId, attributes: { name: 'Top 100: Global' } }] } } });
+      }
       if (u.pathname === '/v1/catalog/cr/genres') return send(200, { data: [{ id: '34', attributes: { name: 'Música' } }, { id: '14', attributes: { name: 'Pop', parentId: '34' } }, { id: '7', attributes: { name: 'Electrónica', parentId: '34' } }] });
       if (u.pathname === '/v1/catalog/cr/charts') {
         const g = u.searchParams.get('genre');
@@ -142,6 +148,16 @@ test('con la llave de Media Services: Global y géneros de Apple; lo que llega a
   } finally { net.srv.close(); }
 });
 
+test('si Apple cambia el número de la lista Global, se busca por nombre', async () => {
+  const state = { hits: [], appleCR: [['Uno', 'A']], spotify: [['Dos', 'B']], appleGlobal: [['Global 1', 'Star']], globalId: 'pl.nueva' };
+  const net = await fakeInternet(state);
+  try {
+    const { charts } = setup(net, { withKey: true });
+    await charts.refresh();
+    assert.strictEqual(charts.list('apple-global').songs[0].title, 'Global 1');
+  } finally { net.srv.close(); }
+});
+
 test('una fuente caída deja la lista de ayer; con la biblioteca escaneando no se pide nada', async () => {
   const state = { hits: [], appleCR: [['Uno', 'A']], spotify: [['Dos', 'B']], appleGlobal: [] };
   const net = await fakeInternet(state);
@@ -167,6 +183,9 @@ test('revisa una vez al día, después de las 6 a. m. de Costa Rica', () => {
   now = Date.UTC(2026, 11, 10, 12, 30); // 6:30 a. m.
   assert.strictEqual(c.due(), true, 'pasaron las 6');
   c.store.set('lastRun', now);
+  now = Date.UTC(2026, 11, 10, 14, 0); // 8 a. m.: falta una lista y pasó más de una hora
+  assert.strictEqual(c.due(), true, 'reintenta la que falta');
+  c.store.set('lists', c.plan().map((d) => ({ id: d.id, songs: [] })));
   now = Date.UTC(2026, 11, 11, 5, 0); // 11 p. m. del mismo día
   assert.strictEqual(c.due(), false);
   now = Date.UTC(2026, 11, 11, 12, 1); // 6:01 a. m. del día siguiente
