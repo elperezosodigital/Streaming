@@ -34,6 +34,7 @@ struct ProfilesView: View {
                 }
                 .padding(24)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ThemeBackground())
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

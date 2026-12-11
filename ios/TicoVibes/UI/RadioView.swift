@@ -69,6 +69,7 @@ struct RadioView: View {
             }
             .padding(.bottom, 24)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity) // de borde a borde aunque solo haya un mensaje
         .background(pal.bg)
         .navigationTitle("Radio")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar emisora")
@@ -122,7 +123,7 @@ struct CountryStationsView: View {
         let pal = AppModel.shared.palette
         ScrollView {
             if let stations {
-                if stations.isEmpty { Text("No se encontraron emisoras.").foregroundStyle(pal.muted).padding() }
+                if stations.isEmpty { Text("No se encontraron emisoras.").foregroundStyle(pal.muted).padding().frame(maxWidth: .infinity) }
                 else {
                     StationGrid(stations: stations, favorites: favorites) { s in
                         if favorites.contains(s.id) { favorites.remove(s.id) } else { favorites.insert(s.id) }
@@ -130,8 +131,9 @@ struct CountryStationsView: View {
                     }
                     .padding(.top)
                 }
-            } else { ProgressView().padding(.top, 60) }
+            } else { ProgressView().padding(.top, 60).frame(maxWidth: .infinity) }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity) // de borde a borde aunque solo haya un mensaje
         .background(pal.bg)
         .navigationTitle(flag(country.code) + " " + country.name)
         .task { stations = (try? await AppModel.shared.api.radioCountry(country.code)) ?? [] }

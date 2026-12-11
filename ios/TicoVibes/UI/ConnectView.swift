@@ -33,6 +33,7 @@ struct ConnectView: View {
             }
             .padding(24)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ThemeBackground())
     }
 

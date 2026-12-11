@@ -250,8 +250,8 @@ struct AlbumsView: View {
         // No distingue mayúsculas ni tildes, igual que el buscador de Música.
         let shown = q.isEmpty ? base : base.filter { $0.title.localizedStandardContains(q) || $0.artist.localizedStandardContains(q) }
         let v = ScrollView {
-            if !q.isEmpty && shown.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
-            else if mine && shown.isEmpty { EmptyMyLibrary().padding() }
+            if !q.isEmpty && shown.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding().frame(maxWidth: .infinity) }
+            else if mine && shown.isEmpty { EmptyMyLibrary().padding().frame(maxWidth: .infinity) }
             else {
                 VStack(alignment: .leading) {
                     if mine && !searchAll { DownloadAllButton(items: shown.flatMap(\.tracks)).padding(.horizontal) }

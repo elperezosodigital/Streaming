@@ -108,6 +108,9 @@ extension View {
         let pal = AppModel.shared.palette
         return self
             .scrollContentBackground(.hidden)
+            // Siempre de borde a borde: si la pantalla solo tiene un mensaje corto (cargando, vacío o error),
+            // el ScrollView se encoge al ancho del texto y quedaban franjas negras a los lados.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ThemeBackground())
             .toolbarBackground(pal.bg, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
