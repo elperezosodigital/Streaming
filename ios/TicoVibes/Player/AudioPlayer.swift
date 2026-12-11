@@ -1,5 +1,6 @@
 import AVFoundation
 import MediaPlayer
+import Network
 import Observation
 import UIKit
 import WidgetKit
@@ -43,6 +44,13 @@ final class AudioPlayer {
     @ObservationIgnored private var failedInARow = 0
     /// El usuario quiere que suene (no la pausó él): tras una llamada u otra interrupción se reanuda sola.
     @ObservationIgnored private var wantsToPlay = false
+    /// Sin cobertura: lo descargado se toca del aparato y lo que no está descargado se salta.
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private var networkUp = true
+    /// Hubo un corte de red hace poco: mientras tanto se prefiere lo descargado aunque iOS diga que hay red
+    /// (con poca señal el celular sigue "conectado" pero no pasan datos).
+    @ObservationIgnored private var troubleUntil = Date.distantPast
+    @ObservationIgnored private var stallTask: Task<Void, Never>?
     @ObservationIgnored private lazy var icy = IcyReader { [weak self] title in
         MainActor.assumeIsolated {
             guard let self, self.current?.isRadio == true, self.liveTitle != title else { return }
@@ -67,8 +75,10 @@ final class AudioPlayer {
         statusObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
             let playing = p.timeControlStatus != .paused
             let reallyPlaying = p.timeControlStatus == .playing
+            let waiting = p.timeControlStatus == .waitingToPlayAtSpecifiedRate
             Task { @MainActor in
-                if reallyPlaying { self?.radioRetries = 0 }
+                if reallyPlaying { self?.radioRetries = 0; self?.stallTask?.cancel() }
+                if waiting { self?.watchStall() }
                 guard let self, self.isPlaying != playing else { return }
                 self.isPlaying = playing
                 self.updateNowPlaying()
@@ -76,6 +86,11 @@ final class AudioPlayer {
             }
         }
         setupRemoteCommands()
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let up = path.status == .satisfied
+            Task { @MainActor in self?.networkChanged(up) }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
                                                queue: .main) { [weak self] note in
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
@@ -254,7 +269,16 @@ final class AudioPlayer {
     // MARK: Carga
 
     private func loadCurrent(autoplay: Bool, keepPosition: Bool = false) {
-        guard let item = current else { return }
+        guard var item = current else { return }
+        var keepPosition = keepPosition
+        stallTask?.cancel()
+        // Sin conexión: si esta canción no está descargada, sigue con la próxima que sí lo esté
+        // (si no hay ninguna, se intenta igual por si la red ya volvió).
+        if !item.isRadio, !isLocal(item), !online, let j = nextLocalIndex(after: index) {
+            index = j
+            item = queue[j]
+            keepPosition = false
+        }
         let resumeAt = keepPosition && !item.isRadio ? position : 0
         // Para Explorar ("Lo más escuchado") y la radio ("Escuchadas recientemente").
         if autoplay { wantsToPlay = true }
@@ -287,18 +311,20 @@ final class AudioPlayer {
         }
         // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
         failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem,
-                                                              queue: .main) { [weak self] _ in
+                                                              queue: .main) { [weak self] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             MainActor.assumeIsolated {
-                if self?.isRadio == true { self?.retryRadio() } else { self?.skipFailed(id: itemId) }
+                if self?.isRadio == true { self?.retryRadio() } else { self?.skipFailed(id: itemId, error: error) }
             }
         }
         // Canción que no se puede abrir (archivo dañado, formato que el iPhone no lee, corte de red):
         // antes la música se quedaba parada ahí; ahora se salta a la siguiente.
         itemStatusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] it, _ in
             let failed = it.status == .failed, ready = it.status == .readyToPlay
+            let error = it.error
             Task { @MainActor in
                 guard let self, self.current?.id == itemId, !self.isRadio else { return }
-                if failed { self.skipFailed(id: itemId) } else if ready { self.failedInARow = 0 }
+                if failed { self.skipFailed(id: itemId, error: error) } else if ready { self.failedInARow = 0 }
             }
         }
         player.replaceCurrentItem(with: playerItem)
@@ -326,12 +352,84 @@ final class AudioPlayer {
         }
     }
 
-    private func skipFailed(id: String) {
+    private func skipFailed(id: String, error: Error? = nil) {
         guard current?.id == id else { return }
+        // Se cortó la red con una canción del servidor: seguir con lo descargado (la misma si ya se bajó).
+        if let item = current, !isLocal(item), !networkUp || Self.isNetworkError(error) {
+            troubleUntil = Date().addingTimeInterval(60)
+            if continueWithDownloaded(keepPosition: true) { return }
+        }
         failedInARow += 1
         // Si fallan muchas seguidas (p. ej. se cayó la conexión con el servidor), se detiene en vez de dar vueltas.
         guard failedInARow <= 5 else { failedInARow = 0; pause(); return }
         next()
+    }
+
+    // MARK: Sin cobertura
+
+    private var online: Bool { networkUp && Date() >= troubleUntil }
+
+    private func isLocal(_ item: MediaItem) -> Bool { LocalFiles.shared.file(for: item.id) != nil }
+
+    /// La próxima canción descargada de la fila (vuelve al principio con Repetir todo; en Aleatorio sin fin, otra tanda).
+    private func nextLocalIndex(after i: Int) -> Int? {
+        let n = queue.count
+        guard n > 1 else { return nil }
+        let order = repeatMode == .all || endless ? (1..<n).map { (i + $0) % n } : Array((i + 1)..<max(n, i + 1))
+        return order.first { !queue[$0].isRadio && isLocal(queue[$0]) }
+    }
+
+    /// Sigue con lo descargado: la misma canción desde el archivo si ya está en el aparato, si no la próxima descargada.
+    @discardableResult
+    private func continueWithDownloaded(keepPosition: Bool) -> Bool {
+        guard let item = current, !item.isRadio else { return false }
+        if isLocal(item) {
+            loadCurrent(autoplay: true, keepPosition: keepPosition)
+            return true
+        }
+        guard let j = nextLocalIndex(after: index) else { return false }
+        index = j
+        loadCurrent(autoplay: true)
+        return true
+    }
+
+    /// Una canción del servidor se quedó cargando: si es por falta de red, a lo descargado.
+    private func watchStall() {
+        stallTask?.cancel()
+        guard let item = current, !item.isRadio, !isLocal(item), wantsToPlay else { return }
+        let id = item.id
+        stallTask = Task {
+            var waited = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled, current?.id == id, wantsToPlay,
+                      player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+                waited += 4
+                // Sin red se cambia a los 8 s; con red lenta se le da hasta 20 s antes de pasar a lo descargado.
+                if (!networkUp && waited >= 8) || waited >= 20 {
+                    troubleUntil = Date().addingTimeInterval(60)
+                    continueWithDownloaded(keepPosition: true)
+                    return
+                }
+            }
+        }
+    }
+
+    private func networkChanged(_ up: Bool) {
+        guard up != networkUp else { return }
+        networkUp = up
+        if up { troubleUntil = .distantPast; return }
+        // Se fue la red justo cuando la canción esperaba datos: no quedarse callado.
+        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { watchStall() }
+    }
+
+    private static func isNetworkError(_ error: Error?) -> Bool {
+        var e = error as NSError?
+        while let cur = e {
+            if cur.domain == NSURLErrorDomain { return true }
+            e = cur.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
     }
 
     private func retryRadio() {
