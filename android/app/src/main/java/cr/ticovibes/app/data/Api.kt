@@ -388,6 +388,15 @@ class Api(serverUrl: String, private val password: String, private val token: St
         request("/api/requests/$id", "PUT", JSONObject().put("status", status).put("adminNote", adminNote))
     }
 
+    /** Corrige artista, nombre o año. Si con el nombre nuevo ya está en la biblioteca, el server lo pasa a «agregado». */
+    suspend fun editRequest(id: String, artist: String?, title: String?, year: String?) {
+        val body = JSONObject()
+        artist?.let { body.put("artist", it) }
+        title?.let { body.put("title", it) }
+        year?.let { body.put("year", it) }
+        request("/api/requests/$id", "PUT", body)
+    }
+
     suspend fun deleteRequest(id: String) { request("/api/requests/$id", "DELETE") }
 
     // Alexa: vincular un Echo a este perfil con un código de 4 números.
