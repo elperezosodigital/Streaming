@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import cr.ticovibes.app.data.AuthException
@@ -120,7 +121,8 @@ class MainActivity : ComponentActivity() {
                     BackHandler(enabled = stack.size > 1) { stack.removeAt(stack.lastIndex) }
                     BackHandler(enabled = stack.size == 1 && stack.last() == Screen.Home && tab != Tab.Explorar) { tab = Tab.Explorar }
 
-                    Box(Modifier.fillMaxSize()) {
+                    LaunchedEffect(stack.size, stack.lastOrNull()) { BottomUi.atBottom = false } // otra página: vuelven
+                    Box(Modifier.fillMaxSize().nestedScroll(BottomUi.scrollWatch)) {
                         when (val s = stack.last()) {
                             Screen.Connect -> ConnectScreen(prefs, onServer = ::showServer) {
                                 stack.clear(); stack.add(Screen.Home); reload()
@@ -167,8 +169,16 @@ class MainActivity : ComponentActivity() {
                         if (stack.last() !is Screen.Connect && stack.last() !is Screen.Profiles && stack.last() != Screen.Setup && stack.last() != Screen.LoginForm) {
                             // En celular y tablet queda encima de la barra flotante de Radio, Explorar y Biblioteca.
                             val lift = if (!isTv && stack.last() == Screen.Home) 78.dp else 0.dp
-                            MiniPlayer(musicPlayer, api, { startActivity(PlayerActivity.attachIntent(this@MainActivity)) },
-                                Modifier.align(androidx.compose.ui.Alignment.BottomCenter).padding(bottom = lift).widthIn(max = 700.dp))
+                            // Al llegar al fondo de la página se esconde (y la barra también), para no tapar lo último.
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = isTv || !BottomUi.atBottom,
+                                enter = androidx.compose.animation.slideInVertically { it * 2 },
+                                exit = androidx.compose.animation.slideOutVertically { it * 2 },
+                                modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter),
+                            ) {
+                                MiniPlayer(musicPlayer, api, { startActivity(PlayerActivity.attachIntent(this@MainActivity)) },
+                                    Modifier.padding(bottom = lift).widthIn(max = 700.dp))
+                            }
                         }
                     }
                 }

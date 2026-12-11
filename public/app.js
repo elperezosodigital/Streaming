@@ -658,7 +658,7 @@ function chartCard(c) {
   () => { location.hash = `#/explorar/${encodeURIComponent(c.id)}`; });
 }
 function renderChartRows(main, charts) {
-  const rows = [['Top 100', charts.filter((c) => !c.genre)], ['Top 100 por género (Apple Music, Costa Rica)', charts.filter((c) => c.genre)]];
+  const rows = [['Top 100', charts.filter((c) => !c.genre)], ['Top 100 por género', charts.filter((c) => c.genre)]];
   for (const [title, list] of rows) {
     if (!list.length) continue;
     main.append(el('h2', { class: 'row-title' }, title));
@@ -675,7 +675,7 @@ async function renderChart(main, id) {
   const missing = c.songs.filter((s) => !s.id).length;
   const updated = new Date(c.updatedAt).toLocaleDateString('es-CR', { day: 'numeric', month: 'long' });
   main.append(el('div', { class: 'music-head' },
-    el('div', {}, el('div', { class: 'card-sub' }, `${CHART_SOURCE[c.source] || ''}${c.genre ? ' · Costa Rica' : ''}`),
+    el('div', {}, el('div', { class: 'card-sub' }, `${CHART_SOURCE[c.source] || ''}${c.genre && c.source === 'apple' ? ' · Costa Rica' : ''}`),
       el('h2', { class: 'music-h big' }, c.genre ? `Top ${c.songs.length}: ${c.genre}` : c.title),
       el('div', { class: 'card-sub' }, `Actualizada el ${updated} · ${here.length} en TicoVibes${missing ? ` · ${missing} en pedidos o por pedir` : ''}`)),
     el('div', { class: 'music-actions' },
@@ -2292,7 +2292,7 @@ function renderChartSettings(main) {
     const msg = el('p', { class: 'card-sub' }, d.running ? 'Revisando las listas…'
       : d.lastRun ? `Última revisión: ${new Date(d.lastRun).toLocaleString('es-CR', { dateStyle: 'medium', timeStyle: 'short' })} · ${d.lists.length} listas.` : 'Todavía no se han revisado.');
     const form = el('form', {},
-      el('p', { class: 'card-sub' }, 'Cada mañana después de las 6 se bajan el Top 100 Global y de Costa Rica de Apple Music y Spotify, y el Top de cada género de Apple Music en Costa Rica. Lo que no está en la biblioteca va a Pedidos (a nombre de «Top 100») y de ahí a la lista «Top 100» de TicoVibes Listas.'),
+      el('p', { class: 'card-sub' }, 'Cada mañana después de las 6 se bajan el Top 100 Global y de Costa Rica de Apple Music y Spotify, el Top de cada género de Apple Music en Costa Rica y una playlist oficial de Spotify por género (si una se rompe, se usa otra del mismo género). Lo que no está en la biblioteca va a Pedidos (a nombre de «Top 100») y de ahí a la lista «Top 100» de TicoVibes Listas.'),
       d.appleKey ? el('p', { class: 'card-sub' }, '✓ Con la llave de Media Services: también Apple Music Global y por género.')
         : el('p', { class: 'card-sub' }, '⚠ Sin llave de Media Services (arriba, en ShazamKit) solo sale Apple Music Costa Rica. Con la llave salen también Global y los géneros (la llave necesita MusicKit).'),
       check('enabled', 'Revisar las listas todos los días'),

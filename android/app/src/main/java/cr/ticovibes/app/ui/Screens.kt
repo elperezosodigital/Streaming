@@ -195,25 +195,11 @@ fun HomeScreen(
     }
 
     // Celular y tablet: título grande con la foto del perfil arriba a la derecha y la barra flotante abajo,
-    // que se esconde al bajar y vuelve al subir (como en el iPhone).
-    var barHidden by remember { mutableStateOf(false) }
-    val scrollWatch = remember {
-        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-            var acc = 0f
-            override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                val dy = available.y
-                if (dy == 0f) return androidx.compose.ui.geometry.Offset.Zero
-                if ((acc < 0 && dy > 0) || (acc > 0 && dy < 0)) acc = 0f
-                acc += dy
-                if (acc < -24f) barHidden = true
-                if (acc > 24f) barHidden = false
-                return androidx.compose.ui.geometry.Offset.Zero
-            }
-        }
-    }
-    LaunchedEffect(tab, section) { barHidden = false }
+    // que se queda a la vista al bajar y solo se esconde al llegar al fondo de la página (como en el iPhone).
+    val barHidden = BottomUi.atBottom
+    LaunchedEffect(tab, section) { BottomUi.atBottom = false }
     val me = cr.ticovibes.app.data.UserProfile(prefs.userId, prefs.userName, null, null, prefs.isAdmin, false, prefs.avatar.ifBlank { null })
-    Box(Modifier.fillMaxSize().nestedScroll(scrollWatch)) {
+    Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             offlineBar()
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -61,7 +61,7 @@ struct ChartView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(sourceName(summary.source) + (summary.genre != nil ? " · Costa Rica" : "")).font(.caption).foregroundStyle(pal.muted)
+                    Text(sourceName(summary.source) + (summary.genre != nil && summary.source == "apple" ? " · Costa Rica" : "")).font(.caption).foregroundStyle(pal.muted)
                     Text(summary.genre.map { "Top \(summary.count): \($0)" } ?? summary.title).font(.title.weight(.bold)).foregroundStyle(pal.fg)
                     if let l = list {
                         Text("Actualizada el \(Date(timeIntervalSince1970: l.updatedAt / 1000).formatted(.dateTime.day().month(.wide))) · \(here.count) en TicoVibes")

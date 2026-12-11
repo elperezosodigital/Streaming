@@ -185,3 +185,24 @@ fun formatSize(bytes: Long): String = when {
 fun MediaItem.episodeLabel(): String? =
     if (season != null && episode != null) "T%d·E%02d".format(season, episode)
     else episode?.let { "E%02d".format(it) }
+
+/**
+ * La barra de Radio, Explorar y Biblioteca y el mini reproductor se quedan a la vista mientras se baja,
+ * y se esconden solo al llegar al fondo de la página (igual que en el iPhone). Al subir vuelven.
+ * Se sabe que se llegó al fondo cuando la lista ya no puede bajar más y sobra desplazamiento hacia abajo.
+ */
+object BottomUi {
+    var atBottom by mutableStateOf(false)
+
+    val scrollWatch = object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+        override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+            if (available.y > 2f) atBottom = false // subiendo
+            return androidx.compose.ui.geometry.Offset.Zero
+        }
+        override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+            // Solo listas verticales: lo que sobra hacia abajo quiere decir que ya no hay más página.
+            if (available.y < -1f && kotlin.math.abs(available.x) < kotlin.math.abs(available.y)) atBottom = true
+            return androidx.compose.ui.geometry.Offset.Zero
+        }
+    }
+}

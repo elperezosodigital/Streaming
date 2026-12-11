@@ -53,6 +53,13 @@ function fakeInternet(state) {
         artworkUrl100: `https://is1-ssl.mzstatic.com/image/thumb/x/${i}.jpg/100x100bb.jpg`, genres: [{ genreId: '34', name: 'Música' }, { genreId: '12', name: 'Música latina' }] })) } });
     }
     if (u.pathname.startsWith('/spotify/country/')) return send(200, KWORB(state.spotify.map((s, i) => KWORB_ROW(i + 1, s[1], s[0], `t${i}`))), 'text/html');
+    if (u.pathname.startsWith('/embed/playlist/')) {
+      const id = u.pathname.split('/').pop();
+      const songs = (state.embeds || {})[id];
+      if (!songs) return send(404, 'no');
+      const data = { props: { pageProps: { state: { data: { entity: { name: 'Lista', trackList: songs.map((x, i) => ({ uri: `spotify:track:e${id}${i}`, title: x[0], subtitle: x[1] })) } } } } } };
+      return send(200, `<html><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(data)}</script></html>`, 'text/html');
+    }
     if (u.pathname === '/oembed') return send(200, { thumbnail_url: 'https://image-cdn-ak.spotifycdn.com/image/abc' });
     if (u.pathname.startsWith('/v1/')) {
       if (!/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(req.headers.authorization || '')) return send(401, { errors: [] });
@@ -78,7 +85,7 @@ function fakeInternet(state) {
 
 function setup(net, { withKey = false } = {}) {
   process.env.APPLE_RSS_URL = net.url; process.env.APPLE_MUSIC_API_URL = net.url;
-  process.env.KWORB_URL = net.url; process.env.SPOTIFY_OEMBED_URL = net.url;
+  process.env.KWORB_URL = net.url; process.env.SPOTIFY_OEMBED_URL = net.url; process.env.SPOTIFY_EMBED_URL = net.url;
   delete require.cache[require.resolve('../src/charts')];
   const { Charts: C } = require('../src/charts');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-top100-'));
@@ -156,6 +163,29 @@ test('si Apple cambia el número de la lista Global, se busca por nombre', async
     const { charts } = setup(net, { withKey: true });
     await charts.refresh();
     assert.strictEqual(charts.list('apple-global').songs[0].title, 'Global 1');
+  } finally { net.srv.close(); }
+});
+
+test('Spotify por género: una playlist por género, con repuesto si la primera se rompe', async () => {
+  const { SPOTIFY_GENRES } = require('../src/charts');
+  const pop = SPOTIFY_GENRES.find((g) => g.name === 'Pop');
+  const rock = SPOTIFY_GENRES.find((g) => g.name === 'Rock');
+  const many = (p) => Array.from({ length: 12 }, (_, i) => [`${p} ${i}`, `Artista ${p}`]);
+  // La primera de Pop está rota: se usa la segunda.
+  const state = { hits: [], appleCR: [['Uno', 'A']], spotify: [['Dos', 'B']], appleGlobal: [['G', 'S']],
+    embeds: { [pop.ids[1]]: many('SpPop'), [rock.ids[0]]: many('SpRock') } };
+  const net = await fakeInternet(state);
+  try {
+    const { charts } = setup(net, { withKey: true });
+    await charts.refresh();
+    const sum = charts.summary();
+    const genres = sum.filter((l) => l.genre).map((l) => `${l.source}:${l.genre}`);
+    assert.deepStrictEqual(genres.slice(0, 2), ['apple:Pop', 'spotify:Pop'], 'mismo nombre que Apple y juntas');
+    assert.ok(genres.includes('spotify:Rock'));
+    const l = charts.list(`spotify-genre-${pop.ids[0]}`);
+    assert.strictEqual(l.songs.length, 12);
+    assert.strictEqual(l.songs[0].title, 'SpPop 0');
+    assert.strictEqual(l.songs[0].artist, 'Artista SpPop');
   } finally { net.srv.close(); }
 });
 
