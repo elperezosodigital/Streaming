@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import UIKit
 
@@ -89,6 +90,12 @@ final class DownloadManager: NSObject {
         return URLSession(configuration: c, delegate: SessionDelegate.shared, delegateQueue: nil)
     }()
     @ObservationIgnored private var pollers: [String: Task<Void, Never>] = [:]
+    /// Reintento automático de lo que falló.
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    /// Intentos seguidos sin que nada baje: alarga la espera (20 s, 1 min, 3 min, 10 min, 15 min).
+    @ObservationIgnored private var rounds = 0
+    private static let retryDelays: [Double] = [20, 60, 180, 600, 900]
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
 
     private static var indexURL: URL { LocalFiles.root.appendingPathComponent("descargas.json") }
 
@@ -112,8 +119,22 @@ final class DownloadManager: NSObject {
         // Las transferencias que siguen vivas en segundo plano vuelven a mostrar su progreso.
         session.getAllTasks { tasks in
             let ids = tasks.compactMap { $0.taskDescription?.components(separatedBy: "|").first }
-            Task { @MainActor in for id in ids { self.states[id] = .downloading(0) } }
+            Task { @MainActor in
+                for id in ids { self.states[id] = .downloading(0) }
+                // Lo que se cortó cuando la app se cerró vuelve a bajar solo.
+                self.scheduleRetry(after: 3)
+            }
         }
+        // Al volver la conexión (o pasar de datos a wifi), reintentar enseguida.
+        pathMonitor.pathUpdateHandler = { path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in
+                let mgr = DownloadManager.shared
+                mgr.rounds = 0
+                mgr.scheduleRetry(after: 3)
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "cr.ticovibes.descargas.red"))
     }
 
     // MARK: Consultas
@@ -141,10 +162,10 @@ final class DownloadManager: NSObject {
         }
     }
 
-    func download(_ item: MediaItem, quality: VideoQuality) {
+    func download(_ item: MediaItem, quality: VideoQuality, since date: Date = Date()) {
         let api = AppModel.shared.api
         let q = item.isAudio ? "audio" : quality.rawValue
-        records[item.id] = DownloadRecord(item: item, quality: q, fileName: nil, size: 0, date: Date())
+        records[item.id] = DownloadRecord(item: item, quality: q, fileName: nil, size: 0, date: date)
         save()
         saveExtras(item, api: api)
         if item.isAudio {
@@ -182,7 +203,42 @@ final class DownloadManager: NSObject {
             } else {
                 states[item.id] = .failed((error as? ApiError)?.errorDescription ?? error.localizedDescription)
             }
+            failedOne()
         }
+    }
+
+    // MARK: Reintentos automáticos
+
+    /// Vuelve a pedir todo lo que falló, en la misma calidad (lo llama la app al abrirse,
+    /// al volver la conexión y un rato después de cada fallo).
+    func retryFailed() {
+        retryTask?.cancel()
+        retryTask = nil
+        let failed = records.values.filter { if case .failed? = states[$0.id] { return true } else { return false } }
+        guard !failed.isEmpty else { return }
+        // Todavía sin sesión (la app está arrancando): probar de nuevo en un rato.
+        guard AppModel.shared.phase == .ready else { scheduleRetry(after: 10); return }
+        for r in failed {
+            download(r.item, quality: VideoQuality(rawValue: r.quality) ?? defaultQuality, since: r.date)
+        }
+    }
+
+    /// Programa un reintento (reemplaza el que hubiera).
+    fileprivate func scheduleRetry(after seconds: Double) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.retryFailed()
+        }
+    }
+
+    /// Algo falló: otro intento más tarde. Si fallan varias juntas (un álbum), cuenta como un solo intento.
+    private func failedOne() {
+        guard retryTask == nil else { return }
+        let wait = Self.retryDelays[min(rounds, Self.retryDelays.count - 1)]
+        rounds += 1
+        scheduleRetry(after: wait)
     }
 
     /// El usuario la canceló (o la borró) mientras se preparaba.
@@ -272,8 +328,10 @@ final class DownloadManager: NSObject {
             records[id] = r
             LocalFiles.shared.setFile(file, for: id)
             states[id] = .done
+            rounds = 0
         } else {
             states[id] = .failed(error ?? "No se pudo descargar")
+            failedOne()
         }
         save()
     }

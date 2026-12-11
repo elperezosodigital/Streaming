@@ -7,8 +7,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.StatFs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,9 +75,17 @@ object Downloads {
         private set
     private var loaded = false
     private lateinit var dir: File
+    private var app: Context? = null
+    private val main = Handler(Looper.getMainLooper())
+    /** Cuántas veces seguidas se ha reintentado sin que nada baje: alarga la espera (20 s, 1 min, 3 min, 10 min, 15 min). */
+    private var rounds = 0
+    private val retryDelays = longArrayOf(20_000, 60_000, 180_000, 600_000, 900_000)
+    private var retryPending = false
+    private val retryTask = Runnable { retryPending = false; app?.let { retryFailed(it) } }
 
     fun init(context: Context) {
         if (loaded) return
+        app = context.applicationContext
         val base = context.getExternalFilesDir(null) ?: context.filesDir
         dir = File(base, "descargas").apply { mkdirs() }
         list = runCatching {
@@ -82,7 +94,53 @@ object Downloads {
                 .map { if (it.state == "preparing" || it.state == "downloading") it.copy(state = "queued") else it }
         }.getOrDefault(emptyList())
         loaded = true
+        watchNetwork()
     }
+
+    /** Al volver la conexión (o cambiar de wifi a datos), reintentar enseguida lo que falló. */
+    private fun watchNetwork() {
+        if (Build.VERSION.SDK_INT < 24) return
+        val cm = app?.getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    main.post { rounds = 0; main.removeCallbacks(retryTask); retryPending = true; main.postDelayed(retryTask, 3_000) }
+                }
+            })
+        }
+    }
+
+    /**
+     * Las descargas que fallaron vuelven solas a la cola (se reanudan donde quedaron).
+     * Se llama al abrir la app, al volver la conexión y un rato después de cada fallo.
+     */
+    fun retryFailed(context: Context) {
+        init(context)
+        main.removeCallbacks(retryTask)
+        retryPending = false
+        if (list.none { it.state == "error" || it.state == "queued" }) return
+        synchronized(this) {
+            list = list.map { if (it.state == "error") it.copy(state = "queued") else it }
+            save()
+        }
+        // Con la app en segundo plano Android puede no dejar arrancar el servicio: se intenta al volver.
+        runCatching { ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java)) }
+    }
+
+    /** Una descarga falló: queda marcada y se programa otro intento. */
+    fun failed(id: String, message: String) {
+        update(id) { it.copy(state = "error", error = message) }
+        main.post {
+            if (retryPending) return@post // un álbum que falla entero cuenta como un solo intento
+            val wait = retryDelays[rounds.coerceAtMost(retryDelays.size - 1)]
+            rounds++
+            retryPending = true
+            main.postDelayed(retryTask, wait)
+        }
+    }
+
+    /** Algo bajó bien: la próxima falla se reintenta pronto otra vez. */
+    fun succeeded() { main.post { rounds = 0 } }
 
     @Synchronized private fun save() {
         val arr = JSONArray(); list.forEach { arr.put(it.toJson()) }
@@ -140,7 +198,10 @@ class DownloadService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @Volatile private var lastStart = 0
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStart = startId
         Downloads.init(this)
         startInForeground("Preparando descargas…", 0)
         if (worker?.isActive != true) worker = scope.launch { runQueue() }
@@ -164,18 +225,22 @@ class DownloadService : Service() {
 
     private suspend fun runQueue() {
         while (scope.isActive) {
-            val next = Downloads.list.firstOrNull { it.state == "queued" } ?: break
-            current = next.id
-            try {
-                process(next)
-            } catch (e: CancelledException) {
-                // borrada mientras bajaba
-            } catch (e: Exception) {
-                Downloads.update(next.id) { it.copy(state = "error", error = e.message ?: "Error al descargar") }
+            val start = lastStart
+            while (scope.isActive) {
+                val next = Downloads.list.firstOrNull { it.state == "queued" } ?: break
+                current = next.id
+                try {
+                    process(next)
+                } catch (e: CancelledException) {
+                    // borrada mientras bajaba
+                } catch (e: Exception) {
+                    if (Downloads.get(next.id) != null) Downloads.failed(next.id, e.message ?: "Error al descargar")
+                }
+                current = null
             }
-            current = null
+            // Si mientras tanto alguien pidió otra descarga (o un reintento), seguir con la cola.
+            if (stopSelfResult(start)) break
         }
-        stopSelf()
     }
 
     private suspend fun process(d: Download) {
@@ -214,6 +279,7 @@ class DownloadService : Service() {
         }
         part.renameTo(Downloads.mediaFile(d.id))
         Downloads.update(d.id) { it.copy(state = "done", progress = 1f, bytes = Downloads.mediaFile(d.id).length()) }
+        Downloads.succeeded()
     }
 
     /** Baja una URL a un archivo, reanudando con Range si ya había una parte. */
