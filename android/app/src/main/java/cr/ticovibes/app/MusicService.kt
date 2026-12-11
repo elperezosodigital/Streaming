@@ -4,6 +4,11 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -86,27 +91,7 @@ class MusicService : MediaSessionService() {
                 .build()
                 .also { p ->
                     instance = p
-                    // Si el aparato no logra tocar el original (Atmos, TrueHD…), probar la copia estéreo.
-                    p.addListener(object : Player.Listener {
-                        private var radioRetries = 0
-                        override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) radioRetries = 0 }
-                        override fun onPlayerError(error: PlaybackException) {
-                            val idx = p.currentMediaItemIndex
-                            val item = p.currentMediaItem ?: return
-                            val uri = item.localConfiguration?.uri?.toString() ?: return
-                            // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
-                            if ("/radio/" in uri) {
-                                if (radioRetries++ < 3) android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ p.prepare(); p.play() }, 2000L * radioRetries)
-                                return
-                            }
-                            if ("stereo=1" in uri || "/stream/" !in uri) return
-                            val stereo = uri.substringBefore('?') + "?stereo=1"
-                            p.replaceMediaItem(idx, item.buildUpon().setUri(stereo).build())
-                            p.seekTo(idx, 0)
-                            p.prepare()
-                            p.play()
-                        }
-                    })
+                    p.addListener(OfflineGuard(app, p))
                 }
         }
 
@@ -116,5 +101,120 @@ class MusicService : MediaSessionService() {
         }
 
         fun pause() { instance?.pause() }
+    }
+}
+
+/**
+ * Lo que el reproductor hace cuando algo falla:
+ * - Sin cobertura: la música descargada siempre se toca desde el aparato. Si la canción que suena viene
+ *   del servidor y se corta la red, se salta a la siguiente descargada de la fila (antes todo se detenía,
+ *   aunque el resto del álbum estuviera descargado). Si la que suena ya se descargó, sigue desde el archivo.
+ * - El aparato no logra tocar el original (Atmos, TrueHD…): prueba la copia estéreo.
+ * - La radio corta la señal: se vuelve a sintonizar (hasta 3 veces seguidas).
+ */
+@OptIn(UnstableApi::class)
+private class OfflineGuard(private val app: Context, private val p: ExoPlayer) : Player.Listener {
+    private val main = Handler(Looper.getMainLooper())
+    private var radioRetries = 0
+    /** Hubo un corte de red hace poco: mientras tanto se prefiere lo descargado aunque el aparato diga que hay red. */
+    private var troubleUntil = 0L
+    private val stallCheck = Runnable { onStalled() }
+
+    private fun uriOf(item: androidx.media3.common.MediaItem?) = item?.localConfiguration?.uri?.toString().orEmpty()
+    private fun isRadio(item: androidx.media3.common.MediaItem?) = "/radio/" in uriOf(item)
+    private fun isLocal(item: androidx.media3.common.MediaItem?) = uriOf(item).startsWith("file:")
+
+    private fun online(): Boolean {
+        if (System.currentTimeMillis() < troubleUntil) return false
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return true
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    /** El archivo descargado de esa canción, si ya está en el aparato. */
+    private fun localUri(item: androidx.media3.common.MediaItem): Uri? {
+        if (isLocal(item)) return item.localConfiguration?.uri
+        Downloads.init(app)
+        return Downloads.localFile(item.mediaId)?.let { Uri.fromFile(it) }
+    }
+
+    /** Cambia la canción `idx` al archivo descargado (si lo hay). */
+    private fun useLocal(idx: Int): Boolean {
+        val item = p.getMediaItemAt(idx)
+        if (isLocal(item) || isRadio(item)) return isLocal(item)
+        val uri = localUri(item) ?: return false
+        p.replaceMediaItem(idx, item.buildUpon().setUri(uri).build())
+        return true
+    }
+
+    /** La siguiente canción de la fila que se puede oír sin red (vuelve al principio si está en Repetir todo). */
+    private fun nextLocal(from: Int): Int? {
+        val n = p.mediaItemCount
+        val order = if (p.repeatMode == Player.REPEAT_MODE_ALL) (1 until n).map { (from + it) % n } else (from + 1 until n).toList()
+        return order.firstOrNull { useLocal(it) }
+    }
+
+    /** Sigue con lo descargado: la misma canción si ya está en el aparato, si no la siguiente descargada. */
+    private fun continueOffline(keepPosition: Boolean): Boolean {
+        val idx = p.currentMediaItemIndex
+        if (idx < 0 || idx >= p.mediaItemCount) return false
+        val pos = p.currentPosition
+        val target = if (useLocal(idx)) idx else nextLocal(idx) ?: return false
+        p.seekTo(target, if (target == idx && keepPosition) pos else 0L)
+        p.prepare()
+        p.play()
+        return true
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (isPlaying) { radioRetries = 0; main.removeCallbacks(stallCheck) }
+    }
+
+    /** Al pasar a otra canción: si ya está descargada se toca del archivo; sin red se salta lo que no lo está. */
+    override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+        if (mediaItem == null || isRadio(mediaItem) || isLocal(mediaItem)) return
+        val idx = p.currentMediaItemIndex
+        if (useLocal(idx)) { p.seekTo(idx, 0L); p.prepare(); return }
+        if (!online()) nextLocal(idx)?.let { p.seekTo(it, 0L); p.prepare(); p.play() }
+    }
+
+    /** Se quedó cargando una canción del servidor: si en 8 s no sigue, a lo descargado. */
+    override fun onPlaybackStateChanged(state: Int) {
+        main.removeCallbacks(stallCheck)
+        if (state == Player.STATE_BUFFERING && p.playWhenReady && !isLocal(p.currentMediaItem) && !isRadio(p.currentMediaItem)) {
+            main.postDelayed(stallCheck, 8000)
+        }
+    }
+
+    private fun onStalled() {
+        if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) return
+        if (online()) { main.postDelayed(stallCheck, 8000); return } // hay red, solo está lenta: se espera
+        troubleUntil = System.currentTimeMillis() + 60_000
+        continueOffline(keepPosition = true)
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        val idx = p.currentMediaItemIndex
+        val item = p.currentMediaItem ?: return
+        val uri = uriOf(item)
+        if (uri.isEmpty()) return
+        if (isRadio(item)) {
+            if (radioRetries++ < 3) main.postDelayed({ p.prepare(); p.play() }, 2000L * radioRetries)
+            return
+        }
+        // Corte de red (o servidor fuera de alcance): seguir con lo descargado en vez de detenerse.
+        val network = error.errorCode in 2000..2999 || !online()
+        if (!isLocal(item) && network) {
+            troubleUntil = System.currentTimeMillis() + 60_000
+            if (continueOffline(keepPosition = true)) return
+            if (!online()) return // nada descargado más adelante: se queda en pausa
+        }
+        if ("stereo=1" in uri || "/stream/" !in uri) return
+        val stereo = uri.substringBefore('?') + "?stereo=1"
+        p.replaceMediaItem(idx, item.buildUpon().setUri(stereo).build())
+        p.seekTo(idx, 0)
+        p.prepare()
+        p.play()
     }
 }
