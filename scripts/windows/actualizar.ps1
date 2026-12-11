@@ -1,4 +1,8 @@
-﻿# Actualización nocturna de TicoVibes (la tarea "TicoVibes - Actualizar" la corre a las 4:00 AM).
+﻿# Actualización de TicoVibes. Dos tareas programadas lo corren:
+#   - "TicoVibes - Revisar cambios" cada 5 minutos con -Rapido: si en GitHub hay un commit nuevo en main (un PR
+#     recién unido), actualiza enseguida; si alguien está viendo algo, no espera: vuelve a probar a los 5 minutos.
+#   - "TicoVibes - Actualizar" cada noche a las 4:00 AM (red de seguridad).
+# Este script crea la tarea de cada 5 minutos si falta, así que basta con que corra una vez.
 # 1. Espera a que nadie esté viendo nada (hasta $EsperaMax minutos; si no, lo deja para otra noche).
 # 2. Baja la app de Android más nueva (GitHub Releases "android-*") a data\apps\android\ para el aviso en la app.
 # 2b. Si falta, baja fpcalc (Chromaprint, oficial y con SHA256 revisado) a data\bin para las huellas de AcoustID.
@@ -9,7 +13,8 @@ param(
   [int]$Puerto = 8080,
   [string]$Git = 'git',
   [int]$EsperaMax = 120,
-  [int]$Quieto = 300
+  [int]$Quieto = 300,
+  [switch]$Rapido
 )
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
@@ -20,12 +25,53 @@ New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
 function Log($t) { "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $t" | Tee-Object -FilePath $log -Append }
 function G { & $Git -c "safe.directory=*" -C $Carpeta @args }
 
+# 0. Tarea "TicoVibes - Revisar cambios": cada 5 minutos, como SYSTEM. Se crea si falta (o si cambió).
+$tareaRapida = 'TicoVibes - Revisar cambios'
+try {
+  $gitExe = $Git
+  if (-not [IO.Path]::IsPathRooted($gitExe)) { $c = Get-Command $Git -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { $gitExe = $c.Source } }
+  $argsRapido = "-NoProfile -ExecutionPolicy Bypass -File `"$Carpeta\scripts\windows\actualizar.ps1`" -Rapido -Carpeta `"$Carpeta`" -Rama `"$Rama`" -Puerto $Puerto -Git `"$gitExe`""
+  $t = Get-ScheduledTask -TaskName $tareaRapida -ErrorAction SilentlyContinue
+  if (-not $t -or $t.Actions[0].Arguments -ne $argsRapido) {
+    $cada5 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
+    Register-ScheduledTask -TaskName $tareaRapida -Force -Description 'Actualiza TicoVibes apenas se une un PR nuevo a main (revisa cada 5 minutos)' `
+      -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argsRapido -WorkingDirectory $Carpeta) `
+      -Trigger $cada5 `
+      -Principal (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest) `
+      -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)) | Out-Null
+    Log "Tarea '$tareaRapida' programada: revisa main cada 5 minutos"
+  }
+} catch { Log "No se pudo programar '$tareaRapida': $($_.Exception.Message)" }
+
+# Solo una actualización a la vez (la nocturna y la de cada 5 minutos no se pisan).
+$candado = New-Object Threading.Mutex($false, 'Global\TicoVibesActualizar')
+try { $libre = $candado.WaitOne(0) } catch [Threading.AbandonedMutexException] { $libre = $true }
+if (-not $libre) { if (-not $Rapido) { Log 'Ya hay otra actualización corriendo' }; exit 0 }
+
+# Modo rápido: ¿hay un commit nuevo en GitHub? Si no, termina sin escribir nada en el registro.
+if ($Rapido) {
+  $remoto = ((G ls-remote origin "refs/heads/$Rama" 2>$null) -split '\s+')[0]
+  if (-not $remoto -and $Rama -ne 'main') { $Rama = 'main'; $remoto = ((G ls-remote origin 'refs/heads/main' 2>$null) -split '\s+')[0] }
+  if (-not $remoto) { exit 0 }
+  $local = (G rev-parse HEAD 2>$null)
+  if ($local -and $remoto -eq $local.Trim()) { exit 0 }
+}
+
 # 1. ¿Alguien viendo?
 $inicio = Get-Date
 while ($true) {
   try { $st = Invoke-RestMethod "http://127.0.0.1:$Puerto/api/status" -TimeoutSec 5 } catch { $st = $null }
   if (-not $st) { Log 'El servidor no responde; actualizo igual'; break }
   if ($st.watching -eq 0 -and $st.idleSeconds -ge $Quieto) { break }
+  if ($Rapido) {
+    # Para no anotar lo mismo cada 5 minutos durante una película, se avisa una sola vez por commit.
+    $aviso = Join-Path $Carpeta 'logs\pendiente.txt'
+    if ((Get-Content $aviso -ErrorAction SilentlyContinue) -ne $remoto) {
+      Log "Hay código nuevo, pero alguien está viendo ($($st.watching)); se actualiza cuando terminen"
+      Set-Content -Path $aviso -Value $remoto -ErrorAction SilentlyContinue
+    }
+    exit 0
+  }
   if (((Get-Date) - $inicio).TotalMinutes -ge $EsperaMax) { Log "Siguen viendo ($($st.watching) reproducción/es); lo dejo para mañana"; exit 0 }
   Log "Hay alguien viendo ($($st.watching)); espero 5 minutos"
   Start-Sleep 300

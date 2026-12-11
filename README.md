@@ -107,8 +107,9 @@ Instala lo que falte (Node.js LTS, ffmpeg y Git), deja el programa en `C:\TicoVi
 programada *TicoVibes* que lo arranca al encender la PC (aunque nadie inicie sesión), abre el puerto 8080
 solo para la red de la casa y al final muestra la dirección para entrar. Volver a ejecutarlo actualiza
 el programa sin tocar `data\`. El registro queda en `C:\TicoVibes\logs\ticovibes.log`.
-Además deja la tarea *TicoVibes - Actualizar*, que cada noche a las 4:00 AM baja la versión nueva (si nadie
-está viendo nada; si hay alguien, espera hasta 2 horas) y la app de Android más reciente
+Además se actualiza solo: la tarea *TicoVibes - Revisar cambios* mira GitHub cada 5 minutos y, apenas se une
+un PR nuevo a `main`, baja el código y reinicia el servidor (si alguien está viendo algo, espera a que termine).
+La tarea *TicoVibes - Actualizar* repite lo mismo cada noche a las 4:00 AM y baja la app de Android más reciente
 (registro en `logs\actualizar.log`).
 
 **SSD con formato Mac (APFS) leído a través de WSL.** Si el disco se monta en WSL con `apfs-fuse` (y se ve

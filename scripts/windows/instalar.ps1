@@ -11,7 +11,8 @@
 #      Con TICOVIBES_SSD_MAC=1 la tarea corre con tu usuario al iniciar sesión y antes monta el SSD Mac (APFS)
 #      en WSL con scripts\windows\montar-ssd-mac.ps1 (WSL solo existe dentro de una sesión de usuario).
 #   4. Abre el puerto 8080 en el Firewall SOLO para la red local (perfil Privado, subred local).
-#   5. Programa la actualización nocturna (tarea "TicoVibes - Actualizar", 4:00 AM, espera si alguien está viendo).
+#   5. Programa la actualización automática: tarea "TicoVibes - Revisar cambios" (cada 5 minutos; si se unió un PR
+#      nuevo a main, actualiza apenas nadie esté viendo) y "TicoVibes - Actualizar" (4:00 AM, red de seguridad).
 #   6. Arranca el servidor y prueba que responda.
 # No pide ni guarda claves: la clave de TMDB y el PIN de administrador se ponen en la página.
 
@@ -154,7 +155,9 @@ Register-ScheduledTask -TaskName 'TicoVibes - Actualizar' -Force -Description 'A
   -Trigger (New-ScheduledTaskTrigger -Daily -At 4am) `
   -Principal (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest) `
   -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 3)) | Out-Null
-Write-Host 'Actualización automática programada todas las noches a las 4:00 AM.'
+# Revisión cada 5 minutos: actualizar.ps1 crea la tarea "TicoVibes - Revisar cambios" la primera vez que corre.
+Start-ScheduledTask -TaskName 'TicoVibes - Actualizar'
+Write-Host 'Actualización automática: revisa GitHub cada 5 minutos (y además cada noche a las 4:00 AM).'
 
 Paso 'Firewall (solo red local)'
 Get-NetFirewallRule -DisplayName 'TicoVibes*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
