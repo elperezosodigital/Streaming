@@ -134,6 +134,7 @@ test('con la llave de Media Services: Global y géneros de Apple; lo que llega a
     const { charts, requests, library } = setup(net, { withKey: true });
     const st = await charts.refresh();
     assert.deepStrictEqual(st.lists.map((l) => l.id), ['apple-global', 'apple-cr', 'spotify-global', 'spotify-cr', 'apple-genre-14']);
+    assert.deepStrictEqual(charts.summary().map((l) => l.id), ['apple-global', 'spotify-global', 'apple-cr', 'spotify-cr', 'apple-genre-14'], 'intercaladas Apple/Spotify');
     const pop = charts.list('apple-genre-14');
     assert.strictEqual(pop.genre, 'Pop');
     assert.strictEqual(pop.songs.length, 12);

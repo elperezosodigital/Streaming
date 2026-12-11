@@ -55,6 +55,8 @@ final class AppModel {
     var showNowPlaying = false
     /// La página que se está viendo llegó al fondo: el mini reproductor se esconde para no tapar la última fila.
     var miniPlayerHidden = false
+    /// La página que se está viendo está cerca del final: solo ahí la barra de pestañas se puede encoger.
+    var nearPageBottom = false
     var errorMessage: String?
     /// id -> (segundos, duración, terminado, cuándo)
     private(set) var progress: [String: ServerProgress] = [:]

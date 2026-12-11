@@ -63,17 +63,18 @@ extension View {
         modifier(MiniPlayerInset())
     }
 
-    /// Esconde el mini reproductor cuando esta lista llega al fondo (como la barra de búsqueda al bajar),
+    /// Esconde el mini reproductor y deja encoger la barra de pestañas cuando esta lista llega al fondo (como la barra de búsqueda al bajar),
     /// para que no tape la última fila. Vuelve apenas se sube un poco.
     func hidesMiniPlayerAtBottom() -> some View {
         modifier(MiniPlayerBottomWatcher())
     }
 
-    /// La barra de abajo se esconde al bajar y vuelve al subir (iOS 26 en adelante).
+    /// La barra de abajo NO se achica al bajar (pedido de Hernan): se queda entera y solo se encoge
+    /// al llegar al fondo de la página (ver hidesMiniPlayerAtBottom).
     @ViewBuilder
     func minimizeTabBarOnScroll() -> some View {
         if #available(iOS 26.0, *) {
-            self.tabBarMinimizeBehavior(.onScrollDown)
+            self.tabBarMinimizeBehavior(AppModel.shared.nearPageBottom ? .onScrollDown : .never)
         } else {
             self
         }
@@ -141,7 +142,15 @@ private struct MiniPlayerBottomWatcher: ViewModifier {
             } action: { _, atBottom in
                 if AppModel.shared.miniPlayerHidden != atBottom { AppModel.shared.miniPlayerHidden = atBottom }
             }
-            // Al abrir otra página o cambiar de pestaña, el reproductor vuelve.
-            .onDisappear { AppModel.shared.miniPlayerHidden = false }
+            // Cerca del final la barra de pestañas puede encogerse (al bajar ese último tramo se hace la brújula).
+            .onScrollGeometryChange(for: Bool.self) { g in
+                let visible = g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom
+                guard g.contentSize.height > visible + 40 else { return false }
+                return g.contentOffset.y + g.containerSize.height >= g.contentSize.height + g.contentInsets.bottom - 160
+            } action: { _, near in
+                if AppModel.shared.nearPageBottom != near { AppModel.shared.nearPageBottom = near }
+            }
+            // Al abrir otra página o cambiar de pestaña, el reproductor y la barra vuelven.
+            .onDisappear { AppModel.shared.miniPlayerHidden = false; AppModel.shared.nearPageBottom = false }
     }
 }

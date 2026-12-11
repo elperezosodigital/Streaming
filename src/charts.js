@@ -309,7 +309,11 @@ class Charts {
   // Resumen para la fila de Explorar: cada lista con su carátula y cuántas hay en la biblioteca.
   summary() {
     const idx = libraryIndex(this.libraryItems());
-    return (this.store.get('lists') || []).map((l) => ({
+    // Intercaladas: Global Apple, Global Spotify, Costa Rica Apple, Costa Rica Spotify; después los géneros.
+    const ORDER = ['apple-global', 'spotify-global', 'apple-cr', 'spotify-cr'];
+    const rank = (l) => { const i = ORDER.indexOf(l.id); return i < 0 ? ORDER.length : i; };
+    const lists = [...(this.store.get('lists') || [])].sort((a, b) => rank(a) - rank(b));
+    return lists.map((l) => ({
       id: l.id, source: l.source, title: l.title, genre: l.genre, updatedAt: l.updatedAt, count: l.songs.length,
       inLibrary: l.songs.filter((s) => findInLibrary(idx, s.title, s.artist)).length,
       cover: (l.songs.find((s) => s.art) || {}).art || null,
