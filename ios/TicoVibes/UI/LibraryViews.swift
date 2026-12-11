@@ -17,9 +17,11 @@ extension View {
                 case .shows: ShowsView()
                 }
             }
+            .navigationDestination(for: PlaylistRef.self) { PlaylistView(id: $0.id) }
             .navigationDestination(for: MusicList.self) { list in
                 let mine = AppModel.shared.myLibrary
                 switch list {
+                case .playlists: PlaylistsView()
                 case .artists: ArtistsView()
                 case .albums: AlbumsView(title: "Álbumes", albums: mine.albums, allAlbums: AppModel.shared.library.albums, root: false, mine: true)
                 case .songs: SongsView()

@@ -45,6 +45,9 @@ struct MainTabs: View {
         .sheet(isPresented: Binding(get: { app.showNowPlaying }, set: { app.showNowPlaying = $0 })) {
             NowPlayingView()
         }
+        .sheet(item: Binding(get: { app.playlistPick }, set: { app.playlistPick = $0 })) { pick in
+            PlaylistPickerSheet(songs: pick.songs)
+        }
         .sheet(isPresented: Binding(get: { app.showProfile }, set: { app.showProfile = $0 })) {
             NavigationStack {
                 ProfileView()

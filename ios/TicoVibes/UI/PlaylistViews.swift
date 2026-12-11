@@ -1,0 +1,279 @@
+import SwiftUI
+
+// Playlists de cada usuario, como en Apple Music: Biblioteca → Música → Playlists.
+// Se crean con "Nueva playlist" o desde el menú de cualquier canción ("Agregar a una playlist…")
+// y desde el botón "Agregar a una playlist" de cada álbum. Lo agregado también entra a "Mi biblioteca".
+
+/// Portada de una playlist: las carátulas de 4 álbumes distintos en cuadrícula (o una sola si hay menos).
+struct PlaylistCover: View {
+    let playlist: Playlist
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let covers = coverIds(app)
+        Group {
+            if covers.count >= 4 {
+                Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+                    GridRow { tile(covers[0], app); tile(covers[1], app) }
+                    GridRow { tile(covers[2], app); tile(covers[3], app) }
+                }
+            } else if let first = covers.first {
+                ServerImage(url: app.api.artURL(first), icon: "music.note.list")
+            } else {
+                ZStack {
+                    LinearGradient(colors: [pal.panel, pal.bg], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: "music.note.list").font(.title).foregroundStyle(pal.muted)
+                }
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func tile(_ id: String, _ app: AppModel) -> some View {
+        ServerImage(url: app.api.artURL(id), icon: "music.note")
+            .aspectRatio(1, contentMode: .fill)
+            .clipped()
+    }
+
+    private func coverIds(_ app: AppModel) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for s in app.songs(of: playlist) where !seen.contains(s.albumKey) {
+            seen.insert(s.albumKey)
+            out.append(s.id)
+            if out.count == 4 { break }
+        }
+        return out
+    }
+}
+
+struct PlaylistsView: View {
+    @State private var query = ""
+    @State private var askName = false
+    @State private var newName = ""
+    @State private var open: PlaylistRef?
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let list = q.isEmpty ? app.playlists : app.playlists.filter { $0.name.localizedStandardContains(q) }
+        List {
+            if q.isEmpty {
+                Button { newName = ""; askName = true } label: {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pal.panel)
+                            Image(systemName: "plus").font(.title2.weight(.semibold)).foregroundStyle(pal.accent)
+                        }
+                        .frame(width: 60, height: 60)
+                        Text("Nueva playlist…").font(.headline).foregroundStyle(pal.accent)
+                    }
+                }
+                .listRowBackground(pal.bg)
+            }
+            ForEach(list) { p in
+                NavigationLink(value: PlaylistRef(id: p.id)) {
+                    HStack(spacing: 14) {
+                        PlaylistCover(playlist: p).frame(width: 60, height: 60)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(p.name).foregroundStyle(pal.fg).lineLimit(1)
+                            Text(songCount(app.songs(of: p).count)).font(.caption).foregroundStyle(pal.muted)
+                        }
+                    }
+                }
+                .listRowBackground(pal.bg)
+            }
+            .onDelete { idx in
+                let ids = idx.map { list[$0].id }
+                Task { for id in ids { await app.deletePlaylist(id) } }
+            }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if !q.isEmpty && list.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
+            else if app.playlists.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "music.note.list").font(.largeTitle).foregroundStyle(pal.muted)
+                    Text("Todavía no tiene playlists").font(.headline).foregroundStyle(pal.fg)
+                    Text("Toque “Nueva playlist…”, o mantenga presionada una canción y elija “Agregar a una playlist…”.")
+                        .font(.subheadline).foregroundStyle(pal.muted).multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 30)
+            }
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar playlists")
+        .alert("Nueva playlist", isPresented: $askName) {
+            TextField("Nombre", text: $newName)
+            Button("Cancelar", role: .cancel) {}
+            Button("Crear") {
+                let name = newName.trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { return }
+                Task { if let p = await app.createPlaylist(name: name) { open = PlaylistRef(id: p.id) } }
+            }
+        }
+        .navigationDestination(item: $open) { PlaylistView(id: $0.id) }
+        .navigationTitle("Playlists")
+        .ticoScreen()
+    }
+}
+
+struct PlaylistView: View {
+    let id: String
+    @State private var askName = false
+    @State private var newName = ""
+    @State private var askDelete = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        if let p = app.playlists.first(where: { $0.id == id }) {
+            let songs = app.songs(of: p)
+            let total = songs.reduce(0.0) { $0 + ($1.duration ?? 0) }
+            List {
+                VStack(spacing: 6) {
+                    PlaylistCover(playlist: p)
+                        .frame(maxWidth: 240)
+                        .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
+                        .padding(.top, 8).padding(.bottom, 10)
+                    Text(p.name).font(.title2.weight(.bold)).foregroundStyle(pal.fg).multilineTextAlignment(.center)
+                    Text([songCount(songs.count), durationText(total)].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(pal.muted)
+                    if !songs.isEmpty {
+                        HStack(spacing: 14) {
+                            Button { AudioPlayer.shared.play(songs) } label: { Label("Reproducir", systemImage: "play.fill") }
+                                .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                            Button { AudioPlayer.shared.play(songs, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+                                .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                            DownloadAllButton(items: songs)
+                        }
+                        .padding(.top, 12)
+                    } else {
+                        Text("Esta playlist está vacía. Mantenga presionada una canción y elija “Agregar a una playlist…”, o use el botón de cada álbum.")
+                            .font(.subheadline).foregroundStyle(pal.muted).multilineTextAlignment(.center).padding(.top, 12)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .listRowBackground(pal.bg)
+                .listRowSeparator(.hidden)
+
+                ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+                    Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
+                        .listRowBackground(pal.bg)
+                        .contextMenu {
+                            queueMenu(s)
+                            Button(role: .destructive) { Task { await app.changePlaylist(p.id, remove: [s.id]) } } label: {
+                                Label("Quitar de esta playlist", systemImage: "minus.circle")
+                            }
+                        }
+                }
+                .onDelete { idx in
+                    let ids = idx.map { songs[$0].id }
+                    Task { await app.changePlaylist(p.id, remove: ids) }
+                }
+                .onMove { from, to in
+                    var order = songs.map(\.id)
+                    order.move(fromOffsets: from, toOffset: to)
+                    Task { await app.changePlaylist(p.id, order: order) }
+                }
+            }
+            .listStyle(.plain)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button { newName = p.name; askName = true } label: { Label("Cambiar nombre", systemImage: "pencil") }
+                        Button(role: .destructive) { askDelete = true } label: { Label("Borrar playlist", systemImage: "trash") }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                }
+                if songs.count > 1 { ToolbarItem(placement: .primaryAction) { EditButton() } }
+            }
+            .alert("Cambiar nombre", isPresented: $askName) {
+                TextField("Nombre", text: $newName)
+                Button("Cancelar", role: .cancel) {}
+                Button("Guardar") {
+                    let name = newName.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty && name != p.name { Task { await app.changePlaylist(p.id, name: name) } }
+                }
+            }
+            .confirmationDialog("¿Borrar la playlist “\(p.name)”?", isPresented: $askDelete, titleVisibility: .visible) {
+                Button("Borrar playlist", role: .destructive) {
+                    dismiss()
+                    Task { await app.deletePlaylist(p.id) }
+                }
+            } message: { Text("Las canciones siguen en su biblioteca.") }
+            .hidesMiniPlayerAtBottom()
+            .navigationBarTitleDisplayMode(.inline)
+            .ticoScreen()
+        } else {
+            Text("Esta playlist ya no existe.").foregroundStyle(pal.muted).ticoScreen()
+        }
+    }
+}
+
+/// Hoja para elegir a qué playlist van una o varias canciones (o crear una nueva con ellas).
+struct PlaylistPickerSheet: View {
+    let songs: [String]
+    @State private var askName = false
+    @State private var newName = ""
+    @State private var busy = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        NavigationStack {
+            List {
+                Button { newName = ""; askName = true } label: {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pal.panel)
+                            Image(systemName: "plus").font(.title3.weight(.semibold)).foregroundStyle(pal.accent)
+                        }
+                        .frame(width: 48, height: 48)
+                        Text("Nueva playlist…").foregroundStyle(pal.accent)
+                    }
+                }
+                .listRowBackground(pal.bg)
+                ForEach(app.playlists) { p in
+                    let has = songs.allSatisfy { p.songs.contains($0) }
+                    Button {
+                        busy = true
+                        Task { await app.changePlaylist(p.id, add: songs); dismiss() }
+                    } label: {
+                        HStack(spacing: 14) {
+                            PlaylistCover(playlist: p).frame(width: 48, height: 48)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(p.name).foregroundStyle(pal.fg).lineLimit(1)
+                                Text(has ? "Ya está aquí" : songCount(p.songs.count)).font(.caption).foregroundStyle(pal.muted)
+                            }
+                            Spacer()
+                            if has { Image(systemName: "checkmark").foregroundStyle(pal.accent) }
+                        }
+                    }
+                    .disabled(has || busy)
+                    .listRowBackground(pal.bg)
+                }
+            }
+            .listStyle(.plain)
+            .navigationTitle(songs.count == 1 ? "Agregar a una playlist" : "Agregar \(songs.count) canciones")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } } }
+            .alert("Nueva playlist", isPresented: $askName) {
+                TextField("Nombre", text: $newName)
+                Button("Cancelar", role: .cancel) {}
+                Button("Crear") {
+                    let name = newName.trimmingCharacters(in: .whitespaces)
+                    guard !name.isEmpty else { return }
+                    busy = true
+                    Task { await app.createPlaylist(name: name, songs: songs); dismiss() }
+                }
+            }
+            .ticoScreen()
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+func songCount(_ n: Int) -> String { n == 1 ? "1 canción" : "\(n) canciones" }

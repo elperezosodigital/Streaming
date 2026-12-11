@@ -374,6 +374,7 @@ async function load() {
   if (radioTab) radioTab.hidden = state.noRadio;
   const mine = await fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] }));
   state.mySongs = new Set(mine.songs || []);
+  state.playlists = (await fetch('/api/me/playlists').then((r) => r.json()).catch(() => ({}))).playlists || [];
   if (state.publicMode && !PUBLIC_VIEWS.includes(route().view)) { location.hash = '#/explorar'; return; }
   state.requestsPending = lib.requestsPending || 0;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
@@ -869,10 +870,10 @@ function renderMusic(main, q, sub, arg) {
   const mine = myAlbums(all);
   const wrap = el('div', { class: 'music' });
   const side = el('aside', { class: 'music-side' });
-  const links = [['recientes', 'Agregado recientemente', '🕒'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
+  const links = [['recientes', 'Agregado recientemente', '🕒'], ['playlists', 'Playlists', '☰'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
   if (all.some((a) => a.atmos)) links.push(['atmos', 'Dolby Atmos', '🎧']);
   links.push(['pedidos', state.requestsPending ? `Hacer un pedido (${state.requestsPending})` : 'Hacer un pedido', '📝']);
-  const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : (sub || 'recientes');
+  const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : sub === 'playlist' ? 'playlists' : (sub || 'recientes');
   side.append(el('div', { class: 'side-title' }, 'Música'));
   for (const [k, label, icon] of links) {
     const link = el('a', { class: 'side-link' + (current === k ? ' active' : ''), href: `#/musica/${k}` },
@@ -892,7 +893,7 @@ function renderMusic(main, q, sub, arg) {
   }
   // Un álbum o artista abierto desde el buscador se muestra (antes el buscador lo tapaba y "no pasaba nada").
   // En Artistas, Álbumes y Canciones el buscador busca solo dentro de esa sección (como en el iPhone).
-  if (q && !['album', 'artista', 'artistas', 'albumes', 'canciones'].includes(sub)) {
+  if (q && !['album', 'artista', 'artistas', 'albumes', 'canciones', 'playlists', 'playlist'].includes(sub)) {
     // Como en Apple Music: elegir dónde buscar.
     const seg = el('div', { class: 'scope' });
     for (const [k, label] of [['todo', 'TicoVibes'], ['mia', 'Mi biblioteca']]) {
@@ -903,6 +904,8 @@ function renderMusic(main, q, sub, arg) {
   }
 
   if (sub === 'album') return renderAlbum(body, all.find((a) => a.key === arg));
+  if (sub === 'playlists') return renderPlaylists(body, q);
+  if (sub === 'playlist') return renderPlaylist(body, arg);
   if (sub === 'artista') return renderArtist(body, arg, all);
   if (sub === 'genero') {
     body.append(el('h2', { class: 'music-h' }, arg));
@@ -1493,6 +1496,7 @@ function renderAlbum(body, al) {
         return el('button', { class: 'link-btn', onclick: () => changeMyMusic(have ? { remove: ids } : { add: ids }) },
           have ? '✓ En mi biblioteca (tocar para quitar)' : '+ Agregar a mi biblioteca');
       })(),
+      el('button', { class: 'link-btn', onclick: () => openAddToPlaylist(al.songs.map((x) => x.id)) }, '☰ Agregar a una playlist'),
       state.me && state.me.isAdmin && !state.publicMode ? refreshAlbumButton(al) : null));
   body.append(head, songTable(al.songs, { numbered: true }));
 }
@@ -1547,7 +1551,7 @@ function renderArtist(body, name, albums) {
   body.append(grid);
 }
 
-function songTable(songs, { numbered = false, showAlbum = false } = {}) {
+function songTable(songs, { numbered = false, showAlbum = false, onRemove = null } = {}) {
   const table = el('div', { class: 'songs' + (showAlbum ? ' with-album' : '') });
   songs.forEach((s, i) => {
     table.append(activate(el('div', { class: 'song' + (state.current && state.current.id === s.id ? ' playing' : ''), 'data-id': s.id },
@@ -1557,10 +1561,136 @@ function songTable(songs, { numbered = false, showAlbum = false } = {}) {
         ? el('span', { class: 'song-artist' }, s.artist || '') : null),
       showAlbum ? el('span', { class: 'song-album' }, s.album || s.folder.split(' / ').pop()) : null,
       el('span', { class: 'd' }, s.bpm || s.camelot ? el('span', { class: 'song-bpm', title: [s.bpm ? `${s.bpm} BPM` : '', s.key ? `Tono: ${s.key} (Camelot ${s.camelot})` : ''].filter(Boolean).join(' · ') + ' (aproximado)' },
-        [s.bpm ? `${s.bpm} BPM` : '', s.camelot || ''].filter(Boolean).join(' · ')) : null, s.duration ? fmtTime(s.duration) : '')),
+        [s.bpm ? `${s.bpm} BPM` : '', s.camelot || ''].filter(Boolean).join(' · ')) : null, s.duration ? fmtTime(s.duration) : '',
+        onRemove ? el('button', { class: 'song-more', title: 'Quitar de la playlist', 'aria-label': 'Quitar de la playlist',
+          onclick: (e) => { e.stopPropagation(); onRemove(s); }, onkeydown: (e) => e.stopPropagation() }, '−')
+          : el('button', { class: 'song-more', title: 'Agregar a una playlist', 'aria-label': 'Agregar a una playlist',
+            onclick: (e) => { e.stopPropagation(); openAddToPlaylist([s.id]); }, onkeydown: (e) => e.stopPropagation() }, '+'))),
     () => playItem(s, songs)));
   });
   return table;
+}
+
+// ---------- Playlists de cada usuario ----------
+// Cada persona arma las suyas; lo que se agrega a una playlist también entra a su biblioteca.
+async function playlistCall(method, url, body) {
+  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+    .then(async (x) => ({ ok: x.ok, ...(await x.json().catch(() => ({}))) })).catch(() => ({ ok: false, error: 'No hay conexión con el servidor' }));
+  if (!r.ok) { alert(r.error || 'No se pudo guardar la playlist'); return null; }
+  const all = await fetch('/api/me/playlists').then((x) => x.json()).catch(() => null);
+  if (all && all.playlists) state.playlists = all.playlists;
+  const mine = await fetch('/api/me/music').then((x) => x.json()).catch(() => null);
+  if (mine && mine.songs) state.mySongs = new Set(mine.songs);
+  return r;
+}
+const songById = () => new Map(musicLibrary().flatMap((a) => a.songs).map((s) => [s.id, s]));
+const playlistSongs = (pl, byId = songById()) => pl.songs.map((id) => byId.get(id)).filter(Boolean);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function playlistCover(pl, byId) {
+  // Como Apple Music: las portadas de las primeras 4 canciones (de álbumes distintos) en cuadrícula.
+  const seen = new Set();
+  const covers = [];
+  for (const s of playlistSongs(pl, byId)) {
+    const k = s.album || s.folder;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    covers.push(s.id);
+    if (covers.length === 4) break;
+  }
+  if (covers.length < 4) return thumb(covers[0] ? `/art/${covers[0]}` : null, '☰');
+  return el('div', { class: 'thumb playlist-mosaic' }, ...covers.map((id) => el('img', { src: `/art/${id}`, alt: '', loading: 'lazy' })));
+}
+
+function newPlaylist(songs = []) {
+  const name = prompt('Nombre de la playlist nueva:', '');
+  if (name === null || !name.trim()) return Promise.resolve(null);
+  return playlistCall('POST', '/api/me/playlists', { name: name.trim(), songs });
+}
+
+function renderPlaylists(body, q) {
+  const byId = songById();
+  body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Playlists'),
+    el('div', { class: 'music-actions' }, el('button', { class: 'primary', onclick: async () => {
+      const pl = await newPlaylist();
+      if (pl) location.hash = `#/musica/playlist/${pl.id}`;
+    } }, '+ Nueva playlist'))));
+  const list = (state.playlists || []).filter((pl) => !q || matches(q, pl.name));
+  if (!list.length) {
+    body.append(q ? el('p', { class: 'card-sub' }, `Nada coincide con “${state.query.trim()}”.`)
+      : el('div', { class: 'empty-lib' }, el('h3', {}, 'Todavía no tiene playlists'),
+        el('p', { class: 'card-sub' }, 'Toque "+ Nueva playlist", o el botón + de cualquier canción para agregarla a una.')));
+    return;
+  }
+  const grid = el('div', { class: 'grid square' });
+  for (const pl of list) {
+    grid.append(activate(el('div', { class: 'card album-card' }, playlistCover(pl, byId),
+      el('div', { class: 'card-title' }, pl.name),
+      el('div', { class: 'card-sub' }, plural(playlistSongs(pl, byId).length, 'canción', 'canciones'))),
+    () => { location.hash = `#/musica/playlist/${pl.id}`; }));
+  }
+  body.append(grid);
+}
+
+function renderPlaylist(body, id) {
+  const pl = (state.playlists || []).find((x) => x.id === id);
+  if (!pl) { body.append(el('p', {}, 'Playlist no encontrada.')); return; }
+  const byId = songById();
+  const songs = playlistSongs(pl, byId);
+  const total = songs.reduce((t, s) => t + (s.duration || 0), 0);
+  const save = async (change) => { if (await playlistCall('PUT', `/api/me/playlists/${pl.id}`, change)) render(); };
+  body.append(el('div', { class: 'album-hero' },
+    el('div', { class: 'album-hero-art' }, playlistCover(pl, byId)),
+    el('div', { class: 'album-hero-info' },
+      el('h2', {}, pl.name),
+      el('div', { class: 'card-sub' }, [plural(songs.length, 'canción', 'canciones'), total ? fmtDuration(total) : ''].filter(Boolean).join(' · ')),
+      el('div', { class: 'music-actions' },
+        el('button', { class: 'primary', disabled: !songs.length, onclick: () => playItem(songs[0], songs) }, '▶ Reproducir'),
+        el('button', { class: 'secondary', disabled: !songs.length, onclick: () => shufflePlay(songs) }, '⤮ Aleatorio')),
+      el('div', { class: 'playlist-tools' },
+        el('button', { class: 'link-btn', onclick: () => {
+          const name = prompt('Nombre de la playlist:', pl.name);
+          if (name !== null && name.trim() && name.trim() !== pl.name) save({ name: name.trim() });
+        } }, '✎ Cambiar nombre'),
+        el('button', { class: 'link-btn danger', onclick: async () => {
+          if (!confirm(`¿Borrar la playlist “${pl.name}”? Las canciones siguen en su biblioteca.`)) return;
+          if (await playlistCall('DELETE', `/api/me/playlists/${pl.id}`)) location.hash = '#/musica/playlists';
+        } }, '🗑 Borrar playlist')))));
+  if (!songs.length) {
+    body.append(el('p', { class: 'card-sub' }, 'Esta playlist está vacía. En cualquier canción toque + o, en un álbum, "Agregar a una playlist".'));
+    return;
+  }
+  body.append(songTable(songs, { showAlbum: true, onRemove: (s) => save({ remove: [s.id] }) }));
+}
+
+// Elegir a qué playlist agregar una o varias canciones (o crear una nueva con ellas).
+function openAddToPlaylist(ids) {
+  const dlg = el('dialog', { class: 'radio-dialog playlist-dialog' });
+  const close = () => { dlg.close(); dlg.remove(); };
+  const msg = el('p', { class: 'card-sub', 'aria-live': 'polite' });
+  const list = el('div', { class: 'playlist-pick' });
+  const byId = songById();
+  const fill = () => {
+    list.replaceChildren(activate(el('div', { class: 'playlist-pick-row new' }, el('div', { class: 'thumb' }, '+'), el('strong', {}, 'Nueva playlist…')), async () => {
+      const pl = await newPlaylist(ids);
+      if (pl) { close(); render(); }
+    }));
+    for (const pl of state.playlists || []) {
+      const has = ids.every((x) => pl.songs.includes(x));
+      list.append(activate(el('div', { class: 'playlist-pick-row' }, playlistCover(pl, byId),
+        el('span', {}, el('strong', {}, pl.name), el('span', { class: 'card-sub' }, has ? ' · ya está' : ` · ${plural(pl.songs.length, 'canción', 'canciones')}`))),
+      async () => {
+        if (has) { msg.textContent = `Ya está en “${pl.name}”.`; return; }
+        if (await playlistCall('PUT', `/api/me/playlists/${pl.id}`, { add: ids })) { close(); render(); }
+      }));
+    }
+  };
+  fill();
+  dlg.append(el('h3', {}, ids.length === 1 ? 'Agregar a una playlist' : `Agregar ${ids.length} canciones a una playlist`), list, msg,
+    el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Cancelar')));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  document.body.append(dlg);
+  dlg.showModal();
 }
 
 // Sorpréndeme: la mezcla ya viene ordenada (sin dos seguidas del mismo artista), así que suena en orden.
@@ -2845,6 +2975,7 @@ window.addEventListener('hashchange', () => {
 });
 function parentHash() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (parts[0] === 'musica' && parts[1] === 'playlist') return '#/musica/playlists';
   if (parts.length > 1) return '#/' + parts.slice(0, parts[0] === 'musica' && parts.length > 2 ? 1 : -1).join('/');
   if (LIBRARY_VIEWS.includes(parts[0]) && parts[0] !== 'biblioteca') return '#/biblioteca';
   return parts[0] && parts[0] !== 'explorar' ? '#/explorar' : null;

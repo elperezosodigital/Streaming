@@ -709,6 +709,7 @@ function publicAllowed(req, p) {
   if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p)) return m === 'GET' || m === 'HEAD';
   if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
   // Lo de cada usuario: su música, sus emisoras y Explorar (que por internet solo trae música).
+  if (p === '/api/me/playlists' || /^\/api\/me\/playlists\/[a-f0-9]{12}$/.test(p)) return true; // sus playlists
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
   if (/^\/api\/charts\/[\w-]{1,40}$/.test(p)) return m === 'GET'; // Top 100 (solo nombres y carátulas de internet)
   if (p === '/api/me/resumen') return m === 'GET'; // Tu año en TicoVibes (por internet, solo la música)
@@ -1170,6 +1171,34 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (p === '/api/me/music' && req.method === 'POST') {
     const body = await readBody(req);
     return sendJSON(res, 200, { songs: personal.changeSongs(user.id, { add: body.add || [], remove: body.remove || [] }) });
+  }
+  // Playlists de cada usuario. Lo que se agrega a una playlist también entra a su biblioteca (como Apple Music).
+  const audioIds = (list) => [].concat(list || []).filter((id) => { const it = library.items.get(id); return it && it.kind === 'audio'; });
+  if (p === '/api/me/playlists' && req.method === 'GET') return sendJSON(res, 200, { playlists: personal.playlists(user.id) });
+  if (p === '/api/me/playlists' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    try {
+      const songs = audioIds(body.songs);
+      const pl = personal.createPlaylist(user.id, { name: body.name, songs }, crypto.randomBytes(6).toString('hex'));
+      if (songs.length) personal.changeSongs(user.id, { add: songs });
+      return sendJSON(res, 200, pl);
+    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  m = /^\/api\/me\/playlists\/([a-f0-9]{12})$/.exec(p);
+  if (m && req.method === 'GET') {
+    try { return sendJSON(res, 200, personal.playlist(user.id, m[1])); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (m && (req.method === 'PUT' || req.method === 'POST')) {
+    const body = await readBody(req).catch(() => ({}));
+    try {
+      const add = audioIds(body.add);
+      const pl = personal.changePlaylist(user.id, m[1], { name: body.name, add, remove: body.remove || [], songs: body.songs });
+      if (add.length) personal.changeSongs(user.id, { add });
+      return sendJSON(res, 200, pl);
+    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (m && req.method === 'DELETE') {
+    try { personal.deletePlaylist(user.id, m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   if (p === '/api/me/radio' && req.method === 'GET') {
     const r = personal.radio(user.id);

@@ -54,6 +54,7 @@ interface Nav {
     fun openSeries(key: String)
     fun openAlbum(folder: String)
     fun openArtist(name: String)
+    fun openPlaylist(id: String) {}
     fun openDownloads()
     fun play(queue: List<MediaItem>, index: Int, resume: Boolean)
     /** Aleatorio de toda la biblioteca de música: no se detiene, al acabarse vuelve a mezclar. */

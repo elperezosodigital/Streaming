@@ -8,7 +8,15 @@ const { JsonStore } = require('./store');
 const MAX_SONGS = 50000;
 const MAX_RECENT = 12;
 const MAX_FAV = 200;
+const MAX_PLAYLISTS = 500;
+const MAX_PLAYLIST_SONGS = 10000;
 const isId = (v) => typeof v === 'string' && /^[a-f0-9]{12,16}$/.test(v);
+const uniqIds = (list) => [...new Set([].concat(list || []).filter(isId))].slice(0, MAX_PLAYLIST_SONGS);
+function cleanName(name) {
+  const n = String(name == null ? '' : name).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
+  if (!n) throw Object.assign(new Error('La playlist necesita un nombre'), { status: 400 });
+  return n;
+}
 
 class Personal {
   constructor(dataDir) {
@@ -17,7 +25,7 @@ class Personal {
 
   of(userId) {
     const d = this.store.get(`u:${userId}`) || {};
-    return { songs: d.songs || [], radioFav: d.radioFav || [], radioRecent: d.radioRecent || [], plays: d.plays || {} };
+    return { songs: d.songs || [], playlists: d.playlists || [], radioFav: d.radioFav || [], radioRecent: d.radioRecent || [], plays: d.plays || {} };
   }
   put(userId, d) { this.store.set(`u:${userId}`, d); }
   forget(userId) { this.store.delete(`u:${userId}`); }
@@ -32,6 +40,48 @@ class Personal {
     d.songs = [...set];
     this.put(userId, d);
     return d.songs;
+  }
+
+  // ---------- Playlists de cada usuario ----------
+  // Cada playlist: { id, name, songs: [ids en orden], createdAt, updatedAt }. Una canción aparece una sola
+  // vez por playlist (agregarla otra vez no hace nada).
+  playlists(userId) { return this.of(userId).playlists; }
+  playlist(userId, id) {
+    const pl = this.playlists(userId).find((x) => x.id === id);
+    if (!pl) throw Object.assign(new Error('No existe esa playlist'), { status: 404 });
+    return pl;
+  }
+  createPlaylist(userId, { name, songs = [] } = {}, newId) {
+    const d = this.of(userId);
+    if (d.playlists.length >= MAX_PLAYLISTS) throw Object.assign(new Error('Ya tiene demasiadas playlists'), { status: 400 });
+    const now = Date.now();
+    const pl = { id: newId, name: cleanName(name), songs: uniqIds(songs), createdAt: now, updatedAt: now };
+    d.playlists = [pl, ...d.playlists];
+    this.put(userId, d);
+    return pl;
+  }
+  // name: cambia el nombre. add: al final. remove: quita. songs: orden nuevo completo (para reordenar).
+  changePlaylist(userId, id, { name, add = [], remove = [], songs } = {}) {
+    const d = this.of(userId);
+    const pl = d.playlists.find((x) => x.id === id);
+    if (!pl) throw Object.assign(new Error('No existe esa playlist'), { status: 404 });
+    if (name !== undefined) pl.name = cleanName(name);
+    let list = Array.isArray(songs) ? uniqIds(songs) : pl.songs;
+    const out = new Set([].concat(remove).filter(isId));
+    list = list.filter((x) => !out.has(x));
+    pl.songs = uniqIds([...list, ...[].concat(add)]);
+    pl.updatedAt = Date.now();
+    // La que se tocó de último sube arriba, como en Apple Music.
+    d.playlists = [pl, ...d.playlists.filter((x) => x.id !== id)];
+    this.put(userId, d);
+    return pl;
+  }
+  deletePlaylist(userId, id) {
+    const d = this.of(userId);
+    const before = d.playlists.length;
+    d.playlists = d.playlists.filter((x) => x.id !== id);
+    if (d.playlists.length === before) throw Object.assign(new Error('No existe esa playlist'), { status: 404 });
+    this.put(userId, d);
   }
 
   // ---------- Radio ----------

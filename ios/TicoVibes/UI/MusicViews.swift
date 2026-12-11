@@ -5,9 +5,10 @@ import SwiftUI
 // mini reproductor abajo y pantalla grande de "Reproduciendo".
 
 enum MusicList: String, Hashable, CaseIterable {
-    case artists = "Artistas", albums = "Álbumes", songs = "Canciones", atmos = "Dolby Atmos"
+    case playlists = "Playlists", artists = "Artistas", albums = "Álbumes", songs = "Canciones", atmos = "Dolby Atmos"
     var icon: String {
         switch self {
+        case .playlists: return "music.note.list"
         case .artists: return "music.mic"
         case .albums: return "square.stack"
         case .songs: return "music.note"
@@ -367,6 +368,7 @@ struct SongsView: View {
 func queueMenu(_ s: MediaItem) -> some View {
     Button { AudioPlayer.shared.playNext(s) } label: { Label("Reproducir después", systemImage: "text.insert") }
     Button { AudioPlayer.shared.addToQueue(s) } label: { Label("Agregar a la cola", systemImage: "text.append") }
+    Button { AppModel.shared.playlistPick = PlaylistPick(songs: [s.id]) } label: { Label("Agregar a una playlist…", systemImage: "text.badge.plus") }
     downloadMenu(s)
 }
 
@@ -441,6 +443,10 @@ struct AlbumView: View {
                           systemImage: inMine ? "checkmark" : "plus")
                 }
                 .buttonStyle(TicoButtonStyle(palette: pal, filled: !inMine))
+                Button { app.playlistPick = PlaylistPick(songs: ids) } label: {
+                    Label("Agregar a una playlist", systemImage: "text.badge.plus")
+                }
+                .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                 .padding(.bottom, 12)
 
                 LazyVStack(spacing: 0) {

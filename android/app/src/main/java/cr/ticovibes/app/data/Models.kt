@@ -204,3 +204,13 @@ internal fun JSONObject.genres(): List<String> =
 
 internal fun JSONObject.optIntOrNull(key: String): Int? =
     if (has(key) && !isNull(key)) optInt(key) else null
+
+/** Playlist de un usuario: nombre y canciones en orden (ids). Cada persona tiene las suyas. */
+data class Playlist(val id: String, val name: String, val songs: List<String>) {
+    companion object {
+        fun fromJson(o: JSONObject): Playlist {
+            val a = o.optJSONArray("songs")
+            return Playlist(o.optString("id"), o.optString("name"), if (a == null) emptyList() else (0 until a.length()).map { a.optString(it) })
+        }
+    }
+}

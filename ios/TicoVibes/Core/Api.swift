@@ -200,6 +200,24 @@ struct Api {
         let r: Songs = try await send("/api/me/music", method: "POST", body: ["add": add, "remove": remove])
         return Set(r.songs)
     }
+    // MARK: Playlists de cada usuario
+    private struct Playlists: Codable { let playlists: [Playlist] }
+    func playlists() async throws -> [Playlist] { let r: Playlists = try await get("/api/me/playlists"); return r.playlists }
+    func createPlaylist(name: String, songs: [String]) async throws -> Playlist {
+        try await send("/api/me/playlists", method: "POST", body: ["name": name, "songs": songs])
+    }
+    /// name: nombre nuevo. add: al final. remove: quitar. order: el orden completo nuevo.
+    func changePlaylist(_ id: String, name: String? = nil, add: [String] = [], remove: [String] = [], order: [String]? = nil) async throws -> Playlist {
+        var body: [String: Any] = ["add": add, "remove": remove]
+        if let name { body["name"] = name }
+        if let order { body["songs"] = order }
+        return try await send("/api/me/playlists/\(id)", method: "PUT", body: body)
+    }
+    func deletePlaylist(_ id: String) async throws {
+        struct Ok: Codable {}
+        let _: Ok = try await send("/api/me/playlists/\(id)", method: "DELETE", body: [:])
+    }
+
     /// Cuenta lo que escucha cada uno (para "Lo más escuchado" en Explorar).
     func played(_ id: String) async {
         struct Ok: Codable {}

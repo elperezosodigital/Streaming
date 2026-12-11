@@ -379,3 +379,18 @@ struct ServerProgress: Codable {
     let finished: Bool?
     let updatedAt: Double?
 }
+
+/// Playlist de un usuario: nombre y canciones en orden (ids). Cada persona tiene las suyas.
+struct Playlist: Codable, Identifiable, Hashable {
+    let id: String
+    var name: String
+    var songs: [String]
+    var createdAt: Double?
+    var updatedAt: Double?
+}
+
+/// Abre una playlist desde Biblioteca (se busca por id para ver siempre lo último guardado).
+struct PlaylistRef: Hashable { let id: String }
+
+/// Canciones que se quieren agregar a una playlist (abre la hoja para elegir cuál).
+struct PlaylistPick: Identifiable { let id = UUID(); let songs: [String] }

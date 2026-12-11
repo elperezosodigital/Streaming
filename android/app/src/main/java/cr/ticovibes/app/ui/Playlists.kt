@@ -1,0 +1,255 @@
+package cr.ticovibes.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import cr.ticovibes.app.MyMusic
+import cr.ticovibes.app.data.Api
+import cr.ticovibes.app.data.Library
+import cr.ticovibes.app.data.MediaItem
+import cr.ticovibes.app.data.Playlist
+import kotlinx.coroutines.launch
+
+// Playlists de cada usuario, igual que en el iPhone: Música → Playlists. Se crean con "Nueva playlist…"
+// o desde el menú ⋮ de cualquier canción ("Agregar a una playlist…") y desde el botón de cada álbum.
+// Lo agregado también entra a "Mi biblioteca".
+
+fun songCount(n: Int) = if (n == 1) "1 canción" else "$n canciones"
+
+/** Canciones de una playlist que existen en la biblioteca (por internet o tras un borrado, algunas pueden faltar). */
+fun Library.songsOf(p: Playlist): List<MediaItem> {
+    val byId = music.associateBy { it.id }
+    return p.songs.mapNotNull { byId[it] }
+}
+
+/** Portada: las carátulas de 4 álbumes distintos en cuadrícula (o una sola si hay menos). */
+@Composable
+fun PlaylistCover(p: Playlist, library: Library, api: Api, size: Dp) {
+    val covers = remember(p, library) { library.songsOf(p).distinctBy { it.album ?: it.folder }.take(4) }
+    val shape = RoundedCornerShape(6.dp)
+    when {
+        covers.size >= 4 -> Column(Modifier.size(size).clip(shape)) {
+            for (row in covers.chunked(2)) Row(Modifier.weight(1f)) {
+                for (t in row) Poster(t.album ?: t.folder, api.posterUrl(t), api, Modifier.weight(1f).fillMaxHeight(), Icons.Filled.MusicNote)
+            }
+        }
+        covers.isNotEmpty() -> Poster(p.name, api.posterUrl(covers[0]), api, Modifier.size(size).clip(shape), Icons.AutoMirrored.Filled.QueueMusic)
+        else -> Poster(p.name, null, api, Modifier.size(size).clip(shape), Icons.AutoMirrored.Filled.QueueMusic)
+    }
+}
+
+/** Pedir un nombre (crear o cambiar el nombre de una playlist). */
+@Composable
+fun PlaylistNameDialog(title: String, initial: String, confirm: String, onDone: (String) -> Unit, onCancel: () -> Unit) {
+    var name by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = CR.AzulPanel,
+        shape = RoundedCornerShape(8.dp),
+        title = { Text(title) },
+        text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Nombre") }) },
+        confirmButton = { TextButton({ name.trim().takeIf { it.isNotEmpty() }?.let(onDone) }, enabled = name.isNotBlank()) { Text(confirm) } },
+        dismissButton = { TextButton(onCancel) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun NewPlaylistRow(size: Dp, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f, onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(size).clip(RoundedCornerShape(6.dp)).background(CR.AzulPanel), Alignment.Center) {
+            Icon(Icons.Filled.Add, null, tint = CR.Rojo, modifier = Modifier.size(28.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Text("Nueva playlist…", color = CR.Rojo, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Pestaña Playlists dentro de Música. */
+@Composable
+fun PlaylistsList(library: Library, api: Api, nav: Nav) {
+    val scope = rememberCoroutineScope()
+    var askName by remember { mutableStateOf(false) }
+    val lists = MyMusic.playlists
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+        item { NewPlaylistRow(60.dp) { askName = true } }
+        if (lists.isEmpty()) item {
+            Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Todavía no tiene playlists", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("Toque \"Nueva playlist…\", o en el menú ⋮ de una canción elija \"Agregar a una playlist…\".",
+                    color = CR.Texto2, textAlign = TextAlign.Center)
+            }
+        }
+        items(lists, key = { it.id }) { p ->
+            Row(
+                Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { nav.openPlaylist(p.id) }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PlaylistCover(p, library, api, 60.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(songCount(library.songsOf(p).size), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                }
+                Icon(Icons.Filled.ChevronRight, null, tint = CR.Texto2)
+            }
+            HorizontalDivider(Modifier.padding(start = 82.dp), color = CR.AzulPanel)
+        }
+    }
+    if (askName) PlaylistNameDialog("Nueva playlist", "", "Crear", onDone = { name ->
+        askName = false
+        scope.launch { MyMusic.createPlaylist(api, name)?.let { nav.openPlaylist(it.id) } }
+    }, onCancel = { askName = false })
+}
+
+/** Una playlist: Reproducir, Aleatorio, Descargar, y en cada canción ⋮ con Subir, Bajar y Quitar. */
+@Composable
+fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val p = MyMusic.playlists.firstOrNull { it.id == id }
+    if (p == null) {
+        Text("Esta playlist ya no existe.", color = CR.Texto2, modifier = Modifier.padding(24.dp))
+        return
+    }
+    val songs = remember(p, library) { library.songsOf(p) }
+    var askName by remember { mutableStateOf(false) }
+    var askDelete by remember { mutableStateOf(false) }
+    val totalMin = songs.sumOf { it.durationSec } / 60
+    fun move(i: Int, by: Int) {
+        val order = songs.map { it.id }.toMutableList()
+        val j = i + by
+        if (j !in order.indices) return
+        order.add(j, order.removeAt(i))
+        scope.launch { MyMusic.changePlaylist(api, p.id, order = order) }
+    }
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp).widthIn(max = 900.dp), contentPadding = PaddingValues(bottom = 110.dp)) {
+        item {
+            Column(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                PlaylistCover(p, library, api, 220.dp)
+                Spacer(Modifier.height(14.dp))
+                Text(p.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                Text(listOfNotNull(songCount(songs.size), totalMin.takeIf { it > 0 }?.let { if (it >= 60) "${it / 60} h ${it % 60} min" else "$it min" })
+                    .joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                Spacer(Modifier.height(16.dp))
+                if (songs.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvButton("Reproducir", Icons.Filled.PlayArrow, primary = false, modifier = Modifier.weight(1f)) { nav.play(songs, 0, false) }
+                        TvButton("Aleatorio", Icons.Filled.Shuffle, primary = false, modifier = Modifier.weight(1f)) { nav.play(songs.shuffled(), 0, false) }
+                    }
+                    if (!Device.isTv) {
+                        val pending = songs.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
+                        Spacer(Modifier.height(10.dp))
+                        if (pending.isNotEmpty()) TvButton("Descargar playlist", Icons.Filled.Download, primary = false, modifier = Modifier.fillMaxWidth()) { nav.download(pending) }
+                        else TvButton("Playlist descargada", Icons.Filled.DownloadDone, primary = false, modifier = Modifier.fillMaxWidth()) { nav.openDownloads() }
+                    }
+                } else {
+                    Text("Esta playlist está vacía. En el menú ⋮ de una canción elija \"Agregar a una playlist…\", o use el botón de cada álbum.",
+                        color = CR.Texto2, textAlign = TextAlign.Center)
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvButton("Cambiar nombre", Icons.Filled.Edit, primary = false, modifier = Modifier.weight(1f)) { askName = true }
+                    TvButton("Borrar playlist", Icons.Filled.Delete, primary = false, modifier = Modifier.weight(1f)) { askDelete = true }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+        itemsIndexed(songs, key = { _, it -> it.id }) { i, t ->
+            val actions = buildList {
+                if (i > 0) add(SongAction("Subir", Icons.Filled.ArrowUpward) { move(i, -1) })
+                if (i < songs.lastIndex) add(SongAction("Bajar", Icons.Filled.ArrowDownward) { move(i, 1) })
+                add(SongAction("Quitar de esta playlist", Icons.Filled.RemoveCircleOutline) { scope.launch { MyMusic.changePlaylist(api, p.id, remove = listOf(t.id)) } })
+            }
+            SongRow(t, api, leadingArt = true, number = null, nav = nav, extraMenu = actions) { nav.play(songs, i, false) }
+        }
+    }
+    if (askName) PlaylistNameDialog("Cambiar nombre", p.name, "Guardar", onDone = { name ->
+        askName = false
+        if (name != p.name) scope.launch { MyMusic.changePlaylist(api, p.id, name = name) }
+    }, onCancel = { askName = false })
+    if (askDelete) AlertDialog(
+        onDismissRequest = { askDelete = false },
+        containerColor = CR.AzulPanel,
+        shape = RoundedCornerShape(8.dp),
+        title = { Text("¿Borrar la playlist “${p.name}”?") },
+        text = { Text("Las canciones siguen en su biblioteca.") },
+        confirmButton = { TextButton({ askDelete = false; onClose(); scope.launch { MyMusic.deletePlaylist(api, p.id) } }) { Text("Borrar playlist", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton({ askDelete = false }) { Text("Cancelar") } },
+    )
+}
+
+/** Elegir a qué playlist van una o varias canciones (o crear una nueva con ellas). */
+@Composable
+fun PlaylistPickerDialog(ids: List<String>, api: Api) {
+    val scope = rememberCoroutineScope()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var askName by remember { mutableStateOf(false) }
+    val close = { MyMusic.pick = null }
+    if (askName) {
+        PlaylistNameDialog("Nueva playlist", "", "Crear", onDone = { name ->
+            askName = false; close()
+            scope.launch {
+                val p = MyMusic.createPlaylist(api, name, ids)
+                android.widget.Toast.makeText(ctx, if (p != null) "Agregado a “${p.name}”" else "No se pudo crear la playlist", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }, onCancel = { askName = false })
+        return
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = CR.AzulPanel,
+        shape = RoundedCornerShape(8.dp),
+        title = { Text(if (ids.size == 1) "Agregar a una playlist" else "Agregar ${ids.size} canciones") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                item { NewPlaylistRow(48.dp) { askName = true } }
+                items(MyMusic.playlists, key = { it.id }) { p ->
+                    val has = ids.all { it in p.songs }
+                    Row(
+                        Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) {
+                            if (has) return@tvFocusable
+                            close()
+                            scope.launch {
+                                val ok = MyMusic.changePlaylist(api, p.id, add = ids)
+                                android.widget.Toast.makeText(ctx, if (ok) "Agregado a “${p.name}”" else "No se pudo agregar", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)).background(CR.AzulNoche), Alignment.Center) {
+                            Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = CR.Texto2)
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (has) "Ya está aquí" else songCount(p.songs.size), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                        }
+                        if (has) Icon(Icons.Filled.Check, null, tint = CR.Rojo)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(close) { Text("Cancelar") } },
+    )
+}
