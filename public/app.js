@@ -1325,11 +1325,38 @@ function identifyButton(type, label) {
 const REQ_KINDS = [['album', 'Álbum'], ['cancion', 'Canción'], ['artista', 'Artista'], ['pelicula', 'Película'], ['serie', 'Serie']];
 const REQ_STATUS = { pendiente: 'Pendiente', agregado: 'Agregado ✓', rechazado: 'Rechazado' };
 
+// Formulario chico para corregir artista, nombre o año de un pedido. Al guardar, el server lo vuelve a
+// comparar con la biblioteca y, si ya está, lo pasa solo a «Agregado».
+function requestEditor(x, call) {
+  const video = x.kind === 'pelicula' || x.kind === 'serie';
+  const fields = [];
+  const artist = video ? null : el('input', { type: 'text', value: x.artist || '', maxlength: 120, placeholder: 'Artista' });
+  const title = x.kind === 'artista' ? null : el('input', { type: 'text', value: x.title || '', maxlength: 160, placeholder: 'Nombre' });
+  const year = video ? el('input', { type: 'text', value: x.year || '', maxlength: 4, inputmode: 'numeric', placeholder: 'Año', class: 'req-year' }) : null;
+  if (artist) fields.push(artist);
+  if (title) fields.push(title);
+  if (year) fields.push(year);
+  const form = el('form', { class: 'req-edit', hidden: true },
+    el('div', { class: 'card-sub' }, 'Escríbelo igual que en la biblioteca: si coincide, pasa solo a «Agregado».'),
+    el('div', { class: 'req-edit-fields' }, ...fields),
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Guardar'),
+      el('button', { type: 'button', onclick: () => { form.hidden = true; } }, 'Cancelar')));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const data = {};
+    if (artist) data.artist = artist.value;
+    if (title) data.title = title.value;
+    if (year) data.year = year.value;
+    call('PUT', x.id, data);
+  });
+  return form;
+}
+
 async function renderRequests(body) {
   const admin = state.me && state.me.isAdmin;
   body.append(el('h2', { class: 'music-h' }, 'Pedidos'),
     el('p', { class: 'card-sub' }, admin
-      ? 'Lo que la familia quiere escuchar y ver. Cuando lo agregues a la biblioteca, márcalo como agregado.'
+      ? 'Lo que la familia quiere escuchar y ver. Cuando llega a la biblioteca pasa solo a Agregado; si no coincide, corrige el nombre con Editar.'
       : '¿Falta algo? Pide una canción, un álbum, un artista, una película o una serie y aquí verás cuando esté agregado.'),
     el('div', { class: 'toolbar id-toolbar' }, el('button', { class: 'primary', onclick: () => openIdentifyDialog('cancion') }, '🔎 Identificar y pedir'),
       el('span', { class: 'card-sub' }, '¿No sabes el nombre exacto? Búscalo en internet y toca el correcto.')));
@@ -1394,6 +1421,9 @@ async function renderRequests(body) {
         } }, 'Rechazar'));
         if (x.status !== 'pendiente') actions.append(el('button', { onclick: () => call('PUT', x.id, { status: 'pendiente' }) }, 'Volver a pendiente'));
       }
+      // Corregir el nombre: si no coincide con cómo está en la biblioteca, no se marca solo como agregado.
+      const editor = x.status === 'pendiente' || admin ? requestEditor(x, call) : null;
+      if (editor) actions.append(el('button', { onclick: () => { editor.hidden = !editor.hidden; if (!editor.hidden) editor.querySelector('input').focus(); } }, 'Editar'));
       if (admin || x.status === 'pendiente') actions.append(el('button', { onclick: () => { if (confirm('¿Borrar este pedido?')) call('DELETE', x.id); } }, 'Borrar'));
       const pic = x.image ? el('img', { class: `req-pic ${x.kind}`, src: x.image, alt: '', loading: 'lazy', onerror: (e) => e.target.remove() }) : null;
       box.append(el('div', { class: `req-row ${x.status}` }, pic,
@@ -1401,7 +1431,8 @@ async function renderRequests(body) {
           el('div', { class: 'req-what' }, what, el('span', { class: `req-status ${x.status}` }, REQ_STATUS[x.status] || x.status)),
           el('div', { class: 'card-sub' }, meta),
           x.note ? el('div', { class: 'req-note' }, `“${x.note}”`) : null,
-          x.adminNote ? el('div', { class: 'req-note admin' }, `Respuesta: ${x.adminNote}`) : null),
+          x.adminNote ? el('div', { class: 'req-note admin' }, `Respuesta: ${x.adminNote}`) : null,
+          editor),
         actions));
     }
     body.append(box);
