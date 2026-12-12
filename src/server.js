@@ -33,6 +33,7 @@ const { AcoustId } = require('./acoustid');
 const { musicStats, DiskHistory, spaceReport } = require('./musicstats');
 const { AndroidApp } = require('./androidapp');
 const { Lyrics } = require('./lyrics');
+const { Karaoke } = require('./karaoke');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -102,6 +103,7 @@ const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
 const lyrics = new Lyrics({ dataDir: config.dataDir });
+const karaoke = new Karaoke({ dataDir: config.dataDir });
 const escuchas = new Escuchas(config.dataDir);
 const acoustid = new AcoustId(config);
 const audioAnalysis = new AudioAnalysis({ dataDir: config.dataDir, acoustid });
@@ -127,7 +129,9 @@ library.onScanned = (lib) => {
     .finally(() => { arrived(lib); optimizer.next(); audioAnalysis.start(lib); });
 };
 // El análisis espera mientras se convierte video (ver, preparar versiones livianas o descargas).
-audioAnalysis.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0;
+audioAnalysis.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0 || !!karaoke.current;
+// El karaoke (separar la voz con Demucs) también espera mientras se convierte video: los dos usan mucho procesador.
+karaoke.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0;
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
 
@@ -424,7 +428,7 @@ async function handlePublic(req, res, url, publicMode = false) {
     return streamFile({ file: path.join(ANDROID_DIR, 'TicoVibes.apk'), size: info.size, mime: 'application/vnd.android.package-archive' }, req, res), true;
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/karaoke/')) {
     serveStatic(p, res);
     return true;
   }
@@ -741,7 +745,13 @@ function publicAllowed(req, p) {
     return !!item && item.kind === 'audio';
   }
   if (/^\/api\/users\/[a-f0-9]{12}\/avatar$/.test(p)) return m === 'GET'; // foto en "¿Quién está viendo?"
-  if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/') || p.startsWith('/radio/')) return false;
+  // Karaoke de una canción: ver si está, pedir que se separe y tocar la música y la voz por separado.
+  const kar = /^\/(?:api\/karaoke\/([a-f0-9]{16})|karaoke\/([a-f0-9]{16})\/(?:instrumental|voz)\.m4a)$/.exec(p);
+  if (kar) {
+    const item = library.items.get(kar[1] || kar[2]);
+    return !!item && item.kind === 'audio' && (kar[1] ? (m === 'GET' || m === 'POST') : (m === 'GET' || m === 'HEAD'));
+  }
+  if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/') || p.startsWith('/radio/') || p.startsWith('/karaoke/')) return false;
   if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // descargas de películas: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos
 }
@@ -1239,6 +1249,33 @@ async function handle(req, res, { publicMode = false } = {}) {
     const l = await lyrics.get(item).catch(() => null);
     return sendJSON(res, 200, l ? { found: true, ...l } : { found: false, synced: [], plain: null });
   }
+  // Karaoke: GET dice si la canción ya tiene la voz separada (o cuánto falta); POST pide separarla ya.
+  m = /^\/api\/karaoke\/([a-f0-9]{16})$/.exec(p);
+  if (m && (req.method === 'GET' || req.method === 'POST')) {
+    const item = library.items.get(m[1]);
+    if (!item || item.kind !== 'audio') return sendJSON(res, 404, { error: 'No existe' });
+    if (req.method === 'POST' && !karaoke.available) return sendJSON(res, 503, { error: 'El karaoke no está instalado en el server', available: false, state: 'none' });
+    return sendJSON(res, 200, req.method === 'POST' ? karaoke.request(item) : karaoke.status(item));
+  }
+  m = /^\/karaoke\/([a-f0-9]{16})\/(instrumental|voz)\.m4a$/.exec(p);
+  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+    const item = library.items.get(m[1]);
+    if (!item || item.kind !== 'audio' || karaoke.status(item).state !== 'ready') return sendJSON(res, 404, { error: 'Esta canción todavía no tiene karaoke' });
+    const file = karaoke.file(item.id, m[2]);
+    let size;
+    try { size = fs.statSync(file).size; } catch { return sendJSON(res, 404, { error: 'No encontrado' }); }
+    return streamFile({ file, size, mime: 'audio/mp4' }, req, res);
+  }
+  // Administrador: resumen, y marcar canciones (un álbum) para separarlas de noche.
+  if (p === '/api/admin/karaoke' && req.method === 'GET') return sendJSON(res, 200, karaoke.summary(library));
+  if (p === '/api/admin/karaoke/night' && req.method === 'POST') {
+    const body = await readBody(req);
+    const ids = (Array.isArray(body.ids) ? body.ids : []).map(String).filter((x) => /^[a-f0-9]{16}$/.test(x));
+    if (body.on === false) { karaoke.removeNight(ids); return sendJSON(res, 200, { ...karaoke.summary(library), added: 0 }); }
+    if (!karaoke.available) return sendJSON(res, 503, { error: 'El karaoke no está instalado en el server' });
+    const added = karaoke.addNight(ids.map((id) => library.items.get(id)));
+    return sendJSON(res, 200, { ...karaoke.summary(library), added });
+  }
   m = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
     if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
@@ -1481,6 +1518,8 @@ async function main() {
   if (listas.activo) { console.log(`Pedidos de música -> TicoVibes Listas en ${config.listasUrl} (solo agrega a las listas).`); listas.start(); }
   if (!library.libraries.length) console.log('Aún no hay bibliotecas: créalas desde la pantalla "Bibliotecas" en el navegador.');
   await library.scan();
+  karaoke.start(library); // separa a pedido y, de 1 a 6 a. m., lo marcado para la noche
+  console.log(`Karaoke: ${karaoke.available ? 'Demucs listo' : 'no instalado (scripts\\windows\\instalar-karaoke.ps1)'}.`);
   snapshotDisks();
   androidUpdates.start(); // App de Android: revisa GitHub cada hora y baja la versión nueva
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
@@ -1521,6 +1560,8 @@ function shutdown() {
   downloads.jobs.saveNow();
   online.store.saveNow();
   audioAnalysis.store.saveNow();
+  karaoke.stop();
+  karaoke.store.saveNow();
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
