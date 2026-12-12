@@ -190,6 +190,8 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
         // Arriba a la derecha (como en el iPhone): temporizador para dormir y Sonido.
         Row(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             SleepTimerButton(radio)
+            if (!radio) JamButton()
+            if (!radio && !Device.isTv) CastButton()
             if (!radio) Box(Modifier.size(48.dp).tvFocusable(CircleShape, grow = 1.12f) { showSound = true }, Alignment.Center) {
                 Icon(Icons.Filled.Tune, "Sonido", Modifier.size(26.dp), tint = CR.Texto2)
             }

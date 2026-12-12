@@ -531,6 +531,7 @@ struct NowPlayingView: View {
                     Capsule().fill(pal.fg.opacity(0.35)).frame(width: 40, height: 5)
                     HStack {
                         SleepTimerMenu()
+                        if !player.isRadio { JamButton() }
                         Spacer()
                         if !player.isRadio {
                             Button { showSound = true } label: {

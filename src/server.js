@@ -26,6 +26,7 @@ const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
 const mixes = require('./mixes');
+const { Jams } = require('./jam');
 const { Escuchas, summary } = require('./resumen');
 const { Radio } = require('./radio');
 const { Mail } = require('./mail');
@@ -103,6 +104,7 @@ const charts = new Charts({ dataDir: config.dataDir, requests, listas, library, 
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
+const jams = new Jams();
 const lyrics = new Lyrics({ dataDir: config.dataDir });
 const karaoke = new Karaoke({ dataDir: config.dataDir });
 const escuchas = new Escuchas(config.dataDir);
@@ -741,6 +743,7 @@ function publicAllowed(req, p) {
   if (/^\/api\/charts\/[\w-]{1,40}$/.test(p)) return m === 'GET'; // Top 100 (solo nombres y carátulas de internet)
   if (p === '/api/me/resumen') return m === 'GET'; // Tu año en TicoVibes (por internet, solo la música)
   if (p === '/api/me/mixes' || p === '/api/me/autoplay') return m === 'GET'; // mezclas «Para ti» y autoplay (solo música)
+  if (p === '/api/jam' || /^\/api\/jam\/\d{4}(\/(join|leave|state|add))?$/.test(p)) return true; // Escuchar juntos
   const played = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (played) { const it = library.items.get(played[1]); return !!it && it.kind === 'audio'; }
   const id = /^\/(?:stream|art|api\/info|api\/progress|api\/lyrics)\/([a-f0-9]{16})$/.exec(p);
@@ -1208,17 +1211,35 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   // Playlists de cada usuario. Lo que se agrega a una playlist también entra a su biblioteca (como Apple Music).
   const audioIds = (list) => [].concat(list || []).filter((id) => { const it = library.items.get(id); return it && it.kind === 'audio'; });
-  if (p === '/api/me/playlists' && req.method === 'GET') return sendJSON(res, 200, { playlists: personal.playlists(user.id) });
+  // Las suyas y las que otras personas de la casa compartieron (cualquiera les agrega canciones).
+  const nameOf = (id) => { const u = users.get(id); return u ? u.name : ''; };
+  const names = (pl) => (pl.addedBy ? { ...pl, addedByName: Object.fromEntries(Object.entries(pl.addedBy).map(([k, v]) => [k, nameOf(v)])) } : pl);
+  const withOwner = (pl) => names({ ...pl, ownerName: nameOf(pl.owner) });
+  if (p === '/api/me/playlists' && req.method === 'GET') {
+    return sendJSON(res, 200, { playlists: personal.playlists(user.id).map(names), shared: personal.sharedPlaylists(user.id).map(withOwner) });
+  }
   if (p === '/api/me/playlists' && req.method === 'POST') {
     const body = await readBody(req).catch(() => ({}));
     try {
       const songs = audioIds(body.songs);
-      const pl = personal.createPlaylist(user.id, { name: body.name, songs }, crypto.randomBytes(6).toString('hex'));
+      const pl = personal.createPlaylist(user.id, { name: body.name, songs, shared: !!body.shared }, crypto.randomBytes(6).toString('hex'));
       if (songs.length) personal.changeSongs(user.id, { add: songs });
       return sendJSON(res, 200, pl);
     } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   m = /^\/api\/me\/playlists\/([a-f0-9]{12})$/.exec(p);
+  const sharedOther = m && !personal.playlists(user.id).some((x) => x.id === m[1]) ? personal.findPlaylist(m[1]) : null;
+  if (sharedOther && sharedOther.pl.shared && sharedOther.ownerId !== user.id) {
+    if (req.method === 'GET') return sendJSON(res, 200, withOwner({ ...sharedOther.pl, owner: sharedOther.ownerId }));
+    if (req.method === 'PUT' || req.method === 'POST') {
+      const body = await readBody(req).catch(() => ({}));
+      try {
+        const add = audioIds(body.add);
+        return sendJSON(res, 200, withOwner(personal.changeShared(user.id, m[1], { add, remove: body.remove || [], songs: body.songs })));
+      } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+    }
+    if (req.method === 'DELETE') return sendJSON(res, 403, { error: 'Solo quien la creó puede borrarla' });
+  }
   if (m && req.method === 'GET') {
     try { return sendJSON(res, 200, personal.playlist(user.id, m[1])); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
@@ -1226,7 +1247,8 @@ async function handle(req, res, { publicMode = false } = {}) {
     const body = await readBody(req).catch(() => ({}));
     try {
       const add = audioIds(body.add);
-      const pl = personal.changePlaylist(user.id, m[1], { name: body.name, add, remove: body.remove || [], songs: body.songs });
+      const pl = personal.changePlaylist(user.id, m[1], { name: body.name, add, remove: body.remove || [], songs: body.songs,
+        shared: body.shared === undefined ? undefined : !!body.shared });
       if (add.length) personal.changeSongs(user.id, { add });
       return sendJSON(res, 200, pl);
     } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
@@ -1293,6 +1315,38 @@ async function handle(req, res, { publicMode = false } = {}) {
     const out = summary({ escuchas, userId: user.id, year, items: library.items, radio,
       progress: publicMode ? null : meta.progressFor(user.id) });
     return sendJSON(res, 200, { ...out, years });
+  }
+  // ----- Escuchar juntos (Jam) -----
+  if (p === '/api/jam' && req.method === 'GET') {
+    const mine = jams.of(user.id);
+    return sendJSON(res, 200, { mine: mine ? jams.view(mine) : null, open: jams.list().filter((j) => !mine || j.code !== mine.code) });
+  }
+  if (p === '/api/jam' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    return sendJSON(res, 200, jams.start(user, body));
+  }
+  m = /^\/api\/jam\/(\d{4})(?:\/(join|leave|state|add))?$/.exec(p);
+  if (m) {
+    try {
+      if (!m[2] && req.method === 'GET') {
+        const v = url.searchParams.get('v');
+        const s = jams.sessions.get(m[1]);
+        if (!s) return sendJSON(res, 200, { code: m[1], ended: true });
+        if (v == null) return sendJSON(res, 200, jams.view(s));
+        let closed = false;
+        req.on('close', () => { closed = true; });
+        const out = await jams.wait(m[1], v);
+        if (!closed) sendJSON(res, 200, out);
+        return;
+      }
+      if (req.method === 'POST') {
+        const body = await readBody(req).catch(() => ({}));
+        if (m[2] === 'join') return sendJSON(res, 200, jams.join(user, m[1]));
+        if (m[2] === 'leave') return sendJSON(res, 200, jams.leave(user, m[1]));
+        if (m[2] === 'add') return sendJSON(res, 200, jams.add(user, m[1], body.ids || body.id));
+        if (m[2] === 'state') return sendJSON(res, 200, jams.update(user, m[1], body));
+      }
+    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   // Mezclas «Para ti» (diarias, Descubrimiento semanal, En repetición, Favoritas olvidadas, Nuevo para ti).
   if (p === '/api/me/mixes' && req.method === 'GET') {

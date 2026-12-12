@@ -269,17 +269,21 @@ class Api(serverUrl: String, private val password: String, private val token: St
             .optJSONArray("songs").strings().toSet()
 
     // ----- Playlists de cada usuario -----
-    suspend fun playlists(): List<Playlist> {
-        val a = getJson("/api/me/playlists").optJSONArray("playlists") ?: return emptyList()
-        return (0 until a.length()).map { Playlist.fromJson(a.getJSONObject(it)) }
+    suspend fun playlists(): List<Playlist> = allPlaylists().first
+    /** Las propias y las que otras personas comparten con la casa (en esas todos pueden agregar). */
+    suspend fun allPlaylists(): Pair<List<Playlist>, List<Playlist>> {
+        val j = getJson("/api/me/playlists")
+        fun list(k: String) = j.optJSONArray(k).let { a -> (0 until (a?.length() ?: 0)).map { Playlist.fromJson(a!!.getJSONObject(it)) } }
+        return list("playlists") to list("shared")
     }
     suspend fun createPlaylist(name: String, songs: List<String> = emptyList()): Playlist =
         Playlist.fromJson(JSONObject(request("/api/me/playlists", "POST", JSONObject().put("name", name).put("songs", JSONArray(songs)))))
     /** name: nombre nuevo. add: al final. remove: quitar. order: el orden completo nuevo. */
     suspend fun changePlaylist(id: String, name: String? = null, add: List<String> = emptyList(), remove: List<String> = emptyList(),
-                               order: List<String>? = null): Playlist {
+                               order: List<String>? = null, shared: Boolean? = null): Playlist {
         val body = JSONObject().put("add", JSONArray(add)).put("remove", JSONArray(remove))
         if (name != null) body.put("name", name)
+        if (shared != null) body.put("shared", shared)
         if (order != null) body.put("songs", JSONArray(order))
         return Playlist.fromJson(JSONObject(request("/api/me/playlists/$id", "PUT", body)))
     }
@@ -292,6 +296,55 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun autoplay(seeds: List<String>, exclude: List<String>): List<String> =
         getJson("/api/me/autoplay?seed=${seeds.take(5).joinToString(",")}&exclude=${exclude.takeLast(300).joinToString(",")}")
             .optJSONArray("songs").strings()
+
+    /** Mezclas «Para ti» que arma el servidor (Mezcla diaria, Descubrimiento semanal, En repetición…). */
+    data class Mix(val id: String, val kind: String?, val name: String, val subtitle: String?, val songs: List<String>, val cover: List<String>)
+    suspend fun mixes(): List<Mix> {
+        val a = getJson("/api/me/mixes").optJSONArray("mixes")
+        return (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { o ->
+            Mix(o.optString("id"), o.optString("kind").ifEmpty { null }, o.optString("name"), o.optString("subtitle").ifEmpty { null },
+                o.optJSONArray("songs").strings(), o.optJSONArray("cover").strings()) } }
+    }
+
+    // ----- Escuchar juntos (como Jam de Spotify) -----
+    data class JamMember(val userId: String, val name: String)
+    data class JamState(
+        val code: String, val hostId: String?, val hostName: String?, val version: Int, val ended: Boolean,
+        val members: List<JamMember>, val queue: List<String>, val index: Int, val current: String?,
+        val position: Double, val playing: Boolean,
+    ) {
+        companion object {
+            fun fromJson(o: JSONObject): JamState {
+                val m = o.optJSONArray("members")
+                val q = o.optJSONArray("queue")
+                return JamState(o.optString("code"), o.optString("hostId").ifEmpty { null }, o.optString("hostName").ifEmpty { null },
+                    o.optInt("version", -1), o.optBoolean("ended"),
+                    (0 until (m?.length() ?: 0)).map { i -> m!!.getJSONObject(i).let { JamMember(it.optString("userId"), it.optString("name")) } },
+                    (0 until (q?.length() ?: 0)).map { q!!.optString(it) }, o.optInt("index"),
+                    if (o.isNull("current")) null else o.optString("current").ifEmpty { null },
+                    o.optDouble("position", 0.0).let { if (it.isNaN()) 0.0 else it }, o.optBoolean("playing"))
+            }
+        }
+    }
+    private fun jamBody(queue: List<String>, index: Int, position: Double, playing: Boolean) =
+        JSONObject().put("queue", JSONArray(queue)).put("index", index).put("position", position).put("playing", playing)
+    /** La sesión en la que ya está esta persona (si hay) y las abiertas en la casa. */
+    suspend fun jams(): Pair<JamState?, List<JamState>> {
+        val j = getJson("/api/jam")
+        val mine = j.optJSONObject("mine")?.let { JamState.fromJson(it) }
+        val a = j.optJSONArray("open")
+        return mine to (0 until (a?.length() ?: 0)).map { JamState.fromJson(a!!.getJSONObject(it)) }
+    }
+    suspend fun jamStart(queue: List<String>, index: Int, position: Double, playing: Boolean) =
+        JamState.fromJson(JSONObject(request("/api/jam", "POST", jamBody(queue, index, position, playing))))
+    suspend fun jamJoin(code: String) = JamState.fromJson(JSONObject(request("/api/jam/$code/join", "POST", JSONObject())))
+    suspend fun jamLeave(code: String) { runCatching { request("/api/jam/$code/leave", "POST", JSONObject()) } }
+    suspend fun jamUpdate(code: String, queue: List<String>, index: Int, position: Double, playing: Boolean) =
+        JamState.fromJson(JSONObject(request("/api/jam/$code/state", "POST", jamBody(queue, index, position, playing))))
+    suspend fun jamAdd(code: String, ids: List<String>) =
+        JamState.fromJson(JSONObject(request("/api/jam/$code/add", "POST", JSONObject().put("ids", JSONArray(ids)))))
+    /** Espera hasta 25 s a que cambie algo en la sesión (el servidor contesta apenas alguien hace algo). */
+    suspend fun jamWait(code: String, version: Int) = JamState.fromJson(getJson("/api/jam/$code?v=$version"))
 
     /** Tu año en TicoVibes: resumen anual de lo que escuchó este usuario (el JSON tal cual del servidor). */
     suspend fun resumen(year: Int? = null): JSONObject = getJson(if (year == null) "/api/me/resumen" else "/api/me/resumen?year=$year")

@@ -582,3 +582,6 @@ dialog h3 { margin: 0 0 8px; }
 .eq-bands { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; margin: 12px 0 4px; height: 170px; }
 .eq-band { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
 .eq-band input[type=range] { writing-mode: vertical-lr; direction: rtl; flex: 1; width: 22px; accent-color: var(--accent); }
+.jam-code { font-size: 44px; font-weight: 800; letter-spacing: 10px; color: var(--accent); margin: 4px 0 12px; }
+.jam-dialog .secondary, .jam-dialog .primary { display: block; width: 100%; margin-top: 8px; }
+.jam-input { width: 90px; font-size: 18px; letter-spacing: 4px; }

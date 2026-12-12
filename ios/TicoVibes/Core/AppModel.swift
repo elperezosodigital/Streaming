@@ -37,6 +37,8 @@ final class AppModel {
     private(set) var myLibrary: Library = .empty
     /// Playlists de este usuario (la que se tocó de último va primero).
     var playlists: [Playlist] = []
+    /// Playlists que otras personas de la casa compartieron (cualquiera les agrega canciones).
+    var sharedPlaylists: [Playlist] = []
     /// Canciones esperando que se elija a qué playlist van (abre la hoja "Agregar a una playlist").
     var playlistPick: PlaylistPick?
     /// Perfil (se abre con la foto arriba a la derecha).
@@ -223,6 +225,7 @@ final class AppModel {
         progress = [:]
         mySongs = []
         playlists = []
+        sharedPlaylists = []
         ud.removeObject(forKey: "user")
     }
 
@@ -247,7 +250,8 @@ final class AppModel {
             let (resp, data) = try await api.library()
             library = Library(response: resp)
             if let mine = try? await api.myMusic() { mySongs = mine }
-            if let pls = try? await api.playlists() { playlists = pls }
+            if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
+            await JamClient.shared.resume()
             if !away { try? data.write(to: Self.libraryCache, options: .atomic) } // afuera solo llega la música
             TicoShortcuts.updateAppShortcutParameters()
             await flushPendingProgress()
@@ -286,22 +290,31 @@ final class AppModel {
         if !songs.isEmpty, let mine = try? await api.myMusic() { mySongs = mine }
         return p
     }
-    func changePlaylist(_ id: String, name: String? = nil, add: [String] = [], remove: [String] = [], order: [String]? = nil) async {
+    func changePlaylist(_ id: String, name: String? = nil, add: [String] = [], remove: [String] = [], order: [String]? = nil,
+                        shared: Bool? = nil) async {
+        // Compartida por otra persona: se cambia en el servidor y se vuelve a leer.
+        if !playlists.contains(where: { $0.id == id }), sharedPlaylists.contains(where: { $0.id == id }) {
+            _ = try? await api.changePlaylist(id, add: add, remove: remove, order: order)
+            if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
+            if !add.isEmpty, let mine = try? await api.myMusic() { mySongs = mine }
+            return
+        }
         // Se ve al instante; si el servidor no contesta, se vuelve a lo que tiene él.
         if let i = playlists.firstIndex(where: { $0.id == id }) {
             var p = playlists[i]
             if let name { p.name = name }
+            if let shared { p.shared = shared }
             var list = order ?? p.songs
             list.removeAll { remove.contains($0) }
             for a in add where !list.contains(a) { list.append(a) }
             p.songs = list
             playlists[i] = p
         }
-        if let p = try? await api.changePlaylist(id, name: name, add: add, remove: remove, order: order) {
+        if let p = try? await api.changePlaylist(id, name: name, add: add, remove: remove, order: order, shared: shared) {
             playlists.removeAll { $0.id == p.id }
             playlists.insert(p, at: 0)
             if !add.isEmpty, let mine = try? await api.myMusic() { mySongs = mine }
-        } else if let pls = try? await api.playlists() { playlists = pls }
+        } else if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
     }
     func deletePlaylist(_ id: String) async {
         playlists.removeAll { $0.id == id }

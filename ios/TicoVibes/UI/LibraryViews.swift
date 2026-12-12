@@ -18,6 +18,7 @@ extension View {
                 }
             }
             .navigationDestination(for: PlaylistRef.self) { PlaylistView(id: $0.id) }
+            .navigationDestination(for: Api.Mix.self) { MixView(mix: $0) }
             .navigationDestination(for: MusicList.self) { list in
                 let mine = AppModel.shared.myLibrary
                 switch list {
@@ -363,6 +364,7 @@ struct ExploreSections: View {
                                 in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .padding(.horizontal)
                 }
+                MixesRow()
                 if let d = data {
                     let newest = d.newest.compactMap { lib.item($0) ?? vlib.item($0) }
                     let newAlbums = albums(newest.filter { $0.isAudio }.map(\.id))

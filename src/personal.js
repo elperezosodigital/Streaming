@@ -18,6 +18,14 @@ function cleanName(name) {
   return n;
 }
 
+// Quién agregó cada canción (en las compartidas se muestra «agregada por …»).
+function noteAdded(pl, userId, add) {
+  const ids = [].concat(add || []).filter(isId).filter((x) => !pl.songs.includes(x));
+  if (!ids.length) return;
+  pl.addedBy = pl.addedBy || {};
+  for (const x of ids) pl.addedBy[x] = userId;
+}
+
 class Personal {
   constructor(dataDir) {
     this.store = new JsonStore(path.join(dataDir, 'personal.json'));
@@ -51,21 +59,24 @@ class Personal {
     if (!pl) throw Object.assign(new Error('No existe esa playlist'), { status: 404 });
     return pl;
   }
-  createPlaylist(userId, { name, songs = [] } = {}, newId) {
+  createPlaylist(userId, { name, songs = [], shared = false } = {}, newId) {
     const d = this.of(userId);
     if (d.playlists.length >= MAX_PLAYLISTS) throw Object.assign(new Error('Ya tiene demasiadas playlists'), { status: 400 });
     const now = Date.now();
     const pl = { id: newId, name: cleanName(name), songs: uniqIds(songs), createdAt: now, updatedAt: now };
+    if (shared) pl.shared = true;
     d.playlists = [pl, ...d.playlists];
     this.put(userId, d);
     return pl;
   }
   // name: cambia el nombre. add: al final. remove: quita. songs: orden nuevo completo (para reordenar).
-  changePlaylist(userId, id, { name, add = [], remove = [], songs } = {}) {
+  changePlaylist(userId, id, { name, add = [], remove = [], songs, shared } = {}) {
     const d = this.of(userId);
     const pl = d.playlists.find((x) => x.id === id);
     if (!pl) throw Object.assign(new Error('No existe esa playlist'), { status: 404 });
     if (name !== undefined) pl.name = cleanName(name);
+    if (shared !== undefined) { if (shared) pl.shared = true; else delete pl.shared; }
+    noteAdded(pl, userId, add);
     let list = Array.isArray(songs) ? uniqIds(songs) : pl.songs;
     const out = new Set([].concat(remove).filter(isId));
     list = list.filter((x) => !out.has(x));
@@ -76,6 +87,40 @@ class Personal {
     this.put(userId, d);
     return pl;
   }
+  // ---------- Playlists compartidas (como las colaborativas de Spotify) ----------
+  // El dueño marca la playlist como compartida: toda la casa la ve y cualquiera agrega, quita o reordena
+  // canciones. Solo el dueño le cambia el nombre, la deja de compartir o la borra.
+  sharedPlaylists(exceptUserId) {
+    const out = [];
+    for (const u of this.everyone()) {
+      if (u.userId === exceptUserId) continue;
+      for (const pl of u.playlists || []) if (pl.shared) out.push({ ...pl, owner: u.userId });
+    }
+    return out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+  findPlaylist(id) {
+    for (const u of this.everyone()) {
+      const pl = (u.playlists || []).find((x) => x.id === id);
+      if (pl) return { ownerId: u.userId, pl };
+    }
+    return null;
+  }
+  // Otra persona cambia las canciones de una playlist compartida.
+  changeShared(byUserId, id, { add = [], remove = [], songs } = {}) {
+    const found = this.findPlaylist(id);
+    if (!found || !found.pl.shared) throw Object.assign(new Error('No existe esa playlist'), { status: 404 });
+    const d = this.of(found.ownerId);
+    const pl = d.playlists.find((x) => x.id === id);
+    noteAdded(pl, byUserId, add);
+    let list = Array.isArray(songs) ? uniqIds(songs) : pl.songs;
+    const out = new Set([].concat(remove).filter(isId));
+    list = list.filter((x) => !out.has(x));
+    pl.songs = uniqIds([...list, ...[].concat(add)]);
+    pl.updatedAt = Date.now();
+    this.put(found.ownerId, d);
+    return { ...pl, owner: found.ownerId };
+  }
+
   deletePlaylist(userId, id) {
     const d = this.of(userId);
     const before = d.playlists.length;

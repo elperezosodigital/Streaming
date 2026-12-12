@@ -382,7 +382,9 @@ async function load() {
   if (radioTab) radioTab.hidden = state.noRadio;
   const mine = await fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] }));
   state.mySongs = new Set(mine.songs || []);
-  state.playlists = (await fetch('/api/me/playlists').then((r) => r.json()).catch(() => ({}))).playlists || [];
+  const pls = await fetch('/api/me/playlists').then((r) => r.json()).catch(() => ({}));
+  state.playlists = pls.playlists || [];
+  state.sharedPlaylists = pls.shared || [];
   if (state.publicMode && !PUBLIC_VIEWS.includes(route().view)) { location.hash = '#/explorar'; return; }
   state.requestsPending = lib.requestsPending || 0;
   // Primera vez, sin bibliotecas: ir directo a crearlas (como el asistente de Jellyfin).
@@ -612,6 +614,8 @@ async function renderExplore(main) {
   const data = await fetch('/api/explore').then((r) => r.json()).catch(() => null);
   if (route().view !== 'explorar' && route().view !== '') return;
   if (!data) { main.append(el('p', { class: 'card-sub' }, 'No se pudo cargar Explorar.')); return; }
+  await renderMixesRow(main);
+  if (route().view !== 'explorar' && route().view !== '') return;
   const albums = musicLibrary();
   const albumOf = new Map();
   for (const al of albums) for (const s of al.songs) albumOf.set(s.id, al);
@@ -914,6 +918,7 @@ function renderMusic(main, q, sub, arg) {
   if (sub === 'album') return renderAlbum(body, all.find((a) => a.key === arg));
   if (sub === 'playlists') return renderPlaylists(body, q);
   if (sub === 'playlist') return renderPlaylist(body, arg);
+  if (sub === 'mezcla') return renderMix(body, arg);
   if (sub === 'artista') return renderArtist(body, arg, all);
   if (sub === 'genero') {
     body.append(el('h2', { class: 'music-h' }, arg));
@@ -1586,7 +1591,7 @@ async function playlistCall(method, url, body) {
     .then(async (x) => ({ ok: x.ok, ...(await x.json().catch(() => ({}))) })).catch(() => ({ ok: false, error: 'No hay conexión con el servidor' }));
   if (!r.ok) { alert(r.error || 'No se pudo guardar la playlist'); return null; }
   const all = await fetch('/api/me/playlists').then((x) => x.json()).catch(() => null);
-  if (all && all.playlists) state.playlists = all.playlists;
+  if (all && all.playlists) { state.playlists = all.playlists; state.sharedPlaylists = all.shared || []; }
   const mine = await fetch('/api/me/music').then((x) => x.json()).catch(() => null);
   if (mine && mine.songs) state.mySongs = new Set(mine.songs);
   return r;
@@ -1624,6 +1629,19 @@ function renderPlaylists(body, q) {
       if (pl) location.hash = `#/musica/playlist/${pl.id}`;
     } }, '+ Nueva playlist'))));
   const list = (state.playlists || []).filter((pl) => !q || matches(q, pl.name));
+  const shared = (state.sharedPlaylists || []).filter((pl) => !q || matches(q, pl.name));
+  if (shared.length) {
+    // Playlists que otras personas de la casa compartieron: cualquiera les agrega canciones.
+    const g = el('div', { class: 'grid square' });
+    for (const pl of shared) {
+      g.append(activate(el('div', { class: 'card album-card' }, playlistCover(pl, byId),
+        el('div', { class: 'card-title' }, '👥 ', pl.name),
+        el('div', { class: 'card-sub' }, `De ${pl.ownerName || 'otra persona'} · ${plural(playlistSongs(pl, byId).length, 'canción', 'canciones')}`)),
+      () => { location.hash = `#/musica/playlist/${pl.id}`; }));
+    }
+    if (list.length) body.append(el('h3', { class: 'row-title' }, 'Mis playlists'));
+    queueMicrotask(() => body.append(el('h3', { class: 'row-title' }, 'Compartidas en la casa'), g));
+  }
   if (!list.length) {
     body.append(q ? el('p', { class: 'card-sub' }, `Nada coincide con “${state.query.trim()}”.`)
       : el('div', { class: 'empty-lib' }, el('h3', {}, 'Todavía no tiene playlists'),
@@ -1633,7 +1651,7 @@ function renderPlaylists(body, q) {
   const grid = el('div', { class: 'grid square' });
   for (const pl of list) {
     grid.append(activate(el('div', { class: 'card album-card' }, playlistCover(pl, byId),
-      el('div', { class: 'card-title' }, pl.name),
+      el('div', { class: 'card-title' }, pl.shared ? '👥 ' : '', pl.name),
       el('div', { class: 'card-sub' }, plural(playlistSongs(pl, byId).length, 'canción', 'canciones'))),
     () => { location.hash = `#/musica/playlist/${pl.id}`; }));
   }
@@ -1641,8 +1659,10 @@ function renderPlaylists(body, q) {
 }
 
 function renderPlaylist(body, id) {
-  const pl = (state.playlists || []).find((x) => x.id === id);
+  const own = (state.playlists || []).find((x) => x.id === id);
+  const pl = own || (state.sharedPlaylists || []).find((x) => x.id === id);
   if (!pl) { body.append(el('p', {}, 'Playlist no encontrada.')); return; }
+  const by = (sid) => { const n = pl.addedByName && pl.addedByName[sid]; return n && n !== (state.me && state.me.name) ? n : null; };
   const byId = songById();
   const songs = playlistSongs(pl, byId);
   const total = songs.reduce((t, s) => t + (s.duration || 0), 0);
@@ -1651,11 +1671,14 @@ function renderPlaylist(body, id) {
     el('div', { class: 'album-hero-art' }, playlistCover(pl, byId)),
     el('div', { class: 'album-hero-info' },
       el('h2', {}, pl.name),
-      el('div', { class: 'card-sub' }, [plural(songs.length, 'canción', 'canciones'), total ? fmtDuration(total) : ''].filter(Boolean).join(' · ')),
+      el('div', { class: 'card-sub' }, [own ? (pl.shared ? '👥 Compartida con la casa' : '') : `👥 Playlist de ${pl.ownerName || 'otra persona'} · todos pueden agregar`,
+        plural(songs.length, 'canción', 'canciones'), total ? fmtDuration(total) : ''].filter(Boolean).join(' · ')),
       el('div', { class: 'music-actions' },
         el('button', { class: 'primary', disabled: !songs.length, onclick: () => playItem(songs[0], songs) }, '▶ Reproducir'),
         el('button', { class: 'secondary', disabled: !songs.length, onclick: () => shufflePlay(songs) }, '⤮ Aleatorio')),
-      el('div', { class: 'playlist-tools' },
+      !own ? null : el('div', { class: 'playlist-tools' },
+        el('button', { class: 'link-btn', title: 'Como las colaborativas de Spotify: toda la casa la ve y le agrega canciones',
+          onclick: () => save({ shared: !pl.shared }) }, pl.shared ? '👥 Dejar de compartir' : '👥 Compartir con la casa'),
         el('button', { class: 'link-btn', onclick: () => {
           const name = prompt('Nombre de la playlist:', pl.name);
           if (name !== null && name.trim() && name.trim() !== pl.name) save({ name: name.trim() });
@@ -1669,6 +1692,13 @@ function renderPlaylist(body, id) {
     return;
   }
   body.append(songTable(songs, { showAlbum: true, onRemove: (s) => save({ remove: [s.id] }) }));
+  if (pl.shared && pl.addedByName) {
+    // Quién agregó cada canción (como en Spotify).
+    for (const row of body.querySelectorAll('.song[data-id]')) {
+      const u = by(row.dataset.id);
+      if (u) row.querySelector('.song-title').append(el('span', { class: 'song-artist' }, `Agregada por ${u}`));
+    }
+  }
 }
 
 // Elegir a qué playlist agregar una o varias canciones (o crear una nueva con ellas).
@@ -1683,7 +1713,13 @@ function openAddToPlaylist(ids) {
       const pl = await newPlaylist(ids);
       if (pl) { close(); render(); }
     }));
-    for (const pl of state.playlists || []) {
+    if (jam.code) {
+      list.append(activate(el('div', { class: 'playlist-pick-row new' }, el('div', { class: 'thumb' }, '👥'), el('strong', {}, 'Agregar a Escuchar juntos')), async () => {
+        await jamCall(`/api/jam/${jam.code}/add`, { ids });
+        close();
+      }));
+    }
+    for (const pl of [...(state.playlists || []), ...(state.sharedPlaylists || [])]) {
       const has = ids.every((x) => pl.songs.includes(x));
       list.append(activate(el('div', { class: 'playlist-pick-row' }, playlistCover(pl, byId),
         el('span', {}, el('strong', {}, pl.name), el('span', { class: 'card-sub' }, has ? ' · ya está' : ` · ${plural(pl.songs.length, 'canción', 'canciones')}`))),
@@ -3352,3 +3388,173 @@ $('#search').addEventListener('input', (e) => {
 
 if (!location.hash) history.replaceState(null, '', '#/explorar');
 load();
+
+// ---------- Para ti: mezclas que se arman solas (como Apple Music y Spotify) ----------
+// Diarias (una por cada gusto), Descubrimiento semanal, En repetición, Favoritas olvidadas y Nuevo para ti.
+async function loadMixes(force) {
+  if (!force && state.mixes && Date.now() - state.mixesAt < 10 * 60000) return state.mixes;
+  const r = await fetch('/api/me/mixes').then((x) => x.json()).catch(() => null);
+  state.mixes = (r && r.mixes) || [];
+  state.mixesAt = Date.now();
+  return state.mixes;
+}
+function mixCover(mix) {
+  const ids = (mix.cover || []).filter((id) => state.byId.has(id));
+  if (ids.length < 4) return thumb(ids[0] ? `/art/${ids[0]}` : null, '♪');
+  return el('div', { class: 'thumb playlist-mosaic' }, ...ids.slice(0, 4).map((id) => el('img', { src: `/art/${id}`, alt: '', loading: 'lazy' })));
+}
+async function renderMixesRow(main) {
+  const mixes = await loadMixes();
+  if (!mixes.length) return;
+  main.append(el('h2', { class: 'row-title' }, 'Para ti'));
+  const row = el('div', { class: 'grid square' });
+  for (const m of mixes) {
+    row.append(activate(el('div', { class: 'card album-card mix-card' }, mixCover(m),
+      el('div', { class: 'card-title' }, m.name), el('div', { class: 'card-sub' }, m.subtitle || '')),
+    () => { location.hash = `#/musica/mezcla/${m.id}`; }));
+  }
+  main.append(row);
+}
+async function renderMix(body, id) {
+  const mixes = await loadMixes();
+  const m = mixes.find((x) => x.id === id);
+  if (!m) { body.append(el('p', {}, 'Esta mezcla ya cambió. Vuelva a Explorar para ver las de hoy.')); return; }
+  const songs = m.songs.map((x) => state.byId.get(x)).filter((x) => x && x.kind === 'audio');
+  const total = songs.reduce((t, s) => t + (s.duration || 0), 0);
+  body.append(el('div', { class: 'album-hero' },
+    el('div', { class: 'album-hero-art' }, mixCover(m)),
+    el('div', { class: 'album-hero-info' },
+      el('div', { class: 'card-sub' }, 'Para ti'),
+      el('h2', {}, m.name),
+      el('div', { class: 'card-sub' }, [m.subtitle, plural(songs.length, 'canción', 'canciones'), total ? fmtDuration(total) : ''].filter(Boolean).join(' · ')),
+      el('div', { class: 'music-actions' },
+        el('button', { class: 'primary', disabled: !songs.length, onclick: () => { $('#shuffle').checked = false; syncMiniButtons(); playItem(songs[0], songs); } }, '▶ Reproducir'),
+        el('button', { class: 'secondary', disabled: !songs.length, onclick: () => shufflePlay(songs) }, '⤮ Aleatorio'),
+        el('button', { class: 'secondary', disabled: !songs.length, onclick: async () => {
+          const pl = await newPlaylist(songs.map((s) => s.id));
+          if (pl) location.hash = `#/musica/playlist/${pl.id}`;
+        } }, '+ Guardar como playlist')))));
+  body.append(songTable(songs, { showAlbum: true }));
+}
+
+// ---------- Escuchar juntos (como Jam de Spotify o SharePlay) ----------
+// Cada aparato toca la música por su cuenta y sigue lo que dice el servidor: la misma canción, en el mismo
+// segundo, en pausa o sonando. Cualquiera pone pausa, salta, elige otra canción o agrega a la fila.
+const jam = { code: null, view: null, version: -1, applying: 0, loop: 0 };
+async function jamCall(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
+    .then(async (x) => ({ ok: x.ok, ...(await x.json().catch(() => ({}))) })).catch(() => ({ ok: false, error: 'No hay conexión con el servidor' }));
+  if (!r.ok) { alert(r.error || 'No se pudo'); return null; }
+  if (r.code && !r.ended) jamFollow(r);
+  return r;
+}
+function jamState() {
+  const songs = state.queue.filter((x) => x.kind === 'audio');
+  const cur = state.current && state.current.kind === 'audio' ? state.current : null;
+  return { queue: songs.map((x) => x.id), index: cur ? Math.max(0, songs.findIndex((x) => x.id === cur.id)) : 0,
+    position: cur ? audio.currentTime : 0, playing: cur ? !audio.paused : false };
+}
+function jamStart() { return jamCall('/api/jam', jamState()); }
+function jamJoin(code) { return jamCall(`/api/jam/${code}/join`); }
+async function jamLeave() {
+  const code = jam.code;
+  jamStop();
+  if (code) await fetch(`/api/jam/${code}/leave`, { method: 'POST' }).catch(() => {});
+}
+function jamStop() { jam.code = null; jam.view = null; jam.loop++; syncJamButton(); }
+function jamFollow(v) {
+  const first = jam.code !== v.code;
+  jam.code = v.code;
+  jamApply(v);
+  if (first) jamListen(++jam.loop);
+  syncJamButton();
+}
+async function jamListen(loop) {
+  while (jam.code && jam.loop === loop) {
+    const v = await fetch(`/api/jam/${jam.code}?v=${jam.version}`).then((r) => r.json()).catch(() => null);
+    if (jam.loop !== loop) return;
+    if (!v) { await new Promise((r) => setTimeout(r, 3000)); continue; }
+    if (v.ended) { jamStop(); $('#mini-artist').textContent = 'Terminó la sesión de Escuchar juntos'; return; }
+    jamApply(v);
+  }
+}
+// Pone este aparato igual que la sesión.
+function jamApply(v) {
+  jam.version = v.version;
+  jam.view = v;
+  syncJamButton();
+  const cur = v.current && state.byId.get(v.current);
+  // La biblioteca todavía no llegó (recién abierta la página): se intenta otra vez en un momento.
+  if (!cur) { if (v.current && !state.byId.size) setTimeout(() => { if (jam.view === v) jamApply(v); }, 1000); return; }
+  jam.applying = Date.now();
+  const pos = v.playing ? v.position + (Date.now() - (v.serverTime || Date.now())) / 1000 : v.position;
+  const seek = () => { if (Math.abs(audio.currentTime - pos) > 1.5) audio.currentTime = Math.max(0, pos); };
+  if (!state.current || state.current.id !== cur.id) {
+    const songs = v.queue.map((x) => state.byId.get(x)).filter((x) => x && x.kind === 'audio');
+    $('#shuffle').checked = false;
+    syncMiniButtons();
+    playItem(cur, songs);
+    audio.addEventListener('loadedmetadata', () => { jam.applying = Date.now(); seek(); if (!v.playing) audio.pause(); }, { once: true });
+  } else {
+    state.queue = v.queue.map((x) => state.byId.get(x)).filter((x) => x && x.kind === 'audio');
+    peek = null;
+    seek();
+  }
+  if (v.playing && audio.paused) audio.play().catch(() => {});
+  if (!v.playing && !audio.paused) audio.pause();
+}
+// Lo que hace la persona en este aparato se manda a los demás (lo que llega de la sesión no se reenvía).
+let jamPushTimer = null;
+function jamPush() {
+  if (!jam.code || Date.now() - jam.applying < 1500) return;
+  clearTimeout(jamPushTimer);
+  jamPushTimer = setTimeout(() => {
+    fetch(`/api/jam/${jam.code}/state`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(jamState()) })
+      .then((r) => r.json()).then((v) => { if (v && v.version) { jam.version = v.version; jam.view = v; syncJamButton(); } }).catch(() => {});
+  }, 300);
+}
+for (const ev of ['play', 'pause', 'seeked']) onAudio(ev, jamPush);
+onAudio('playing', () => { if (jam.code && jam.view && state.current && state.current.id !== jam.view.current) jamPush(); });
+function syncJamButton() {
+  const b = $('#m-jam');
+  if (!b) return;
+  b.classList.toggle('on', !!jam.code);
+  b.title = jam.code ? `Escuchando juntos (código ${jam.code}): ${(jam.view && jam.view.members || []).map((m) => m.name).join(', ')}` : 'Escuchar juntos';
+}
+async function openJamDialog() {
+  const dlg = el('dialog', { class: 'radio-dialog jam-dialog' });
+  const close = () => { dlg.close(); dlg.remove(); };
+  const box = el('div', {});
+  const fill = async () => {
+    const r = await fetch('/api/jam').then((x) => x.json()).catch(() => ({ mine: null, open: [] }));
+    if (r.mine && !jam.code) jamFollow(r.mine);
+    const v = jam.code ? (jam.view || r.mine) : null;
+    if (v) {
+      const host = state.me && v.hostId === state.me.id;
+      box.replaceChildren(
+        el('p', { class: 'card-sub' }, 'Código para que se unan desde otro aparato:'),
+        el('div', { class: 'jam-code' }, v.code),
+        el('p', {}, el('strong', {}, 'Escuchando: '), v.members.map((m) => m.name).join(', ')),
+        el('p', { class: 'card-sub' }, 'Todos pueden poner pausa, saltar, elegir otra canción o agregar a la fila (botón + de cada canción).'),
+        el('button', { class: 'secondary', onclick: async () => { await jamLeave(); close(); } }, host ? 'Terminar para todos' : 'Salir'));
+      return;
+    }
+    const code = el('input', { type: 'text', inputmode: 'numeric', maxlength: 4, placeholder: '1234', 'aria-label': 'Código', class: 'jam-input' });
+    const playing = state.current && state.current.kind === 'audio';
+    box.replaceChildren(
+      el('p', { class: 'card-sub' }, 'Escuchen la misma música al mismo tiempo, cada quien en su aparato (aunque estén lejos).'),
+      el('button', { class: 'primary', disabled: !playing, onclick: async () => { if (await jamStart()) fill(); } }, 'Empezar con lo que suena'),
+      playing ? null : el('p', { class: 'card-sub' }, 'Ponga a sonar algo primero.'),
+      ...(r.open || []).map((j) => el('button', { class: 'secondary jam-open', onclick: async () => { if (await jamJoin(j.code)) fill(); } },
+        `Unirse a ${j.hostName} (${j.members.length === 1 ? '1 persona' : `${j.members.length} personas`})`)),
+      el('div', { class: 'sound-row' }, code, el('button', { class: 'secondary', onclick: async () => { if (/^\d{4}$/.test(code.value) && await jamJoin(code.value)) fill(); } }, 'Unirse con código')));
+  };
+  dlg.append(el('h3', {}, 'Escuchar juntos'), box, el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Cerrar')));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+  fill();
+}
+$('#m-sleep').before(el('button', { class: 'icon', id: 'm-jam', title: 'Escuchar juntos', onclick: openJamDialog }, '👥'));
+// Si este usuario ya estaba en una sesión (otra pestaña, recargó la página), sigue en ella.
+fetch('/api/jam').then((r) => (r.ok ? r.json() : null)).then((r) => { if (r && r.mine && !jam.code) jamFollow(r.mine); }).catch(() => {});
