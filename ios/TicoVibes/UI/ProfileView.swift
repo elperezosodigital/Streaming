@@ -44,6 +44,8 @@ struct ProfileView: View {
             }
             .listRowBackground(pal.panel)
 
+            VideoPrefsSection().listRowBackground(pal.panel).foregroundStyle(pal.fg)
+
             Section {
                 HStack {
                     Text("Nombre").foregroundStyle(pal.fg)
@@ -261,4 +263,54 @@ func squareJPEG(_ img: UIImage, side: CGFloat) -> Data? {
                             width: img.size.width * side / s, height: img.size.height * side / s))
     }
     return out.jpegData(compressionQuality: 0.85)
+}
+
+/// «Películas y series»: idioma del audio, subtítulos y cómo se ven, siguiente episodio y saltar intros.
+/// Se guarda en el perfil del servidor (vale igual en la web, Android y la Fire TV).
+struct VideoPrefsSection: View {
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let p = app.videoPrefs
+        func bind<T>(_ key: WritableKeyPath<VideoPrefs, T>) -> Binding<T> {
+            Binding(get: { app.videoPrefs[keyPath: key] }, set: { var n = app.videoPrefs; n[keyPath: key] = $0; app.saveVideoPrefs(n) })
+        }
+        let st = SubtitleStyle(p)
+        return Section {
+            Picker("Idioma del audio", selection: bind(\.audioLang)) {
+                Text("El original").tag("")
+                Text("Español").tag("es"); Text("Inglés").tag("en"); Text("Portugués").tag("pt"); Text("Francés").tag("fr")
+                Text("Italiano").tag("it"); Text("Japonés").tag("ja"); Text("Coreano").tag("ko")
+            }
+            Picker("Subtítulos", selection: bind(\.subLang)) {
+                Text("Si el audio no es español").tag("auto")
+                Text("Siempre en español").tag("es"); Text("Siempre en inglés").tag("en"); Text("Sin subtítulos").tag("off")
+            }
+            Picker("Tamaño de la letra", selection: bind(\.subSize)) {
+                Text("Pequeña").tag("s"); Text("Normal").tag("m"); Text("Grande").tag("l"); Text("Muy grande").tag("xl")
+            }
+            Picker("Color de la letra", selection: bind(\.subColor)) {
+                Text("Blanca").tag("white"); Text("Amarilla").tag("yellow"); Text("Celeste").tag("cyan"); Text("Verde").tag("green")
+            }
+            Picker("Fondo", selection: bind(\.subBg)) {
+                Text("Sombra").tag("shadow"); Text("Caja oscura").tag("box"); Text("Nada").tag("none")
+            }
+            Text("Así se ven tus subtítulos")
+                .font(.system(size: st.size, weight: .semibold))
+                .foregroundStyle(st.color)
+                .shadow(color: st.shadow ? .black : .clear, radius: 2)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Color.black.opacity(st.box ? 0.75 : 0), in: RoundedRectangle(cornerRadius: 6))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(LinearGradient(colors: [Color(red: 0.2, green: 0.2, blue: 0.33), Color(red: 0.33, green: 0.2, blue: 0.2)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 8))
+            Toggle("Siguiente episodio solo", isOn: bind(\.autoNext)).tint(pal.accent)
+            Toggle("Saltar las intros solo", isOn: bind(\.autoSkipIntro)).tint(pal.accent)
+        } header: {
+            Text("Películas y series")
+        } footer: {
+            Text("En los créditos sale el siguiente episodio con una cuenta de 10 segundos. Se guarda en tu perfil: vale para la web, Android y la Fire TV.")
+        }
+    }
 }

@@ -63,7 +63,7 @@ function pickSubtitles(it) {
 let audioPick = 0;
 function currentAudioLang(it) {
   const t = (it.audioTracks || []).find((x) => x.n === audioPick);
-  return t ? t.lang : (it.audioTracks && it.audioTracks[0] && it.audioTracks[0].lang) || null;
+  return t ? t.lang : it.audioLang || null;
 }
 function startAudioFor(it) {
   const tracks = it.audioTracks || [];

@@ -32,6 +32,8 @@ class Meta {
     if (item.kind === 'video') {
       // Idiomas del audio para elegir mientras se ve (solo si hay más de uno).
       const tracks = info.audioTracks || [];
+      // Idioma del audio principal (para decidir si hacen falta subtítulos).
+      item.audioLang = tracks[0] ? lang2(tracks[0].lang) || undefined : undefined;
       item.audioTracks = tracks.length > 1
         ? tracks.map((t) => ({ n: t.n, lang: lang2(t.lang) || t.lang || null, label: trackLabel({ ...t, kind: 'audio' }),
           default: !!t.default }))
