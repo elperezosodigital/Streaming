@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import cr.ticovibes.app.KaraokeMode
 import cr.ticovibes.app.data.Api
 import kotlinx.coroutines.delay
 
@@ -143,6 +144,13 @@ fun TvNowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                         main = true, modifier = Modifier.focusRequester(focus)) { if (playing) player.pause() else player.play() }
                     RoundControl(Icons.Filled.SkipNext, "Siguiente", 50.dp) { player.seekToNext() }
                     if (!radio) RoundControl(Icons.AutoMirrored.Filled.QueueMusic, "A continuación", 50.dp, on = showQueue) { showQueue = !showQueue }
+                    // Karaoke: micrófono para bajar la voz (solo si el servidor lo tiene instalado).
+                    if (!radio && KaraokeMode.available == true) RoundControl(Icons.Filled.Mic, if (KaraokeMode.on) "Apagar karaoke" else "Cantar",
+                        50.dp, on = KaraokeMode.on) { KaraokeMode.setOn(!KaraokeMode.on); if (KaraokeMode.on) { showQueue = false; showLyrics = true } }
+                }
+                if (!radio && id != null) {
+                    LaunchedEffect(id) { KaraokeMode.check(api, id) }
+                    if (KaraokeMode.on) TvVoiceLevel(id)
                 }
             }
             if (side) {
@@ -161,6 +169,23 @@ fun TvNowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** Con el micrófono prendido: la voz del cantante con − y + (el control remoto no tiene barrita), o cuánto falta. */
+@Composable
+private fun TvVoiceLevel(id: String) {
+    Spacer(Modifier.height(14.dp))
+    if (!KaraokeMode.singing) { KaraokeStatusText(KaraokeMode.status[id], Modifier.fillMaxWidth(), big = true); return }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Voz", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.8f))
+        Spacer(Modifier.width(12.dp))
+        RoundControl(Icons.Filled.Remove, "Bajar la voz", 40.dp) { KaraokeMode.setVoice(KaraokeMode.voiceLevel - 0.1f) }
+        Spacer(Modifier.width(10.dp))
+        LinearProgressIndicator(progress = { KaraokeMode.voiceLevel }, color = Color.White, trackColor = Color.White.copy(alpha = 0.25f),
+            modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp)))
+        Spacer(Modifier.width(10.dp))
+        RoundControl(Icons.Filled.Add, "Subir la voz", 40.dp) { KaraokeMode.setVoice(KaraokeMode.voiceLevel + 0.1f) }
     }
 }
 

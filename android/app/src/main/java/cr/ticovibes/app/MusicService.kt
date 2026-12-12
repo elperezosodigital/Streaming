@@ -53,6 +53,7 @@ class MusicService : MediaSessionService() {
         controller?.let { MediaController.releaseFuture(it) }; controller = null
         session?.release(); session = null
         instance?.release(); instance = null
+        KaraokeMode.release()
         super.onDestroy()
     }
 
@@ -93,6 +94,7 @@ class MusicService : MediaSessionService() {
                     instance = p
                     p.addListener(OfflineGuard(app, p))
                     p.addListener(EndlessShuffle(app, p))
+                    KaraokeMode.attach(app, p) // micrófono de la letra: música sin voz + voz aparte
                 }
         }
 
@@ -255,6 +257,8 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
     /** Al pasar a otra canción: si ya está descargada se toca del archivo; sin red se salta lo que no lo está. */
     override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
         if (mediaItem == null || isRadio(mediaItem) || isLocal(mediaItem)) return
+        // Karaoke (música sin voz del servidor): con red se queda así; lo maneja KaraokeMode.
+        if ("/karaoke/" in uriOf(p.currentMediaItem) && online()) return
         val idx = p.currentMediaItemIndex
         if (useLocal(idx)) { p.seekTo(idx, 0L); p.prepare(); return }
         if (!online()) nextLocal(idx)?.let { p.seekTo(it, 0L); p.prepare(); p.play() }
@@ -284,6 +288,7 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
             if (radioRetries++ < 3) main.postDelayed({ p.prepare(); p.play() }, 2000L * radioRetries)
             return
         }
+        if ("/karaoke/" in uri) return // KaraokeMode vuelve a la canción normal
         // Corte de red (o servidor fuera de alcance): seguir con lo descargado en vez de detenerse.
         val network = error.errorCode in 2000..2999 || !online()
         if (!isLocal(item) && network) {
