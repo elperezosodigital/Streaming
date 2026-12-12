@@ -252,6 +252,7 @@ final class AppModel {
             if let mine = try? await api.myMusic() { mySongs = mine }
             if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
             await JamClient.shared.resume()
+            HomePodSiri.saveCatalog() // «Oye Siri, pon … en TicoVibes» en el HomePod
             if !away { try? data.write(to: Self.libraryCache, options: .atomic) } // afuera solo llega la música
             TicoShortcuts.updateAppShortcutParameters()
             await flushPendingProgress()

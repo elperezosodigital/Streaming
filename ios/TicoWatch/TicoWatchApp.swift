@@ -147,9 +147,8 @@ final class WatchServer {
     func streamURL(_ s: WSong) async -> URL? {
         guard let b = await base() else { return nil }
         var c = URLComponents(string: b + "/stream/" + s.id)
-        var q = [URLQueryItem(name: "token", value: PhoneLink.shared.token)]
-        if s.q == "stereo=1" { q.append(URLQueryItem(name: "stereo", value: "1")) }
-        c?.queryItems = q
+        // Siempre la copia AAC estéreo del servidor: pesa mucho menos que el FLAC (LTE) y el reloj la lee seguro.
+        c?.queryItems = [URLQueryItem(name: "token", value: PhoneLink.shared.token), URLQueryItem(name: "stereo", value: "1")]
         return c?.url
     }
 
@@ -195,8 +194,7 @@ final class WatchDownloads {
                 guard let url = await WatchServer.shared.streamURL(s),
                       let (tmp, resp) = try? await URLSession.shared.download(from: url),
                       let http = resp as? HTTPURLResponse, http.statusCode == 200 else { continue }
-                let ext = (http.mimeType ?? "").contains("flac") ? "flac" : (http.mimeType ?? "").contains("mpeg") ? "mp3" : "m4a"
-                let dest = dir.appendingPathComponent(s.id + "." + ext)
+                let dest = dir.appendingPathComponent(s.id + ".m4a")
                 try? FileManager.default.removeItem(at: dest)
                 if (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil { have.insert(s.id) }
             }
