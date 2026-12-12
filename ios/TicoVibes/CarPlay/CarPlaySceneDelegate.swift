@@ -69,7 +69,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let app = AppModel.shared
         let row = { (p: Playlist) -> CPListItem in
             let songs = app.songs(of: p).filter(\.isAudio)
-            return self.folder(p.name, p.ownerName.map { "De \($0)" }, art: songs.first?.id) { [weak self] in self?.showSongs(p.name, songs) }
+            return self.folder(p.name, p.ownerName.map { "De \($0)" }, art: songs.first?.id) { self.showSongs(p.name, songs) }
         }
         var out = [CPListSection(items: app.playlists.map(row), header: "Mis playlists", sectionIndexTitle: nil)]
         if !app.sharedPlaylists.isEmpty {
