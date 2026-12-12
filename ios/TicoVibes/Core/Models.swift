@@ -267,7 +267,7 @@ extension MediaItem {
         needsTranscode = nil; mtime = nil; year = nil; plot = nil; duration = nil; showId = nil; showName = nil
         season = nil; episode = nil; artist = s.tagline; albumArtist = nil; album = "Radio en vivo"; track = nil; disc = nil
         subtitles = nil; genres = s.tags; rating = nil; backdrop = s.logo; width = nil; height = nil; hdr = nil
-        audioCodec = nil; channels = nil; atmos = nil; size = nil
+        audioCodec = nil; channels = nil; atmos = nil; size = nil; intro = nil; credits = nil; audioTracks = nil
     }
     var isRadio: Bool { kind == "radio" }
     var stationId: String { id.hasPrefix("radio:") ? String(id.dropFirst(6)) : id }
