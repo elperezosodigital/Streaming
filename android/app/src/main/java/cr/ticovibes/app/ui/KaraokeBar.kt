@@ -33,7 +33,7 @@ fun PhoneKaraokeBar(api: Api, id: String) {
     Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.size(44.dp).clip(CircleShape).background(if (on) Color.White.copy(alpha = 0.16f) else Color.Transparent)
-                .tvFocusable(CircleShape, grow = 1.1f) { KaraokeMode.setOn(!on) },
+                .tvFocusable(CircleShape, grow = 1.1f) { KaraokeMode.turn(!on) },
             Alignment.Center,
         ) { Icon(Icons.Filled.Mic, if (on) "Apagar karaoke" else "Cantar (bajar la voz)", Modifier.size(26.dp), tint = if (on) CR.Rojo else CR.Blanco.copy(alpha = 0.75f)) }
         Spacer(Modifier.width(12.dp))

@@ -73,7 +73,7 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
     var showLyrics by remember { mutableStateOf(sp.getBoolean("showLyrics", false)) }
     fun setLyrics(on: Boolean) {
         showLyrics = on; sp.edit().putBoolean("showLyrics", on).apply()
-        if (!on) cr.ticovibes.app.KaraokeMode.setOn(false) // al cerrar la letra se apaga el karaoke
+        if (!on) cr.ticovibes.app.KaraokeMode.turn(false) // al cerrar la letra se apaga el karaoke
     }
     val lyricsMode = showLyrics && !showQueue && !radio && id != null
     // La letra se pide apenas cambia la canción: así el botón ya sabe si hay o no.

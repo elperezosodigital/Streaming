@@ -146,7 +146,7 @@ fun TvNowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                     if (!radio) RoundControl(Icons.AutoMirrored.Filled.QueueMusic, "A continuación", 50.dp, on = showQueue) { showQueue = !showQueue }
                     // Karaoke: micrófono para bajar la voz (solo si el servidor lo tiene instalado).
                     if (!radio && KaraokeMode.available == true) RoundControl(Icons.Filled.Mic, if (KaraokeMode.on) "Apagar karaoke" else "Cantar",
-                        50.dp, on = KaraokeMode.on) { KaraokeMode.setOn(!KaraokeMode.on); if (KaraokeMode.on) { showQueue = false; showLyrics = true } }
+                        50.dp, on = KaraokeMode.on) { KaraokeMode.turn(!KaraokeMode.on); if (KaraokeMode.on) { showQueue = false; showLyrics = true } }
                 }
                 if (!radio && id != null) {
                     LaunchedEffect(id) { KaraokeMode.check(api, id) }

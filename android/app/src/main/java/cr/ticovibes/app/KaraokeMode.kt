@@ -96,7 +96,7 @@ object KaraokeMode {
     fun isReady(id: String) = status[id]?.state == "ready"
 
     /** Prende o apaga el micrófono (desde la pantalla de la letra, en el celular o en la tele). */
-    fun setOn(value: Boolean) {
+    fun turn(value: Boolean) {
         if (value == on) return
         on = value
         val id = player?.currentMediaItem?.mediaId
