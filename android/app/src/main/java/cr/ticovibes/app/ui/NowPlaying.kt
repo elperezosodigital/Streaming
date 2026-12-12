@@ -71,7 +71,10 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
     // Letra a pantalla completa (como Apple Music en el iPhone). Queda abierta para las canciones que siguen.
     val sp = remember { ctx.getSharedPreferences("ticovibes", android.content.Context.MODE_PRIVATE) }
     var showLyrics by remember { mutableStateOf(sp.getBoolean("showLyrics", false)) }
-    fun setLyrics(on: Boolean) { showLyrics = on; sp.edit().putBoolean("showLyrics", on).apply() }
+    fun setLyrics(on: Boolean) {
+        showLyrics = on; sp.edit().putBoolean("showLyrics", on).apply()
+        if (!on) cr.ticovibes.app.KaraokeMode.turn(false) // al cerrar la letra se apaga el karaoke
+    }
     val lyricsMode = showLyrics && !showQueue && !radio && id != null
     // La letra se pide apenas cambia la canción: así el botón ya sabe si hay o no.
     LaunchedEffect(id, radio) { if (id != null && !radio) LyricsCache.load(api, id) }
@@ -170,6 +173,8 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                     NowPlayingLibraryButtons(id, title, api)
                 }
                 PhoneLyrics(player, api, id, Modifier.weight(1f).fillMaxWidth())
+                // Micrófono: bajar la voz para cantar encima (si el servidor tiene el karaoke instalado).
+                PhoneKaraokeBar(api, id)
                 controls(false)
             } else if (wide) Row(verticalAlignment = Alignment.CenterVertically) {
                 art(artBig)

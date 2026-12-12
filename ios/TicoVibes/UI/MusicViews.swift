@@ -551,6 +551,8 @@ struct NowPlayingView: View {
                     LyricsView(songId: song.id)
                         .frame(maxHeight: .infinity)
                         .transition(.opacity)
+                    // Micrófono: bajar la voz para cantar encima (si el servidor tiene el karaoke instalado).
+                    KaraokeBar(songId: song.id)
                 } else if showQueue {
                     QueueList().transition(.opacity)
                 } else {
@@ -625,7 +627,7 @@ struct NowPlayingView: View {
                         AirPlayButton(tint: UIColor(pal.fg)).frame(width: 30, height: 30)
                         Spacer()
                     } else {
-                    Button { withAnimation { showLyrics.toggle(); if showLyrics { showQueue = false } } } label: {
+                    Button { withAnimation { showLyrics.toggle(); if showLyrics { showQueue = false } else { player.setKaraoke(false) } } } label: {
                         Image(systemName: lyricsMode ? "quote.bubble.fill" : "quote.bubble")
                             .foregroundStyle(lyricsMode ? pal.accent : pal.fg.opacity(lyricsMissing ? 0.3 : 0.7))
                     }
@@ -642,7 +644,7 @@ struct NowPlayingView: View {
                             .foregroundStyle(player.repeatMode == .off ? pal.fg.opacity(0.7) : pal.accent)
                     }
                     Spacer()
-                    Button { withAnimation { showQueue.toggle(); if showQueue { showLyrics = false } } } label: {
+                    Button { withAnimation { showQueue.toggle(); if showQueue { showLyrics = false; player.setKaraoke(false) } } } label: {
                         Image(systemName: "list.bullet").foregroundStyle(showQueue ? pal.accent : pal.fg.opacity(0.7))
                     }
                     }

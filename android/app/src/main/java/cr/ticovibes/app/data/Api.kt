@@ -349,6 +349,35 @@ class Api(serverUrl: String, private val password: String, private val token: St
         return Lyrics(lines, j.str("plain"), j.str("source"))
     }
 
+    // ---------- Karaoke (bajar la voz, como Apple Music Sing) ----------
+
+    /**
+     * El servidor separa la voz de la música con Demucs, una vez por canción.
+     * state: none (nunca), queued (en fila), working (separando), night (se hará esta noche), ready, error.
+     */
+    data class KaraokeStatus(val available: Boolean, val state: String, val progress: Double?, val etaSec: Double?,
+                             val position: Int?, val waiting: Boolean, val error: String?) {
+        companion object {
+            fun from(j: JSONObject) = KaraokeStatus(j.optBoolean("available"), j.optString("state", "none"),
+                j.optDouble("progress").takeIf { !it.isNaN() }, j.optDouble("etaSec").takeIf { !it.isNaN() },
+                j.optInt("position").takeIf { j.has("position") }, j.optBoolean("waiting"),
+                if (j.isNull("error")) null else j.optString("error").ifEmpty { null })
+        }
+    }
+
+    suspend fun karaokeStatus(id: String) = KaraokeStatus.from(getJson("/api/karaoke/$id"))
+
+    /** Pide separar la voz ya (si falta). Si el servidor no tiene el karaoke instalado, falla con KaraokeMissing. */
+    suspend fun karaokeRequest(id: String): KaraokeStatus = try {
+        KaraokeStatus.from(JSONObject(request("/api/karaoke/$id", "POST", JSONObject())))
+    } catch (e: Exception) {
+        if (e.message?.contains("no está instalado") == true) throw KaraokeMissing() else throw e
+    }
+    class KaraokeMissing : Exception("El karaoke no está instalado en el server")
+
+    /** part: "instrumental" (todo menos la voz) o "voz". Mismo largo exacto que la canción. */
+    fun karaokeUrl(id: String, part: String) = "$baseUrl/karaoke/$id/$part.m4a"
+
     // ---------- Pedidos de música ----------
 
     data class MusicRequest(

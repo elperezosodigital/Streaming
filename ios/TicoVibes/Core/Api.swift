@@ -273,6 +273,24 @@ struct Api {
         return l.found && (!l.synced.isEmpty || !(l.plain ?? "").isEmpty) ? l : nil
     }
 
+    /// Karaoke de una canción: el servidor separa la voz de la música con Demucs (una vez por canción).
+    /// state: none (nunca), queued (en fila), working (separando), night (se hará esta noche), ready, error.
+    struct KaraokeStatus: Codable {
+        let available: Bool
+        let state: String
+        let progress: Double?
+        let etaSec: Double?
+        let position: Int?
+        let waiting: Bool?
+        let error: String?
+    }
+
+    func karaokeStatus(_ id: String) async throws -> KaraokeStatus { try await get("/api/karaoke/\(id)") }
+    /// Pide separar la voz ya (si no está). Si el servidor no tiene el karaoke instalado responde 503.
+    func karaokeRequest(_ id: String) async throws -> KaraokeStatus { try await send("/api/karaoke/\(id)", method: "POST", body: [:]) }
+    /// part: "instrumental" (todo menos la voz) o "voz". Mismo largo exacto que la canción.
+    func karaokeURL(_ id: String, _ part: String) -> URL { url("/karaoke/\(id)/\(part).m4a") }
+
     struct ChartSummary: Codable, Hashable, Identifiable {
         let id: String
         let source: String
