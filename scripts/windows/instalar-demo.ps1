@@ -156,10 +156,16 @@ Paso 'Configuración'
 $cfgFile = Join-Path $Carpeta 'config.json'
 if (-not (Test-Path $cfgFile)) {
   [ordered]@{
-    port = $Puerto; host = '127.0.0.1'; radio = $false
+    port = $Puerto; host = '127.0.0.1'; radio = $false; tv = $false
     dataDir = "$Carpeta\data"
     movieDirs = @($pel); showDirs = @($ser); musicDirs = @($mus)
   } | ConvertTo-Json | Set-Content -Encoding UTF8 $cfgFile
+}
+# La TV en vivo (canales de Costa Rica) también va apagada en el demo: Apple revisa la app sin ella.
+$cfgObj = Get-Content $cfgFile -Raw | ConvertFrom-Json
+if ($cfgObj.tv -ne $false) {
+  $cfgObj | Add-Member -NotePropertyName tv -NotePropertyValue $false -Force
+  $cfgObj | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 $cfgFile
 }
 Get-Content $cfgFile
 
@@ -195,5 +201,5 @@ for ($i = 0; $i -lt 30; $i++) {
   try { $s = Invoke-RestMethod "http://127.0.0.1:$Puerto/api/setup" -TimeoutSec 3; $ok = $true; break } catch {}
 }
 if (-not $ok) { throw "El demo no responde. Revisa $Carpeta\logs\demo.log" }
-Write-Host "`nListo: el demo responde en http://127.0.0.1:$Puerto (radio apagada: $($s.radio -eq $false))." -ForegroundColor Green
+Write-Host "`nListo: el demo responde en http://127.0.0.1:$Puerto (radio apagada: $($s.radio -eq $false), TV apagada: $($s.tv -eq $false))." -ForegroundColor Green
 Write-Host 'Siguiente: abre esa dirección EN ESTE SERVER, crea el administrador del demo y luego el usuario "Revisor".'

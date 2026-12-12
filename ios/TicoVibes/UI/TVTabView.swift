@@ -36,13 +36,14 @@ struct TVTitle: Identifiable, Hashable {
 /// Mi lista; filas de Continuar viendo, Top 10, Porque viste…, Nuevo en TicoVibes y géneros.
 /// Igual que Android (PhoneTv.kt). Fuera de casa solo aparece lo descargado (videoLibrary).
 struct TVTabView: View {
-    enum View2: String, CaseIterable { case inicio = "Inicio", series = "Series", peliculas = "Películas", miLista = "Mi lista" }
+    enum View2: String, CaseIterable { case inicio = "Inicio", series = "Series", peliculas = "Películas", miLista = "Mi lista", enVivo = "En vivo" }
     @State private var view: View2 = .inicio
     @State private var genre: String?
     @State private var query = ""
     @State private var identifying = false
     @State private var explore: Api.Explore?
     @State private var verJuntos = false
+    @State private var channels: [TvChannel]? // TV en vivo (vacío en el demo y en perfiles infantiles)
 
     var body: some View {
         let app = AppModel.shared
@@ -64,7 +65,11 @@ struct TVTabView: View {
                     }
                 } else {
                     tabs
-                    if all.isEmpty {
+                    if view == .enVivo {
+                        if let ch = channels, !ch.isEmpty { LiveTvGrid(channels: ch) }
+                        else if channels == nil { ProgressView().frame(maxWidth: .infinity).padding() }
+                        else { Text("No hay canales en este servidor.").foregroundStyle(pal.muted).padding(.horizontal) }
+                    } else if all.isEmpty {
                         Text(app.away ? "Fuera de casa solo se ven las películas y series que descargó en este aparato." : "Todavía no hay películas ni series.")
                             .foregroundStyle(pal.muted).padding()
                     } else if view == .miLista {
@@ -83,6 +88,7 @@ struct TVTabView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar películas y series")
         .refreshable { await app.refresh() }
         .task { explore = try? await app.api.explore() }
+        .task { channels = (try? await app.api.tvChannels()) ?? [] }
         .hidesMiniPlayerAtBottom()
         .navigationTitle("TV")
         .sheet(isPresented: $identifying) { IdentifySheet(type: "pelicula", query: query) }
@@ -108,7 +114,8 @@ struct TVTabView: View {
         let pal = AppModel.shared.palette
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 22) {
-                ForEach(View2.allCases, id: \.self) { v in
+                // «En vivo» solo si el servidor tiene canales.
+                ForEach(View2.allCases.filter { $0 != .enVivo || !(channels ?? []).isEmpty }, id: \.self) { v in
                     Button { view = v; genre = nil } label: {
                         VStack(spacing: 6) {
                             Text(v.rawValue).font(.headline).foregroundStyle(v == view ? pal.fg : pal.muted)

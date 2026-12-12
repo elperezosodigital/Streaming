@@ -32,6 +32,7 @@ const mixes = require('./mixes');
 const { Jams } = require('./jam');
 const { Escuchas, summary } = require('./resumen');
 const { Radio } = require('./radio');
+const { Tv } = require('./tv');
 const { Mail } = require('./mail');
 const { Avisos } = require('./avisos');
 const { AudioAnalysis } = require('./audio');
@@ -91,6 +92,8 @@ function loadConfig() {
     // lista de descargas de quien los pidió. "listasUrl": "" lo apaga. Solo agrega; nada se descarga solo.
     listasUrl: String(process.env.LISTAS_URL ?? cfg.listasUrl ?? 'http://127.0.0.1:8765'),
     radio: !/^(0|false|no|off)$/i.test(String(process.env.RADIO ?? cfg.radio ?? true)),
+    // TV en vivo de Costa Rica (señales oficiales de los canales). "tv": false la apaga, igual que la radio.
+    tv: !/^(0|false|no|off)$/i.test(String(process.env.TV ?? cfg.tv ?? true)),
   };
 }
 
@@ -122,6 +125,7 @@ const shazam = new Shazam(config);
 const charts = new Charts({ dataDir: config.dataDir, requests, listas, library, shazam });
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
+const tv = new Tv({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
 const jams = new Jams();
 const lyrics = new Lyrics({ dataDir: config.dataDir });
@@ -363,6 +367,7 @@ async function handlePublic(req, res, url, publicMode = false) {
     // Desde internet no se muestra "¿Quién está viendo?": se entra escribiendo usuario y contraseña.
     if (publicMode) info.loginForm = true;
     if (!config.radio) info.radio = false;
+    if (!config.tv) info.tv = false;
     if (config.publicUrl) info.publicUrl = config.publicUrl;
     if (config.privateUrl) info.privateUrl = config.privateUrl;
     const lan = lanUrls();
@@ -506,7 +511,7 @@ async function handlePublic(req, res, url, publicMode = false) {
     return streamFile({ file: path.join(ANDROID_DIR, 'TicoVibes.apk'), size: info.size, mime: 'application/vnd.android.package-archive' }, req, res), true;
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/tv/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/')) {
     serveStatic(p, res);
     return true;
   }
@@ -552,6 +557,9 @@ function needsAdmin(p, method) {
   // Radio: todos escuchan; solo el administrador agrega, cambia o busca emisoras.
   if (p.startsWith('/api/radio') && !/^\/api\/radio\/[a-f0-9]{12}\/(logo|now|video)$/.test(p) && method !== 'GET') return true;
   if (p === '/api/radio/search' || p === '/api/radio/catalog') return true;
+  // TV en vivo: todos ven; solo el administrador agrega o cambia canales.
+  if (p.startsWith('/api/tv') && method !== 'GET') return true;
+  if (p === '/api/tv/admin' || p === '/api/tv/catalog') return true;
   if (p.startsWith('/api/optimize') && method !== 'GET') return true;
   return false;
 }
@@ -816,6 +824,9 @@ function publicAllowed(req, p) {
   // Radio en vivo: escuchar sí; agregar o buscar emisoras solo desde casa.
   if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now|video)$/.test(p)) return m === 'GET' || m === 'HEAD';
   if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
+  // TV en vivo: la lista y a dónde conectarse. Las apps abren la señal directo del canal (no pasa por
+  // este servidor); la versión para la web (/tv/:id) sí es video del servidor: solo en casa/Tailscale.
+  if (p === '/api/tv' || /^\/api\/tv\/[a-f0-9]{12}\/(logo|live)$/.test(p)) return m === 'GET';
   // Lo de cada usuario: su música, sus emisoras y Explorar (que por internet solo trae música).
   // Su propia foto de perfil (cambiarla o quitarla); la de otros, solo el admin y desde casa.
   if (p === '/api/me/avatar') return m === 'PUT' || m === 'POST' || m === 'DELETE';
@@ -841,7 +852,7 @@ function publicAllowed(req, p) {
     return !!item && item.kind === 'audio' && (kar[1] ? (m === 'GET' || m === 'POST') : (m === 'GET' || m === 'HEAD'));
   }
   if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/') || p.startsWith('/radio/') || p.startsWith('/karaoke/')) return false;
-  if (p.startsWith('/download/') || p.startsWith('/app/') || p.startsWith('/trickplay/') || p.startsWith('/trailer/')) return false; // video: solo en casa/Tailscale
+  if (p.startsWith('/download/') || p.startsWith('/app/') || p.startsWith('/trickplay/') || p.startsWith('/trailer/') || p.startsWith('/tv/')) return false; // video: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos
 }
 
@@ -851,6 +862,9 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (publicMode && !publicAllowed(req, p)) return sendJSON(res, 404, { error: 'No disponible desde internet', publicMode: true });
   if (!config.radio && (p.startsWith('/api/radio') || p.startsWith('/radio/') || p.startsWith('/api/me/radio'))) {
     return sendJSON(res, 404, { error: 'La radio está apagada en este servidor' });
+  }
+  if (!config.tv && (p.startsWith('/api/tv') || p.startsWith('/tv/'))) {
+    return sendJSON(res, 404, { error: 'La TV en vivo está apagada en este servidor' });
   }
   // La skill de Alexa vive aquí (antes en Alexa-hosted). Amazon firma cada pedido.
   if (p === '/alexa' && req.method === 'POST') return alexaEndpoint(req, res);
@@ -884,6 +898,9 @@ async function handle(req, res, { publicMode = false } = {}) {
       const ok = it ? ninos.allowedItem(it, (id) => library.shows.get(id), kidAge) : ninos.allowedTitle(library.shows.get(km[1]), kidAge);
       if (!ok) return sendJSON(res, 404, { error: 'No existe' });
     }
+    // La TV en vivo no trae clasificación por edad: los perfiles infantiles no la ven.
+    if (p === '/api/tv' && req.method === 'GET') return sendJSON(res, 200, { channels: [] });
+    if (p.startsWith('/api/tv/') || p.startsWith('/tv/')) return sendJSON(res, 404, { error: 'No existe' });
   }
 
   // ----- Mi usuario -----
@@ -1602,6 +1619,37 @@ async function handle(req, res, { publicMode = false } = {}) {
   m = /^\/api\/radio\/country\/([A-Za-z]{2})$/.exec(p);
   if (m && req.method === 'GET') {
     try { return sendJSON(res, 200, { stations: await radio.byCountry(m[1]) }); } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
+  }
+  // ---------- TV en vivo ----------
+  if (p === '/api/tv' && req.method === 'GET') return sendJSON(res, 200, { channels: tv.publicList() });
+  if (p === '/api/tv/admin' && req.method === 'GET') return sendJSON(res, 200, { channels: tv.adminList() });
+  if (p === '/api/tv/catalog' && req.method === 'GET') return sendJSON(res, 200, { channels: tv.catalog() });
+  if (p === '/api/tv' && req.method === 'POST') {
+    try { return sendJSON(res, 201, tv.admin(tv.add(await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (p === '/api/tv/order' && req.method === 'PUT') {
+    tv.reorder((await readBody(req)).ids);
+    return sendJSON(res, 200, { channels: tv.adminList() });
+  }
+  m = /^\/api\/tv\/([a-f0-9]{12})(?:\/(logo|live))?$/.exec(p);
+  if (m && m[2] === 'logo' && req.method === 'GET') {
+    const file = await tv.logo(m[1]);
+    if (!file) return sendJSON(res, 404, { error: 'Sin logo' });
+    return serveFile(file, req, res, { 'Content-Type': tv.logoType(file), 'Cache-Control': 'max-age=86400' });
+  }
+  if (m && m[2] === 'live' && req.method === 'GET') {
+    try { return sendJSON(res, 200, await tv.live(m[1])); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
+  }
+  if (m && !m[2] && req.method === 'PUT') {
+    try { return sendJSON(res, 200, tv.admin(tv.update(m[1], await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (m && !m[2] && req.method === 'DELETE') {
+    try { tv.remove(m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  m = /^\/tv\/([a-f0-9]{12})$/.exec(p);
+  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (!ffmpegAvailable) return sendJSON(res, 503, { error: 'Hace falta ffmpeg para ver la TV en la web' });
+    return tv.stream(m[1], req, res);
   }
   if (p === '/api/radio' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.publicList() });
   if (p === '/api/radio' && req.method === 'POST') {

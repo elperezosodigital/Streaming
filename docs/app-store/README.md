@@ -80,7 +80,7 @@ Ya está resuelto en la app (`ITSAppUsesNonExemptEncryption = NO`): solo usa el 
 
 ## 7. Server demo para el revisor
 
-Una copia de TicoVibes aparte, en server-ticovibes, con contenido libre de derechos (créditos en `C:\TicoVibes-demo\CREDITOS.txt`). Tu biblioteca no se toca. La radio está apagada ahí, así que la app no muestra la pestaña Radio.
+Una copia de TicoVibes aparte, en server-ticovibes, con contenido libre de derechos (créditos en `C:\TicoVibes-demo\CREDITOS.txt`). Tu biblioteca no se toca. La radio y la TV en vivo están apagadas ahí (`radio: false`, `tv: false`), así que la app no muestra la pestaña Radio ni «En vivo».
 
 1. En server-ticovibes, PowerShell como administrador:
    ```

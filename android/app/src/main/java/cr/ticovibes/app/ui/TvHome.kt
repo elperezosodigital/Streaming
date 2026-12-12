@@ -47,7 +47,7 @@ import cr.ticovibes.app.data.Show
  * con un filtro de género. Música tiene Escuchar ahora, Mi biblioteca y Radio.
  */
 
-enum class TvTab(val label: String) { Buscar(""), Inicio("Inicio"), Series("Series"), Peliculas("Películas"), Musica("Música"), MiLista("Mi lista"), Perfil("") }
+enum class TvTab(val label: String) { Buscar(""), Inicio("Inicio"), Series("Series"), Peliculas("Películas"), EnVivo("En vivo"), Musica("Música"), MiLista("Mi lista"), Perfil("") }
 
 /** Una película o una serie, para las filas. */
 class Title(val movie: MediaItem?, val show: Show?) {
@@ -116,6 +116,7 @@ fun TvHome(
     LaunchedEffect(api.baseUrl, api.authHeader) { explore = runCatching { api.explore() }.getOrNull() }
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    val channels = rememberTvChannels(api)
     var verJuntos by remember { mutableStateOf(false) }
     if (verJuntos) VerJuntosDialog { verJuntos = false }
     val me = cr.ticovibes.app.data.UserProfile(prefs.userId, prefs.userName, null, null, prefs.isAdmin, false, prefs.avatar.ifBlank { null })
@@ -127,6 +128,7 @@ fun TvHome(
             when {
                 tab == TvTab.Perfil -> Box(Modifier.padding(horizontal = 24.dp)) { settings() }
                 tab == TvTab.Musica -> TvMusic(music, library, lib, api, prefs, nav)
+                tab == TvTab.EnVivo -> LiveTvGrid(api, channels.orEmpty(), tv = true, topPadding = 8.dp)
                 library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 lib == null -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(error ?: "No se pudo cargar la biblioteca", color = MaterialTheme.colorScheme.error)
@@ -145,7 +147,7 @@ fun TvHome(
             Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                 FlagStripe(Modifier.width(34.dp), height = 5.dp)
                 Spacer(Modifier.width(22.dp))
-                TvTab.entries.filter { it != TvTab.Perfil }.forEach { t ->
+                TvTab.entries.filter { it != TvTab.Perfil && (it != TvTab.EnVivo || !channels.isNullOrEmpty()) }.forEach { t ->
                     val on = t == tab
                     Row(
                         (if (t == TvTab.Inicio) Modifier.focusRequester(first) else Modifier)

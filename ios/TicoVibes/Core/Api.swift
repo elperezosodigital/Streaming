@@ -181,6 +181,19 @@ struct Api {
         }
     }
 
+    // MARK: TV en vivo (canales de Costa Rica)
+
+    /// Canales con su señal oficial. Vacío (404) si la TV está apagada o el perfil es infantil.
+    func tvChannels() async throws -> [TvChannel] {
+        struct R: Codable { let channels: [TvChannel] }
+        let r: R = try await get("/api/tv")
+        return r.channels
+    }
+    /// Qué se puede ver ahora: type "hls" (url = señal del canal) o "youtube" (videoId); si no, reason.
+    struct TvLive: Codable { let live: Bool; let type: String?; let url: String?; let videoId: String?; let reason: String?; let homepage: String? }
+    func tvLive(_ id: String) async throws -> TvLive { try await get("/api/tv/\(id)/live") }
+    func tvLogoURL(_ c: TvChannel) -> URL? { c.logo.map { url($0) } }
+
     // MARK: Radio en vivo
 
     func radio() async throws -> [Station] {

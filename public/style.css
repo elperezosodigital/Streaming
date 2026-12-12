@@ -646,3 +646,11 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 .res-job:first-child { border-top: 0; }
 .res-job.on strong::before { content: '● '; color: #3fb950; }
 #v-jam.on { color: var(--accent); }
+
+/* TV en vivo (formulario del administrador) */
+.tv-form h2 { margin: 0 0 10px; font-size: 1.2rem; }
+.tv-form .field { display: grid; gap: 4px; margin: 0 0 10px; font-size: .9rem; }
+.tv-form .field input { width: 100%; box-sizing: border-box; }
+.tv-form .form-error { color: #ff6b6b; min-height: 1em; }
+.tv-form .dialog-actions button[type=submit] { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 16px; }
+.tv-note { margin-top: 18px; }
