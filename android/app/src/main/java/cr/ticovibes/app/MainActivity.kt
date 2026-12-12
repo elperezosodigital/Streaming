@@ -66,7 +66,19 @@ class MainActivity : ComponentActivity() {
     private var updateProgress by mutableStateOf<Float?>(null)
     private var updateError by mutableStateOf<String?>(null)
     private var updateChecked = false
-    private var pendingApk: java.io.File? = null
+    // El instalador de Android avisa si no pudo (p. ej. firma distinta): se muestra en el diálogo de la actualización.
+    private val installer = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
+        Updater.explain(r.resultCode, r.data)?.let { msg ->
+            updateError = msg
+            if (update == null) lifecycleScope.launch { Updater.check(prefs.api())?.let { update = it } ?: Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    private fun launchInstaller(apk: java.io.File) {
+        Updater.setPending(this, null)
+        try { installer.launch(Updater.installIntent(this, apk)) }
+        catch (e: Exception) { updateError = "No se pudo abrir el instalador de Android: ${e.message}" }
+    }
 
     private val isTv by lazy {
         (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -198,8 +210,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         musicPlayer = MusicService.instance
-        // Volviendo de dar permiso para instalar apps: seguir con la instalación.
-        pendingApk?.let { apk -> if (Updater.ensurePermissionQuiet(this)) { pendingApk = null; Updater.install(this, apk) } }
+        // Volviendo de dar permiso para instalar apps: seguir con la instalación. En Android 11+ activar el permiso
+        // cierra TicoVibes, así que el APK pendiente se lee del disco (no de memoria) y se instala al volver a abrirla.
+        Updater.pending(this)?.let { apk -> if (Updater.ensurePermissionQuiet(this)) launchInstaller(apk) }
         Downloads.retryFailed(this) // lo que no bajó se vuelve a intentar solo
         if (!isTv && prefs.isLoggedIn) {
             askNotificationsOnce()
@@ -287,10 +300,11 @@ class MainActivity : ComponentActivity() {
             try {
                 val apk = Updater.download(this@MainActivity, prefs.api(), u) { updateProgress = it }
                 update = null; updateProgress = null
-                if (Updater.ensurePermission(this@MainActivity)) Updater.install(this@MainActivity, apk)
+                if (Updater.ensurePermissionQuiet(this@MainActivity)) launchInstaller(apk)
                 else {
-                    pendingApk = apk
-                    Toast.makeText(this@MainActivity, "Activa \"Permitir de esta fuente\" para TicoVibes y vuelve", Toast.LENGTH_LONG).show()
+                    Updater.setPending(this@MainActivity, apk) // se guarda antes de abrir Ajustes: Android puede cerrar la app
+                    Toast.makeText(this@MainActivity, "Activa \"Permitir de esta fuente\" para TicoVibes y vuelve: la instalación sigue sola", Toast.LENGTH_LONG).show()
+                    Updater.ensurePermission(this@MainActivity)
                 }
             } catch (e: Exception) {
                 updateProgress = null
