@@ -55,7 +55,7 @@ struct MovieDetailView: View {
 
                 VStack(alignment: .leading, spacing: 14) {
                     Text(item.title).font(.title.weight(.bold)).foregroundStyle(pal.fg)
-                    Text([item.year.map(String.init), durationText(item.seconds), item.resolutionLabel,
+                    Text([item.year.map(String.init), ageLabel(item.age), durationText(item.seconds), item.resolutionLabel,
                           item.rating.map { String(format: "★ %.1f", $0) }].compactMap { $0 }.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(pal.muted)
                     if let g = item.genres, !g.isEmpty { Text(g.joined(separator: ", ")).font(.caption).foregroundStyle(pal.muted) }
@@ -73,7 +73,11 @@ struct MovieDetailView: View {
                     }
                     DownloadButton(item: item)
                     MyListButton(key: "m:" + item.id)
+                    TrailerButton(trailer: TrailerRef(movie: item))
+                    if !app.away { RateButtons(id: item.id) }
                     if let plot = item.plot { Text(plot).foregroundStyle(pal.fg.opacity(0.9)) }
+                    if let c = item.cast, !c.isEmpty { Text("Con \(c.prefix(4).joined(separator: ", "))").font(.caption).foregroundStyle(pal.muted) }
+                    if let d = item.director { Text("Dirigida por \(d)").font(.caption).foregroundStyle(pal.muted) }
                 }
                 .padding(.horizontal)
             }
@@ -101,7 +105,7 @@ struct ShowDetailView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 6) {
                         Text(show.name).font(.title2.weight(.bold)).foregroundStyle(pal.fg)
-                        Text([show.year.map(String.init), "\(show.episodes.count) episodios"].compactMap { $0 }.joined(separator: " · "))
+                        Text([show.year.map(String.init), ageLabel(show.age), "\(show.episodes.count) episodios"].compactMap { $0 }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(pal.muted)
                         if !show.genres.isEmpty { Text(show.genres.joined(separator: ", ")).font(.caption).foregroundStyle(pal.muted) }
                     }
@@ -114,7 +118,10 @@ struct ShowDetailView: View {
                     .buttonStyle(TicoButtonStyle(palette: pal))
                 }
                 MyListButton(key: "s:" + show.id)
+                TrailerButton(trailer: TrailerRef(show: show))
+                if !app.away { RateButtons(id: show.id) }
                 if let plot = show.plot { Text(plot).foregroundStyle(pal.fg.opacity(0.9)).font(.callout) }
+                if !show.cast.isEmpty { Text("Con \(show.cast.prefix(4).joined(separator: ", "))").font(.caption).foregroundStyle(pal.muted) }
 
                 if show.seasons.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {

@@ -449,6 +449,8 @@ private fun AlexaLink(api: Api) {
 
 @Composable
 fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boolean, nav: Nav) {
+    val openTrailer = rememberTrailerOpener(api)
+    LaunchedEffect(api.baseUrl, api.authHeader) { Descubrir.load(api) }
     val pos = remember(item.id, refreshTick) { prefs.position(item.id) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(item.id) { if (isTv) runCatching { focus.requestFocus() } }
@@ -458,7 +460,7 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
         val info: @Composable ColumnScope.() -> Unit = {
             Text(item.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text(listOfNotNull(item.year?.toString(), item.rating?.let { "★ %.1f".format(it) },
+            Text(listOfNotNull(item.year?.toString(), ageLabel(item.age), item.rating?.let { "★ %.1f".format(it) },
                 item.durationSec.takeIf { it > 0 }?.let { "${it / 60} min" }, item.ext.uppercase(), formatSize(item.size)).joinToString("  ·  "), color = CR.Texto2)
             if (item.genres.isNotEmpty()) Text(item.genres.joinToString(", "), color = CR.Dorado, style = MaterialTheme.typography.bodyMedium)
             Text(item.folder, color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
@@ -480,6 +482,11 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
                 }
             }
             if (!isTv) { Spacer(Modifier.height(10.dp)); MyListButton("m:" + item.id, prefs) }
+            TrailerRef.of(item)?.let { tr -> Spacer(Modifier.height(10.dp)); TvButton("Tráiler", TrailerIcon, primary = false) { openTrailer(tr) } }
+            Spacer(Modifier.height(10.dp))
+            RateButtons(item.id, api)
+            if (item.cast.isNotEmpty()) Text("Con ${item.cast.take(4).joinToString(", ")}", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
+            item.director?.let { Text("Dirigida por $it", color = CR.Texto2, style = MaterialTheme.typography.bodySmall) }
         }
         if (wide) Row {
             Poster(item.title, api.posterUrl(item), api, Modifier.width(220.dp).aspectRatio(2f / 3f).background(Color.Black, RoundedCornerShape(12.dp)))
@@ -495,6 +502,8 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
 
 @Composable
 fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boolean, nav: Nav) {
+    val openTrailer = rememberTrailerOpener(api)
+    LaunchedEffect(api.baseUrl, api.authHeader) { Descubrir.load(api) }
     val name = show.name
     val episodes = show.episodes
     val seasons = remember(episodes) { episodes.map { it.season ?: 0 }.distinct().sorted() }
@@ -511,7 +520,7 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
             Text(name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-            Text(listOfNotNull(show.year?.toString(), show.rating?.let { "★ %.1f".format(it) }, "${episodes.size} episodios").joinToString("  ·  "), color = CR.Texto2)
+            Text(listOfNotNull(show.year?.toString(), ageLabel(show.age), show.rating?.let { "★ %.1f".format(it) }, "${episodes.size} episodios").joinToString("  ·  "), color = CR.Texto2)
             if (show.genres.isNotEmpty()) Text(show.genres.joinToString(", "), color = CR.Dorado)
             show.plot?.let { Spacer(Modifier.height(8.dp)); Text(it, maxLines = 4) }
             Spacer(Modifier.height(14.dp))
@@ -519,6 +528,10 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
             TvButton(if (prefs.position(next.id) > 0) "Continuar ${next.episodeLabel() ?: ""}" else label, Icons.Filled.PlayArrow,
                 modifier = Modifier.focusRequester(focus)) { nav.play(episodes, episodes.indexOf(next), true) }
             if (!isTv) { Spacer(Modifier.height(10.dp)); MyListButton("s:" + show.id, prefs) }
+            TrailerRef.of(show)?.let { tr -> Spacer(Modifier.height(10.dp)); TvButton("Tráiler", TrailerIcon, primary = false) { openTrailer(tr) } }
+            Spacer(Modifier.height(10.dp))
+            RateButtons(show.id, api)
+            if (show.cast.isNotEmpty()) Text("Con ${show.cast.take(4).joinToString(", ")}", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             if (seasons.size > 1) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 14.dp)) {
                     seasons.forEach { s ->

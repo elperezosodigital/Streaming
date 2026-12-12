@@ -8,6 +8,7 @@
 const fs = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
+const { certAge } = require('./ninos');
 
 // Formatos que el navegador reproduce directo, sin convertir.
 const VIDEO_NATIVE = {
@@ -161,6 +162,9 @@ async function readNfo(file) {
   try { xml = await fs.readFile(file, 'utf8'); } catch { return null; }
   const tag = (t) => { const m = new RegExp(`<${t}>([\\s\\S]*?)</${t}>`, 'i').exec(xml); return m ? decodeXml(m[1]) : null; };
   const info = { title: tag('title'), year: Number(tag('year')) || null, plot: tag('plot') || tag('outline') };
+  // Edad (perfil infantil) y géneros, si el .nfo los trae.
+  info.age = certAge(tag('mpaa'));
+  info.genres = [...xml.matchAll(/<genre>([\s\S]*?)<\/genre>/gi)].map((m) => decodeXml(m[1]).trim()).filter(Boolean);
   return info.title || info.plot ? info : null;
 }
 
@@ -241,13 +245,30 @@ async function scanMovies(root, out) {
       const nfoName = files.find((f) => lower(f) === lower(stem(name)) + '.nfo') || (ownFolder ? folderNfo : null);
       const nfo = nfoName ? await readNfo(path.join(dir, nfoName)) : null;
       const img = ownImage(name, files) || (ownFolder ? findCover(files) : null);
+      // Tráiler propio: «Película-trailer.mp4» junto a ella, o en una carpeta «trailers» (como en Jellyfin).
+      let trailer = files.find((f) => mediaType('movie', f) && lower(stem(f)) === lower(stem(name)) + '-trailer')
+        || (ownFolder ? files.find((f) => mediaType('movie', f) && /^(.*[-_. ])?trailer$/i.test(stem(f))) : null);
+      let trailerFile = trailer ? path.join(dir, trailer) : null;
+      if (!trailerFile && ownFolder) {
+        const tdir = files.find((f) => lower(f) === 'trailers');
+        if (tdir) {
+          try {
+            const t = (await fs.readdir(path.join(dir, tdir))).find((f) => mediaType('movie', f));
+            if (t) trailerFile = path.join(dir, tdir, t);
+          } catch { /* no es carpeta */ }
+        }
+      }
       out.items.push({
+        trailerFile,
+        trailerExt: trailerFile ? path.extname(trailerFile).slice(1).toLowerCase() : undefined,
         ...baseItem(file, name, mediaType('movie', name), stat, files),
         kind: 'video',
         category: 'movie',
         title: (nfo && nfo.title) || parsed.name,
         parsedTitle: parsed.name,
         fromNfo: !!(nfo && nfo.title),
+        age: nfo && nfo.age != null ? nfo.age : undefined,
+        genres: nfo && nfo.genres && nfo.genres.length ? nfo.genres : undefined,
         year: (nfo && nfo.year) || parsed.year,
         plot: nfo ? nfo.plot : null,
         folder: parts.length > (ownFolder ? 1 : 0) ? parts.slice(0, ownFolder ? -1 : undefined).join(' / ') : 'Películas',
@@ -286,6 +307,8 @@ async function scanShows(root, out) {
         name: (nfo && nfo.title) || parsed.name,
         parsedName: parsed.name,
         fromNfo: !!(nfo && nfo.title),
+        age: nfo && nfo.age != null ? nfo.age : undefined,
+        genres: nfo && nfo.genres && nfo.genres.length ? nfo.genres : undefined,
         year: (nfo && nfo.year) || parsed.year,
         plot: nfo ? nfo.plot : null,
         imageFile: cover ? path.join(showDir, cover) : null,
@@ -377,7 +400,7 @@ async function listFiles(dir) {
   return files;
 }
 
-const PRIVATE = new Set(['file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
+const PRIVATE = new Set(['tmdbRecs', 'trailerFile', 'file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
 function publicCopy(obj) {
   const pub = {};
   for (const [k, v] of Object.entries(obj)) if (!PRIVATE.has(k)) pub[k] = v;

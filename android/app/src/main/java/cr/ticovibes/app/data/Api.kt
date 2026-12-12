@@ -18,11 +18,12 @@ class AuthException(val needsLogin: Boolean = false) : Exception("Contraseña in
 data class UserProfile(
     val id: String, val name: String, val color: String?, val theme: String?, val isAdmin: Boolean, val hasPin: Boolean,
     val avatar: String? = null, // ruta relativa /api/users/<id>/avatar?v=…, pública
+    val kids: Int = 0, // perfil infantil: edad máxima (7, 12 o 16); 0 = adulto
 ) {
     companion object {
         fun fromJson(o: JSONObject) = UserProfile(
             o.getString("id"), o.optString("name"), o.optStringOrNull("color"), o.optStringOrNull("theme"),
-            o.optBoolean("isAdmin"), o.optBoolean("hasPin"), o.optStringOrNull("avatar"),
+            o.optBoolean("isAdmin"), o.optBoolean("hasPin"), o.optStringOrNull("avatar"), o.optInt("kids", 0),
         )
     }
 }
@@ -104,6 +105,22 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun saveTheme(theme: String) { request("/api/me", "PUT", JSONObject().put("theme", theme)) }
 
     suspend fun saveVideoPrefs(p: VideoPrefs) { request("/api/me", "PUT", JSONObject().put("video", p.toJson())) }
+
+    // ----- Me gusta, recomendaciones y tráileres (Netflix 2/3) -----
+    suspend fun ratings(): Map<String, Int> = getJson("/api/me/ratings").let { o -> o.keys().asSequence().associateWith { o.optInt(it) } }
+    /** 1 me gusta, 2 me encanta, -1 no es para mí, 0 quitar. */
+    suspend fun rate(id: String, value: Int): Map<String, Int> =
+        JSONObject(request("/api/me/ratings/$id", "PUT", JSONObject().put("value", value))).let { o -> o.keys().asSequence().associateWith { o.optInt(it) } }
+    suspend fun recommendations(): List<cr.ticovibes.app.data.RecRow> {
+        val rows = getJson("/api/me/recommendations").optJSONArray("rows") ?: return emptyList()
+        return (0 until rows.length()).map { i ->
+            val r = rows.getJSONObject(i)
+            val t = r.optJSONArray("titles")
+            RecRow(r.optString("kind"), r.optString("title"),
+                if (t == null) emptyList() else (0 until t.length()).map { j -> t.getJSONObject(j).let { it.optString("type") to it.optString("id") } })
+        }
+    }
+    fun trailerUrl(id: String): String = withToken("$baseUrl/trailer/$id")
 
     /** Miniaturas al adelantar (null si la PC todavía no las hizo). Se llama fuera del hilo principal. */
     fun trickplayBlocking(id: String): Trickplay? = runCatching {

@@ -33,7 +33,8 @@ class Personal {
 
   of(userId) {
     const d = this.store.get(`u:${userId}`) || {};
-    return { songs: d.songs || [], playlists: d.playlists || [], radioFav: d.radioFav || [], radioRecent: d.radioRecent || [], plays: d.plays || {} };
+    return { songs: d.songs || [], playlists: d.playlists || [], radioFav: d.radioFav || [], radioRecent: d.radioRecent || [], plays: d.plays || {},
+      ratings: d.ratings || {} };
   }
   put(userId, d) { this.store.set(`u:${userId}`, d); }
   forget(userId) { this.store.delete(`u:${userId}`); }
@@ -48,6 +49,19 @@ class Personal {
     d.songs = [...set];
     this.put(userId, d);
     return d.songs;
+  }
+
+  // ---------- Me gusta / No me gusta (películas y series, como Netflix) ----------
+  // { id: 1 (me gusta) | 2 (me encanta) | -1 (no es para mí) }. Para una serie se usa el id de la serie.
+  ratings(userId) { return this.of(userId).ratings; }
+  rate(userId, id, value) {
+    if (!isId(id)) throw Object.assign(new Error('No existe'), { status: 404 });
+    const v = Number(value);
+    const d = this.of(userId);
+    d.ratings = { ...d.ratings };
+    if ([1, 2, -1].includes(v)) d.ratings[id] = v; else delete d.ratings[id];
+    this.put(userId, d);
+    return d.ratings;
   }
 
   // ---------- Playlists de cada usuario ----------

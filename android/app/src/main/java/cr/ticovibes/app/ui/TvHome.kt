@@ -56,6 +56,8 @@ class Title(val movie: MediaItem?, val show: Show?) {
     val name get() = show?.name ?: movie!!.title
     val year get() = show?.year ?: movie!!.year
     val genres get() = show?.genres ?: movie!!.genres
+    val age get() = show?.age ?: movie!!.age
+    val id get() = show?.id ?: movie!!.id
     val overview get() = show?.plot ?: movie!!.overview
     val backdropPath get() = show?.backdrop ?: movie!!.backdrop
     val added get() = show?.episodes?.maxOf { it.mtime } ?: movie!!.mtime
@@ -66,7 +68,7 @@ class Title(val movie: MediaItem?, val show: Show?) {
             val n = show.episodes.mapNotNull { it.season }.distinct().size.coerceAtLeast(1)
             if (n > 1) "$n temporadas" else "${show.episodes.size} episodios"
         } else movie!!.durationSec.takeIf { it > 0 }?.let { s -> val m = s / 60; if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min" }
-        return listOfNotNull(year?.toString(), len, genres.take(2).joinToString(", ").ifBlank { null }).joinToString("  ·  ")
+        return listOfNotNull(year?.toString(), ageLabel(age), len, genres.take(2).joinToString(", ").ifBlank { null }).joinToString("  ·  ")
     }
     fun open(nav: Nav) { if (show != null) nav.openSeries(show.id) else nav.openMovie(movie!!) }
 }
@@ -212,7 +214,9 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     val mine = myList.mapNotNull { byKey[it] }
     val topIds = explore?.topVideo.orEmpty().mapNotNull { titleOfItem(it) }.distinctBy { it.key }
     val newest = remember(all) { all.sortedByDescending { it.added }.take(20) }
-    // "Porque vio…": lo último que vio y otros títulos con los mismos géneros.
+    LaunchedEffect(api.baseUrl, api.authHeader, refreshTick) { Descubrir.load(api, force = true) }
+    val recs = recRows(byKey)
+    // "Porque viste…": si el servidor aún no recomienda nada, lo último que vio y otros títulos con los mismos géneros.
     val because = remember(continuing, all) {
         val seen = continuing.firstNotNullOfOrNull { titleOfItem(it.id) } ?: return@remember null
         val like = all.filter { it.key != seen.key && it.genres.any { x -> x in seen.genres } }.take(15)
@@ -233,8 +237,10 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         if (mine.isNotEmpty()) row("Mi lista") { items(mine, key = { "l" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
         if (which != false) top10(topIds.filter { it.isShow }, "Top 10 series en la casa hoy", api, nav)
         if (which != true) top10(topIds.filter { !it.isShow }, "Top 10 películas en la casa hoy", api, nav)
-        because?.let { (seen, like) ->
-            row("Porque vio ${seen.name}") { items(like, key = { "b" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
+        if (recs.isNotEmpty()) recs.forEach { (title, list) ->
+            row(title) { items(list.take(20), key = { "r$title" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
+        } else because?.let { (seen, like) ->
+            row("Porque viste ${seen.name}") { items(like, key = { "b" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
         }
         row("Nuevo en TicoVibes") { items(newest, key = { "n" + it.key }) { NfCard(it, api, nav, tag = newTag(it)) } }
         if (which == null) {
@@ -279,8 +285,11 @@ private fun LazyListScope.top10(list: List<Title>, title: String, api: Api, nav:
 /** Portada grande: imagen de fondo, tipo, título, datos y los botones Reproducir, Más información y Mi lista. */
 @Composable
 private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit) {
+    val openTrailer = rememberTrailerOpener(api)
+    val trailer = TrailerRef.of(t)
     Box(Modifier.fillMaxWidth().height(430.dp)) {
         Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
+        HeroTrailer(t, api, Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.6f to Color.Transparent)))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to CR.AzulNoche)))
         Box(Modifier.padding(start = 20.dp, top = 76.dp)) { genreBar() }
@@ -304,6 +313,12 @@ private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, on
                 TvButton("Más información", Icons.Filled.Info, primary = false) { t.open(nav) }
                 Spacer(Modifier.width(12.dp))
                 TvButton(if (inList) "En Mi lista" else "Mi lista", if (inList) Icons.Filled.Check else Icons.Filled.Add, primary = false, onClick = onList)
+                if (trailer != null) {
+                    Spacer(Modifier.width(12.dp))
+                    TvButton("Tráiler", TrailerIcon, primary = false) { openTrailer(trailer) }
+                }
+                Spacer(Modifier.width(12.dp))
+                RateButtons(t.id, api, compact = true, tint = Color.White)
             }
         }
     }

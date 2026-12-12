@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const { JsonStore } = require('./store');
+const { KID_AGES } = require('./ninos');
 
 const THEMES = ['volcan', 'carreta', 'guaria', 'yiguirro', 'ola'];
 const COLORS = ['#ce1126', '#f2a541', '#6b2c91', '#3e5c3a', '#0fa3b1', '#1d4e9e', '#d98e04', '#ff6b6b', '#2d6a4f', '#8c6239'];
@@ -89,6 +90,7 @@ class Users {
     // Nombres acordados con la app de Android/Fire TV.
     // avatar: URL de la foto de perfil (cambia con cada foto nueva, así no se queda la vieja en caché) o null.
     return { id: u.id, name: u.name, color: u.color, theme: u.theme, isAdmin: !!u.admin, hasPin: !!u.hash,
+      kids: KID_AGES.includes(u.kids) ? u.kids : 0, // perfil infantil: edad máxima (0 = adulto)
       avatar: u.avatar ? `/api/users/${u.id}/avatar?v=${u.avatar.v}` : null };
   }
 
@@ -187,7 +189,7 @@ class Users {
     return null;
   }
 
-  create({ name, password, admin = false, theme, email }) {
+  create({ name, password, admin = false, theme, email, kids = 0 }) {
     const err = this.validateName(name);
     if (err) throw Object.assign(new Error(err), { status: 400 });
     if (admin && !password) throw Object.assign(new Error('El administrador necesita contraseña'), { status: 400 });
@@ -202,6 +204,7 @@ class Users {
       color: COLORS[list.length % COLORS.length],
       createdAt: Date.now(),
     };
+    if (KID_AGES.includes(Number(kids)) && !admin) user.kids = Number(kids);
     if (password) Object.assign(user, hashPassword(password));
     if (email) {
       const v = this.validateEmail(email);
@@ -227,6 +230,12 @@ class Users {
       next.theme = changes.theme;
     }
     if (changes.admin != null) next.admin = !!changes.admin;
+    if (changes.kids !== undefined) {
+      const k = Number(changes.kids) || 0;
+      if (k && !KID_AGES.includes(k)) throw Object.assign(new Error('Edad no válida'), { status: 400 });
+      if (k) next.kids = k; else delete next.kids;
+    }
+    if (next.admin && next.kids) throw Object.assign(new Error('Un perfil infantil no puede ser administrador'), { status: 400 });
     if (changes.video != null) next.video = videoPrefs({ ...(user.video || {}), ...changes.video });
     if (changes.email !== undefined) {
       const v = this.validateEmail(changes.email);
