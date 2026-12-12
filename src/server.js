@@ -31,6 +31,7 @@ const { Mail } = require('./mail');
 const { AudioAnalysis } = require('./audio');
 const { AcoustId } = require('./acoustid');
 const { musicStats, DiskHistory, spaceReport } = require('./musicstats');
+const { AndroidApp } = require('./androidapp');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -387,7 +388,7 @@ async function handlePublic(req, res, url, publicMode = false) {
     if (!isLoopback(req)) return sendJSON(res, 403, { error: 'Solo desde el servidor' }), true;
     return sendJSON(res, 200, { watching: activity.open, idleSeconds: Math.round((Date.now() - activity.last) / 1000) }), true;
   }
-  // App de Android/Fire TV: la versión más nueva publicada en data/apps/android/ (la baja la actualización nocturna).
+  // App de Android/Fire TV: la versión más nueva publicada en data/apps/android/ (el servidor la baja de GitHub cada hora).
   if (p === '/api/app/android' && req.method === 'GET') {
     const info = androidApp();
     return info ? sendJSON(res, 200, info) : sendJSON(res, 404, { error: 'No hay versión publicada' }), true;
@@ -416,13 +417,8 @@ async function handlePublic(req, res, url, publicMode = false) {
 
 const LATEST_APK = 'https://github.com/elperezosodigital/Streaming/releases/latest/download/TicoVibes.apk';
 const ANDROID_DIR = path.join(config.dataDir, 'apps', 'android');
-function androidApp() {
-  try {
-    const v = JSON.parse(fs.readFileSync(path.join(ANDROID_DIR, 'version.json'), 'utf8').replace(/^\uFEFF/, ''));
-    const st = fs.statSync(path.join(ANDROID_DIR, 'TicoVibes.apk'));
-    return { versionCode: Number(v.versionCode) || 0, versionName: String(v.versionName || ''), size: st.size, url: '/app/android.apk' };
-  } catch { return null; }
-}
+const androidUpdates = new AndroidApp({ dir: ANDROID_DIR });
+function androidApp() { return androidUpdates.current(); }
 
 // Cuántas reproducciones hay abiertas y cuándo fue la última petición de video/audio.
 const activity = { open: 0, last: 0, transcoding: 0 };
@@ -1452,6 +1448,7 @@ async function main() {
   if (!library.libraries.length) console.log('Aún no hay bibliotecas: créalas desde la pantalla "Bibliotecas" en el navegador.');
   await library.scan();
   snapshotDisks();
+  androidUpdates.start(); // App de Android: revisa GitHub cada hora y baja la versión nueva
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
 
   http.createServer((req, res) => {
