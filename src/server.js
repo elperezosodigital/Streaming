@@ -46,6 +46,7 @@ const ninos = require('./ninos');
 const { EmbeddedSubs } = require('./subtitulos');
 const { Fondo } = require('./fondo');
 const recursos = require('./recursos');
+const { Respaldo } = require('./respaldo');
 const zlib = require('zlib');
 
 // ---------- Configuración ----------
@@ -168,6 +169,11 @@ fondo.busy = () => {
   return null;
 };
 audioAnalysis.fondo = marcas.fondo = trickplay.fondo = embeddedSubs.fondo = fondo;
+// Respaldo nocturno de la configuración, usuarios y progreso (src/respaldo.js, docs/respaldos.md).
+const respaldo = new Respaldo({
+  root: path.join(__dirname, '..'), dataDir: config.dataDir,
+  configFile: process.env.CONFIG || path.join(__dirname, '..', 'config.json'),
+});
 const cpu = new recursos.CpuSampler();
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
@@ -1432,6 +1438,26 @@ async function handle(req, res, { publicMode = false } = {}) {
     }
     return sendJSON(res, 200, { ok: true, fondo: fondo.status() });
   }
+  // Respaldos: estado, ajustes, «Respaldar ahora» y bajar uno.
+  if (p === '/api/admin/respaldos' && req.method === 'GET') return sendJSON(res, 200, respaldo.status());
+  if (p === '/api/admin/respaldos' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    try { respaldo.setSettings(body); } catch (err) { return sendJSON(res, 400, { error: err.message }); }
+    return sendJSON(res, 200, respaldo.status());
+  }
+  if (p === '/api/admin/respaldos/ahora' && req.method === 'POST') {
+    const last = await respaldo.run('a mano');
+    return sendJSON(res, last.ok ? 200 : 500, { ...respaldo.status(), error: last.ok ? undefined : last.error });
+  }
+  m = /^\/api\/admin\/respaldos\/(TicoVibes-respaldo-\d{4}-\d{2}-\d{2}\.zip)$/.exec(p);
+  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+    const file = path.join(respaldo.settings().folder, m[1]);
+    let st;
+    try { st = fs.statSync(file); } catch { return sendJSON(res, 404, { error: 'Ese respaldo ya no está' }); }
+    res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': st.size, 'Content-Disposition': `attachment; filename="${m[1]}"` });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(file).pipe(res);
+  }
   m = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
     if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
@@ -1800,6 +1826,7 @@ async function main() {
   console.log(`Karaoke: ${karaoke.available ? 'Demucs listo' : 'no instalado (scripts\\windows\\instalar-karaoke.ps1)'}.`);
   snapshotDisks();
   androidUpdates.start(); // App de Android: revisa GitHub cada hora y baja la versión nueva
+  respaldo.start(); // respaldo de la configuración una vez al día (3 a. m. por defecto)
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
 
   http.createServer((req, res) => {
