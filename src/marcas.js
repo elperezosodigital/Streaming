@@ -9,6 +9,7 @@
 // Corre en segundo plano después de cada escaneo, un episodio a la vez, y espera si se está convirtiendo video.
 'use strict';
 
+const os = require('os');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { JsonStore } = require('./store');
@@ -133,7 +134,7 @@ function fromChapters(chapters, duration) {
 
 function readChapters(file) {
   return new Promise((resolve) => {
-    execFile(FFPROBE, ['-v', 'error', '-show_chapters', '-of', 'json', file], { maxBuffer: 2 * 1024 * 1024 }, (err, out) => {
+    execFile(FFPROBE, ['-v', 'error', '-show_chapters', '-of', 'json', file], { maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (err, out) => {
       if (err) return resolve([]);
       try { resolve(JSON.parse(out).chapters || []); } catch { resolve([]); }
     });
@@ -147,7 +148,8 @@ function readPcm(file, { start = null, fromEnd = null, seconds }) {
     if (fromEnd) args.push('-sseof', `-${fromEnd}`);
     else if (start) args.push('-ss', String(start));
     args.push('-i', file, '-t', String(seconds), '-map', '0:a:0', '-vn', '-sn', '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1');
-    const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    lowPriority(ff);
     const chunks = [];
     ff.stdout.on('data', (d) => chunks.push(d));
     ff.on('error', () => resolve(null));
@@ -163,12 +165,17 @@ function readPcm(file, { start = null, fromEnd = null, seconds }) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Prioridad baja: quien está viendo algo siempre gana.
+function lowPriority(child) {
+  try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* sigue normal */ }
+}
 
 class Marcas {
   constructor({ dataDir }) {
     this.store = new JsonStore(path.join(dataDir, 'marcas.json'));
     this.enabled = false;
     this.blocked = () => false;
+    this.fondo = null; // turno de los trabajos de fondo (src/fondo.js), lo pone el server
     this.running = false;
     this.status = { running: false, done: 0, total: 0 };
   }
@@ -220,8 +227,9 @@ class Marcas {
       for (let i = 0; i < eps.length; i++) {
         const ep = eps[i];
         if (this.valid(ep)) continue;
-        while (this.blocked()) await sleep(30000);
-        const res = await this.analyze(ep, eps, i, cache);
+        await this.turn();
+        let res;
+        try { res = await this.analyze(ep, eps, i, cache); } finally { if (this.fondo) this.fondo.free('marcas'); }
         this.store.set(ep.id, { v: VERSION, size: ep.size, mtime: ep.mtime, ...res });
         if (res.intro || res.credits != null) found++;
         ep.intro = res.intro || undefined;
@@ -231,6 +239,11 @@ class Marcas {
       this.store.saveNow();
     }
     console.log(`[marcas] ${this.status.done} episodios revisados (${found} con intro o créditos) en ${Math.round((Date.now() - started) / 1000)} s`);
+  }
+
+  async turn() {
+    if (this.fondo) await this.fondo.wait('marcas');
+    else while (this.blocked()) await sleep(30000);
   }
 
   async prints(ep, cache) {
@@ -260,7 +273,7 @@ class Marcas {
     const others = [eps[i + 1], eps[i - 1], eps[i + 2], eps[i - 2]].filter(Boolean);
     for (const other of others) {
       if (res.intro && res.credits != null) break;
-      while (this.blocked()) await sleep(30000);
+      await this.turn();
       const theirs = await this.prints(other, cache);
       if (!res.intro) {
         const s = findShared(mine.head, theirs.head, { minSecs: MIN_INTRO, maxSecs: MAX_INTRO });
