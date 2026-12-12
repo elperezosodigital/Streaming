@@ -1266,16 +1266,8 @@ async function handle(req, res, { publicMode = false } = {}) {
     try { size = fs.statSync(file).size; } catch { return sendJSON(res, 404, { error: 'No encontrado' }); }
     return streamFile({ file, size, mime: 'audio/mp4' }, req, res);
   }
-  // Administrador: resumen, y marcar canciones (un álbum) para separarlas de noche.
+  // Administrador: cuántas canciones tienen karaoke y cuánto ocupan.
   if (p === '/api/admin/karaoke' && req.method === 'GET') return sendJSON(res, 200, karaoke.summary(library));
-  if (p === '/api/admin/karaoke/night' && req.method === 'POST') {
-    const body = await readBody(req);
-    const ids = (Array.isArray(body.ids) ? body.ids : []).map(String).filter((x) => /^[a-f0-9]{16}$/.test(x));
-    if (body.on === false) { karaoke.removeNight(ids); return sendJSON(res, 200, { ...karaoke.summary(library), added: 0 }); }
-    if (!karaoke.available) return sendJSON(res, 503, { error: 'El karaoke no está instalado en el server' });
-    const added = karaoke.addNight(ids.map((id) => library.items.get(id)));
-    return sendJSON(res, 200, { ...karaoke.summary(library), added });
-  }
   m = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
     if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
@@ -1518,7 +1510,7 @@ async function main() {
   if (listas.activo) { console.log(`Pedidos de música -> TicoVibes Listas en ${config.listasUrl} (solo agrega a las listas).`); listas.start(); }
   if (!library.libraries.length) console.log('Aún no hay bibliotecas: créalas desde la pantalla "Bibliotecas" en el navegador.');
   await library.scan();
-  karaoke.start(library); // separa a pedido y, de 1 a 6 a. m., lo marcado para la noche
+  karaoke.start(library); // separa solo lo que alguien pide con el micrófono
   console.log(`Karaoke: ${karaoke.available ? 'Demucs listo' : 'no instalado (scripts\\windows\\instalar-karaoke.ps1)'}.`);
   snapshotDisks();
   androidUpdates.start(); // App de Android: revisa GitHub cada hora y baja la versión nueva

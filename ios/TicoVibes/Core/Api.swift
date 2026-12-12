@@ -274,7 +274,7 @@ struct Api {
     }
 
     /// Karaoke de una canción: el servidor separa la voz de la música con Demucs (una vez por canción).
-    /// state: none (nunca), queued (en fila), working (separando), night (se hará esta noche), ready, error.
+    /// state: none (nunca), queued (en fila), working (separando), ready, error.
     struct KaraokeStatus: Codable {
         let available: Bool
         let state: String

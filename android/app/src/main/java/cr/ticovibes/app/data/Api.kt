@@ -353,7 +353,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     /**
      * El servidor separa la voz de la música con Demucs, una vez por canción.
-     * state: none (nunca), queued (en fila), working (separando), night (se hará esta noche), ready, error.
+     * state: none (nunca), queued (en fila), working (separando), ready, error.
      */
     data class KaraokeStatus(val available: Boolean, val state: String, val progress: Double?, val etaSec: Double?,
                              val position: Int?, val waiting: Boolean, val error: String?) {
