@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 
 /// Radio en vivo, como en la maqueta: buscador "Buscar emisora" y secciones Favoritas (corazón por usuario),
 /// Escuchadas recientemente, Por país (abre la lista de ese país), Destacadas y Mis emisoras.
@@ -178,8 +177,6 @@ struct StationCard: View {
     let all: [Station]
     let fav: Bool
     let onFavorite: (Station) -> Void
-    @State private var videoURL: String?
-    @State private var videoError: String?
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
@@ -206,101 +203,12 @@ struct StationCard: View {
                         .padding(6)
                         .accessibilityLabel(fav ? "Quitar de favoritas" : "Agregar a favoritas")
                     }
-                    .overlay(alignment: .bottomLeading) {
-                        // «Video»: la emisora también transmite en video (se ve si está en vivo en ese momento).
-                        if s.video == true {
-                            Button { Task { await openVideo(s) } } label: {
-                                Label("Video", systemImage: "video.fill")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 8).padding(.vertical, 4)
-                                    .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 6))
-                            }
-                            .buttonStyle(.plain)
-                            .padding(6)
-                            .accessibilityLabel("Ver el video en vivo de \(s.name)")
-                        }
-                    }
                 Text(s.name).font(.subheadline.weight(.semibold)).foregroundStyle(pal.fg).lineLimit(2)
                 Text(s.tagline).font(.caption).foregroundStyle(pal.muted).lineLimit(1)
             }
         }
         .buttonStyle(.plain)
-        .fullScreenCover(isPresented: Binding(get: { videoURL != nil }, set: { if !$0 { videoURL = nil } })) {
-            if let url = videoURL { RadioVideoView(name: s.name, embed: url) { videoURL = nil } }
-        }
-        .alert("Video en vivo", isPresented: Binding(get: { videoError != nil }, set: { if !$0 { videoError = nil } })) {
-            Button("Escuchar el audio") {
-                AudioPlayer.shared.play(all.map { MediaItem(station: $0) }, startAt: all.firstIndex(of: s) ?? 0)
-            }
-            Button("Cerrar", role: .cancel) {}
-        } message: { Text(videoError ?? "") }
     }
-
-    /// Abre el video si la emisora está transmitiendo ahora; pausa lo que estuviera sonando.
-    private func openVideo(_ s: Station) async {
-        do {
-            let v = try await AppModel.shared.api.radioVideo(s.id)
-            if v.live, let e = v.embed, e.hasPrefix("https://www.youtube.com/embed/") {
-                AudioPlayer.shared.pause()
-                videoURL = e
-                await AppModel.shared.api.stationPlayed(s.id)
-            } else {
-                videoError = v.reason ?? "La emisora no está transmitiendo video en este momento"
-            }
-        } catch {
-            videoError = "No se pudo revisar el video de la emisora"
-        }
-    }
-}
-
-/// Video en vivo de una emisora a pantalla completa, con el reproductor de YouTube incrustado
-/// (la forma permitida de ver un video de YouTube dentro de otra app).
-struct RadioVideoView: View {
-    let name: String
-    let embed: String
-    let close: () -> Void
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Color.black.ignoresSafeArea()
-            YouTubeEmbed(embed: embed).ignoresSafeArea(edges: .bottom)
-            Button(action: close) {
-                Image(systemName: "xmark")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(.black.opacity(0.6), in: Circle())
-            }
-            .padding()
-            .accessibilityLabel("Cerrar el video de \(name)")
-        }
-        .statusBarHidden()
-    }
-}
-
-struct YouTubeEmbed: UIViewRepresentable {
-    let embed: String
-    func makeUIView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.allowsInlineMediaPlayback = true
-        cfg.mediaTypesRequiringUserActionForPlayback = [] // que arranque solo
-        let w = WKWebView(frame: .zero, configuration: cfg)
-        w.isOpaque = false
-        w.backgroundColor = .black
-        w.scrollView.isScrollEnabled = false
-        // El reproductor de YouTube exige saber desde qué página se incrusta: por eso va dentro de
-        // una página pequeña con dirección https (si no, muestra "Error 153").
-        let src = embed.replacingOccurrences(of: "\"", with: "")
-        let html = """
-        <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}iframe{border:0;width:100%;height:100%}</style>
-        </head><body><iframe src="\(src)" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe></body></html>
-        """
-        w.loadHTMLString(html, baseURL: URL(string: "https://ticovibes.app/"))
-        return w
-    }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-    static func dismantleUIView(_ uiView: WKWebView, coordinator: ()) { uiView.loadHTMLString("", baseURL: nil) }
 }
 
 /// Logo de la emisora sobre fondo blanco (casi todos tienen transparencia).
