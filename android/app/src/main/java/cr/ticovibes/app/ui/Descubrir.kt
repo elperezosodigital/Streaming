@@ -1,7 +1,5 @@
 package cr.ticovibes.app.ui
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -111,7 +110,7 @@ data class TrailerRef(val id: String, val name: String, val local: Boolean, val 
     }
 }
 
-/** Abre el tráiler: el propio en pantalla completa aquí mismo; el de YouTube en la app de YouTube (o el navegador). */
+/** Abre el tráiler a pantalla completa dentro de TicoVibes: el propio con ExoPlayer, el de YouTube con su reproductor incrustado. */
 @Composable
 fun rememberTrailerOpener(api: Api): (TrailerRef) -> Unit {
     val ctx = LocalContext.current
@@ -127,7 +126,9 @@ fun rememberTrailerOpener(api: Api): (TrailerRef) -> Unit {
     return { t ->
         if (t.local) showing = t
         else t.youtube?.let { k ->
-            runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$k")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            // Dentro de TicoVibes, con el reproductor de YouTube incrustado (igual que el video en vivo de la radio).
+            ctx.startActivity(cr.ticovibes.app.RadioVideoActivity.intent(ctx,
+                "https://www.youtube.com/embed/${ytId(k)}?autoplay=1&playsinline=1&rel=0&modestbranding=1"))
         }
     }
 }
@@ -169,12 +170,17 @@ fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Un
  */
 @Composable
 fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier) {
-    val ref = remember(t.key) { TrailerRef.of(t)?.takeIf { it.local } } ?: return
+    val ref = remember(t.key) { TrailerRef.of(t) } ?: return
     if (Route.away) return
     var playing by remember(t.key) { mutableStateOf(false) }
     var muted by remember(t.key) { mutableStateOf(true) }
-    LaunchedEffect(t.key) { delay(3000); playing = true }
+    LaunchedEffect(t.key) {
+        delay(3000); playing = true
+        // El de YouTube se quita a los 2,5 minutos (no avisa cuándo termina).
+        if (!ref.local) { delay(150_000); playing = false }
+    }
     if (!playing) return
+    if (!ref.local) { YouTubeMuted(ref.youtube ?: return, modifier); return }
     Box(modifier) {
         TrailerVideo(api.trailerUrl(ref.id), muted, controls = false, onEnd = { playing = false }, modifier = Modifier.fillMaxSize())
         Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
@@ -182,6 +188,39 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier) {
             Icon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp, if (muted) "Activar sonido" else "Silenciar", tint = Color.White, modifier = Modifier.size(20.dp))
         }
     }
+}
+
+private fun ytId(k: String) = k.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+
+/** Tráiler de YouTube sin sonido ni controles en la portada, llenando el recuadro. No toma el foco del control. */
+@android.annotation.SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun YouTubeMuted(key: String, modifier: Modifier) {
+    val html = remember(key) {
+        """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
+        iframe{border:0;position:absolute;top:50%;left:50%;width:max(100vw,177.78vh);height:max(100vh,56.25vw);transform:translate(-50%,-50%)}</style>
+        </head><body><iframe src="https://www.youtube.com/embed/${ytId(key)}?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3"
+        allow="autoplay; encrypted-media"></iframe></body></html>"""
+    }
+    AndroidView({ c ->
+        android.webkit.WebView(c).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            webViewClient = object : android.webkit.WebViewClient() {
+                @Deprecated("Deprecated in Java")
+                override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, url: String?): Boolean = true
+            }
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isClickable = false
+            loadDataWithBaseURL("https://ticovibes.app/", html, "text/html", "utf-8", null)
+        }
+    }, modifier, onRelease = { it.loadUrl("about:blank"); it.destroy() })
+    // Capa encima que no consume nada: así el toque no llega al video y lo recibe la portada.
+    Box(modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
 }
 
 /** Ícono del botón de tráiler. */

@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import WebKit
 
 /// Netflix 2/3 en el iPhone: calificar, tráileres y filas «Porque viste…». Igual que Android (Descubrir.kt).
 
@@ -47,25 +48,24 @@ struct TrailerRef: Identifiable, Hashable {
     init?(_ t: TVTitle) {
         if let m = t.movie { self.init(movie: m) } else if let s = t.show { self.init(show: s) } else { return nil }
     }
-    var youtubeURL: URL? { youtube.flatMap { URL(string: "https://www.youtube.com/watch?v=\($0)") } }
 }
 
-/// Botón «Tráiler»: el propio se ve aquí mismo; el de YouTube abre la app de YouTube (o Safari).
+/// Botón «Tráiler»: el propio y el de YouTube se ven dentro de TicoVibes, a pantalla completa.
 struct TrailerButton: View {
     let trailer: TrailerRef?
     var hero = false
     @State private var showing: TrailerRef?
-    @Environment(\.openURL) private var openURL
     var body: some View {
         if let t = trailer {
-            let b = Button {
-                if t.local { showing = t } else if let u = t.youtubeURL { openURL(u) }
-            } label: { Label("Tráiler", systemImage: "play.rectangle").lineLimit(1) }
+            let b = Button { showing = t } label: { Label("Tráiler", systemImage: "play.rectangle").lineLimit(1) }
             Group {
                 if hero { b.buttonStyle(HeroButtonStyle(primary: false)) } else { b.buttonStyle(TicoButtonStyle(palette: AppModel.shared.palette, filled: false)) }
             }
             .fullScreenCover(item: $showing) { t in
-                VideoPlayer(player: AVPlayer(url: AppModel.shared.api.trailerURL(t.id)))
+                Group {
+                    if t.local { VideoPlayer(player: AVPlayer(url: AppModel.shared.api.trailerURL(t.id))) }
+                    else if let k = t.youtube { YouTubeEmbed(key: k, muted: false).background(Color.black) }
+                }
                     .ignoresSafeArea()
                     .overlay(alignment: .topTrailing) {
                         Button { showing = nil } label: { Image(systemName: "xmark.circle.fill").font(.largeTitle).symbolRenderingMode(.hierarchical) }
@@ -77,13 +77,17 @@ struct TrailerButton: View {
     }
 }
 
-/// En la portada el tráiler propio se reproduce solo, sin sonido, después de 3 segundos (como Netflix).
+/// En la portada el tráiler (propio o de YouTube) se reproduce solo, sin sonido, después de 3 segundos (como Netflix).
 struct HeroTrailer: View {
     let trailer: TrailerRef?
     @State private var player: AVPlayer?
     @State private var muted = true
+    @State private var showYouTube = false
     var body: some View {
         ZStack(alignment: .topTrailing) {
+            if showYouTube, let k = trailer?.youtube {
+                YouTubeEmbed(key: k, muted: true).allowsHitTesting(false)
+            }
             if let player {
                 MutedPlayerLayer(player: player).allowsHitTesting(false)
                 Button { muted.toggle(); player.isMuted = muted } label: {
@@ -96,10 +100,17 @@ struct HeroTrailer: View {
             }
         }
         .task(id: trailer?.id) {
-            player?.pause(); player = nil; muted = true
-            guard let t = trailer, t.local, !UIAccessibility.isReduceMotionEnabled, !AppModel.shared.away else { return }
+            player?.pause(); player = nil; muted = true; showYouTube = false
+            guard let t = trailer, !UIAccessibility.isReduceMotionEnabled, !AppModel.shared.away else { return }
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
+            if !t.local {
+                // El de YouTube suena sin sonido y se quita a los 2,5 minutos (no se sabe cuándo termina).
+                showYouTube = true
+                try? await Task.sleep(for: .seconds(150))
+                showYouTube = false
+                return
+            }
             let p = AVPlayer(url: AppModel.shared.api.trailerURL(t.id))
             p.isMuted = true
             p.preventsDisplaySleepDuringVideoPlayback = false
@@ -110,7 +121,7 @@ struct HeroTrailer: View {
                 player = nil; break
             }
         }
-        .onDisappear { player?.pause(); player = nil }
+        .onDisappear { player?.pause(); player = nil; showYouTube = false }
     }
 }
 
@@ -122,6 +133,43 @@ struct MutedPlayerLayer: UIViewRepresentable {
     final class PlayerUIView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var layer2: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+}
+
+/// Tráiler de YouTube dentro de TicoVibes, con el reproductor incrustado (la forma permitida por YouTube).
+/// Va dentro de una página pequeña con dirección https; si no, YouTube muestra «Error 153». Igual que Android.
+struct YouTubeEmbed: UIViewRepresentable {
+    let key: String
+    let muted: Bool
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        let w = WKWebView(frame: .zero, configuration: cfg)
+        w.isOpaque = false
+        w.backgroundColor = .black
+        w.scrollView.isScrollEnabled = false
+        w.navigationDelegate = context.coordinator
+        let id = key.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        let q = muted ? "autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3"
+                      : "autoplay=1&playsinline=1&rel=0&modestbranding=1"
+        let html = """
+        <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}iframe{border:0;width:100%;height:100%}
+        .cover{position:absolute;top:50%;left:50%;width:max(100vw,177.78vh);height:max(100vh,56.25vw);transform:translate(-50%,-50%)}</style>
+        </head><body><iframe class="\(muted ? "cover" : "")" src="https://www.youtube.com/embed/\(id)?\(q)" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe></body></html>
+        """
+        w.loadHTMLString(html, baseURL: URL(string: "https://ticovibes.app/"))
+        return w
+    }
+    func updateUIView(_ w: WKWebView, context: Context) {}
+    static func dismantleUIView(_ w: WKWebView, coordinator: Coordinator) { w.loadHTMLString("", baseURL: nil) }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    /// Los enlaces del reproductor (logo, «ver en YouTube») no se abren aquí.
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
+            a.navigationType == .linkActivated ? .cancel : .allow
+        }
     }
 }
 
