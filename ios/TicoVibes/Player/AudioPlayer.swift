@@ -30,7 +30,14 @@ final class AudioPlayer {
     var current: MediaItem? { queue.indices.contains(index) ? queue[index] : nil }
     var upNext: [MediaItem] { queue.indices.contains(index + 1) ? Array(queue[(index + 1)...]) : [] }
 
-    @ObservationIgnored private let player = AVPlayer()
+    /// El reproductor de la canción que suena. Hay otro (`nextPlayer`) con la siguiente ya cargada: al terminar
+    /// se cambia al instante (sin pausa) o, con crossfade, una baja mientras la otra sube.
+    @ObservationIgnored private var player = AVPlayer()
+    @ObservationIgnored private var nextPlayer: AVPlayer?
+    @ObservationIgnored private var nextIndex: Int?
+    @ObservationIgnored private var fadingPlayer: AVPlayer?
+    @ObservationIgnored private var fadeTask: Task<Void, Never>?
+    @ObservationIgnored private var observedPlayer: AVPlayer?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var statusObserver: NSKeyValueObservation?
@@ -80,31 +87,7 @@ final class AudioPlayer {
     }
 
     private init() {
-        player.automaticallyWaitsToMinimizeStalling = true
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
-                                                      queue: .main) { [weak self] t in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.position = t.seconds.isFinite ? t.seconds : 0
-                if let d = self.player.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
-                // Cada tanto se guarda por dónde va, por si iOS cierra la app.
-                if self.isPlaying, Date().timeIntervalSince(self.lastSave) > 15 { self.saveQueue() }
-            }
-        }
-        statusObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
-            let playing = p.timeControlStatus != .paused
-            let reallyPlaying = p.timeControlStatus == .playing
-            let waiting = p.timeControlStatus == .waitingToPlayAtSpecifiedRate
-            Task { @MainActor in
-                if reallyPlaying { self?.radioRetries = 0; self?.stallTask?.cancel() }
-                self?.syncVoice()
-                if waiting { self?.watchStall() }
-                guard let self, self.isPlaying != playing else { return }
-                self.isPlaying = playing
-                self.updateNowPlaying()
-                self.publishSnapshot()
-            }
-        }
+        bindObservers()
         setupRemoteCommands()
         restoreQueue()
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -134,6 +117,42 @@ final class AudioPlayer {
                 AudioPlayer.configureSession()
                 try? AVAudioSession.sharedInstance().setActive(true)
                 self.loadCurrent(autoplay: true, keepPosition: true)
+            }
+        }
+    }
+
+    /// Avisos del reproductor que suena (avance cada medio segundo y si está sonando o en pausa).
+    /// Se vuelven a poner cada vez que cambia de reproductor (sin pausa o crossfade).
+    private func bindObservers() {
+        if let old = observedPlayer, let timeObserver { old.removeTimeObserver(timeObserver) }
+        statusObserver?.invalidate()
+        let p = player
+        observedPlayer = p
+        p.automaticallyWaitsToMinimizeStalling = true
+        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+                                                 queue: .main) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self, self.player === p else { return }
+                self.position = t.seconds.isFinite ? t.seconds : 0
+                if let d = self.player.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
+                // Cada tanto se guarda por dónde va, por si iOS cierra la app.
+                if self.isPlaying, Date().timeIntervalSince(self.lastSave) > 15 { self.saveQueue() }
+                self.checkUpcoming()
+            }
+        }
+        statusObserver = p.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
+            let playing = p.timeControlStatus != .paused
+            let reallyPlaying = p.timeControlStatus == .playing
+            let waiting = p.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            Task { @MainActor in
+                guard let self, self.player === p else { return }
+                if reallyPlaying { self.radioRetries = 0; self.stallTask?.cancel() }
+                self.syncVoice()
+                if waiting { self.watchStall() }
+                guard self.isPlaying != playing else { return }
+                self.isPlaying = playing
+                self.updateNowPlaying()
+                self.publishSnapshot()
             }
         }
     }
@@ -178,6 +197,7 @@ final class AudioPlayer {
         wantsEndless = endless && items.count > 1 && !items.contains(where: \.isRadio)
         self.endless = shuffle && wantsEndless
         failedInARow = 0
+        autoplayStart = nil
         if shuffle {
             var rest = items
             let first = startAt < items.count && startAt > 0 ? rest.remove(at: startAt) : nil
@@ -192,11 +212,13 @@ final class AudioPlayer {
 
     func playNext(_ item: MediaItem) {
         if queue.isEmpty { play([item]); return }
+        dropPreload()
         queue.insert(item, at: index + 1)
     }
 
     func addToQueue(_ item: MediaItem) {
         if queue.isEmpty { play([item]); return }
+        dropPreload()
         queue.append(item)
     }
 
@@ -205,7 +227,7 @@ final class AudioPlayer {
         if isPlaying { pause() } else { resume() }
     }
 
-    func pause() { wantsToPlay = false; player.pause(); voice.pause(); saveQueue() }
+    func pause() { wantsToPlay = false; finishFade(); player.pause(); voice.pause(); saveQueue() }
 
     func resume() {
         Self.configureSession()
@@ -217,6 +239,11 @@ final class AudioPlayer {
 
     func stop() {
         wantsToPlay = false
+        dropPreload()
+        finishFade()
+        sleepEnd = nil
+        sleepAtEndOfSong = false
+        autoplayStart = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         stopVoice()
@@ -235,8 +262,18 @@ final class AudioPlayer {
         guard !queue.isEmpty else { return }
         if isRadio { index = (index + 1) % queue.count; loadCurrent(autoplay: true); return }
         if index + 1 >= queue.count, endless { refillShuffle() }
-        if index + 1 < queue.count { index += 1 } else if repeatMode == .all { index = 0 } else { pause(); seek(to: 0); return }
+        // La siguiente ya está cargada en el otro reproductor: suena al instante.
+        if let j = nextIndex, j == upcomingIndex(), advanceToPreloaded(crossfade: 0) { return }
+        if index + 1 < queue.count { index += 1 } else if repeatMode == .all { index = 0 }
+        else if Self.autoplayOn && online { Task { await self.fetchAutoplay(play: true) }; return }
+        else { pause(); seek(to: 0); return }
         loadCurrent(autoplay: true)
+    }
+
+    /// Qué canción sigue (sin moverse): la próxima de la fila, la primera con Repetir todo, o nada.
+    private func upcomingIndex() -> Int? {
+        if index + 1 < queue.count { return index + 1 }
+        return repeatMode == .all && queue.count > 1 ? 0 : nil
     }
 
     /// Agrega otra tanda mezclada al final de la fila (lo menos escuchado primero) y quita
@@ -247,7 +284,10 @@ final class AudioPlayer {
         if batch.count > 1, batch.first == current { batch.append(batch.removeFirst()) }
         queue += batch
         let drop = max(0, index - 50)
-        if drop > 0 { queue.removeFirst(drop); index -= drop }
+        if drop > 0 {
+            queue.removeFirst(drop); index -= drop
+            if let n = nextIndex { if n >= drop { nextIndex = n - drop } else { dropPreload() } }
+        }
     }
 
     func previous() {
@@ -351,6 +391,7 @@ final class AudioPlayer {
 
     func toggleShuffle() {
         guard let cur = current else { return }
+        dropPreload()
         shuffled.toggle()
         if shuffled {
             var rest = queue
@@ -375,6 +416,8 @@ final class AudioPlayer {
         guard var item = current else { return }
         var keepPosition = keepPosition
         stallTask?.cancel()
+        dropPreload()
+        finishFade()
         // Sin conexión: si esta canción no está descargada, sigue con la próxima que sí lo esté
         // (si no hay ninguna, se intenta igual por si la red ya volvió).
         if !item.isRadio, !isLocal(item), !online, let j = nextLocalIndex(after: index) {
@@ -385,56 +428,17 @@ final class AudioPlayer {
         let resumeAt = keepPosition && !item.isRadio ? position : 0
         // Para Explorar ("Lo más escuchado") y la radio ("Escuchadas recientemente").
         if autoplay { wantsToPlay = true }
-        if autoplay && !keepPosition {
-            let api = AppModel.shared.api
-            if item.isRadio { Task { await api.stationPlayed(item.stationId) } }
-            else if item.isAudio { Task { await api.played(item.id) }; ShuffleHistory.heard(item.id) }
-        }
+        if autoplay && !keepPosition { reportPlayed(item) }
         Self.configureSession()
         try? AVAudioSession.sharedInstance().setActive(true)
-        let api = AppModel.shared.api
         // Karaoke: con el micrófono prendido, si la canción ya tiene la voz separada y hay conexión con el servidor,
         // suena la música sin voz y la voz va aparte (con su barrita). Si no, la canción normal.
         let sing = karaokeOn && !item.isRadio && online && KaraokeStore.shared.isReady(item.id)
         if !sing { stopVoice() }
         if karaokeOn && !item.isRadio && !sing { KaraokeStore.shared.prepare(item.id) }
-        let playerItem = AVPlayerItem(url: item.isRadio ? api.radioURL(item) : sing ? api.karaokeURL(item.id, "instrumental") : api.audioURL(item))
-        // Deja que iOS dé el Dolby Atmos (multicanal) como Audio espacial con AirPods, HomePod o Apple TV.
-        playerItem.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
-        // Canción: que baje bastante por adelantado. Así, si otra app (Google Maps bajando el mapa) o la
-        // misma TicoVibes usan la red un momento, la música no se queda sin datos y no se corta.
-        if !item.isRadio { playerItem.preferredForwardBufferDuration = 180 }
+        let playerItem = makeItem(item, sing: sing)
         liveTitle = nil
-        if item.isRadio { icy.attach(to: playerItem) }
-        let itemId = item.id
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem,
-                                                             queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if self.isRadio { self.retryRadio(); return }
-                if self.repeatMode == .one { self.seek(to: 0); self.player.play() } else { self.next() }
-            }
-        }
-        // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
-        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem,
-                                                              queue: .main) { [weak self] note in
-            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            MainActor.assumeIsolated {
-                if self?.isRadio == true { self?.retryRadio() } else { self?.skipFailed(id: itemId, error: error) }
-            }
-        }
-        // Canción que no se puede abrir (archivo dañado, formato que el iPhone no lee, corte de red):
-        // antes la música se quedaba parada ahí; ahora se salta a la siguiente.
-        itemStatusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] it, _ in
-            let failed = it.status == .failed, ready = it.status == .readyToPlay
-            let error = it.error
-            Task { @MainActor in
-                guard let self, self.current?.id == itemId, !self.isRadio else { return }
-                if failed { self.skipFailed(id: itemId, error: error) } else if ready { self.failedInARow = 0 }
-            }
-        }
+        watch(playerItem, id: item.id)
         player.replaceCurrentItem(with: playerItem)
         if sing { startVoice(item) }
         if resumeAt > 1 { player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600)) }
@@ -445,6 +449,75 @@ final class AudioPlayer {
         updateNowPlaying()
         publishSnapshot()
         saveQueue()
+        loadArtwork(item)
+    }
+
+    /// La canción lista para el reproductor: del aparato si está descargada, si no del servidor.
+    private func makeItem(_ item: MediaItem, sing: Bool) -> AVPlayerItem {
+        let api = AppModel.shared.api
+        let playerItem = AVPlayerItem(url: item.isRadio ? api.radioURL(item) : sing ? api.karaokeURL(item.id, "instrumental") : api.audioURL(item))
+        // Deja que iOS dé el Dolby Atmos (multicanal) como Audio espacial con AirPods, HomePod o Apple TV.
+        playerItem.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
+        // Canción: que baje bastante por adelantado. Así, si otra app (Google Maps bajando el mapa) o la
+        // misma TicoVibes usan la red un momento, la música no se queda sin datos y no se corta.
+        if !item.isRadio {
+            playerItem.preferredForwardBufferDuration = 180
+            if !sing { Equalizer.attach(to: playerItem) }
+        }
+        if item.isRadio { icy.attach(to: playerItem) }
+        return playerItem
+    }
+
+    /// Qué hacer cuando la canción termina, falla o no se puede abrir.
+    private func watch(_ playerItem: AVPlayerItem, id itemId: String) {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem,
+                                                             queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.player.currentItem === playerItem else { return }
+                if self.isRadio { self.retryRadio(); return }
+                if self.repeatMode == .one { self.seek(to: 0); self.player.play() }
+                else if self.sleepAtEndOfSong { self.stopForSleep() }
+                else { self.next() }
+            }
+        }
+        // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
+        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: playerItem,
+                                                              queue: .main) { [weak self] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            MainActor.assumeIsolated {
+                guard let self, self.player.currentItem === playerItem else { return }
+                if self.isRadio { self.retryRadio() } else { self.skipFailed(id: itemId, error: error) }
+            }
+        }
+        // Canción que no se puede abrir (archivo dañado, formato que el iPhone no lee, corte de red):
+        // antes la música se quedaba parada ahí; ahora se salta a la siguiente.
+        itemStatusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] it, _ in
+            let failed = it.status == .failed, ready = it.status == .readyToPlay
+            let error = it.error
+            Task { @MainActor in
+                guard let self, self.current?.id == itemId, !self.isRadio, self.player.currentItem === it else { return }
+                if failed { self.skipFailed(id: itemId, error: error) } else if ready { self.failedInARow = 0 }
+            }
+        }
+    }
+
+    /// Para Explorar ("Lo más escuchado"), la radio ("Escuchadas recientemente") y el autoplay.
+    private func reportPlayed(_ item: MediaItem) {
+        let api = AppModel.shared.api
+        if item.isRadio { Task { await api.stationPlayed(item.stationId) } }
+        else if item.isAudio {
+            Task { await api.played(item.id) }
+            ShuffleHistory.heard(item.id)
+            recentIds.removeAll { $0 == item.id }
+            recentIds.insert(item.id, at: 0)
+            if recentIds.count > 5 { recentIds.removeLast(recentIds.count - 5) }
+        }
+    }
+
+    private func loadArtwork(_ item: MediaItem) {
+        let api = AppModel.shared.api
         let id = item.id
         let artURL = item.isRadio ? api.radioLogoURL(item) : api.artURL(id)
         Task {
@@ -460,6 +533,197 @@ final class AudioPlayer {
             self.updateNowPlaying()
             self.publishSnapshot(force: true)
         }
+    }
+
+    // MARK: Sin pausa y crossfade
+
+    /// Crossfade en segundos (0 = canciones seguidas sin pausa). Se elige en Sonido.
+    static var crossfade: Double { min(12, max(0, UserDefaults.standard.double(forKey: "crossfade"))) }
+
+    /// Cada medio segundo mientras suena: prepara la siguiente, empieza el crossfade, pide el autoplay y
+    /// revisa el temporizador para dormir.
+    private func checkUpcoming() {
+        if let end = sleepEnd, Date() >= end { sleepFadeOut() }
+        guard let item = current, !item.isRadio, isPlaying, duration > 0, repeatMode != .one,
+              !singing, !karaokeOn, !sleepAtEndOfSong else { return }
+        let left = duration - position
+        if left < 30, !endless, upcomingIndex() == nil, Self.autoplayOn, online, autoplayAsked != item.id {
+            Task { await fetchAutoplay(play: false) }
+        }
+        let xf = Self.crossfade
+        if left <= xf + 15 { preloadNext() }
+        if xf > 0, left <= xf, left > 0.3, fadingPlayer == nil, let np = nextPlayer,
+           np.currentItem?.status == .readyToPlay, nextIndex == upcomingIndex() {
+            advanceToPreloaded(crossfade: left)
+        }
+    }
+
+    /// Carga la siguiente en el otro reproductor (en pausa, bajando datos), para que suene sin pausa.
+    private func preloadNext() {
+        if index + 1 >= queue.count, endless { refillShuffle() }
+        guard let j = upcomingIndex(), j != index, queue.indices.contains(j) else { return }
+        if nextIndex == j, nextPlayer != nil { return }
+        let item = queue[j]
+        guard !item.isRadio, isLocal(item) || online else { return }
+        dropPreload()
+        let p = AVPlayer()
+        p.automaticallyWaitsToMinimizeStalling = true
+        p.replaceCurrentItem(with: makeItem(item, sing: false))
+        nextPlayer = p
+        nextIndex = j
+    }
+
+    private func dropPreload() {
+        nextPlayer?.replaceCurrentItem(with: nil)
+        nextPlayer = nil
+        nextIndex = nil
+    }
+
+    /// Pasa a la canción ya cargada. `crossfade` > 0: la anterior sigue sonando y baja mientras esta sube.
+    @discardableResult
+    private func advanceToPreloaded(crossfade secs: Double) -> Bool {
+        guard let np = nextPlayer, let j = nextIndex, queue.indices.contains(j),
+              let pItem = np.currentItem, pItem.status != .failed else { dropPreload(); return false }
+        let old = player
+        nextPlayer = nil
+        nextIndex = nil
+        finishFade()
+        player = np
+        index = j
+        failedInARow = 0
+        bindObservers()
+        let item = queue[j]
+        watch(pItem, id: item.id)
+        reportPlayed(item)
+        wantsToPlay = true
+        Self.configureSession()
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if secs > 0 {
+            np.volume = 0
+            np.play()
+            fade(from: old, to: np, seconds: secs)
+        } else {
+            old.pause()
+            old.replaceCurrentItem(with: nil)
+            np.volume = 1
+            np.play()
+        }
+        position = 0
+        duration = item.seconds
+        artwork = nil
+        liveTitle = nil
+        updateNowPlaying()
+        publishSnapshot()
+        saveQueue()
+        loadArtwork(item)
+        return true
+    }
+
+    /// Curva de igual potencia: no se siente el hueco en el medio.
+    private func fade(from old: AVPlayer, to new: AVPlayer, seconds: Double) {
+        fadingPlayer = old
+        fadeTask?.cancel()
+        fadeTask = Task { [weak self] in
+            let start = Date()
+            while !Task.isCancelled {
+                let x = min(1, Date().timeIntervalSince(start) / max(0.1, seconds))
+                new.volume = Float(sin(x * .pi / 2))
+                old.volume = Float(cos(x * .pi / 2))
+                if x >= 1 { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            new.volume = 1
+            guard let self, self.fadingPlayer === old else { return }
+            self.fadingPlayer = nil
+            old.pause()
+            old.replaceCurrentItem(with: nil)
+            old.volume = 1
+        }
+    }
+
+    private func finishFade() {
+        fadeTask?.cancel()
+        fadeTask = nil
+        if let f = fadingPlayer { f.pause(); f.replaceCurrentItem(with: nil); f.volume = 1; fadingPlayer = nil }
+        player.volume = 1
+    }
+
+    // MARK: Autoplay
+
+    /// Al acabarse la fila sigue con música parecida (como Apple Music y Spotify). Se apaga en Sonido.
+    static var autoplayOn: Bool { UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true }
+    /// Desde qué lugar de la fila son canciones del autoplay (para mostrarlo en "A continuación").
+    private(set) var autoplayStart: Int?
+    @ObservationIgnored private var autoplayAsked: String?
+    @ObservationIgnored private var recentIds: [String] = []
+
+    private func fetchAutoplay(play: Bool) async {
+        guard let cur = current, !cur.isRadio else { return }
+        if !play && autoplayAsked == cur.id { return }
+        autoplayAsked = cur.id
+        let ids = (try? await AppModel.shared.api.autoplay(seeds: recentIds.isEmpty ? [cur.id] : recentIds,
+                                                          exclude: queue.suffix(300).map(\.id))) ?? []
+        let lib = AppModel.shared.library
+        let songs = ids.compactMap { lib.item($0) }.filter(\.isAudio)
+        guard current?.id == cur.id else { return }
+        guard !songs.isEmpty else { if play { pause(); seek(to: 0) }; return }
+        // Lo que ya sonó queda atrás (máximo 50), para que la fila no crezca sin límite.
+        let drop = max(0, index - 50)
+        if drop > 0 { dropPreload(); queue.removeFirst(drop); index -= drop }
+        autoplayStart = queue.count
+        queue += songs
+        original = queue
+        if shuffled { shuffled = false; endless = false }
+        if play { index = queue.count - songs.count; loadCurrent(autoplay: true) }
+    }
+
+    // MARK: Temporizador para dormir
+
+    /// Cuándo se detiene la música (o `sleepAtEndOfSong`: al terminar la canción que suena).
+    private(set) var sleepEnd: Date?
+    private(set) var sleepAtEndOfSong = false
+
+    func setSleepTimer(minutes: Int) {
+        sleepAtEndOfSong = false
+        sleepEnd = minutes > 0 ? Date().addingTimeInterval(Double(minutes) * 60) : nil
+    }
+
+    func setSleepAtEndOfSong() {
+        sleepEnd = nil
+        sleepAtEndOfSong = true
+        dropPreload()
+    }
+
+    func cancelSleepTimer() { sleepEnd = nil; sleepAtEndOfSong = false }
+
+    /// Baja el volumen poco a poco (10 s) y pausa, como Apple Music.
+    private func sleepFadeOut() {
+        sleepEnd = nil
+        let p = player
+        Task {
+            for i in 1...20 {
+                guard self.player === p, self.isPlaying else { break }
+                p.volume = Float(1 - Double(i) / 20)
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            if self.player === p { self.pause() }
+            p.volume = 1
+        }
+    }
+
+    /// Terminó la canción con "Al terminar la canción": queda lista la siguiente, en pausa.
+    private func stopForSleep() {
+        sleepAtEndOfSong = false
+        wantsToPlay = false
+        if let j = upcomingIndex() { index = j; loadCurrent(autoplay: false) } else { pause(); seek(to: 0) }
+    }
+
+    // MARK: Ecualizador
+
+    /// Se cambió el ecualizador: la canción que suena lo toma ya (si estaba plano, se le pone).
+    func equalizerChanged() {
+        if let it = player.currentItem, it.audioMix == nil, !isRadio, !singing { Equalizer.attach(to: it) }
+        if let it = nextPlayer?.currentItem, it.audioMix == nil { Equalizer.attach(to: it) }
     }
 
     private func skipFailed(id: String, error: Error? = nil) {

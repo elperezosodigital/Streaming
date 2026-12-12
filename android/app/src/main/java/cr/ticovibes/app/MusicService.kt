@@ -109,7 +109,25 @@ class MusicService : MediaSessionService() {
                     p.addListener(EndlessShuffle(app, p))
                     KaraokeMode.attach(app, p) // micrófono de la letra: música sin voz + voz aparte
                     LastQueue.watch(app, p) // para seguir con play en los audífonos aunque se cierre la app
+                    p.addListener(Autoplay(app, p)) // al acabarse la fila, música parecida
+                    p.addListener(SoundListener(app, p)) // ecualizador y "al terminar la canción"
+                    Crossfade.attach(app, p)
                 }
+        }
+
+        /**
+         * Reproductor aparte para el final de la canción durante el crossfade. No pide el foco de audio
+         * (si no, pausaría al principal) y lleva el mismo ecualizador.
+         */
+        fun newTailPlayer(context: Context): ExoPlayer {
+            val app = context.applicationContext
+            val factory = http ?: DefaultHttpDataSource.Factory().setUserAgent("TicoVibes-Android").also { http = it }
+            refreshAuth(app)
+            return ExoPlayer.Builder(app)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(app, factory)))
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
+                .build()
+                .also { t -> Eq.attach(app, t.audioSessionId) }
         }
 
         /** Al cambiar de usuario cambia el token: se actualiza antes de cada lista nueva. */

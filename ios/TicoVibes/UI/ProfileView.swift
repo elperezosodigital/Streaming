@@ -59,6 +59,11 @@ struct ProfileView: View {
                 Toggle("Descargar videos con datos móviles", isOn: Binding(get: { DownloadManager.shared.allowCellular },
                                                                          set: { DownloadManager.shared.allowCellular = $0 }))
                     .tint(pal.accent)
+                NavigationLink {
+                    SoundSettingsView()
+                } label: {
+                    Label("Sonido: crossfade, autoplay y ecualizador", systemImage: "slider.vertical.3")
+                }
             } header: {
                 Text("Este aparato")
             } footer: {
