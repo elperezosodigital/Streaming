@@ -23,6 +23,8 @@
 			</array>
 		</dict>
 	</dict>
+	<key>NSSiriUsageDescription</key>
+	<string>Para pedirle música a Siri en el iPhone y en el HomePod.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
