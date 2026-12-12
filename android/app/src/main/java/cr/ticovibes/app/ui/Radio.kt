@@ -81,8 +81,8 @@ fun RadioTab(api: Api) {
     val favIds = mine.favorites.map { it.id }.toSet()
     val toggle: (Station) -> Unit = { s -> scope.launch { runCatching { api.favoriteStation(s.id, !favIds.contains(s.id)) }.onSuccess { mine = it } } }
     val played: (Station) -> Unit = { s -> scope.launch { api.stationPlayed(s.id); runCatching { mine = api.myRadio() } } }
-    // En la tele (Fire TV) una emisora que está transmitiendo video se ve en vez de solo oírse.
-    // En celular y tablet suena el audio y el botón «Video» de la tarjeta abre el video.
+    // Solo en la tele (Fire TV): una emisora que está transmitiendo video se ve en vez de solo oírse.
+    // En celular y tablet no hay video (Hernan, 2026-12-12): suena el audio como siempre.
     val play: (List<Station>, Int) -> Unit = { list, i ->
         val s = list[i]
         if (Device.isTv && s.video) scope.launch { if (!openRadioVideo(ctx, api, s, quiet = true)) playRadio(ctx, api, list, i) }
@@ -171,8 +171,8 @@ private fun StationCard(s: Station, api: Api, fav: Boolean, onFav: () -> Unit, o
                 Icon(if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (fav) "Quitar de favoritas" else "Agregar a favoritas",
                     tint = if (fav) Color(0xFFFF5A5F) else Color.White, modifier = Modifier.size(18.dp))
             }
-            // «Video»: la emisora también transmite en video (se ve si está en vivo en ese momento).
-            if (s.video) Row(Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(6.dp))
+            // «Video» (solo en la tele): la emisora también transmite en video (se ve si está en vivo en ese momento).
+            if (s.video && Device.isTv) Row(Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(6.dp))
                 .background(Color.Black.copy(alpha = 0.7f)).tvFocusable(RoundedCornerShape(6.dp), onClick = onVideo)
                 .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Videocam, null, tint = Color.White, modifier = Modifier.size(16.dp))
