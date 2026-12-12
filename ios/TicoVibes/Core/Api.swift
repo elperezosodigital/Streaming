@@ -297,6 +297,8 @@ struct Api {
     struct JamMember: Codable, Hashable { let userId: String; let name: String }
     struct JamState: Codable, Hashable {
         let code: String
+        /// "music" (Escuchar juntos) o "video" (Ver juntos).
+        var kind: String? = nil
         let hostId: String?
         let hostName: String?
         let version: Int?
@@ -312,8 +314,8 @@ struct Api {
     }
     struct JamList: Codable { let mine: JamState?; let open: [JamState] }
     func jams() async throws -> JamList { try await get("/api/jam") }
-    func jamStart(queue: [String], index: Int, position: Double, playing: Bool) async throws -> JamState {
-        try await send("/api/jam", method: "POST", body: ["queue": queue, "index": index, "position": position, "playing": playing])
+    func jamStart(queue: [String], index: Int, position: Double, playing: Bool, kind: String = "music") async throws -> JamState {
+        try await send("/api/jam", method: "POST", body: ["queue": queue, "index": index, "position": position, "playing": playing, "kind": kind])
     }
     func jamJoin(_ code: String) async throws -> JamState { try await send("/api/jam/\(code)/join", method: "POST", body: [:]) }
     func jamLeave(_ code: String) async { struct Ok: Codable {}; let _: Ok? = try? await send("/api/jam/\(code)/leave", method: "POST", body: [:]) }
@@ -618,4 +620,8 @@ struct Api {
             throw ApiError.server(code, msg)
         }
     }
+}
+
+extension Api.JamState {
+    var isVideo: Bool { kind == "video" }
 }

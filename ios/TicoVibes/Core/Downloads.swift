@@ -80,6 +80,8 @@ final class DownloadManager: NSObject {
     private(set) var states: [String: DownloadState] = [:]
     var allowCellular: Bool { didSet { UserDefaults.standard.set(allowCellular, forKey: "dlCellular") } }
     var defaultQuality: VideoQuality { didSet { UserDefaults.standard.set(defaultQuality.rawValue, forKey: "dlQuality") } }
+    /// Descargas inteligentes (como Netflix): al terminar un episodio descargado se borra y baja el siguiente.
+    var smart: Bool { didSet { UserDefaults.standard.set(smart, forKey: "dlSmart") } }
 
     @ObservationIgnored var backgroundCompletion: (() -> Void)?
     @ObservationIgnored private lazy var session: URLSession = {
@@ -102,6 +104,7 @@ final class DownloadManager: NSObject {
     private override init() {
         allowCellular = UserDefaults.standard.bool(forKey: "dlCellular")
         defaultQuality = VideoQuality(rawValue: UserDefaults.standard.string(forKey: "dlQuality") ?? "") ?? .q1080
+        smart = UserDefaults.standard.object(forKey: "dlSmart") as? Bool ?? true
         super.init()
         LocalFiles.shared.scan()
         if let data = try? Data(contentsOf: Self.indexURL),
@@ -152,6 +155,21 @@ final class DownloadManager: NSObject {
     }
 
     // MARK: Descargar
+
+    /// Se terminó de ver un episodio: si estaba descargado, se borra y se baja el siguiente
+    /// en la misma calidad (si hay uno y no está ya en el aparato).
+    func episodeFinished(_ item: MediaItem) {
+        guard smart, item.isEpisode, isDownloaded(item.id), let rec = records[item.id] else { return }
+        let next: MediaItem? = {
+            guard let sid = item.showId, let show = AppModel.shared.library.show(sid),
+                  let i = show.episodes.firstIndex(where: { $0.id == item.id }), i + 1 < show.episodes.count else { return nil }
+            return show.episodes[i + 1]
+        }()
+        remove(item.id)
+        if let next, states[next.id] == nil {
+            download(next, quality: VideoQuality(rawValue: rec.quality) ?? defaultQuality)
+        }
+    }
 
     func download(_ items: [MediaItem], quality: VideoQuality? = nil) {
         for item in items {

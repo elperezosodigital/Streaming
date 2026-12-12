@@ -64,3 +64,13 @@ test('Playlist compartida: otros la ven y agregan; solo el dueño la renombra o 
   p.changePlaylist(ana.id, pl.id, { shared: false });
   assert.deepStrictEqual(p.sharedPlaylists(beto.id), []);
 });
+
+test('Ver juntos: la sesión de video dice que es de video', () => {
+  const j = new Jams();
+  const v = j.start({ id: 'a', name: 'Ana' }, { queue: ['0123456789abcdef'], position: 30, playing: false, kind: 'video' });
+  assert.equal(v.kind, 'video');
+  assert.equal(v.current, '0123456789abcdef');
+  assert.equal(v.position, 30);
+  assert.equal(j.start({ id: 'b', name: 'Beto' }, { queue: ['0123456789abcdef'] }).kind, 'music');
+  assert.equal(j.start({ id: 'c', name: 'Caro' }, { kind: 'otra' }).kind, 'music');
+});

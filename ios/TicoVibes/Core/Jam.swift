@@ -32,10 +32,11 @@ final class JamClient {
     /// Al abrir la app: si esta persona ya estaba en una sesión, sigue en ella.
     func resume() async {
         guard code == nil, let r = try? await api.jams(), let mine = r.mine, mine.ended != true else { return }
+        if mine.isVideo { await VerJuntos.shared.resume(mine); return }
         follow(mine)
     }
 
-    func openSessions() async -> [Api.JamState] { (try? await api.jams().open) ?? [] }
+    func openSessions() async -> [Api.JamState] { ((try? await api.jams().open) ?? []).filter { !$0.isVideo } }
 
     func start() async {
         let songs = player.queue.filter(\.isAudio)
@@ -47,7 +48,12 @@ final class JamClient {
     }
 
     func join(_ code: String) async {
-        do { follow(try await api.jamJoin(code)) } catch ApiError.notFound { self.error = "Esa sesión ya terminó." }
+        do {
+            let s = try await api.jamJoin(code)
+            // El código era de Ver juntos (una película): lo sigue el reproductor de video.
+            if s.isVideo { VerJuntos.shared.joined(s); return }
+            follow(s)
+        } catch ApiError.notFound { self.error = "Esa sesión ya terminó." }
         catch { self.error = "No se pudo unir: \(error.localizedDescription)" }
     }
 
