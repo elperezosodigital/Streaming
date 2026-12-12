@@ -40,7 +40,7 @@ import cr.ticovibes.app.data.MediaItem
 fun MediaItem.artistName(): String = artist ?: folder.split(" / ").first()
 fun albumTitle(folder: String, tracks: List<MediaItem>): String = tracks.first().album ?: folder.substringAfterLast(" / ")
 
-private enum class MusicView(val label: String) { Recientes("Agregado recientemente"), Playlists("Playlists"), Artistas("Artistas"), Albumes("Álbumes"), Canciones("Canciones"), Atmos("Dolby Atmos"), Pedidos("Hacer un pedido") }
+private enum class MusicView(val label: String) { Recientes("Agregado recientemente"), Playlists("Playlists"), Artistas("Artistas"), Albumes("Álbumes"), Canciones("Canciones"), Atmos("Dolby Atmos"), Descargadas("Descargadas"), Pedidos("Hacer un pedido") }
 
 /** Etiqueta "Dolby Atmos" (rectángulo pequeño, sin forma de pastilla). */
 @Composable
@@ -85,7 +85,7 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
         }
         Row(Modifier.padding(start = 4.dp, bottom = 6.dp).horizontalScroll(rememberScrollState())) {
             val hasAtmos = remember(library) { library.music.any { it.atmos } }
-            MusicView.entries.filter { it != MusicView.Atmos || hasAtmos }.forEach { v ->
+            MusicView.entries.filter { (it != MusicView.Atmos || hasAtmos) && it != MusicView.Descargadas }.forEach { v ->
                 UnderlineTab(v.label, v == view) { if (v != view) sectionQ = ""; view = v }
             }
         }
@@ -132,6 +132,7 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
                 if (albums.isEmpty()) NoMatch(sectionQ) else AlbumGrid(albums, api, nav)
             }
             MusicView.Pedidos -> RequestsView(api, isAdmin)
+            MusicView.Descargadas -> {}
             MusicView.Playlists -> PlaylistsList(library, api, nav)
             MusicView.Atmos -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             MusicView.Artistas -> {
@@ -689,5 +690,173 @@ private fun IdentifyRow(r: Api.IdentifyResult, asked: Set<String>, ask: (Api.Ide
             val akey = "album|${r.extId ?: r.title}|${r.artist}"
             TvButton(if (akey in asked) "Álbum ✓" else "Pedir álbum", null, primary = false) { if (akey !in asked) ask(r, "album") }
         }
+    }
+}
+
+
+// ---------- Música en el celular y la tablet ----------
+
+/** Secciones de Música en el celular y la tablet, en el orden de la lista. */
+val PHONE_MUSIC = listOf(
+    Triple("playlists", "Playlists", Icons.AutoMirrored.Filled.QueueMusic),
+    Triple("artistas", "Artistas", Icons.Filled.Person),
+    Triple("albumes", "Álbumes", Icons.Filled.Album),
+    Triple("canciones", "Canciones", Icons.Filled.MusicNote),
+    Triple("atmos", "Dolby Atmos", Icons.Filled.Hd),
+    Triple("descargadas", "Descargadas", Icons.Filled.Download),
+    Triple("pedidos", "Hacer un pedido", Icons.AutoMirrored.Filled.PlaylistAdd),
+)
+
+/**
+ * Música del celular y la tablet (pedido de Hernan, 2026-12-12): arriba la lista de secciones y debajo todo lo
+ * que era Explorar. Cada sección trae sus botones Aleatorio y Descargar todo. Igual que el iPhone.
+ * [section] es la sección abierta (null = la lista); el título y el botón Atrás los pone HomeScreen.
+ */
+@Composable
+fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibes.app.data.Prefs, nav: Nav, isAdmin: Boolean,
+               mySongs: Set<String>, onMyMusic: (add: List<String>, remove: List<String>) -> Unit,
+               section: String?, onSection: (String?) -> Unit) {
+    val myLib = remember(library, mySongs) { library.copy(items = library.items.filter { it.isAudio && mySongs.contains(it.id) }) }
+    if (section == null) {
+        var q by rememberSaveable { mutableStateOf("") }
+        var mine by rememberSaveable { mutableStateOf(false) }
+        Column(Modifier.fillMaxSize()) {
+            OutlinedTextField(q, { q = it }, placeholder = { Text("Artistas, álbumes, canciones…") }, singleLine = true,
+                keyboardActions = closeKeyboard(), leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
+                shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
+            if (q.isNotBlank()) {
+                Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                    UnderlineTab("TicoVibes", !mine) { mine = false }
+                    UnderlineTab("Mi biblioteca", mine) { mine = true }
+                }
+                MusicSearch(if (mine) myLib else library, api, nav, q)
+                return@Column
+            }
+            val hasAtmos = remember(library) { library.music.any { it.atmos } }
+            ExploreTab(library, videoLib, api, prefs, nav, mySongs, musicOnly = true, header = {
+                item {
+                    Column {
+                        PHONE_MUSIC.filter { it.first != "atmos" || hasAtmos }.forEach { (k, label, icon) ->
+                            Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { onSection(k) }
+                                .padding(horizontal = 8.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(icon, null, tint = CR.Rojo, modifier = Modifier.size(24.dp))
+                                Spacer(Modifier.width(16.dp))
+                                Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                Icon(Icons.Filled.ChevronRight, null, tint = CR.Texto2)
+                            }
+                            HorizontalDivider(color = CR.AzulPanel)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+            })
+        }
+        return
+    }
+
+    // Una sección abierta: buscador (Artistas, Álbumes, Canciones), Aleatorio + Descargar todo, y la lista.
+    var sectionQ by rememberSaveable(section) { mutableStateOf("") }
+    var sectionMine by rememberSaveable { mutableStateOf(true) }
+    val searchable = section == "artistas" || section == "albumes" || section == "canciones"
+    val searching = searchable && sectionQ.isNotBlank()
+    val src = if (searching && !sectionMine) library else myLib
+    val downloaded = remember(cr.ticovibes.app.Downloads.list.size, prefs.userId) {
+        cr.ticovibes.app.Downloads.offlineLibrary(prefs.userId).music.map { d -> library.byId(d.id) ?: d }
+    }
+    val songs: List<MediaItem> = when (section) {
+        "playlists" -> cr.ticovibes.app.MyMusic.playlists.flatMap { it.songs }.distinct().mapNotNull { library.byId(it) }
+        "artistas", "albumes", "canciones" -> myLib.music
+        "atmos" -> library.music.filter { it.atmos }
+        "descargadas" -> downloaded
+        else -> emptyList()
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (searchable) {
+            OutlinedTextField(sectionQ, { sectionQ = it },
+                placeholder = { Text(when (section) { "artistas" -> "Buscar artistas"; "albumes" -> "Buscar álbumes"; else -> "Buscar canciones" }) },
+                singleLine = true, keyboardActions = closeKeyboard(), leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = { if (sectionQ.isNotEmpty()) IconButton({ sectionQ = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
+                shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
+        }
+        if (searching) Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
+            UnderlineTab("TicoVibes", !sectionMine) { sectionMine = false }
+            UnderlineTab("Mi biblioteca", sectionMine) { sectionMine = true }
+        }
+        if (!searching && songs.isNotEmpty()) SectionButtons(songs, nav, canDownload = section != "descargadas")
+        when (section) {
+            "pedidos" -> RequestsView(api, isAdmin)
+            "playlists" -> PlaylistsList(library, api, nav)
+            "atmos" -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
+            "descargadas" -> if (songs.isEmpty()) EmptyMusic("Nada descargado todavía", "Toque Descargar en un álbum, una playlist o una canción para escucharla sin internet.")
+                else LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
+                    itemsIndexed(songs, key = { _, it -> it.id }) { i, t -> SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(songs, i, false) } }
+                }
+            else -> {
+                if (!searching && myLib.music.isEmpty()) {
+                    EmptyMusic("Su biblioteca está vacía", "Busque música en TicoVibes y, en cada álbum, toque \"Agregar a mi biblioteca\".")
+                    return@Column
+                }
+                val n = plain(sectionQ.trim())
+                when (section) {
+                    "albumes" -> {
+                        val albums = remember(src, n) {
+                            src.albums.entries.filter { (folder, t) -> n.isEmpty() || plain(albumTitle(folder, t)).contains(n) || plain(t.first().artistName()).contains(n) }
+                                .sortedBy { (folder, t) -> albumTitle(folder, t).lowercase() }
+                        }
+                        if (albums.isEmpty()) NoMatch(sectionQ) else AlbumGrid(albums, api, nav)
+                    }
+                    "artistas" -> {
+                        val names = remember(src, n) {
+                            src.music.map { it.artistName() }.distinct().filter { n.isEmpty() || plain(it).contains(n) }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+                        }
+                        if (names.isEmpty()) NoMatch(sectionQ)
+                        else LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) { itemsIndexed(names, key = { _, it -> it }) { _, name -> ArtistRow(name, nav) } }
+                    }
+                    else -> {
+                        val list = remember(src, n) {
+                            src.music.filter { n.isEmpty() || plain(it.title).contains(n) || plain(it.artistName()).contains(n) || plain(it.album).contains(n) }
+                                .sortedBy { it.title.lowercase() }
+                        }
+                        if (list.isEmpty()) NoMatch(sectionQ)
+                        else LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
+                            itemsIndexed(list, key = { _, it -> it.id }) { i, t -> SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(list, i, false) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Aleatorio (sin fin) y Descargar todo, que dice «Descargando N %» mientras baja y «Descargado» al terminar. */
+@Composable
+private fun SectionButtons(songs: List<MediaItem>, nav: Nav, canDownload: Boolean) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        TvButton("Aleatorio", Icons.Filled.Shuffle, primary = false, modifier = Modifier.weight(1f)) { nav.shuffleAll(songs) }
+        if (canDownload) {
+            val dls = cr.ticovibes.app.Downloads.list
+            val mine = songs.map { t -> dls.firstOrNull { it.id == t.id && it.state != "error" } }
+            when {
+                mine.all { it?.isDone == true } ->
+                    TvButton("Descargado", Icons.Filled.DownloadDone, primary = false, modifier = Modifier.weight(1f)) { nav.openDownloads() }
+                mine.all { it != null } -> {
+                    val pct = (mine.sumOf { (it!!.progress * 100).toDouble() } / mine.size).toInt()
+                    TvButton("Descargando $pct %", Icons.Filled.Download, primary = false, modifier = Modifier.weight(1f)) { nav.openDownloads() }
+                }
+                else -> TvButton("Descargar todo", Icons.Filled.Download, primary = false, modifier = Modifier.weight(1f)) {
+                    nav.download(songs.filterIndexed { i, _ -> mine[i] == null })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyMusic(title: String, text: String) {
+    Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text(text, color = CR.Texto2, textAlign = TextAlign.Center)
     }
 }

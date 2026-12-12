@@ -29,7 +29,8 @@ import cr.ticovibes.app.data.Prefs
  * visto en la casa, lo que ven los demás y géneros por descubrir (el servidor manda solo ids).
  */
 @Composable
-fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav: Nav, mySongs: Set<String>, musicOnly: Boolean = false) {
+fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav: Nav, mySongs: Set<String>, musicOnly: Boolean = false,
+               header: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null) {
     var data by remember { mutableStateOf<Api.Explore?>(null) }
     var failed by remember { mutableStateOf(false) }
     // Top 100 abierto (Apple Music o Spotify): se muestra en lugar de Explorar; Atrás vuelve.
@@ -50,6 +51,8 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+        // En el celular, Música pone arriba su lista (Playlists, Artistas…) y debajo todo lo de Explorar.
+        header?.invoke(this)
         item {
             val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
             Row(Modifier.fillMaxWidth().padding(6.dp).tvFocusable(RoundedCornerShape(12.dp), grow = 1.02f) { nav.openResumen() }

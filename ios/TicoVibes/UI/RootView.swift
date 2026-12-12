@@ -15,26 +15,27 @@ struct RootView: View {
     }
 }
 
-/// Los mismos menús en todos los aparatos: Radio, Explorar y Biblioteca (como Apple Music en iOS 26).
-/// No hay pestaña Buscar: cada biblioteca tiene su buscador. El perfil se abre con la foto de arriba.
-/// Solo tres pestañas en todos los aparatos (sin Música ni "Más"); Música, Películas y Series están dentro de Biblioteca.
+/// Barra de abajo (pedido de Hernan, 2026-12-12; igual que Android): TV (películas y series estilo Netflix),
+/// Radio y Música (con lo que era Explorar adentro). No hay pestaña Buscar: cada una tiene su buscador.
+/// El perfil se abre con la foto de arriba.
 struct MainTabs: View {
-    @State private var tab = 1
+    @State private var tab = 2
     @State private var libPath = NavigationPath()
+    @State private var tvPath = NavigationPath()
 
     var body: some View {
         let app = AppModel.shared
         TabView(selection: $tab) {
+            Tab("TV", systemImage: "tv", value: 3) {
+                NavigationStack(path: $tvPath) { TVTabView() }.withMiniPlayer()
+            }
             if app.radioEnabled {
                 Tab("Radio", systemImage: "dot.radiowaves.left.and.right", value: 0) {
                     NavigationStack { RadioView() }.withMiniPlayer()
                 }
             }
-            Tab("Explorar", systemImage: "safari", value: 1) {
-                NavigationStack { ExploreView() }.withMiniPlayer()
-            }
-            Tab("Biblioteca", systemImage: "square.stack.fill", value: 2) {
-                NavigationStack(path: $libPath) { LibraryView() }.withMiniPlayer()
+            Tab("Música", systemImage: "music.note.house.fill", value: 2) {
+                NavigationStack(path: $libPath) { MusicHomeView().libraryDestinations() }.withMiniPlayer()
             }
         }
         .tabViewStyle(.sidebarAdaptable)
@@ -56,7 +57,7 @@ struct MainTabs: View {
         }
         .task { await app.refresh() }
         #if DEBUG
-        .task { await ScreenshotMode.route(tab: $tab, path: $libPath) }
+        .task { await ScreenshotMode.route(tab: $tab, path: $libPath, tvPath: $tvPath) }
         #endif
     }
 }

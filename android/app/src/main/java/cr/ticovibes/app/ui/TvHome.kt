@@ -71,14 +71,14 @@ class Title(val movie: MediaItem?, val show: Show?) {
     fun open(nav: Nav) { if (show != null) nav.openSeries(show.id) else nav.openMovie(movie!!) }
 }
 
-private fun titlesOf(lib: Library, which: Boolean?): List<Title> {
+internal fun titlesOf(lib: Library, which: Boolean?): List<Title> {
     val m = if (which == true) emptyList() else lib.movies.map { Title(it, null) }
     val s = if (which == false) emptyList() else lib.series.values.map { Title(null, it) }
     return m + s
 }
 
 /** El próximo episodio de una serie (o la película) y si se sigue desde donde iba. */
-private fun playTarget(t: Title, prefs: Prefs): Pair<List<MediaItem>, Int> {
+internal fun playTarget(t: Title, prefs: Prefs): Pair<List<MediaItem>, Int> {
     val show = t.show ?: return listOf(t.movie!!) to 0
     val eps = show.episodes
     val next = eps.firstOrNull { prefs.position(it.id) > 0 } ?: eps.firstOrNull { !prefs.isWatched(it.id) } ?: eps.first()
@@ -86,7 +86,7 @@ private fun playTarget(t: Title, prefs: Prefs): Pair<List<MediaItem>, Int> {
 }
 
 /** Etiqueta de "Nuevo en TicoVibes": una serie con episodios recién llegados dice cuáles. */
-private fun newTag(t: Title): String {
+internal fun newTag(t: Title): String {
     val show = t.show ?: return "NUEVO"
     val eps = show.episodes
     val newest = eps.maxOf { it.mtime }

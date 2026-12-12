@@ -1,0 +1,308 @@
+import SwiftUI
+
+/// Una película o una serie, para las filas de TV.
+struct TVTitle: Identifiable, Hashable {
+    let movie: MediaItem?
+    let show: Show?
+    var id: String { key }
+    var key: String { show.map { "s:" + $0.id } ?? "m:" + movie!.id }
+    var name: String { show?.name ?? movie!.title }
+    var year: Int? { show?.year ?? movie!.year }
+    var genres: [String] { show?.genres ?? movie!.genres ?? [] }
+    var isShow: Bool { show != nil }
+    var added: Double { show.map { $0.episodes.map { $0.mtime ?? 0 }.max() ?? 0 } ?? movie!.mtime ?? 0 }
+    var hasBackdrop: Bool { show != nil || movie!.backdrop != nil }
+    func poster(_ api: Api) -> URL { api.artURL(show?.id ?? movie!.id) }
+    func wide(_ api: Api) -> URL {
+        if let s = show { return api.backdropURL(s.id) }
+        return movie!.backdrop != nil ? api.backdropURL(movie!.id) : api.artURL(movie!.id)
+    }
+    /// Etiqueta de "Nuevo en TicoVibes": una serie con episodios recién llegados dice cuáles.
+    var newTag: String {
+        guard let s = show else { return "NUEVO" }
+        let newest = s.episodes.map { $0.mtime ?? 0 }.max() ?? 0
+        let fresh = s.episodes.filter { newest - ($0.mtime ?? 0) < 7 * 86_400 }
+        if fresh.count == s.episodes.count { return "NUEVO" }
+        let seasons = Set(fresh.compactMap(\.season))
+        let last = s.episodes.compactMap(\.season).max()
+        let wholeSeason = seasons.count == 1 && seasons.first == last && !s.episodes.contains { $0.season == last && !fresh.contains($0) }
+        return wholeSeason ? "NUEVA TEMPORADA" : "EPISODIOS NUEVOS"
+    }
+}
+
+/// Pestaña TV del iPhone y el iPad (pedido de Hernan, 2026-12-12): películas y series juntas y a la vez
+/// separadas, estilo Netflix. Arriba Inicio · Series · Películas · Mi lista; portada grande con Reproducir y
+/// Mi lista; filas de Continuar viendo, Top 10, Porque vio…, Nuevo en TicoVibes y géneros.
+/// Igual que Android (PhoneTv.kt). Fuera de casa solo aparece lo descargado (videoLibrary).
+struct TVTabView: View {
+    enum View2: String, CaseIterable { case inicio = "Inicio", series = "Series", peliculas = "Películas", miLista = "Mi lista" }
+    @State private var view: View2 = .inicio
+    @State private var genre: String?
+    @State private var query = ""
+    @State private var identifying = false
+    @State private var explore: Api.Explore?
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let lib = app.videoLibrary
+        let all = titles(lib, which: nil)
+        let q = query.trimmingCharacters(in: .whitespaces)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if !q.isEmpty {
+                    let found = all.filter { $0.name.localizedStandardContains(q) }.sorted { $0.name < $1.name }
+                    if found.isEmpty {
+                        Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding(.horizontal)
+                        Button { identifying = true } label: { Label("Pedir “\(q)”", systemImage: "magnifyingglass") }
+                            .foregroundStyle(pal.accent).padding(.horizontal)
+                    } else {
+                        grid(found)
+                    }
+                } else {
+                    tabs
+                    if all.isEmpty {
+                        Text(app.away ? "Fuera de casa solo se ven las películas y series que descargó en este aparato." : "Todavía no hay películas ni series.")
+                            .foregroundStyle(pal.muted).padding()
+                    } else if view == .miLista {
+                        let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+                        let mine = app.myList.compactMap { byKey[$0] }
+                        if mine.isEmpty {
+                            Text("Toque “Mi lista” en una película o serie para guardarla aquí.").foregroundStyle(pal.muted).padding(.horizontal)
+                        } else { grid(mine) }
+                    } else {
+                        browse(lib, which: view == .series ? true : view == .peliculas ? false : nil)
+                    }
+                }
+            }
+            .padding(.vertical)
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar películas y series")
+        .refreshable { await app.refresh() }
+        .task { explore = try? await app.api.explore() }
+        .hidesMiniPlayerAtBottom()
+        .navigationTitle("TV")
+        .sheet(isPresented: $identifying) { IdentifySheet(type: "pelicula", query: query) }
+        .profileButton()
+        .ticoScreen()
+        .mediaDestinations()
+    }
+
+    // Pestañas de texto con raya debajo (sin forma de pastilla).
+    private var tabs: some View {
+        let pal = AppModel.shared.palette
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 22) {
+                ForEach(View2.allCases, id: \.self) { v in
+                    Button { view = v; genre = nil } label: {
+                        VStack(spacing: 6) {
+                            Text(v.rawValue).font(.headline).foregroundStyle(v == view ? pal.fg : pal.muted)
+                            Rectangle().fill(v == view ? pal.accent : .clear).frame(height: 2)
+                        }
+                        .fixedSize()
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    private func titles(_ lib: Library, which: Bool?) -> [TVTitle] {
+        let m = which == true ? [] : lib.movies.map { TVTitle(movie: $0, show: nil) }
+        let s = which == false ? [] : lib.shows.map { TVTitle(movie: nil, show: $0) }
+        return m + s
+    }
+
+    @ViewBuilder
+    private func browse(_ lib: Library, which: Bool?) -> some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let all = titles(lib, which: which)
+        let counts = all.flatMap(\.genres).reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        let genres = counts.keys.sorted { (counts[$0]!, $1) > (counts[$1]!, $0) }
+        if which != nil && !genres.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 18) {
+                    ForEach([nil] + genres.map { Optional($0) }, id: \.self) { g in
+                        Button { genre = g } label: {
+                            VStack(spacing: 5) {
+                                Text(g ?? "Todos").font(.subheadline.weight(.semibold)).foregroundStyle(g == genre ? pal.fg : pal.muted)
+                                Rectangle().fill(g == genre ? pal.accent : .clear).frame(height: 2)
+                            }
+                            .fixedSize()
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+        if let g = genre {
+            grid(all.filter { $0.genres.contains(g) }.sorted { $0.name < $1.name })
+        } else if all.isEmpty {
+            Text(which == true ? "No hay series aquí." : "No hay películas aquí.").foregroundStyle(pal.muted).padding(.horizontal)
+        } else {
+            let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+            let titleOf: (String) -> TVTitle? = { id in
+                guard let it = lib.item(id) else { return nil }
+                return it.showId.map { byKey["s:" + $0] } ?? byKey["m:" + it.id]
+            }
+            let pool = all.filter(\.hasBackdrop).isEmpty ? all : all.filter(\.hasBackdrop)
+            let pick = pool[Int(Date().timeIntervalSince1970 / 86_400) % pool.count]
+            hero(pick)
+            let cont = app.continueWatching.filter { lib.item($0.id) != nil && (which == nil || $0.isEpisode == which!) }
+            if !cont.isEmpty {
+                Row(title: "Continuar viendo") {
+                    ForEach(cont) { item in
+                        Button { app.watching = item } label: {
+                            PosterCard(item: item, title: item.showName ?? item.title, subtitle: item.isEpisode ? item.episodeLabel : "Seguir viendo",
+                                       url: app.api.artURL(item.id), width: 220, progress: app.fraction(of: item.id), aspect: 16.0 / 9.0)
+                        }
+                    }
+                }
+            }
+            posterRow("Mi lista", app.myList.compactMap { byKey[$0] })
+            let top = (explore?.topVideo ?? []).compactMap(titleOf).reduce(into: [TVTitle]()) { r, t in if !r.contains(t) { r.append(t) } }
+            if which != false { top10(top.filter(\.isShow), "Top 10 series en la casa hoy") }
+            if which != true { top10(top.filter { !$0.isShow }, "Top 10 películas en la casa hoy") }
+            if let seen = cont.lazy.compactMap({ titleOf($0.id) }).first {
+                posterRow("Porque vio \(seen.name)", Array(all.filter { $0.key != seen.key && $0.genres.contains(where: seen.genres.contains) }.prefix(15)))
+            }
+            posterRow("Nuevo en TicoVibes", Array(all.sorted { $0.added > $1.added }.prefix(20)), tags: true)
+            if which == nil {
+                let watching = (explore?.watching ?? []).compactMap { w in titleOf(w.id).map { (w.name, $0) } }
+                if !watching.isEmpty {
+                    Row(title: "Lo que están viendo los demás") {
+                        ForEach(watching, id: \.1.key) { n, t in
+                            TitleLink(title: t) {
+                                PosterCard(item: nil, title: t.name, subtitle: "Lo está viendo \(n)", url: t.poster(app.api))
+                            }
+                        }
+                    }
+                }
+            }
+            ForEach(Array(genres.prefix(6)), id: \.self) { g in
+                let list = all.filter { $0.genres.contains(g) }
+                if list.count >= 2 { posterRow(g, list) }
+            }
+        }
+    }
+
+    /// Portada: en el iPhone el póster vertical; en el iPad la imagen ancha. Encima, título y botones.
+    private func hero(_ t: TVTitle) -> some View {
+        let app = AppModel.shared
+        let inList = app.myList.contains(t.key)
+        let ep: MediaItem? = t.show.flatMap { app.nextEpisode(of: $0) } ?? t.movie
+        let resume = ep.map { app.position(of: $0.id) > 15 } ?? false
+        let label = t.isShow ? "\(resume ? "Continuar" : "Ver") \(ep?.episodeLabel ?? "")" : (resume ? "Seguir viendo" : "Reproducir")
+        return GeometryReader { g in
+            let wide = g.size.width > 600
+            ZStack(alignment: wide ? .bottomLeading : .bottom) {
+                TitleLink(title: t) {
+                    ServerImage(url: wide ? t.wide(app.api) : t.poster(app.api), title: t.name)
+                        .frame(width: g.size.width, height: g.size.height).clipped()
+                }
+                .buttonStyle(.plain)
+                LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .center, endPoint: .bottom).allowsHitTesting(false)
+                VStack(alignment: wide ? .leading : .center, spacing: 4) {
+                    Text(t.isShow ? "SERIE" : "PELÍCULA").font(.caption2.weight(.bold)).tracking(1.5).foregroundStyle(.white.opacity(0.8))
+                    Text(t.name).font(.title.weight(.black)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(wide ? .leading : .center)
+                    if !t.genres.isEmpty { Text(t.genres.prefix(3).joined(separator: " · ")).font(.footnote).foregroundStyle(.white.opacity(0.85)) }
+                    HStack(spacing: 10) {
+                        Button { if let ep { app.watching = ep } } label: { Label(label.trimmingCharacters(in: .whitespaces), systemImage: "play.fill").lineLimit(1) }
+                            .buttonStyle(HeroButtonStyle(primary: true))
+                        Button { app.toggleMyList(t.key) } label: { Label("Mi lista", systemImage: inList ? "checkmark" : "plus").lineLimit(1) }
+                            .buttonStyle(HeroButtonStyle(primary: false))
+                    }
+                    .frame(maxWidth: wide ? 380 : .infinity)
+                    .padding(.top, 8)
+                }
+                .padding(16)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .aspectRatio(UIDevice.current.userInterfaceIdiom == .pad ? 16.0 / 6.0 : 4.0 / 5.0, contentMode: .fit)
+        .padding(.horizontal)
+    }
+
+    private func posterRow(_ title: String, _ list: [TVTitle], tags: Bool = false) -> some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        return Group {
+            if !list.isEmpty {
+                Row(title: title) {
+                    ForEach(list) { t in
+                        TitleLink(title: t) {
+                            PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 116,
+                                       progress: t.movie.map { app.fraction(of: $0.id) } ?? 0)
+                                .overlay(alignment: .topLeading) {
+                                    if tags {
+                                        Text(t.newTag).font(.system(size: 9, weight: .black)).foregroundStyle(pal.onAccent).lineLimit(1)
+                                            .frame(width: 116).padding(.vertical, 2).background(pal.accent)
+                                    }
+                                }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func top10(_ list: [TVTitle], _ title: String) -> some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        return Group {
+            if !list.isEmpty {
+                Row(title: title) {
+                    ForEach(Array(list.prefix(10).enumerated()), id: \.element.key) { i, t in
+                        TitleLink(title: t) {
+                            HStack(alignment: .bottom, spacing: -8) {
+                                Text("\(i + 1)").font(.system(size: 72, weight: .black)).foregroundStyle(pal.bg)
+                                    .shadow(color: pal.muted, radius: 0, x: 1, y: 1).shadow(color: pal.muted, radius: 0, x: -1, y: -1)
+                                ServerImage(url: t.poster(app.api), title: t.name)
+                                    .frame(width: 100, height: 150).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func grid(_ list: [TVTitle]) -> some View {
+        let app = AppModel.shared
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
+            ForEach(list) { t in
+                TitleLink(title: t) {
+                    PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 105)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal)
+    }
+}
+
+/// Botones de la portada de TV: rectángulos con esquinas suaves (sin forma de pastilla).
+struct HeroButtonStyle: ButtonStyle {
+    let primary: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.bold))
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .foregroundStyle(primary ? Color.black : Color.white)
+            .background(primary ? Color.white : Color.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+/// Abre el detalle de la película o de la serie.
+struct TitleLink<Label: View>: View {
+    let title: TVTitle
+    @ViewBuilder var label: Label
+    var body: some View {
+        if let m = title.movie { NavigationLink(value: m) { label } } else if let s = title.show { NavigationLink(value: s) { label } }
+    }
+}

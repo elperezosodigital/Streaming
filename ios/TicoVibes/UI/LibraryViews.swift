@@ -26,6 +26,7 @@ extension View {
                 case .albums: AlbumsView(title: "Álbumes", albums: mine.albums, allAlbums: AppModel.shared.library.albums, root: false, mine: true)
                 case .songs: SongsView()
                 case .atmos: AlbumsView(title: "Dolby Atmos", albums: mine.atmosAlbums, allAlbums: AppModel.shared.library.atmosAlbums, root: false, mine: true)
+                case .downloaded: DownloadedSongsView()
                 }
             }
     }
@@ -309,9 +310,11 @@ struct ShowsView: View {
 
 // MARK: Explorar
 
-/// Explorar: invita a salir de la rutina. Lo nuevo, lo que escucha la familia, lo más escuchado y
-/// visto en la casa, lo que ven los demás y géneros por descubrir.
-struct ExploreView: View {
+/// Lo que era Explorar (invita a salir de la rutina: lo nuevo, lo que escucha la familia, lo más escuchado,
+/// los Top 100 y géneros por descubrir). Desde 2026-12-12 va dentro de Música, debajo de la lista; con
+/// musicOnly no muestra películas ni series (esas están en la pestaña TV). Igual que Android (ExploreTab).
+struct ExploreSections: View {
+    var musicOnly = false
     @State private var data: Api.Explore?
     @State private var failed = false
 
@@ -326,7 +329,6 @@ struct ExploreView: View {
             return ids.compactMap { albumOf[$0] }.filter { seen.insert($0.id).inserted }
         }
         let surprise: [MediaItem] = (data?.surprise ?? []).compactMap { lib.item($0) }.filter { $0.isAudio && !app.mySongs.contains($0.id) }
-        ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 NavigationLink { ResumenView() } label: {
                     HStack(spacing: 12) {
@@ -342,6 +344,7 @@ struct ExploreView: View {
                     .background(pal.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .padding(.horizontal)
                 if !surprise.isEmpty {
                     let artists = surprise.map(\.artistName).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
                     HStack(spacing: 12) {
@@ -363,7 +366,7 @@ struct ExploreView: View {
                 if let d = data {
                     let newest = d.newest.compactMap { lib.item($0) ?? vlib.item($0) }
                     let newAlbums = albums(newest.filter { $0.isAudio }.map(\.id))
-                    let newVideos = uniqueVideos(newest.filter { $0.isVideo })
+                    let newVideos = musicOnly ? [] : uniqueVideos(newest.filter { $0.isVideo })
                     if !newAlbums.isEmpty || !newVideos.isEmpty {
                         Row(title: "Lo nuevo en TicoVibes") {
                             ForEach(newAlbums.prefix(20)) { albumCard($0) }
@@ -378,9 +381,9 @@ struct ExploreView: View {
                     }
                     let top = albums(d.topMusic)
                     if !top.isEmpty { Row(title: "Lo más escuchado en la casa") { ForEach(top) { albumCard($0) } } }
-                    let topV = uniqueVideos(d.topVideo.compactMap { vlib.item($0) })
+                    let topV = musicOnly ? [] : uniqueVideos(d.topVideo.compactMap { vlib.item($0) })
                     if !topV.isEmpty { Row(title: "Lo más visto en la casa") { ForEach(topV) { videoCard($0, sub: nil) } } }
-                    let watching = d.watching.compactMap { w in vlib.item(w.id).map { (w, $0) } }
+                    let watching: [(Api.Explore.Watching, MediaItem)] = musicOnly ? [] : d.watching.compactMap { w in vlib.item(w.id).map { (w, $0) } }
                     if !watching.isEmpty {
                         Row(title: "Lo que están viendo los demás") {
                             ForEach(watching, id: \.0) { w, v in videoCard(v, sub: "Lo está viendo \(w.name)") }
@@ -403,15 +406,8 @@ struct ExploreView: View {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 }
             }
-            .padding(.vertical)
-        }
-        .hidesMiniPlayerAtBottom()
-        .refreshable { await load() }
-        .task { await load() }
-        .navigationTitle("Explorar")
-        .profileButton()
-        .ticoScreen()
-        .mediaDestinations()
+            .padding(.bottom)
+            .task { await load() }
     }
 
     private func load() async {

@@ -376,6 +376,20 @@ final class AppModel {
             .filter { $0.isVideo }
     }
 
+    /// Mi lista (películas y series) de este usuario, guardada en el aparato: "m:<id>" o "s:<id>".
+    /// Igual que Android (Prefs.myList). myListTick avisa a las pantallas cuando cambia.
+    private var myListTick = 0
+    var myList: [String] {
+        _ = myListTick
+        return ud.stringArray(forKey: "milista_\(user?.id ?? "")") ?? []
+    }
+    func toggleMyList(_ key: String) {
+        var l = myList
+        if let i = l.firstIndex(of: key) { l.remove(at: i) } else { l.insert(key, at: 0) }
+        ud.set(l, forKey: "milista_\(user?.id ?? "")")
+        myListTick += 1
+    }
+
     /// Siguiente episodio sin ver de una serie (o el primero).
     func nextEpisode(of show: Show) -> MediaItem? {
         if let resume = show.episodes.first(where: { position(of: $0.id) > 15 }) { return resume }
