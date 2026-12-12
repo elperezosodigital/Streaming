@@ -129,6 +129,16 @@ G checkout -q -B $Rama FETCH_HEAD 2>&1 | Out-Null
 G reset -q --hard FETCH_HEAD 2>&1 | Out-Null
 Log "Código actualizado: $(G log -1 --format='%h %s')"
 
+# 2b. ¿Hace falta reiniciar? Si el cambio es solo de las apps (iPhone, Android), documentos, pruebas o estos
+#     mismos scripts, el servidor sigue igual: no se pausa a nadie ni se corta lo que se hace de fondo.
+#     Ante la duda (no se pudo comparar, o cambió cualquier otra cosa) se reinicia como siempre.
+$cambios = @(G diff --name-only $antes $nuevo 2>$null)
+$soloApps = '^(ios|android|docs|siri|claude|test|\.github)/|\.md$|^scripts/windows/'
+if ($LASTEXITCODE -eq 0 -and $cambios.Count -gt 0 -and -not ($cambios | Where-Object { $_ -notmatch $soloApps })) {
+  Log "Sin reiniciar: el cambio no toca el servidor ($($cambios.Count) archivo/s de apps, documentos o scripts)"
+  exit 0
+}
+
 # 3. Aviso de pausa: los reproductores abiertos preguntan cada 5 segundos; se les da hasta 12 para pausar.
 #    El aviso vence solo a los 5 minutos si algo sale mal (y se borra al arrancar el servidor nuevo).
 function Avisar([int]$p) {

@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UserNotifications
 
 struct ProfileView: View {
     var body: some View {
@@ -92,6 +93,8 @@ struct ProfileView: View {
             }
             .listRowBackground(pal.panel)
 
+            AvisosSection().listRowBackground(pal.panel)
+
             AlexaSection().listRowBackground(pal.panel)
 
             Section {
@@ -102,6 +105,83 @@ struct ProfileView: View {
         }
         .navigationTitle(app.user?.name ?? "Perfil")
         .ticoScreen()
+    }
+}
+
+/// Avisos al celular: qué quiere recibir esta persona y los últimos que le llegaron. Igual en Android.
+struct AvisosSection: View {
+    @State private var prefs: Api.AvisoPrefs?
+    @State private var recent: [Api.Aviso] = []
+    @State private var allowed = true
+    @State private var msg: String?
+    @State private var hidden = false
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        if !hidden {
+            Section {
+                if let prefs {
+                    Toggle("Cuando llega algo que pedí", isOn: binding(\.pedidos, prefs)).tint(pal.accent).foregroundStyle(pal.fg)
+                    Toggle("Episodios nuevos de mis series", isOn: binding(\.episodios, prefs)).tint(pal.accent).foregroundStyle(pal.fg)
+                    if !allowed {
+                        Text("Los avisos están apagados para TicoVibes en este iPhone.").font(.callout).foregroundStyle(pal.muted)
+                        Button("Abrir Ajustes") {
+                            if let u = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(u) }
+                        }.foregroundStyle(pal.accent)
+                    }
+                    Button("Mandarme un aviso de prueba") { Task { await test() } }.foregroundStyle(pal.accent)
+                    ForEach(recent.prefix(5)) { a in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(a.title).font(.callout.weight(.semibold)).foregroundStyle(pal.fg)
+                            Text(a.body).font(.caption).foregroundStyle(pal.muted)
+                            Text(Date(timeIntervalSince1970: a.at / 1000), style: .relative).font(.caption2).foregroundStyle(pal.muted)
+                        }
+                    }
+                } else {
+                    Text("Revisando…").font(.callout).foregroundStyle(pal.muted)
+                }
+                if let msg { Text(msg).font(.caption).foregroundStyle(pal.muted) }
+            } header: {
+                Text("Avisos")
+            } footer: {
+                Text("Te avisa cuando llega algo que pediste o sale un episodio nuevo de una serie que estás viendo o que te gusta.")
+            }
+            .task { await load() }
+        }
+    }
+
+    private func binding(_ key: WritableKeyPath<Api.AvisoPrefs, Bool>, _ current: Api.AvisoPrefs) -> Binding<Bool> {
+        Binding(get: { prefs?[keyPath: key] ?? current[keyPath: key] }, set: { v in
+            var next = prefs ?? current
+            next[keyPath: key] = v
+            prefs = next
+            Task { if let saved = try? await AppModel.shared.api.saveAvisoPrefs(next) { prefs = saved } }
+        })
+    }
+
+    private func load() async {
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        allowed = status != .denied
+        do {
+            let box = try await AppModel.shared.api.avisos()
+            prefs = box.prefs
+            recent = box.avisos.sorted { $0.at > $1.at }
+        } catch ApiError.notFound {
+            hidden = true // servidor viejo sin avisos
+        } catch {
+            msg = "No se pudo revisar los avisos."
+        }
+    }
+
+    private func test() async {
+        do {
+            try await AppModel.shared.api.testAviso()
+            msg = "Listo: te debería llegar en unos segundos."
+            await AvisosManager.shared.checkInbox()
+            await load()
+        } catch {
+            msg = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+        }
     }
 }
 

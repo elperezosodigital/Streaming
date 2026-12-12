@@ -299,6 +299,10 @@ internal fun SettingsTab(
             SectionTitle("Películas y series")
             Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { VideoSettings(api, prefs) }
         }
+        if (prefs.isLoggedIn && !Device.isTv) {
+            SectionTitle("Avisos")
+            Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { AvisosSettings(api) }
+        }
         SectionTitle("Sonido")
         Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { SoundSettings() }
         SectionTitle("Siri y Alexa")
@@ -395,6 +399,68 @@ private fun LibrariesAdmin(api: Api, onDone: () -> Unit) {
         }
     }
     msg?.let { Text(it, color = CR.Dorado) }
+}
+
+/** Avisos al celular: qué quiere recibir esta persona y los últimos que le llegaron. Igual en el iPhone. */
+@Composable
+private fun AvisosSettings(api: Api) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var prefs by remember { mutableStateOf<Api.AvisoPrefs?>(null) }
+    var recent by remember { mutableStateOf<List<Api.Aviso>>(emptyList()) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var hidden by remember { mutableStateOf(false) }
+    var allowed by remember { mutableStateOf(cr.ticovibes.app.Avisos.allowed(ctx)) }
+    fun load() = scope.launch {
+        allowed = cr.ticovibes.app.Avisos.allowed(ctx)
+        runCatching { api.avisos() }
+            .onSuccess { b -> prefs = b.prefs; recent = b.avisos.sortedByDescending { it.at } }
+            .onFailure { if (it is cr.ticovibes.app.data.NotFoundException) hidden = true else msg = "No se pudo revisar los avisos." }
+    }
+    LaunchedEffect(Unit) { load() }
+    if (hidden) return
+    Column {
+        val p = prefs
+        if (p == null) { Text(msg ?: "Revisando…", color = CR.Texto2); return@Column }
+        fun save(next: Api.AvisoPrefs) {
+            prefs = next
+            scope.launch { runCatching { api.saveAvisoPrefs(next) }.onSuccess { prefs = it } }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Cuando llega algo que pedí", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Switch(p.pedidos, { save(p.copy(pedidos = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = CR.Blanco, checkedTrackColor = CR.Rojo))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Episodios nuevos de mis series", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Switch(p.episodios, { save(p.copy(episodios = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = CR.Blanco, checkedTrackColor = CR.Rojo))
+        }
+        Text("Te avisa cuando llega algo que pediste o sale un episodio nuevo de una serie que estás viendo o que te gusta.",
+            style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+        if (!allowed) {
+            Spacer(Modifier.height(8.dp))
+            Text("Los avisos están apagados para TicoVibes en este aparato.", color = CR.Texto2)
+            TvButton("Abrir ajustes", Icons.Filled.Settings, primary = false) {
+                val i = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                runCatching { ctx.startActivity(i) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        TvButton("Mandarme un aviso de prueba", Icons.Filled.Notifications, primary = false) {
+            scope.launch {
+                runCatching { api.testAviso() }
+                    .onSuccess { msg = "Listo: te debería llegar en unos segundos."; cr.ticovibes.app.Avisos.check(ctx); load() }
+                    .onFailure { msg = "No se pudo: ${it.message}" }
+            }
+        }
+        msg?.let { Text(it, color = CR.Texto2) }
+        recent.take(5).forEach { a ->
+            Spacer(Modifier.height(8.dp))
+            Text(a.title, fontWeight = FontWeight.SemiBold)
+            Text(a.body, style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+            Text(android.text.format.DateUtils.getRelativeTimeSpanString(a.at).toString(), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+        }
+    }
 }
 
 /** Alexa: dice si este perfil ya tiene un Echo vinculado y, si no, cómo vincularlo con un código. */

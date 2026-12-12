@@ -635,6 +635,9 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 .res-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; margin-bottom: 8px; }
 .res-num { margin-top: 8px; font-size: 15px; }
 .res-warn { border-color: #f85149; }
+.salud-aviso { color: #d29922; margin-top: 6px; }
+.salud-alertas { margin-bottom: 12px; }
+.salud-alertas > div { margin: 4px 0; }
 .meter { height: 8px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 12px; }
 .meter-fill { height: 100%; background: var(--accent, #58a6ff); transition: width .4s; }
 .meter.hot .meter-fill { background: #f85149; }

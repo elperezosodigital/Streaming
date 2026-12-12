@@ -33,6 +33,7 @@ const { Jams } = require('./jam');
 const { Escuchas, summary } = require('./resumen');
 const { Radio } = require('./radio');
 const { Mail } = require('./mail');
+const { Avisos } = require('./avisos');
 const { AudioAnalysis } = require('./audio');
 const { AcoustId } = require('./acoustid');
 const { musicStats, DiskHistory, spaceReport } = require('./musicstats');
@@ -47,6 +48,7 @@ const { EmbeddedSubs } = require('./subtitulos');
 const { Fondo } = require('./fondo');
 const recursos = require('./recursos');
 const { Respaldo } = require('./respaldo');
+const { SaludDiscos } = require('./discos');
 const zlib = require('zlib');
 
 // ---------- Configuración ----------
@@ -80,6 +82,8 @@ function loadConfig() {
       ['amzn1.ask.skill.3414e1f4-23b8-4b67-9f0d-6859b784f990'], // la skill "Tico Vibes" de Hernan
     // Tarjeta gráfica para convertir: "auto", "none", "h264_nvenc", "h264_qsv" o "h264_amf".
     hwaccel: process.env.HWACCEL || cfg.hwaccel || 'auto',
+    // smartctl (smartmontools) para leer la salud SMART de discos por USB; si no se pone, se busca solo.
+    smartctl: process.env.SMARTCTL_PATH || cfg.smartctl || '',
     // Aquí se guardan miniaturas, etiquetas leídas y el minuto donde quedaste.
     dataDir: path.resolve(root, process.env.DATA_DIR || cfg.dataDir || 'data'),
     // Radio en vivo: "radio": false la apaga (p. ej. el server demo para la revisión de Apple).
@@ -110,6 +114,7 @@ const optimizer = new Optimizer(config);
 const online = new Online(config);
 const users = new Users(config);
 const mail = new Mail(config);
+const avisos = new Avisos({ dataDir: config.dataDir });
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const listas = new Listas({ url: config.listasUrl, requests });
 const identify = new Identify({ online, library });
@@ -141,14 +146,24 @@ optimizer.onIdle = () => downloads.next();
 // Al final, el análisis del audio de la música (FLAC falsos, volumen, BPM y tono), en segundo plano.
 // Los pedidos pendientes que ya están en la biblioteca pasan solos a «Agregado» (con etiquetas leídas y otra
 // vez con los nombres de TMDB, que pueden cambiar el título de una película).
-const arrived = (lib) => { try { markArrived({ requests, library: lib, listas }); } catch (err) { console.error('[pedidos]', err); } };
+const arrived = (lib) => {
+  try { avisos.requestsArrived(markArrived({ requests, library: lib, listas })); } catch (err) { console.error('[pedidos]', err); }
+};
+// Episodios nuevos de las series que cada quien sigue (aviso al celular). Los perfiles infantiles solo de lo que les toca.
+const newEpisodes = (lib) => {
+  try {
+    avisos.checkEpisodes({ library: lib, users: users.list(), progressFor: (id) => meta.progressFor(id),
+      ratingsFor: (id) => personal.ratings(id),
+      canSee: (u, show) => { const age = ninos.kidAge(u); return !age || ninos.allowedTitle(show, age); } });
+  } catch (err) { console.error('[avisos]', err); }
+};
 library.onScanned = (lib) => {
   meta.enrich(lib)
     .catch((err) => console.error('[etiquetas]', err))
     .then(() => { audioAnalysis.applyAll(lib); marcas.apply(lib); embeddedSubs.apply(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
     .catch((err) => console.error('[internet]', err))
     .finally(() => {
-      arrived(lib); optimizer.next(); audioAnalysis.start(lib);
+      arrived(lib); newEpisodes(lib); optimizer.next(); audioAnalysis.start(lib);
       // Series: dónde está la intro y los créditos. Videos: subtítulos internos y miniaturas al adelantar.
       marcas.start(lib); embeddedSubs.start(lib); trickplay.start(lib);
     });
@@ -175,6 +190,9 @@ const respaldo = new Respaldo({
   configFile: process.env.CONFIG || path.join(__dirname, '..', 'config.json'),
 });
 const cpu = new recursos.CpuSampler();
+// Salud de los discos: espacio y SMART, con avisos por correo a los administradores (src/discos.js; solo lee).
+const saludDiscos = new SaludDiscos({ dataDir: config.dataDir, mail, users, publicUrl: config.publicUrl, smartctl: config.smartctl });
+const revisarDiscos = () => saludDiscos.check(recursos.disks(library, config.dataDir)).catch((err) => console.error('[discos]', err.message));
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
 
@@ -810,6 +828,7 @@ function publicAllowed(req, p) {
   if (p === '/api/me/playlists' || /^\/api\/me\/playlists\/[a-f0-9]{12}$/.test(p)) return true; // sus playlists
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
   if (/^\/api\/charts\/[\w-]{1,40}$/.test(p)) return m === 'GET'; // Top 100 (solo nombres y carátulas de internet)
+  if (p === '/api/me/avisos' || p === '/api/me/avisos/device' || p === '/api/me/avisos/prueba') return true; // avisos al celular
   if (p === '/api/me/resumen') return m === 'GET'; // Tu año en TicoVibes (por internet, solo la música)
   if (p === '/api/me/mixes' || p === '/api/me/autoplay') return m === 'GET'; // mezclas «Para ti» y autoplay (solo música)
   if (p === '/api/jam' || /^\/api\/jam\/\d{4}(\/(join|leave|state|add))?$/.test(p)) return true; // Escuchar juntos
@@ -957,7 +976,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   if (mu && req.method === 'DELETE') {
     if (mu[1] === user.id) return sendJSON(res, 400, { error: 'No puedes borrar tu propio usuario' });
-    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); return sendJSON(res, 200, { ok: true }); }
+    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); return sendJSON(res, 200, { ok: true }); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
 
@@ -1088,6 +1107,12 @@ async function handle(req, res, { publicMode = false } = {}) {
 
   // ----- Metadatos de internet (TMDB y MusicBrainz) -----
   // Correo (Resend) para recuperar contraseñas: solo el administrador.
+  // ----- Avisos al celular -----
+  if (p === '/api/admin/apns' && req.method === 'GET') return sendJSON(res, 200, avisos.apnsSettings());
+  if (p === '/api/admin/apns' && req.method === 'PUT') {
+    try { return sendJSON(res, 200, avisos.saveApns(await readBody(req))); }
+    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
   if (p === '/api/admin/mail' && req.method === 'PUT') {
     try { return sendJSON(res, 200, mail.saveSettings(await readBody(req))); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
@@ -1286,6 +1311,26 @@ async function handle(req, res, { publicMode = false } = {}) {
     try { return sendJSON(res, 200, shazam.saveSettings(await readBody(req))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
 
+  // ----- Avisos al celular (cada quien los suyos) -----
+  if (p === '/api/me/avisos' && req.method === 'GET') {
+    const since = Number(url.searchParams.get('since')) || 0;
+    return sendJSON(res, 200, { avisos: avisos.inbox(user.id, since), now: Date.now(), prefs: avisos.prefs(user.id), iphone: avisos.apnsConfigured });
+  }
+  if (p === '/api/me/avisos' && req.method === 'PUT') return sendJSON(res, 200, { prefs: avisos.setPrefs(user.id, await readBody(req).catch(() => ({}))) });
+  if (p === '/api/me/avisos/device' && req.method === 'POST') {
+    try { return sendJSON(res, 200, avisos.register(user.id, await readBody(req))); }
+    catch (err) { return sendJSON(res, err.status || 400, { error: err.message }); }
+  }
+  if (p === '/api/me/avisos/device' && req.method === 'DELETE') {
+    const body = await readBody(req).catch(() => ({}));
+    if (body.token && avisos.ownerOf(String(body.token)) === user.id) avisos.unregister(String(body.token));
+    return sendJSON(res, 200, { ok: true });
+  }
+  if (p === '/api/me/avisos/prueba' && req.method === 'POST') {
+    const a = avisos.notify(user.id, { kind: 'prueba', title: 'TicoVibes', body: '¡Pura vida! Así se ven los avisos en este aparato.' }, { force: true });
+    return sendJSON(res, 200, { ok: true, aviso: a, iphone: avisos.apnsConfigured });
+  }
+
   // ----- Pedidos -----
   if (p === '/api/requests' && req.method === 'GET') return sendJSON(res, 200, requests.visibleTo(user));
   if (p === '/api/requests' && req.method === 'POST') {
@@ -1306,7 +1351,10 @@ async function handle(req, res, { publicMode = false } = {}) {
           listas.sincronizar();
         }
       }
+      const wasAdded = (requests.list().find((x) => x.id === m[1]) || {}).status === 'agregado';
       if (body.status !== undefined || body.adminNote !== undefined) r = requests.update(user, m[1], body);
+      // El administrador lo marcó como agregado a mano: aviso a quien lo pidió (si no fue él mismo).
+      if (r && r.status === 'agregado' && !wasAdded && r.userId !== user.id) avisos.requestsArrived([r]);
       if (!r) throw new Error('Nada que cambiar');
       // Con el nombre corregido puede que ya coincida con algo de la biblioteca.
       if (r.status === 'pendiente') arrived(library);
@@ -1411,10 +1459,11 @@ async function handle(req, res, { publicMode = false } = {}) {
   // Recursos: procesador, memoria, discos y lo que TicoVibes hace de fondo; con un botón para pausar lo de fondo.
   if (p === '/api/admin/recursos' && req.method === 'GET') {
     const k = karaoke.summary(library);
+    if (!saludDiscos.last && !saludDiscos.checking) revisarDiscos();
     return sendJSON(res, 200, {
       cpu: { ...cpu.read(), threads: os.cpus().length, model: (os.cpus()[0] || {}).model || '' },
       memory: recursos.memory(), disks: recursos.disks(library, config.dataDir), uptime: Math.round(process.uptime()),
-      fondo: fondo.status(),
+      fondo: fondo.status(), salud: saludDiscos.status(),
       now: {
         watching: Date.now() - activity.videoLast < 90000, streams: activity.open,
         converting: hls.jobs.size + activity.transcoding, encoder: caps.encoderLabel || null,
@@ -1429,6 +1478,11 @@ async function handle(req, res, { publicMode = false } = {}) {
         { key: 'descargas', name: 'Descargas para ver sin internet', pending: Object.values(downloads.jobs.all()).filter((j) => j.status === 'queued').length, current: downloads.current ? 'preparando' : null, urgent: true },
       ],
     });
+  }
+  // Revisar los discos ahora (espacio y salud), sin esperar la revisión de cada hora.
+  if (p === '/api/admin/discos/revisar' && req.method === 'POST') {
+    await saludDiscos.check(recursos.disks(library, config.dataDir));
+    return sendJSON(res, 200, saludDiscos.status());
   }
   if (p === '/api/admin/recursos' && req.method === 'POST') {
     const body = await readBody(req);
@@ -1807,6 +1861,7 @@ async function main() {
     radio.ffmpeg = true;
     downloads.next();
     console.log(`ffmpeg encontrado. Conversión con: ${caps.encoderLabel}${caps.decoder ? `, decodifica en la GPU (${caps.decoder})` : caps.hwaccel ? ', decodifica con el procesador' : ''}${caps.tonemap ? ', HDR a SDR disponible' : ''}${caps.qsvFull ? `, Quick Sync de punta a punta${caps.qsvTonemap ? ' (HDR en la GPU)' : ''}` : ''}.`);
+    for (const e of caps.qsvErrors) console.log(`[quick sync] No funcionó ${e}`);
   } else {
     console.log('ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...) y sin elegir calidad.');
   }
@@ -1825,6 +1880,9 @@ async function main() {
   karaoke.start(library); // separa solo lo que alguien pide con el micrófono
   console.log(`Karaoke: ${karaoke.available ? 'Demucs listo' : 'no instalado (scripts\\windows\\instalar-karaoke.ps1)'}.`);
   snapshotDisks();
+  // Discos: primera revisión al minuto de arrancar y después cada hora.
+  setTimeout(revisarDiscos, 60000).unref();
+  setInterval(revisarDiscos, 3600 * 1000).unref();
   androidUpdates.start(); // App de Android: revisa GitHub cada hora y baja la versión nueva
   respaldo.start(); // respaldo de la configuración una vez al día (3 a. m. por defecto)
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
@@ -1867,6 +1925,7 @@ function shutdown() {
   audioAnalysis.store.saveNow();
   karaoke.stop();
   karaoke.store.saveNow();
+  avisos.store.saveNow();
   marcas.store.saveNow();
   trickplay.store.saveNow();
   embeddedSubs.store.saveNow();

@@ -2132,6 +2132,7 @@ async function renderLibraries(main) {
   await renderUsersAdmin(main);
   renderMetadataSettings(main, data.metadata);
   renderMailSettings(main, data.mail || {});
+  renderApnsSettings(main);
   renderIdentifySettings(main);
   renderChartSettings(main);
   const optimizing = renderOptimize(main);
@@ -2243,6 +2244,7 @@ function recursosBody(d) {
     meter(((k.total - k.free) / k.total) * 100, 95),
     el('div', { class: 'res-num' }, `${fmtBytes(k.free)} libres de ${fmtBytes(k.total)}`),
     k.lowSpace ? el('div', { class: 'error' }, 'Casi lleno: un SSD casi lleno se pone más lento y las descargas pueden fallar.') : null))));
+  frag.append(saludBody(d.salud));
 
   const f = d.fondo;
   const why = f.paused ? 'En pausa: no se hace nada de fondo hasta que lo reanudes.'
@@ -2266,6 +2268,54 @@ function recursosBody(d) {
   }
   frag.append(rows);
   return frag;
+}
+// Salud de los discos (src/discos.js). Nunca dice «sano»: dice lo que el disco o Windows reportan, o que no se sabe.
+function saludBody(s) {
+  const box = document.createDocumentFragment();
+  box.append(el('h3', { class: 'row-title' }, 'Salud de los discos'));
+  if (!s) return box;
+  const when = s.at ? `Revisado ${new Date(s.at).toLocaleString('es-CR', { hour: 'numeric', minute: '2-digit', day: 'numeric', month: 'short' })}` : 'Todavía no se ha revisado.';
+  const mailTxt = !s.mail.configured ? 'Avisos por correo apagados: falta configurar el correo (Resend) en ⚙ Bibliotecas.'
+    : !s.mail.recipients ? 'Avisos por correo: ningún administrador tiene correo en su perfil.'
+    : `Si un disco se llena o reporta fallas, se avisa por correo a ${s.mail.recipients === 1 ? 'el administrador' : `${s.mail.recipients} administradores`}.`;
+  box.append(el('p', { class: 'card-sub' }, 'TicoVibes solo lee el estado que reportan los discos y Windows; no escribe ni toca nada en ellos. Revisa cada hora. ', mailTxt));
+  const btn = el('button', { onclick: async () => {
+    btn.disabled = true; btn.textContent = 'Revisando…';
+    await fetch('/api/admin/discos/revisar', { method: 'POST' }).catch(() => null);
+    refreshRecursos(true);
+  } }, 'Revisar ahora');
+  box.append(el('div', { class: 'toolbar' }, btn, el('span', { class: 'card-sub' }, when)));
+  if (s.problems.length) {
+    box.append(el('div', { class: 'lib res-warn salud-alertas' }, ...s.problems.map((p) => el('div', { class: p.level === 'falla' ? 'error' : 'salud-aviso' },
+      `${p.level === 'falla' ? '🔴' : '🟡'} ${p.disk} · ${p.text}`))));
+  }
+  if (s.unsupported) { box.append(el('p', { class: 'card-sub' }, 'La salud SMART solo se puede leer cuando TicoVibes corre en Windows.')); return box; }
+  if (s.error) box.append(el('p', { class: 'error' }, s.error));
+  if (!s.disks.length) return box;
+  const fmtH = (h) => (h >= 24 * 365 ? `${(h / (24 * 365)).toFixed(1).replace('.', ',')} años encendido` : `${Math.round(h / 24)} días encendido`);
+  box.append(el('div', { class: 'res-grid' }, ...s.disks.map((k) => {
+    const sm = k.smart || {};
+    const bad = k.problems.some((p) => p.level === 'falla');
+    const where = k.letters.length ? k.letters.join(' ') : 'Sin letra en Windows (así salen los discos que lee Hashido, como el SSD Mac)';
+    const facts = [];
+    if (k.windows.health) facts.push(`Windows: ${({ Healthy: 'sin problemas reportados', Warning: 'advertencia', Unhealthy: 'dañado' })[k.windows.health] || k.windows.health}`);
+    if (sm.passed === true) facts.push('SMART: el disco no reporta fallas');
+    if (sm.passed === false) facts.push('SMART: el disco avisa que puede fallar');
+    const temp = sm.temp ?? k.temp; if (temp) facts.push(`${temp} °C`);
+    const wear = sm.wear ?? k.wear; if (wear != null) facts.push(`gastado ${wear} %`);
+    const hours = sm.hours ?? k.hours; if (hours) facts.push(fmtH(hours));
+    const state = k.problems.length ? null
+      : sm.standby ? 'Estaba dormido: no se despertó para leerlo. Se lee en la próxima revisión en que esté activo.'
+      : !k.known ? `Windows no da la salud de este disco${/usb/i.test(k.bus) ? ' (pasa mucho con discos por USB)' : ''}. No se sabe si tiene fallas.${s.smartctl ? '' : ' Con smartmontools instalado se puede leer más (ver docs/salud-discos.md).'}`
+      : !(sm.passed != null || temp || wear != null || k.readErr != null) ? `Windows no reporta problemas, pero solo ve lo básico de este disco${/usb/i.test(k.bus) ? ' (va por USB)' : ''}: no se puede saber de verdad si tiene fallas.${s.smartctl ? '' : ' Con smartmontools instalado se lee SMART completo (ver docs/salud-discos.md).'}`
+      : 'Sin fallas reportadas. Esto no garantiza que el disco no pueda fallar: ten copia de lo importante.';
+    return el('div', { class: 'lib' + (bad ? ' res-warn' : '') },
+      el('h3', {}, k.name), el('div', { class: 'card-sub' }, [where, k.bus, k.media, k.size ? fmtBytes(k.size) : ''].filter(Boolean).join(' · ')),
+      facts.length ? el('div', { class: 'res-num' }, facts.join(' · ')) : null,
+      ...k.problems.map((p) => el('div', { class: p.level === 'falla' ? 'error' : 'salud-aviso' }, p.text)),
+      state ? el('div', { class: 'card-sub' }, state) : null);
+  })));
+  return box;
 }
 async function refreshRecursos(force = false) {
   clearTimeout(recursosTimer);
@@ -2599,6 +2649,48 @@ function renderMailSettings(main, ms) {
     msg.textContent = r.ok ? (data.configured ? '✓ Guardado. Listo para mandar correos.' : 'Guardado. Falta la clave o el remitente.') : `⚠ ${data.error}`;
   });
   main.append(form);
+}
+
+// Avisos al iPhone: la llave .p8 de Apple (Push Notifications). Android no necesita nada: pregunta solo.
+function renderApnsSettings(main) {
+  main.append(el('h2', { class: 'row-title' }, 'Avisos al celular'));
+  const box = el('div', { class: 'form' }, el('p', { class: 'card-sub' }, 'Revisando…'));
+  main.append(box);
+  fetch('/api/admin/apns').then((r) => r.json()).then((d) => {
+    const keyId = el('input', { type: 'text', value: d.keyId || '', placeholder: 'Key ID (10 letras y números)', maxlength: 10 });
+    const teamId = el('input', { type: 'text', value: d.teamId || '', placeholder: 'Team ID (10 letras y números)', maxlength: 10 });
+    const topic = el('input', { type: 'text', value: d.topic || 'com.elperezosodigital.ticovibes.app', placeholder: 'com.elperezosodigital.ticovibes.app' });
+    const key = el('textarea', { rows: 4, placeholder: d.keySaved ? 'Llave guardada ✓ (pega otra para cambiarla)' : '-----BEGIN PRIVATE KEY-----…' });
+    const status = () => d.configured
+      ? `✓ Listo. ${d.iphones} iPhone${d.iphones === 1 ? '' : 's'} registrado${d.iphones === 1 ? '' : 's'}.${d.lastError ? ` Último error de Apple: ${d.lastError.reason}.` : ''}`
+      : 'Los iPhone todavía no reciben avisos. Android ya los recibe (pregunta cada 15 minutos).';
+    const msg = el('p', { class: 'card-sub' }, status());
+    const form = el('form', { class: 'form' },
+      el('p', { class: 'card-sub' }, 'Cada persona recibe en su celular cuando llega algo que pidió o sale un episodio nuevo de una serie que ve. ',
+        'Para el iPhone hace falta una llave de Apple con «Apple Push Notifications service (APNs)»: ',
+        el('a', { href: 'https://developer.apple.com/account/resources/authkeys/list', target: '_blank', rel: 'noopener' }, 'Certificates, IDs & Profiles → Keys'), '.'),
+      el('label', {}, 'Key ID'), keyId, el('label', {}, 'Team ID'), teamId,
+      el('label', {}, 'Identificador de la app (bundle id)'), topic,
+      el('label', {}, 'Llave .p8 (ábrela con un editor de texto y pega todo)'), key,
+      msg,
+      el('div', { class: 'toolbar' },
+        el('button', { class: 'primary', type: 'submit' }, 'Guardar'),
+        el('button', { type: 'button', onclick: async () => {
+          msg.textContent = 'Mandando…';
+          const r = await fetch('/api/me/avisos/prueba', { method: 'POST' });
+          msg.textContent = r.ok ? '✓ Mandé un aviso de prueba a tus aparatos.' : '⚠ No se pudo mandar';
+        } }, 'Mandarme un aviso de prueba')));
+    [keyId, teamId, topic, key].forEach((i) => { i.style.width = '100%'; });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = { keyId: keyId.value, teamId: teamId.value, topic: topic.value, key: key.value };
+      const r = await fetch('/api/admin/apns', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await r.json().catch(() => ({}));
+      key.value = '';
+      if (r.ok) { d = data; msg.textContent = status(); } else msg.textContent = `⚠ ${data.error}`;
+    });
+    box.replaceWith(form);
+  }).catch(() => { box.textContent = 'No se pudo revisar los avisos.'; });
 }
 
 // Identificar por audio: estado de Whisper (diálogos) y la llave de ShazamKit para Android.
