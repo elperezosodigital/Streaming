@@ -1942,6 +1942,7 @@ function renderProfile(main) {
   });
   main.append(form);
   renderEmailForm(main, me);
+  renderVideoPrefs(main);
   main.append(el('h2', { class: 'row-title' }, 'Música'));
   const level = el('input', { type: 'checkbox', checked: levelOn() });
   level.addEventListener('change', () => { localStorage.setItem('levelVolume', level.checked ? '1' : '0'); applyVolume(); });
@@ -2800,13 +2801,15 @@ function setSource(it, start) {
   m.querySelectorAll('track').forEach((t) => t.remove());
   const q = it.kind === 'video' && state.ffmpeg ? activeQuality : 'original';
   const prepared = q === 'liviana';
-  transcoding = !prepared && (it.needsTranscode || q !== 'original');
+  const a = it.kind === 'video' && state.ffmpeg ? audioPick : 0; // otro idioma del audio (ver.js)
+  transcoding = !prepared && (it.needsTranscode || q !== 'original' || a > 0);
   $('#seek-wrap').hidden = !transcoding;
   stalls = [];
   if (transcoding) {
     seekOffset = start;
     const params = new URLSearchParams();
     if (q !== 'original') params.set('q', q);
+    if (a > 0) params.set('a', a);
     if (start) params.set('t', Math.floor(start));
     m.src = `/stream/${it.id}${params.toString() ? `?${params}` : ''}`;
   } else {
@@ -2820,6 +2823,7 @@ function setSource(it, start) {
     m.append(el('track', { kind: 'subtitles', label: s.label, srclang: s.lang || 'und',
       src: `/api/subs/${it.id}/${i}${seekOffset ? `?offset=${Math.floor(seekOffset)}` : ''}` }));
   });
+  if (it.kind === 'video') pickSubtitles(it);
   fillQualityMenu(it);
   m.play().catch(() => {});
 }
@@ -2890,6 +2894,8 @@ async function playItem(it, queue) {
   const start = p && !p.finished && p.t > 5 ? p.t : 0;
   $('#restart').hidden = !start;
   activeQuality = isVideo ? startQuality(it) : 'original';
+  audioPick = isVideo ? startAudioFor(it) : 0;
+  videoStarted(it);
   setSource(it, start);
   if (isVideo) window.scrollTo({ top: 0, behavior: 'smooth' });
 
@@ -3328,8 +3334,8 @@ onAudio('ended', () => {
 });
 video.addEventListener('ended', () => {
   saveProgress(true);
-  // Series: pasa solo al siguiente episodio.
-  if (state.current && state.current.showId) step(1);
+  // Series: pasa solo al siguiente episodio (si la persona lo tiene así en su perfil).
+  if (state.current && state.current.showId && videoPrefs().autoNext) step(1);
 });
 video.addEventListener('pause', () => saveProgress(true));
 video.addEventListener('timeupdate', () => {
