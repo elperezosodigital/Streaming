@@ -185,7 +185,7 @@ class PlayerActivity : ComponentActivity() {
             setShowNextButton(queue.size > 1)
             setShowPreviousButton(queue.size > 1)
             setShowSubtitleButton(true)
-            defaultArtwork = ContextCompat.getDrawable(this@PlayerActivity, R.drawable.tv_banner)
+            defaultArtwork = ContextCompat.getDrawable(this@PlayerActivity, R.drawable.player_art)
             controllerShowTimeoutMs = 4000
         }
         // Botón "Calidad" arriba a la derecha (en el Fire TV también abre con el botón ☰ del control).
