@@ -62,6 +62,9 @@ class PlayerActivity : ComponentActivity() {
     /** Calidad del video: "original" o 1080/720/480 (convertida en el servidor por HLS, se puede adelantar). */
     private var quality = "original"
     private var qualityButton: android.widget.TextView? = null
+    /** Omitir intro, siguiente episodio, miniaturas, idiomas (VideoExtras.kt). */
+    private var extras: VideoExtras? = null
+    private var isTvDevice = false
 
     /** Lo mínimo de cada archivo que el reproductor necesita. */
     data class QueueEntry(
@@ -73,6 +76,12 @@ class PlayerActivity : ComponentActivity() {
         val subs: List<Pair<String?, String>> = emptyList(), // (idioma, nombre)
         val audioCodec: String? = null,
         val atmos: Boolean = false,
+        val intro: Pair<Double, Double>? = null,
+        val credits: Double? = null,
+        val audioTracks: List<cr.ticovibes.app.data.AudioTrack> = emptyList(),
+        val audioLang: String? = null,
+        val forcedSubs: Set<Int> = emptySet(),
+        val isEpisode: Boolean = false,
     )
 
     private val io = Executors.newSingleThreadExecutor()
@@ -200,7 +209,7 @@ class PlayerActivity : ComponentActivity() {
             }
             isFocusable = true
             isClickable = true
-            setOnClickListener { showQualityDialog() }
+            setOnClickListener { showOptions() }
             setOnFocusChangeListener { v, f -> v.scaleX = if (f) 1.1f else 1f; v.scaleY = v.scaleX }
         }
         updateQualityButton()
@@ -261,6 +270,14 @@ class PlayerActivity : ComponentActivity() {
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
         ))
         setContentView(root)
+        isTvDevice = isTv
+        extras = VideoExtras(this, player, view!!, root, queue, prefs, isTv).also { it.attach() }
+        // Android 12 o más nuevo: entra solo a imagen en imagen al salir mientras se ve algo.
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (canPip() && Build.VERSION.SDK_INT >= 31) runCatching { setPictureInPictureParams(pipParams()) }
+            }
+        })
 
         val startSeconds = intent.getLongExtra(EXTRA_START_SECONDS, 0L)
         val startMs = when {
@@ -377,7 +394,77 @@ class PlayerActivity : ComponentActivity() {
     private var fallbackStart = 0L
 
     private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem =
-        buildItem(this, prefs, e, direct, startSeconds, quality)
+        buildItem(this, prefs, e, direct, startSeconds, quality, if (e.audio) 0 else extras?.startAudio(e) ?: 0)
+
+    /** ☰ Opciones: calidad, idioma del audio e imagen en imagen. */
+    private fun showOptions() {
+        if (musicMode || !::player.isInitialized || updating) return
+        val e = queue.getOrNull(player.currentMediaItemIndex) ?: return
+        val local = Downloads.localFile(e.id) != null
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        actions += "Calidad: ${qualityLabel(quality)}" to { showQualityDialog() }
+        if (e.audioTracks.size > 1 && !local) {
+            val cur = e.audioTracks.firstOrNull { it.n == (extras?.audioPick?.get(e.id) ?: 0) }?.label ?: e.audioTracks.first().label
+            actions += "Audio: $cur" to { showAudioDialog(e) }
+        }
+        if (canPip()) actions += "Imagen en imagen (ver en una ventanita)" to { enterPip() }
+        if (actions.size == 1) { showQualityDialog(); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Opciones")
+            .setItems(actions.map { it.first }.toTypedArray()) { d, which -> d.dismiss(); actions[which].second() }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun showAudioDialog(e: QueueEntry) {
+        val pick = extras?.audioPick?.get(e.id) ?: 0
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Idioma del audio")
+            .setSingleChoiceItems(e.audioTracks.map { it.label }.toTypedArray(), e.audioTracks.indexOfFirst { it.n == pick }.coerceAtLeast(0)) { d, which ->
+                d.dismiss()
+                val n = e.audioTracks[which].n
+                // En el original (MKV directo) se cambia al momento; con calidad convertida (HLS) se pide al servidor.
+                val direct = quality == "original" && e.id !in fellBack
+                if (extras?.chooseAudio(e, n, direct) == true) {
+                    val idx = player.currentMediaItemIndex
+                    val pos = player.currentPosition
+                    player.replaceMediaItem(idx, mediaItemFor(e, direct = true))
+                    player.seekTo(idx, pos)
+                    player.prepare()
+                    player.play()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    // ---------- Imagen en imagen (celular y tablet) ----------
+    private fun canPip(): Boolean = !isTvDevice && !musicMode && Build.VERSION.SDK_INT >= 26 &&
+        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun pipParams(): android.app.PictureInPictureParams {
+        val b = android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(::player.isInitialized && player.isPlaying)
+        return b.build()
+    }
+
+    private fun enterPip() {
+        if (!canPip()) return
+        runCatching { enterPictureInPictureMode(pipParams()) }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Al salir con el botón de inicio mientras se ve algo: sigue en una ventanita.
+        if (canPip() && ::player.isInitialized && player.isPlaying && Build.VERSION.SDK_INT < 31) enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        extras?.onPip(isInPictureInPictureMode)
+        view?.useController = !isInPictureInPictureMode
+        if (isInPictureInPictureMode) { qualityButton?.visibility = View.GONE }
+    }
 
     /**
      * Si el dispositivo no puede leer el MKV original (p. ej. audio DTS), se pide al servidor
@@ -404,10 +491,11 @@ class PlayerActivity : ComponentActivity() {
         val v = view ?: return super.dispatchKeyEvent(event) // música: la maneja Compose
         // Botón ☰ del control del Fire TV / Android TV: elegir la calidad.
         if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_SETTINGS) {
-            if (event.action == KeyEvent.ACTION_UP) showQualityDialog()
+            if (event.action == KeyEvent.ACTION_UP) showOptions()
             return true
         }
         if (updating && event.keyCode != KeyEvent.KEYCODE_BACK) return true // esperando al servidor
+        extras?.handleKey(event)?.let { return it } // Omitir intro / siguiente episodio en pantalla
         if (event.action == KeyEvent.ACTION_DOWN && !v.isControllerFullyVisible) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> { player.seekBack(); v.showController(); return true }
@@ -451,6 +539,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         if (RemoteControl.playerActivity === this) { RemoteControl.player = null; RemoteControl.playerActivity = null }
         session?.release()
+        extras?.release()
         // La música no se detiene al cerrar la pantalla: el servicio la sigue tocando.
         if (::player.isInitialized && !musicMode) player.release()
         io.shutdown()
@@ -466,7 +555,7 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_ENDLESS = "endless"
 
         /** Arma lo que el reproductor toca para una película, episodio o canción. */
-        private fun buildItem(ctx: Context, prefs: Prefs, e: QueueEntry, direct: Boolean, startSeconds: Long, quality: String): MediaItem {
+        private fun buildItem(ctx: Context, prefs: Prefs, e: QueueEntry, direct: Boolean, startSeconds: Long, quality: String, audio: Int = 0): MediaItem {
             val api = prefs.api()
             val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
                 e.needsTranscode, null, null, null, null, null, null, null)
@@ -488,7 +577,7 @@ class PlayerActivity : ComponentActivity() {
             val hls = local == null && !e.audio && direct && quality != "original"
             val url = if (local != null) Uri.fromFile(local).toString()
                 else if (e.audio && !AudioSupport.canPlay(ctx, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
-                else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$quality/index.m3u8")
+                else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$quality/index.m3u8" + if (audio > 0) "?a=$audio" else "")
                 else api.streamUrl(item, direct, startSeconds)
             return MediaItem.Builder()
                 .setMediaId(e.id)
@@ -535,8 +624,17 @@ class PlayerActivity : ComponentActivity() {
                     .put("audio", it.isAudio)
                     .put("codec", it.audioCodec ?: "")
                     .put("atmos", it.atmos)
+                    .put("ep", it.isEpisode)
+                    .put("audioLang", it.audioLang ?: "")
+                    .apply {
+                        it.intro?.let { i -> put("intro", JSONArray().put(i.first).put(i.second)) }
+                        it.credits?.let { c -> put("credits", c) }
+                    }
+                    .put("audioTracks", JSONArray().apply {
+                        it.audioTracks.forEach { t -> put(JSONObject().put("n", t.n).put("lang", t.lang ?: "").put("label", t.label)) }
+                    })
                     .put("subs", JSONArray().apply {
-                        it.subtitles.forEach { s -> put(JSONObject().put("lang", s.lang ?: "").put("label", s.label)) }
+                        it.subtitles.forEach { s -> put(JSONObject().put("lang", s.lang ?: "").put("label", s.label).put("forced", s.forced)) }
                     }))
             }
             return Intent(ctx, PlayerActivity::class.java)
@@ -550,6 +648,8 @@ class PlayerActivity : ComponentActivity() {
             return (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
                 val subs = o.optJSONArray("subs")
+                val tracks = o.optJSONArray("audioTracks")
+                val intro = o.optJSONArray("intro")
                 QueueEntry(
                     o.getString("id"), o.optString("title"), o.optString("subtitle"), o.optBoolean("nt"), o.optBoolean("audio"),
                     (0 until (subs?.length() ?: 0)).map { i ->
@@ -558,6 +658,15 @@ class PlayerActivity : ComponentActivity() {
                     },
                     o.optString("codec").ifBlank { null },
                     o.optBoolean("atmos"),
+                    intro = intro?.takeIf { a -> a.length() == 2 }?.let { a -> a.optDouble(0) to a.optDouble(1) },
+                    credits = o.optDouble("credits").takeIf { c -> !c.isNaN() },
+                    audioTracks = (0 until (tracks?.length() ?: 0)).map { i ->
+                        val t = tracks!!.getJSONObject(i)
+                        cr.ticovibes.app.data.AudioTrack(t.optInt("n"), t.optString("lang").ifBlank { null }, t.optString("label"))
+                    },
+                    audioLang = o.optString("audioLang").ifBlank { null },
+                    forcedSubs = (0 until (subs?.length() ?: 0)).filter { i -> subs!!.getJSONObject(i).optBoolean("forced") }.toSet(),
+                    isEpisode = o.optBoolean("ep"),
                 )
             }
         }

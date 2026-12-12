@@ -103,6 +103,30 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     suspend fun saveTheme(theme: String) { request("/api/me", "PUT", JSONObject().put("theme", theme)) }
 
+    suspend fun saveVideoPrefs(p: VideoPrefs) { request("/api/me", "PUT", JSONObject().put("video", p.toJson())) }
+
+    /** Miniaturas al adelantar (null si la PC todavía no las hizo). Se llama fuera del hilo principal. */
+    fun trickplayBlocking(id: String): Trickplay? = runCatching {
+        val conn = URL("$baseUrl/api/trickplay/$id").openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 6000; conn.readTimeout = 10000
+            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            if (conn.responseCode != 200) return@runCatching null
+            val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            if (!o.optBoolean("ready")) null
+            else Trickplay(o.optDouble("interval", 10.0), o.optInt("width"), o.optInt("height"), o.optInt("cols", 10), o.optInt("rows", 10), o.optInt("count"))
+        } finally { conn.disconnect() }
+    }.getOrNull()
+
+    fun trickplaySheetBlocking(id: String, n: Int): android.graphics.Bitmap? = runCatching {
+        val conn = URL("$baseUrl/trickplay/$id/$n.jpg").openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 6000; conn.readTimeout = 15000
+            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            if (conn.responseCode != 200) null else conn.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+        } finally { conn.disconnect() }
+    }.getOrNull()
+
     /** Sube la foto de perfil (JPEG ya recortado). Devuelve el usuario actualizado. */
     suspend fun uploadAvatar(jpeg: ByteArray): UserProfile = withContext(Dispatchers.IO) {
         val conn = URL("$baseUrl/api/me/avatar").openConnection() as HttpURLConnection

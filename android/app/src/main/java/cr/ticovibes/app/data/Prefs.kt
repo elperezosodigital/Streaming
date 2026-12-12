@@ -37,6 +37,11 @@ class Prefs(context: Context) {
     /** El progreso local se guarda aparte para cada usuario. */
     private val ps get() = ctx.getSharedPreferences("progreso_" + (userId.ifBlank { "general" }), Context.MODE_PRIVATE)
 
+    /** Cómo le gusta ver a la persona (viene de su perfil en el servidor; copia local para sin conexión). */
+    var videoPrefs: VideoPrefs
+        get() = VideoPrefs.fromJson(sp.getString("videoPrefs_" + userId, null)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() })
+        set(v) = sp.edit().putString("videoPrefs_" + userId, v.toJson().toString()).apply()
+
     /** La dirección escrita en Ajustes (normalmente la de la casa). */
     var server: String
         get() = sp.getString("server", "") ?: ""

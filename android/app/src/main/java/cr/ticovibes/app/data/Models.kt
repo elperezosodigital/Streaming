@@ -36,6 +36,12 @@ data class MediaItem(
     val audioCodec: String? = null,
     val channels: Int? = null,
     val atmos: Boolean = false,
+    /** Series: la intro [inicio, fin] y el segundo en que empiezan los créditos (los marca el servidor). */
+    val intro: Pair<Double, Double>? = null,
+    val credits: Double? = null,
+    /** Idiomas del audio (solo si hay más de uno) e idioma del audio principal. */
+    val audioTracks: List<AudioTrack> = emptyList(),
+    val audioLang: String? = null,
 ) {
     val isVideo get() = kind == "video"
     val isAudio get() = kind == "audio"
@@ -53,7 +59,10 @@ data class MediaItem(
         overview?.let { put("plot", it) }; artist?.let { put("artist", it) }; album?.let { put("album", it) }
         if (durationSec > 0) put("duration", durationSec)
         put("atmos", atmos); audioCodec?.let { put("audioCodec", it) }
-        put("subtitles", org.json.JSONArray().apply { subtitles.forEach { put(JSONObject().put("lang", it.lang ?: "").put("label", it.label)) } })
+        put("subtitles", org.json.JSONArray().apply { subtitles.forEach { put(JSONObject().put("lang", it.lang ?: "").put("label", it.label).put("forced", it.forced)) } })
+        intro?.let { put("intro", org.json.JSONArray().put(it.first).put(it.second)) }
+        credits?.let { put("credits", it) }
+        audioLang?.let { put("audioLang", it) }
         put("genres", org.json.JSONArray(genres)); rating?.let { put("rating", it) }
     }
 
@@ -114,7 +123,7 @@ data class MediaItem(
                 subtitles = o.optJSONArray("subtitles")?.let { a ->
                     (0 until a.length()).map { i ->
                         val so = a.getJSONObject(i)
-                        Subtitle(i, so.optStringOrNull("lang"), so.optString("label", "Subtítulo ${i + 1}"))
+                        Subtitle(i, so.optStringOrNull("lang"), so.optString("label", "Subtítulo ${i + 1}"), so.optBoolean("forced"))
                     }
                 } ?: emptyList(),
                 genres = o.genres(),
@@ -123,12 +132,19 @@ data class MediaItem(
                 audioCodec = o.optStringOrNull("audioCodec"),
                 channels = o.optIntOrNull("channels"),
                 atmos = o.optBoolean("atmos"),
+                intro = o.optJSONArray("intro")?.takeIf { it.length() == 2 }?.let { it.optDouble(0) to it.optDouble(1) }
+                    ?.takeIf { !it.first.isNaN() && !it.second.isNaN() && it.second > it.first },
+                credits = o.optDouble("credits").takeIf { !it.isNaN() },
+                audioTracks = o.optJSONArray("audioTracks")?.let { a ->
+                    (0 until a.length()).map { i -> a.getJSONObject(i).let { t -> AudioTrack(t.optInt("n"), t.optStringOrNull("lang"), t.optString("label")) } }
+                } ?: emptyList(),
+                audioLang = o.optStringOrNull("audioLang"),
             )
         }
     }
 }
 
-data class Subtitle(val index: Int, val lang: String?, val label: String)
+data class Subtitle(val index: Int, val lang: String?, val label: String, val forced: Boolean = false)
 
 /** Datos de una serie (lista "shows" del servidor). */
 data class Show(
@@ -147,6 +163,8 @@ data class Library(
     val items: List<MediaItem>,
     val ffmpeg: Boolean,
     private val showInfo: Map<String, JSONObject> = emptyMap(),
+    /** Preferencias de video de la persona (vienen con la biblioteca). */
+    val meVideo: JSONObject? = null,
 ) {
     val videos by lazy { items.filter { it.isVideo } }
     val movies by lazy { videos.filter { !it.isEpisode } }
@@ -191,7 +209,7 @@ data class Library(
             val info = buildMap {
                 if (shows != null) for (i in 0 until shows.length()) shows.getJSONObject(i).let { put(it.optString("id"), it) }
             }
-            return Library(o.optStringOrNull("scannedAt"), list, o.optBoolean("ffmpeg"), info)
+            return Library(o.optStringOrNull("scannedAt"), list, o.optBoolean("ffmpeg"), info, o.optJSONObject("me")?.optJSONObject("video"))
         }
     }
 }
