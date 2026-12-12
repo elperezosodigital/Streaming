@@ -12,6 +12,7 @@ const { JsonStore } = require('./store');
 const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo, streamLiveMp3 } = require('./transcode');
 const { Meta } = require('./meta');
 const { createVoice } = require('./voice');
+const { alexaModel } = require('./alexa-modelo');
 const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
 const { Users } = require('./users');
@@ -846,6 +847,17 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
 
   // ----- Administración de usuarios -----
+  if (p === '/api/admin/voz' && req.method === 'GET') return sendJSON(res, 200, voiceLog.slice(-100).reverse());
+  if (p === '/api/admin/alexa-modelo' && req.method === 'GET') {
+    const idioma = /^es-(US|MX|ES)$/.test(url.searchParams.get('idioma') || '') ? url.searchParams.get('idioma') : 'es-US';
+    let model;
+    try { model = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'alexa', 'modelos', `${idioma}.json`), 'utf8')); } catch {
+      return sendJSON(res, 404, { error: 'No encontré alexa/modelos en la instalación' });
+    }
+    const out = alexaModel(model, library.items.values());
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="tico-vibes-${idioma}.json"` });
+    return res.end(JSON.stringify(out, null, 2));
+  }
   if (p === '/api/admin/users' && req.method === 'GET') return sendJSON(res, 200, users.list().map((u) => users.private(u)));
   if (p === '/api/admin/users' && req.method === 'POST') {
     const body = await readBody(req);
@@ -1516,10 +1528,11 @@ async function streamItem(item, req, res, url) {
     const out = path.join(config.dataDir, 'stereo', `${item.id}.m4a`);
     let fresh = false;
     try { fresh = fs.statSync(out).mtimeMs >= item.mtime; } catch {}
-    if (!fresh && url.searchParams.get('alexa')) {
+    if ((!fresh || url.searchParams.get('live')) && url.searchParams.get('alexa')) {
       // Alexa: suena ya en MP3 en vivo; la copia AAC queda lista para la próxima vez.
-      makeStereo(item.file, out).catch((e) => console.error('Copia estéreo:', e.message));
-      return streamLiveMp3(item.file, req, res);
+      // &t=segundos empieza más adelante (para "Alexa, continúa" mientras la copia no está).
+      if (!fresh) makeStereo(item.file, out).catch((e) => console.error('Copia estéreo:', e.message));
+      return streamLiveMp3(item.file, req, res, Math.max(0, Number(url.searchParams.get('t')) || 0));
     }
     if (!fresh) {
       try { await makeStereo(item.file, out); } catch (e) {
@@ -1565,8 +1578,37 @@ function alexaLinksOf(userId) {
   return Object.entries(alexaLinks.all()).filter(([, v]) => v.userId === userId).map(([k]) => k);
 }
 
+// Copia AAC lista para Alexa (FLAC, OGG, Atmos): así el Echo puede pausar y adelantar sin fallar.
+function stereoOut(item) { return path.join(config.dataDir, 'stereo', `${item.id}.m4a`); }
+function stereoReady(item) {
+  try { return fs.statSync(stereoOut(item)).mtimeMs >= item.mtime; } catch { return false; }
+}
+function prepareStereo(item) {
+  const source = ffmpegAvailable && existingPath(item.file);
+  if (!source) return Promise.resolve();
+  return makeStereo(source, stereoOut(item)).catch((e) => console.error('Copia estéreo:', e.message));
+}
+
+// Historial de voz: qué oyó Alexa y qué hizo TicoVibes (las últimas 200), para ver qué falla.
+const voiceLogFile = path.join(config.dataDir, 'voz-historial.json');
+let voiceLog = [];
+try { voiceLog = JSON.parse(fs.readFileSync(voiceLogFile, 'utf8')); } catch {}
+let voiceLogTimer = null;
+function logVoice(entry) {
+  voiceLog.push({ at: new Date().toISOString(), ...entry });
+  if (voiceLog.length > 200) voiceLog = voiceLog.slice(-200);
+  console.log(`[voz] ${entry.event || ''} "${entry.heard || ''}" -> ${entry.result || entry.error || ''}`);
+  clearTimeout(voiceLogTimer);
+  voiceLogTimer = setTimeout(() => {
+    fs.promises.writeFile(voiceLogFile, JSON.stringify(voiceLog)).catch(() => {});
+  }, 2000);
+}
+
 const voice = createVoice({
   library,
+  stereoReady,
+  prepareStereo,
+  log: logVoice,
   token: config.voiceToken,
   secret: config.voiceToken ? crypto.createHash('sha256').update('firma:' + config.voiceToken).digest('hex') : '',
   publicUrl: config.publicUrl,
