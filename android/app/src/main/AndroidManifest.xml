@@ -68,6 +68,13 @@
             android:exported="false"
             android:theme="@style/Theme.TicoVibes.Player" />
 
+        <!-- TV en vivo: señal oficial (.m3u8) de los canales de Costa Rica -->
+        <activity
+            android:name=".LiveTvActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@style/Theme.TicoVibes.Player" />
+
         <!-- Para abrir el APK de una actualización con el instalador de Android -->
         <provider
             android:name="androidx.core.content.FileProvider"

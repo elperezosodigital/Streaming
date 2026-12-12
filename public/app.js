@@ -49,9 +49,11 @@ const epCode = (it) => (it.episode != null ? `T${it.season}:E${it.episode}${it.e
 
 function thumb(src, label, { progress, badge } = {}) {
   const box = el('div', { class: 'thumb' }, el('div', { class: 'ph' }, label));
-  const img = el('img', { src, alt: '', loading: 'lazy' });
-  img.addEventListener('error', () => img.remove());
-  box.append(img);
+  if (src) {
+    const img = el('img', { src, alt: '', loading: 'lazy' });
+    img.addEventListener('error', () => img.remove());
+    box.append(img);
+  }
   if (badge) box.append(el('span', { class: 'badge' }, badge));
   if (progress > 0) box.append(el('div', { class: 'bar' }, el('i', { style: `width:${Math.min(100, progress * 100)}%` })));
   return box;
@@ -380,6 +382,10 @@ async function load() {
   state.noRadio = setupInfo.radio === false;
   const radioTab = document.querySelector('.tab[data-view="radio"]');
   if (radioTab) radioTab.hidden = state.noRadio;
+  // TV en vivo: apagada en el demo; fuera de casa no (la web la recibe del servidor) ni en perfiles infantiles.
+  state.noTv = setupInfo.tv === false || state.publicMode || !!lib.me.kids;
+  const tvTab = document.querySelector('.tab[data-view="tv"]');
+  if (tvTab) tvTab.hidden = state.noTv;
   const mine = await fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] }));
   state.mySongs = new Set(mine.songs || []);
   const pls = await fetch('/api/me/playlists').then((r) => r.json()).catch(() => ({}));
@@ -509,6 +515,7 @@ function render() {
   const { view, arg, sub } = route();
   if (state.publicMode && !PUBLIC_VIEWS.includes(view)) { location.hash = '#/explorar'; return; }
   if (state.noRadio && view === 'radio') { location.hash = '#/explorar'; return; }
+  if (state.noTv && view === 'tv') { location.hash = '#/explorar'; return; }
   const tabView = LIBRARY_VIEWS.includes(view) ? 'biblioteca' : view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tabView));
   const main = $('#view');
@@ -528,6 +535,7 @@ function render() {
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
   else if (view === 'radio') renderRadio(main, q);
+  else if (view === 'tv') renderTv(main);
   else if (view === 'peliculas') renderMovies(main, q);
   else if (view === 'biblioteca') renderLibraryHome(main);
   else if (view === 'explorar' && arg) renderChart(main, arg);
@@ -1106,6 +1114,111 @@ async function renderRadio(main, q) {
   main.append(tiles);
   stationRow(main, 'Destacadas', (featured.stations || []).map(asStation));
   markPlaying();
+}
+
+// ---------- TV en vivo de Costa Rica ----------
+// Solo señales oficiales: la que cada canal pone en su página (siempre al aire) o su canal de YouTube
+// cuando está transmitiendo. Al tocar un canal se pregunta al servidor qué se puede ver ahora.
+async function renderTv(main) {
+  const admin = state.me && state.me.isAdmin && !state.publicMode;
+  const head = el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'TV en vivo'));
+  if (admin) head.append(el('div', { class: 'music-actions' }, el('button', { class: 'secondary', onclick: () => openTvDialog() }, '+ Agregar canal')));
+  main.append(head);
+  const r = await fetch('/api/tv').then((x) => x.json()).catch(() => ({ channels: [] }));
+  if (route().view !== 'tv') return;
+  const list = r.channels || [];
+  if (!list.length) { main.append(el('p', { class: 'card-sub' }, 'No hay canales.')); return; }
+  const tvCard = (c) => {
+    const card = activate(el('div', { class: 'card album-card station tv-channel', 'data-id': c.id },
+      thumb(c.logo, c.name.slice(0, 2).toUpperCase(), { badge: c.always ? 'EN VIVO' : null }),
+      el('div', { class: 'card-title' }, c.number ? `${c.name} · ${c.number}` : c.name),
+      el('div', { class: 'card-sub' }, c.note || (c.always ? (c.region && c.region !== 'Nacional' ? c.region : 'Las 24 horas') : 'Cuando transmite en YouTube'))),
+    () => openTvChannel(c));
+    if (admin) {
+      card.append(el('button', { class: 'station-remove', title: 'Cambiar este canal', onclick: (e) => { e.stopPropagation(); openTvDialog(c); } }, '✎'));
+    }
+    return card;
+  };
+  const always = list.filter((c) => c.always);
+  const yt = list.filter((c) => !c.always);
+  for (const [title, group] of [['Al aire siempre', always], ['Cuando transmiten', yt]]) {
+    if (!group.length) continue;
+    main.append(el('h2', { class: 'row-title' }, title));
+    const grid = el('div', { class: 'grid square stations' });
+    group.forEach((c) => grid.append(tvCard(c)));
+    main.append(grid);
+  }
+  main.append(el('p', { class: 'card-sub tv-note' }, 'Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.'));
+}
+
+async function openTvChannel(c) {
+  $('#status').textContent = `Buscando la señal de ${c.name}…`;
+  const v = await fetch(`/api/tv/${c.id}/live`).then((x) => x.json()).catch(() => ({ live: false, reason: 'No se pudo conectar' }));
+  $('#status').textContent = '';
+  if (!v.live) {
+    const go = v.homepage && confirm(`${v.reason || 'No está en vivo'}.\n\n¿Abrir la página de ${c.name}?`);
+    if (go) window.open(v.homepage, '_blank', 'noopener');
+    return;
+  }
+  // La música o la radio se pausan mientras se ve el canal.
+  if (typeof audio !== 'undefined' && audio && !audio.paused) audio.pause();
+  const close = () => { dlg.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  let media;
+  if (v.type === 'youtube') {
+    media = el('iframe', { src: v.embed, allow: 'autoplay; fullscreen; picture-in-picture', allowfullscreen: true, title: c.name });
+  } else {
+    const probe = document.createElement('video');
+    // Safari abre la señal HLS directo; los demás navegadores la reciben del servidor como MP4.
+    const native = !!probe.canPlayType('application/vnd.apple.mpegurl');
+    media = el('video', { src: native ? v.url : v.web, controls: true, autoplay: true, playsinline: true });
+    media.addEventListener('error', () => { $('#status').textContent = `${c.name} no responde en este momento.`; });
+  }
+  const dlg = el('div', { class: 'trailer-dlg', onclick: (e) => { if (e.target === dlg) close(); } },
+    el('div', { class: 'trailer-box' }, el('button', { class: 'trailer-close', title: 'Cerrar', onclick: close }, '✕'), media));
+  document.body.append(dlg);
+  document.addEventListener('keydown', onKey);
+}
+
+// Administrador: agregar o corregir un canal (señal .m3u8 de su página y/o canal de YouTube).
+async function openTvDialog(c) {
+  let full = null;
+  if (c) {
+    const r = await fetch('/api/tv/admin').then((x) => x.json()).catch(() => ({ channels: [] }));
+    full = (r.channels || []).find((x) => x.id === c.id) || null;
+  }
+  const f = (name, label, value, ph) => el('label', { class: 'field' }, el('span', {}, label), el('input', { name, value: value || '', placeholder: ph || '' }));
+  const form = el('form', { class: 'tv-form', method: 'dialog' },
+    el('h2', {}, c ? `Cambiar ${c.name}` : 'Agregar canal'),
+    f('name', 'Nombre', full && full.name, 'Ej.: Canal 9'),
+    f('number', 'Número', full && full.number, 'Ej.: 9'),
+    f('region', 'Región', full && full.region, 'Nacional'),
+    f('hls', 'Señal de su página (.m3u8, https)', full && full.hls, 'https://…/playlist.m3u8'),
+    f('youtube', 'Canal de YouTube (UC… o enlace)', full && full.youtubeChannel, 'https://www.youtube.com/channel/UC…'),
+    f('homepage', 'Página del canal', full && full.homepage, 'https://…'),
+    f('logoUrl', 'Logo (enlace a imagen)', full && full.logoUrl, 'https://…'),
+    el('p', { class: 'card-sub' }, 'Use solo la señal que el canal publica gratis en su propia página o en YouTube.'),
+    el('p', { class: 'form-error' }));
+  const dlg = el('dialog', { class: 'dialog' }, form);
+  const actions = el('div', { class: 'dialog-actions' });
+  if (c) actions.append(el('button', { type: 'button', class: 'secondary', onclick: async () => {
+    if (!confirm(`¿Quitar ${c.name}?`)) return;
+    await fetch(`/api/tv/${c.id}`, { method: 'DELETE' });
+    dlg.close(); dlg.remove(); render();
+  } }, 'Quitar'));
+  actions.append(el('button', { type: 'button', class: 'secondary', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancelar'),
+    el('button', { type: 'submit' }, 'Guardar'));
+  form.append(actions);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(form).entries());
+    const res = await fetch(c ? `/api/tv/${c.id}` : '/api/tv', { method: c ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) { form.querySelector('.form-error').textContent = out.error || 'No se pudo guardar'; return; }
+    dlg.close(); dlg.remove(); render();
+  });
+  document.body.append(dlg);
+  dlg.showModal();
 }
 
 // Qué está sonando: muchas emisoras mandan el título de la canción.

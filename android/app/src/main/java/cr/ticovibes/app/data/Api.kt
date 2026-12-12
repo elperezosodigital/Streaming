@@ -281,6 +281,26 @@ class Api(serverUrl: String, private val password: String, private val token: St
         RadioVideo(it.optBoolean("live"), it.optStringOrNull("embed"), it.optStringOrNull("reason"))
     }
 
+    /** TV en vivo de Costa Rica: canales con su señal oficial (página del canal o YouTube). */
+    data class TvChannel(val id: String, val name: String, val number: String?, val region: String?, val note: String?,
+                         val logo: String?, val always: Boolean, val homepage: String?) {
+        val subtitle get() = note ?: if (always) (region?.takeIf { it != "Nacional" } ?: "Las 24 horas") else "Cuando transmite en YouTube"
+        val label get() = if (number != null) "$name · $number" else name
+    }
+    suspend fun tvChannels(): List<TvChannel> {
+        val arr = getJson("/api/tv").optJSONArray("channels") ?: return emptyList()
+        return (0 until arr.length()).map { i -> arr.getJSONObject(i).let { o ->
+            TvChannel(o.getString("id"), o.optString("name"), o.optStringOrNull("number"), o.optStringOrNull("region"), o.optStringOrNull("note"),
+                absolute(o.optStringOrNull("logo")), o.optBoolean("always"), o.optStringOrNull("homepage"))
+        } }
+    }
+    /** Qué se puede ver ahora: type "hls" (url = señal del canal) o "youtube" (embed); si no, reason. */
+    data class TvLive(val live: Boolean, val type: String?, val url: String?, val embed: String?, val reason: String?, val homepage: String?)
+    suspend fun tvLive(id: String): TvLive = getJson("/api/tv/$id/live").let {
+        TvLive(it.optBoolean("live"), it.optStringOrNull("type"), it.optStringOrNull("url"), it.optStringOrNull("embed"),
+            it.optStringOrNull("reason"), it.optStringOrNull("homepage"))
+    }
+
     data class Country(val code: String, val name: String)
     data class MyRadio(val favorites: List<Station>, val recent: List<Station>)
     private fun myRadio(j: JSONObject) = MyRadio(stations(j.optJSONArray("favorites")), stations(j.optJSONArray("recent")))

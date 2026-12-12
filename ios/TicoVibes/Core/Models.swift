@@ -273,6 +273,25 @@ struct LibraryResponse: Codable {
 struct OptimizedJob: Codable { let status: String? }
 
 /// Emisora de radio en vivo (la agrega el administrador en la web). La señal pasa por el servidor.
+/// Canal de TV en vivo (señal propia del canal o su canal de YouTube).
+struct TvChannel: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let number: String?
+    let region: String?
+    let note: String?
+    let logo: String?       // /api/tv/<id>/logo
+    let always: Bool        // tiene señal propia: siempre al aire
+    let homepage: String?
+
+    var label: String { number.map { "\(name) · \($0)" } ?? name }
+    var subtitle: String {
+        if let note { return note }
+        if always { return (region != nil && region != "Nacional") ? region! : "Las 24 horas" }
+        return "Cuando transmite en YouTube"
+    }
+}
+
 struct Station: Codable, Identifiable, Hashable {
     let id: String
     let name: String

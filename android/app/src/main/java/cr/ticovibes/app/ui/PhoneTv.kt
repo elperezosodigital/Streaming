@@ -39,7 +39,7 @@ import cr.ticovibes.app.data.Prefs
  * Mi lista; filas de Continuar viendo, Top 10, Porque viste…, Nuevo en TicoVibes y géneros.
  * Igual que el iPhone (TVTabView.swift). La tele tiene su propio diseño en TvHome.kt.
  */
-private enum class PhoneTvView(val label: String) { Inicio("Inicio"), Series("Series"), Peliculas("Películas"), MiLista("Mi lista") }
+private enum class PhoneTvView(val label: String) { Inicio("Inicio"), Series("Series"), Peliculas("Películas"), MiLista("Mi lista"), EnVivo("En vivo") }
 
 @Composable
 fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav) {
@@ -54,6 +54,7 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
     var explore by remember { mutableStateOf<Api.Explore?>(null) }
     LaunchedEffect(api.baseUrl, api.authHeader) { explore = runCatching { api.explore() }.getOrNull() }
     val all = remember(lib) { titlesOf(lib, null) }
+    val channels = rememberTvChannels(api)
 
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar películas y series") }, singleLine = true,
@@ -70,10 +71,19 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
             return@Column
         }
         Row(Modifier.padding(start = 2.dp, bottom = 4.dp).horizontalScroll(rememberScrollState())) {
-            PhoneTvView.entries.forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
+            // «En vivo» solo si el servidor tiene canales (no en el demo ni en perfiles infantiles).
+            PhoneTvView.entries.filter { it != PhoneTvView.EnVivo || !channels.isNullOrEmpty() }
+                .forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
             UnderlineTab("Ver juntos", cr.ticovibes.app.VerJuntos.code != null) { verJuntos = true }
         }
         if (verJuntos) VerJuntosDialog { verJuntos = false }
+        if (view == PhoneTvView.EnVivo) {
+            val ch = channels
+            if (ch == null) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
+            else if (ch.isEmpty()) Text("No hay canales en este servidor.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
+            else LiveTvGrid(api, ch, tv = false)
+            return@Column
+        }
         if (all.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) {
                 Text(if (cr.ticovibes.app.data.Route.away) "Fuera de casa solo se ven las películas y series que descargó en este aparato."
