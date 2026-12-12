@@ -1,6 +1,6 @@
 """Separa la voz de la música de una canción con Demucs (htdemucs) para el karaoke de TicoVibes.
 
-Uso:  python separar.py --entrada CANCION --salida CARPETA [--modelo htdemucs] [--hilos N] [--calidad 160k]
+Uso:  python separar.py --entrada CANCION --salida CARPETA [--modelo htdemucs] [--hilos N] [--calidad 256k]
 
 Deja en CARPETA dos archivos AAC (.m4a) del mismo largo exacto que la canción:
   instrumental.m4a  (todo menos la voz)   y   voz.m4a  (solo la voz)
@@ -54,7 +54,7 @@ def main():
     ap.add_argument('--salida', required=True)
     ap.add_argument('--modelo', default=os.environ.get('TICOVIBES_KARAOKE_MODELO', 'htdemucs'))
     ap.add_argument('--hilos', type=int, default=0)
-    ap.add_argument('--calidad', default='160k')
+    ap.add_argument('--calidad', default='256k')
     ap.add_argument('--ffmpeg', default=os.environ.get('FFMPEG_PATH') or 'ffmpeg')
     a = ap.parse_args()
 
