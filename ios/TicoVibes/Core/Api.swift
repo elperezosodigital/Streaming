@@ -251,6 +251,28 @@ struct Api {
     }
     func explore() async throws -> Explore { try await get("/api/explore") }
 
+    // MARK: Letras (estilo Apple Music)
+
+    /// Una línea de la letra: t = cuándo empieza (ms); words = tiempo de cada palabra si el .lrc lo trae.
+    struct LyricLine: Codable, Hashable {
+        struct Word: Codable, Hashable { let t: Double; let w: String }
+        let t: Double
+        let text: String
+        let words: [Word]?
+    }
+    struct Lyrics: Codable {
+        let found: Bool
+        let synced: [LyricLine]
+        let plain: String?
+        let source: String?
+    }
+
+    /// Letra de una canción: el .lrc de su carpeta o LRCLIB (lo busca el servidor). nil = no tiene.
+    func lyrics(_ id: String) async throws -> Lyrics? {
+        let l: Lyrics = try await get("/api/lyrics/\(id)")
+        return l.found && (!l.synced.isEmpty || !(l.plain ?? "").isEmpty) ? l : nil
+    }
+
     struct ChartSummary: Codable, Hashable, Identifiable {
         let id: String
         let source: String

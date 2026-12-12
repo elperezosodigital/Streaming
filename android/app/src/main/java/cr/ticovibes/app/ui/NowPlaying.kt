@@ -68,6 +68,14 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     // "A continuación": la lista de lo que sigue reemplaza la carátula (como en el iPhone).
     var showQueue by remember { mutableStateOf(false) }
+    // Letra a pantalla completa (como Apple Music en el iPhone). Queda abierta para las canciones que siguen.
+    val sp = remember { ctx.getSharedPreferences("ticovibes", android.content.Context.MODE_PRIVATE) }
+    var showLyrics by remember { mutableStateOf(sp.getBoolean("showLyrics", false)) }
+    fun setLyrics(on: Boolean) { showLyrics = on; sp.edit().putBoolean("showLyrics", on).apply() }
+    val lyricsMode = showLyrics && !showQueue && !radio && id != null
+    // La letra se pide apenas cambia la canción: así el botón ya sabe si hay o no.
+    LaunchedEffect(id, radio) { if (id != null && !radio) LyricsCache.load(api, id) }
+    val lyricsMissing = id == null || LyricsCache.missing(id)
 
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(colorFor(title).copy(alpha = 0.55f), CR.AzulNoche, CR.AzulNoche)))) {
         IconButton(onClick = onClose, modifier = Modifier.padding(8.dp)) { Icon(Icons.Filled.KeyboardArrowDown, "Cerrar") }
@@ -82,9 +90,9 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                 else Poster(title, id?.let { "${api.baseUrl}/art/$it" }, api,
                     Modifier.size(size).clip(RoundedCornerShape(10.dp)), Icons.Filled.MusicNote)
             }
-            val controls: @Composable () -> Unit = {
+            val controls: @Composable (Boolean) -> Unit = { withTitle ->
                 Column(Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (withTitle) Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(if (radio) station?.title?.toString() ?: title else title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(if (radio) radioLine ?: "" else artist, style = MaterialTheme.typography.titleMedium, color = CR.Rojo, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -137,20 +145,40 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                                 else -> Player.REPEAT_MODE_OFF
                             }
                         }
-                        if (!radio) ControlButton(Icons.AutoMirrored.Filled.QueueMusic, "A continuación", 26.dp, active = showQueue) {
+                    }
+                    // Abajo, como en el iPhone: Letra a la izquierda y A continuación a la derecha.
+                    if (!radio) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ControlButton(Icons.Filled.FormatQuote, "Letra", 26.dp, active = lyricsMode || !lyricsMissing,
+                            on = lyricsMode) { setLyrics(!lyricsMode); if (showLyrics) showQueue = false }
+                        Spacer(Modifier.weight(1f))
+                        ControlButton(Icons.AutoMirrored.Filled.QueueMusic, "A continuación", 26.dp, active = true, on = showQueue) {
                             showQueue = !showQueue
+                            if (showQueue) setLyrics(false)
                         }
                     }
                 }
             }
-            if (wide) Row(verticalAlignment = Alignment.CenterVertically) {
+            if (lyricsMode && id != null) Column(Modifier.widthIn(max = 620.dp).fillMaxSize().padding(top = 32.dp)) {
+                // Arriba la carátula chiquita con el nombre; la letra ocupa el resto de la pantalla.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Poster(title, "${api.baseUrl}/art/$id", api, Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)), Icons.Filled.MusicNote)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(artist, style = MaterialTheme.typography.bodyMedium, color = CR.Texto2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    NowPlayingLibraryButtons(id, title, api)
+                }
+                PhoneLyrics(player, api, id, Modifier.weight(1f).fillMaxWidth())
+                controls(false)
+            } else if (wide) Row(verticalAlignment = Alignment.CenterVertically) {
                 art(artBig)
                 Spacer(Modifier.width(40.dp))
-                Box(Modifier.weight(1f)) { controls() }
+                Box(Modifier.weight(1f)) { controls(true) }
             } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 art(artBig)
                 Spacer(Modifier.height(28.dp))
-                controls()
+                controls(true)
             }
         }
     }
@@ -170,9 +198,11 @@ fun liveLine(now: androidx.media3.common.MediaMetadata, station: androidx.media3
 }
 
 @Composable
-private fun ControlButton(icon: ImageVector, label: String, size: Dp, active: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun ControlButton(icon: ImageVector, label: String, size: Dp, active: Boolean = true, on: Boolean = false,
+                          modifier: Modifier = Modifier, onClick: () -> Unit) {
+    // on = encendido (Letra o A continuación abiertas): se pinta con el color del tema, como en el iPhone.
     Box(modifier.tvFocusable(CircleShape, grow = 1.12f, onClick = onClick).padding(8.dp), Alignment.Center) {
-        Icon(icon, label, Modifier.size(size), tint = if (active) CR.Blanco else CR.Texto2.copy(alpha = 0.6f))
+        Icon(icon, label, Modifier.size(size), tint = if (on) CR.Rojo else if (active) CR.Blanco else CR.Texto2.copy(alpha = 0.6f))
     }
 }
 
