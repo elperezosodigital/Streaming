@@ -85,6 +85,29 @@ final class VideoModel {
         load(at: resume > 15 ? resume : 0)
         scheduleHide()
         watchServer()
+        VerJuntos.shared.attach(self)
+    }
+
+    // MARK: Ver juntos
+    @ObservationIgnored private var followPaused = false
+
+    /// Lo que manda Ver juntos: la película o el episodio, el segundo y si corre o está en pausa.
+    func follow(item new: MediaItem, position pos: Double, playing: Bool) {
+        guard !closed, !updating else { return }
+        if new.id != item.id {
+            save(force: true)
+            cancelNextUp()
+            stillWatching = false
+            item = new
+            duration = new.seconds
+            prepareExtras()
+            followPaused = !playing
+            load(at: pos)
+            return
+        }
+        if abs(position - pos) > 2 { seek(to: pos) }
+        if playing && !isPlaying { player.play() }
+        if !playing && isPlaying { player.pause() }
     }
 
     /// Lo de cada video al empezar: idioma del audio y subtítulos según el perfil, y miniaturas.
@@ -331,6 +354,7 @@ final class VideoModel {
                 self.finished = true
                 self.showControls = true
                 self.save(force: true)
+                DownloadManager.shared.episodeFinished(self.item)
                 // Series: al terminar pasa solo al siguiente (si la persona lo tiene así y no pidió ver los créditos).
                 if self.prefs.autoNext, self.nextEpisode != nil, !self.stillWatching {
                     self.autoNexts += 1
@@ -341,7 +365,7 @@ final class VideoModel {
         player.replaceCurrentItem(with: pi)
         if seconds > 0 { player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
         position = seconds
-        player.play()
+        if followPaused { followPaused = false } else { player.play() }
     }
 
     private func tick(_ t: Double) {
@@ -413,6 +437,7 @@ final class VideoModel {
     func playNextEpisode() {
         guard let next = nextEpisode, !updating else { return }
         save(force: true)
+        if position > duration * 0.9 { DownloadManager.shared.episodeFinished(item) }
         cancelNextUp()
         stillWatching = false
         item = next
@@ -436,6 +461,7 @@ final class VideoModel {
     func close() {
         guard !closed else { return }
         closed = true
+        VerJuntos.shared.detach(self)
         save()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -508,6 +534,7 @@ struct VideoPlayerView: View {
     @State private var model: VideoModel
     @Environment(\.dismiss) private var dismiss
     @State private var scrubbing: Double?
+    @State private var verJuntos = false
 
     init(item: MediaItem, quality: VideoQuality? = nil) {
         _model = State(initialValue: VideoModel(item: item, quality: quality ?? NetworkQuality.suggested()))
@@ -613,6 +640,13 @@ struct VideoPlayerView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear { model.start() }
         .onDisappear { model.close() }
+        .sheet(isPresented: $verJuntos) {
+            NavigationStack {
+                VerJuntosSheet(model: model)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { verJuntos = false } } }
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 
     /// Cierra el reproductor y vuelve a los menús. Se quita la película directamente del
@@ -652,6 +686,10 @@ struct VideoPlayerView: View {
                             .accessibilityLabel("Imagen en imagen")
                     }
                     AirPlayButton().frame(width: 30, height: 30)
+                    Button { verJuntos = true } label: {
+                        Image(systemName: VerJuntos.shared.code == nil ? "person.2" : "person.2.fill").font(.title3)
+                    }
+                    .accessibilityLabel("Ver juntos")
                     menuButton
                 }
                 .padding(.horizontal, 20).padding(.top, 8)

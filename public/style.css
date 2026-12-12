@@ -642,3 +642,4 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 .res-job { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
 .res-job:first-child { border-top: 0; }
 .res-job.on strong::before { content: '● '; color: #3fb950; }
+#v-jam.on { color: var(--accent); }

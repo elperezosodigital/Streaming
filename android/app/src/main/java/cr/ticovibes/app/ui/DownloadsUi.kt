@@ -110,6 +110,16 @@ fun DownloadsTab(api: Api, nav: Nav, onPlay: (Download) -> Unit) {
             }
             if (list.isNotEmpty()) TvButton("Borrar todas las descargas", Icons.Filled.DeleteSweep, primary = false) { confirmAll = true }
         }
+        // Descargas inteligentes (como Netflix): igual que en el iPhone.
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        var smart by remember { mutableStateOf(cr.ticovibes.app.data.Prefs(ctx).smartDownloads) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Descargas inteligentes")
+                Text("Al terminar un episodio descargado, se borra y baja el siguiente.", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(smart, { smart = it; cr.ticovibes.app.data.Prefs(ctx).smartDownloads = it })
+        }
         if (list.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) {
                 Text("Todavía no has descargado nada. Busca el botón Descargar en una película, un episodio o un álbum.", color = CR.Texto2)

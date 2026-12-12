@@ -3550,7 +3550,9 @@ async function renderMix(body, id) {
 // ---------- Escuchar juntos (como Jam de Spotify o SharePlay) ----------
 // Cada aparato toca la música por su cuenta y sigue lo que dice el servidor: la misma canción, en el mismo
 // segundo, en pausa o sonando. Cualquiera pone pausa, salta, elige otra canción o agrega a la fila.
-const jam = { code: null, view: null, version: -1, applying: 0, loop: 0 };
+// También Ver juntos (kind 'video'): la misma película o episodio, cada quien en su pantalla.
+const jam = { code: null, view: null, version: -1, applying: 0, loop: 0, kind: 'music' };
+const watchingVideo = () => !!(state.current && state.current.kind === 'video');
 async function jamCall(url, body) {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
     .then(async (x) => ({ ok: x.ok, ...(await x.json().catch(() => ({}))) })).catch(() => ({ ok: false, error: 'No hay conexión con el servidor' }));
@@ -3559,22 +3561,27 @@ async function jamCall(url, body) {
   return r;
 }
 function jamState() {
+  if (jam.kind === 'video') {
+    const cur = watchingVideo() ? state.current : null;
+    return { queue: cur ? [cur.id] : [], index: 0, position: cur ? position() : 0, playing: cur ? !video.paused : false, kind: 'video' };
+  }
   const songs = state.queue.filter((x) => x.kind === 'audio');
   const cur = state.current && state.current.kind === 'audio' ? state.current : null;
   return { queue: songs.map((x) => x.id), index: cur ? Math.max(0, songs.findIndex((x) => x.id === cur.id)) : 0,
     position: cur ? audio.currentTime : 0, playing: cur ? !audio.paused : false };
 }
-function jamStart() { return jamCall('/api/jam', jamState()); }
+function jamStart() { jam.kind = watchingVideo() ? 'video' : 'music'; return jamCall('/api/jam', jamState()); }
 function jamJoin(code) { return jamCall(`/api/jam/${code}/join`); }
 async function jamLeave() {
   const code = jam.code;
   jamStop();
   if (code) await fetch(`/api/jam/${code}/leave`, { method: 'POST' }).catch(() => {});
 }
-function jamStop() { jam.code = null; jam.view = null; jam.loop++; syncJamButton(); }
+function jamStop() { jam.code = null; jam.view = null; jam.loop++; jam.kind = 'music'; syncJamButton(); }
 function jamFollow(v) {
   const first = jam.code !== v.code;
   jam.code = v.code;
+  jam.kind = v.kind === 'video' ? 'video' : 'music';
   jamApply(v);
   if (first) jamListen(++jam.loop);
   syncJamButton();
@@ -3584,7 +3591,7 @@ async function jamListen(loop) {
     const v = await fetch(`/api/jam/${jam.code}?v=${jam.version}`).then((r) => r.json()).catch(() => null);
     if (jam.loop !== loop) return;
     if (!v) { await new Promise((r) => setTimeout(r, 3000)); continue; }
-    if (v.ended) { jamStop(); $('#mini-artist').textContent = 'Terminó la sesión de Escuchar juntos'; return; }
+    if (v.ended) { const vid = jam.kind === 'video'; jamStop(); if (!vid) $('#mini-artist').textContent = 'Terminó la sesión de Escuchar juntos'; return; }
     jamApply(v);
   }
 }
@@ -3597,6 +3604,7 @@ function jamApply(v) {
   // La biblioteca todavía no llegó (recién abierta la página): se intenta otra vez en un momento.
   if (!cur) { if (v.current && !state.byId.size) setTimeout(() => { if (jam.view === v) jamApply(v); }, 1000); return; }
   jam.applying = Date.now();
+  if (v.kind === 'video') return videoJamApply(v, cur);
   const pos = v.playing ? v.position + (Date.now() - (v.serverTime || Date.now())) / 1000 : v.position;
   const seek = () => { if (Math.abs(audio.currentTime - pos) > 1.5) audio.currentTime = Math.max(0, pos); };
   if (!state.current || state.current.id !== cur.id) {
@@ -3623,15 +3631,38 @@ function jamPush() {
       .then((r) => r.json()).then((v) => { if (v && v.version) { jam.version = v.version; jam.view = v; syncJamButton(); } }).catch(() => {});
   }, 300);
 }
-for (const ev of ['play', 'pause', 'seeked']) onAudio(ev, jamPush);
+for (const ev of ['play', 'pause', 'seeked']) onAudio(ev, () => { if (jam.kind === 'music') jamPush(); });
+// Ver juntos: la película sigue a la sesión; pausar o adelantar aquí les llega a los demás.
+function videoJamApply(v, cur) {
+  const pos = v.playing ? v.position + (Date.now() - (v.serverTime || Date.now())) / 1000 : v.position;
+  const sync = () => {
+    jam.applying = Date.now();
+    if (Math.abs(position() - pos) > 2) seekTo(Math.max(0, pos));
+    if (v.playing && video.paused) video.play().catch(() => {});
+    if (!v.playing && !video.paused) video.pause();
+  };
+  if (!state.current || state.current.id !== cur.id) {
+    playItem(cur, [cur]);
+    video.addEventListener('loadedmetadata', sync, { once: true });
+  } else sync();
+}
+for (const ev of ['play', 'pause', 'seeked']) video.addEventListener(ev, () => { if (jam.kind === 'video' && watchingVideo()) jamPush(); });
+video.addEventListener('playing', () => { if (jam.kind === 'video' && jam.view && watchingVideo() && state.current.id !== jam.view.current) jamPush(); });
 onAudio('playing', () => { if (jam.code && jam.view && state.current && state.current.id !== jam.view.current) jamPush(); });
 function syncJamButton() {
+  const vb = $('#v-jam');
+  if (vb) {
+    vb.classList.toggle('on', !!jam.code && jam.kind === 'video');
+    vb.title = jam.code && jam.kind === 'video' ? `Viendo juntos (código ${jam.code})` : 'Ver juntos';
+  }
   const b = $('#m-jam');
   if (!b) return;
-  b.classList.toggle('on', !!jam.code);
+  b.classList.toggle('on', !!jam.code && jam.kind === 'music');
   b.title = jam.code ? `Escuchando juntos (código ${jam.code}): ${(jam.view && jam.view.members || []).map((m) => m.name).join(', ')}` : 'Escuchar juntos';
 }
-async function openJamDialog() {
+async function openJamDialog(forVideo) {
+  forVideo = forVideo === true;
+  const name = forVideo ? 'Ver juntos' : 'Escuchar juntos';
   const dlg = el('dialog', { class: 'radio-dialog jam-dialog' });
   const close = () => { dlg.close(); dlg.remove(); };
   const box = el('div', {});
@@ -3644,27 +3675,29 @@ async function openJamDialog() {
       box.replaceChildren(
         el('p', { class: 'card-sub' }, 'Código para que se unan desde otro aparato:'),
         el('div', { class: 'jam-code' }, v.code),
-        el('p', {}, el('strong', {}, 'Escuchando: '), v.members.map((m) => m.name).join(', ')),
-        el('p', { class: 'card-sub' }, 'Todos pueden poner pausa, saltar, elegir otra canción o agregar a la fila (botón + de cada canción).'),
+        el('p', {}, el('strong', {}, v.kind === 'video' ? 'Viendo: ' : 'Escuchando: '), v.members.map((m) => m.name).join(', ')),
+        el('p', { class: 'card-sub' }, v.kind === 'video' ? 'Todos pueden poner pausa o adelantar; a los demás les pasa igual.' : 'Todos pueden poner pausa, saltar, elegir otra canción o agregar a la fila (botón + de cada canción).'),
         el('button', { class: 'secondary', onclick: async () => { await jamLeave(); close(); } }, host ? 'Terminar para todos' : 'Salir'));
       return;
     }
     const code = el('input', { type: 'text', inputmode: 'numeric', maxlength: 4, placeholder: '1234', 'aria-label': 'Código', class: 'jam-input' });
-    const playing = state.current && state.current.kind === 'audio';
+    const playing = state.current && state.current.kind === (forVideo ? 'video' : 'audio');
     box.replaceChildren(
-      el('p', { class: 'card-sub' }, 'Escuchen la misma música al mismo tiempo, cada quien en su aparato (aunque estén lejos).'),
-      el('button', { class: 'primary', disabled: !playing, onclick: async () => { if (await jamStart()) fill(); } }, 'Empezar con lo que suena'),
-      playing ? null : el('p', { class: 'card-sub' }, 'Ponga a sonar algo primero.'),
-      ...(r.open || []).map((j) => el('button', { class: 'secondary jam-open', onclick: async () => { if (await jamJoin(j.code)) fill(); } },
+      el('p', { class: 'card-sub' }, forVideo ? 'Vean la misma película o serie al mismo tiempo, cada quien en su pantalla (aunque estén lejos).' : 'Escuchen la misma música al mismo tiempo, cada quien en su aparato (aunque estén lejos).'),
+      el('button', { class: 'primary', disabled: !playing, onclick: async () => { if (await jamStart()) fill(); } }, forVideo ? 'Empezar con lo que estoy viendo' : 'Empezar con lo que suena'),
+      playing ? null : el('p', { class: 'card-sub' }, forVideo ? 'Ponga una película o un episodio primero.' : 'Ponga a sonar algo primero.'),
+      ...(r.open || []).filter((j) => (j.kind === 'video') === forVideo).map((j) => el('button', { class: 'secondary jam-open', onclick: async () => { if (await jamJoin(j.code)) fill(); } },
         `Unirse a ${j.hostName} (${j.members.length === 1 ? '1 persona' : `${j.members.length} personas`})`)),
       el('div', { class: 'sound-row' }, code, el('button', { class: 'secondary', onclick: async () => { if (/^\d{4}$/.test(code.value) && await jamJoin(code.value)) fill(); } }, 'Unirse con código')));
   };
-  dlg.append(el('h3', {}, 'Escuchar juntos'), box, el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Cerrar')));
+  dlg.append(el('h3', {}, name), box, el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Cerrar')));
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   document.body.append(dlg);
   dlg.showModal();
   fill();
 }
-$('#m-sleep').before(el('button', { class: 'icon', id: 'm-jam', title: 'Escuchar juntos', onclick: openJamDialog }, '👥'));
+$('#m-sleep').before(el('button', { class: 'icon', id: 'm-jam', title: 'Escuchar juntos', onclick: () => openJamDialog(false) }, '👥'));
+$('#close').before(el('button', { id: 'v-jam', title: 'Ver juntos', onclick: () => openJamDialog(true) }, '👥'));
+$('#close').addEventListener('click', () => { if (jam.code && jam.kind === 'video') jamLeave(); });
 // Si este usuario ya estaba en una sesión (otra pestaña, recargó la página), sigue en ella.
 fetch('/api/jam').then((r) => (r.ok ? r.json() : null)).then((r) => { if (r && r.mine && !jam.code) jamFollow(r.mine); }).catch(() => {});

@@ -61,6 +61,9 @@ struct ProfileView: View {
                 Toggle("Descargar videos con datos móviles", isOn: Binding(get: { DownloadManager.shared.allowCellular },
                                                                          set: { DownloadManager.shared.allowCellular = $0 }))
                     .tint(pal.accent)
+                Toggle("Descargas inteligentes", isOn: Binding(get: { DownloadManager.shared.smart },
+                                                              set: { DownloadManager.shared.smart = $0 }))
+                    .tint(pal.accent)
                 NavigationLink {
                     SoundSettingsView()
                 } label: {

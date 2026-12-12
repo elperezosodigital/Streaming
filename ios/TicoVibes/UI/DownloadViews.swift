@@ -269,6 +269,8 @@ struct DownloadsView: View {
                 }
                 Toggle("Descargar videos con datos móviles", isOn: Binding(get: { dm.allowCellular }, set: { dm.allowCellular = $0 }))
                     .foregroundStyle(pal.fg)
+                Toggle("Descargas inteligentes (al terminar un episodio, se borra y baja el siguiente)", isOn: Binding(get: { dm.smart }, set: { dm.smart = $0 }))
+                    .foregroundStyle(pal.fg)
                 Picker("Calidad para temporadas", selection: Binding(get: { dm.defaultQuality }, set: { dm.defaultQuality = $0 })) {
                     ForEach(VideoQuality.allCases) { Text($0.label).tag($0) }
                 }

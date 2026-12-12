@@ -50,6 +50,7 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
         myList = if (t.key in myList) myList - t.key else listOf(t.key) + myList
         prefs.myList = myList
     }
+    var verJuntos by remember { mutableStateOf(false) }
     var explore by remember { mutableStateOf<Api.Explore?>(null) }
     LaunchedEffect(api.baseUrl, api.authHeader) { explore = runCatching { api.explore() }.getOrNull() }
     val all = remember(lib) { titlesOf(lib, null) }
@@ -70,7 +71,9 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
         }
         Row(Modifier.padding(start = 2.dp, bottom = 4.dp).horizontalScroll(rememberScrollState())) {
             PhoneTvView.entries.forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
+            UnderlineTab("Ver juntos", cr.ticovibes.app.VerJuntos.code != null) { verJuntos = true }
         }
+        if (verJuntos) VerJuntosDialog { verJuntos = false }
         if (all.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) {
                 Text(if (cr.ticovibes.app.data.Route.away) "Fuera de casa solo se ven las películas y series que descargó en este aparato."

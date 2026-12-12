@@ -113,8 +113,43 @@ object Cast {
         override fun onSessionSuspended(session: CastSession, reason: Int) {}
     }
 
+    /** Película o episodio que se quiere ver en la tele (se manda al conectarse). */
+    data class VideoToCast(val id: String, val title: String, val subtitle: String, val startMs: Long)
+    private var pendingVideo: VideoToCast? = null
+
+    /**
+     * Ver un video en el Chromecast o Google TV: la tele lo pide al servidor convertido a 1080p (HLS), desde el
+     * mismo minuto. Si ya hay una tele conectada se manda enseguida; si no, al terminar de conectarse.
+     */
+    fun castVideo(context: Context, v: VideoToCast, route: MediaRouter.RouteInfo?) {
+        init(context)
+        pendingVideo = v
+        val current = ctx?.sessionManager?.currentCastSession
+        if (current != null && (route == null || current.castDevice?.friendlyName == route.name)) loadVideo(current)
+        else if (route != null) select(context, route)
+    }
+
+    private fun loadVideo(session: CastSession) {
+        val v = pendingVideo ?: return
+        val a = app ?: return
+        val client = session.remoteMediaClient ?: return
+        pendingVideo = null
+        val api = Prefs(a).api()
+        val meta = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
+            putString(MediaMetadata.KEY_TITLE, v.title)
+            if (v.subtitle.isNotBlank()) putString(MediaMetadata.KEY_SUBTITLE, v.subtitle)
+            addImage(WebImage(android.net.Uri.parse(api.withToken("${api.baseUrl}/art/${v.id}"))))
+        }
+        val info = MediaInfo.Builder(api.withToken("${api.baseUrl}/hls/${v.id}/1080/index.m3u8"))
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType("application/x-mpegURL")
+            .setMetadata(meta).build()
+        client.load(MediaLoadRequestData.Builder().setMediaInfo(info).setCurrentTime(v.startMs).setAutoplay(true).build())
+    }
+
     private fun started(session: CastSession) {
         deviceName = session.castDevice?.friendlyName
+        if (pendingVideo != null) { loadVideo(session); return }
         val a = app ?: return
         val p = MusicService.instance ?: return
         val client = session.remoteMediaClient ?: return

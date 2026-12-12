@@ -1208,7 +1208,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (!item) return sendJSON(res, 404, { error: 'No existe' });
     const vtt = meta.subtitle(item, Number(m[2]), Math.max(0, Number(url.searchParams.get('offset')) || 0));
     if (vtt == null) return sendJSON(res, 404, { error: 'No existe' });
-    res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
     return res.end(vtt);
   }
 
@@ -1614,12 +1614,13 @@ async function handle(req, res, { publicMode = false } = {}) {
       if (audioTrack > 0) qs.set('a', String(audioTrack));
       const query = qs.toString() ? `?${qs}` : '';
       if (item.kind === 'video') { trickplay.request(item); embeddedSubs.request(item); }
-      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
+      // CORS: el Chromecast pide la lista y los trozos desde su propia página (llevan el token).
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
       return res.end(playlist(duration, query));
     }
     const file = await hls.segment(item, quality, Number(m[4]), audioTrack);
     if (!file) return sendJSON(res, 503, { error: 'No se pudo convertir este trozo' });
-    return serveFile(file, req, res, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' });
+    return serveFile(file, req, res, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
   }
 
   m = /^\/stream\/([a-f0-9]{16})$/.exec(p);

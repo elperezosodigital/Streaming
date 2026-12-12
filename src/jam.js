@@ -48,13 +48,14 @@ class Jams {
     return s;
   }
 
-  start(user, { queue = [], index = 0, position = 0, playing = true } = {}) {
+  // kind: 'music' (Escuchar juntos) o 'video' (Ver juntos: una película o un episodio, cada quien en su pantalla).
+  start(user, { queue = [], index = 0, position = 0, playing = true, kind = 'music' } = {}) {
     const old = this.of(user.id);
     if (old) this.leave(user, old.code);
     const code = this.newCode();
     const t = this.now();
     const s = {
-      code, hostId: user.id, hostName: user.name, createdAt: t, touchedAt: t, version: 0,
+      code, kind: kind === 'video' ? 'video' : 'music', hostId: user.id, hostName: user.name, createdAt: t, touchedAt: t, version: 0,
       members: [{ userId: user.id, name: user.name, joinedAt: t }],
       queue: [], index: 0, position: 0, playing: false, updatedAt: t, by: user.name, addedBy: {},
     };
@@ -143,7 +144,7 @@ class Jams {
     const t = this.now();
     const position = s.playing ? s.position + (t - s.updatedAt) / 1000 : s.position;
     return {
-      code: s.code, hostId: s.hostId, hostName: s.hostName, version: s.version, ended: !!s.ended,
+      code: s.code, kind: s.kind || 'music', hostId: s.hostId, hostName: s.hostName, version: s.version, ended: !!s.ended,
       members: s.members.map((m) => ({ userId: m.userId, name: m.name })),
       queue: s.queue, index: s.index, current: s.queue[s.index] || null, position, playing: s.playing,
       addedBy: s.addedBy, by: s.by, serverTime: t,

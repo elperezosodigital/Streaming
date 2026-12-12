@@ -353,7 +353,11 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val code: String, val hostId: String?, val hostName: String?, val version: Int, val ended: Boolean,
         val members: List<JamMember>, val queue: List<String>, val index: Int, val current: String?,
         val position: Double, val playing: Boolean,
+        /** "music" (Escuchar juntos) o "video" (Ver juntos). */
+        val kind: String = "music",
     ) {
+        val isVideo: Boolean get() = kind == "video"
+
         companion object {
             fun fromJson(o: JSONObject): JamState {
                 val m = o.optJSONArray("members")
@@ -363,7 +367,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
                     (0 until (m?.length() ?: 0)).map { i -> m!!.getJSONObject(i).let { JamMember(it.optString("userId"), it.optString("name")) } },
                     (0 until (q?.length() ?: 0)).map { q!!.optString(it) }, o.optInt("index"),
                     if (o.isNull("current")) null else o.optString("current").ifEmpty { null },
-                    o.optDouble("position", 0.0).let { if (it.isNaN()) 0.0 else it }, o.optBoolean("playing"))
+                    o.optDouble("position", 0.0).let { if (it.isNaN()) 0.0 else it }, o.optBoolean("playing"),
+                    o.optString("kind").ifEmpty { "music" })
             }
         }
     }
@@ -376,8 +381,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val a = j.optJSONArray("open")
         return mine to (0 until (a?.length() ?: 0)).map { JamState.fromJson(a!!.getJSONObject(it)) }
     }
-    suspend fun jamStart(queue: List<String>, index: Int, position: Double, playing: Boolean) =
-        JamState.fromJson(JSONObject(request("/api/jam", "POST", jamBody(queue, index, position, playing))))
+    suspend fun jamStart(queue: List<String>, index: Int, position: Double, playing: Boolean, kind: String = "music") =
+        JamState.fromJson(JSONObject(request("/api/jam", "POST", jamBody(queue, index, position, playing).put("kind", kind))))
     suspend fun jamJoin(code: String) = JamState.fromJson(JSONObject(request("/api/jam/$code/join", "POST", JSONObject())))
     suspend fun jamLeave(code: String) { runCatching { request("/api/jam/$code/leave", "POST", JSONObject()) } }
     suspend fun jamUpdate(code: String, queue: List<String>, index: Int, position: Double, playing: Boolean) =
