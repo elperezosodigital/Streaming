@@ -64,6 +64,12 @@ struct Api {
         return h.split(separator: ".").allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
     }
 
+    /// Lo que contesta /api/ping: si el servidor está por reiniciarse para actualizarse.
+    struct Ping: Decodable { var ok: Bool? = nil; var maintenance: Bool? = nil }
+
+    /// ¿El servidor se va a actualizar? nil = no contesta (se está reiniciando o no hay red).
+    func ping() async -> Ping? { try? await get("/api/ping", auth: false) }
+
     /// Lo que contesta /api/setup: las otras direcciones que anuncia el servidor.
     struct Probe: Decodable { var publicUrl: String? = nil; var privateUrl: String? = nil; var lanUrls: [String]? = nil; var radio: Bool? = nil }
 

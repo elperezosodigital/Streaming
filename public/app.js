@@ -2783,6 +2783,7 @@ async function playItem(it, queue) {
   if (it.kind === 'audio') { fetch(`/api/played/${it.id}`, { method: 'POST' }).catch(() => {}); markHeard(it.id); }
   if (it.kind === 'radio') fetch('/api/me/radio/played', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id }) }).catch(() => {});
   if (state.current && state.current.kind === 'video') saveProgress(true);
+  endUpkeep();
   state.current = it;
   if (queue) state.queue = queue;
   const isVideo = it.kind === 'video';
@@ -2863,7 +2864,7 @@ function markPlaying() {
 
 function saveProgress(force) {
   const it = state.current;
-  if (!it || it.kind !== 'video') return;
+  if (!it || it.kind !== 'video' || upkeep) return;
   const t = position();
   if (!force && Math.abs(t - lastSaved) < 10) return;
   lastSaved = t;
@@ -2892,6 +2893,56 @@ function step(dir) {
   if (i >= 0 && i < state.queue.length) playItem(state.queue[i]);
 }
 
+// ---------- Actualización del servidor sin cortar ----------
+// Mientras se ve un video, se pregunta al servidor cada 5 s si se va a actualizar (/api/ping). Si sí: se pausa,
+// se guarda el punto y se muestra un aviso; cuando el servidor vuelve, el video sigue solo donde quedó.
+let upkeep = null; // { it, t } mientras el servidor se actualiza
+let pingTimer = null;
+async function serverPing() {
+  try {
+    const r = await fetch('/api/ping', { cache: 'no-store' });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+function pauseForUpdate(it) {
+  const t = position();
+  saveProgress(true);
+  upkeep = { it, t }; // desde aquí saveProgress no guarda (el video queda vacío hasta volver)
+  $('#video-box').style.minHeight = `${video.offsetHeight}px`; // sin video el cuadro no se encoge
+  video.pause();
+  video.removeAttribute('src'); // suelta la conexión para que el servidor pueda reiniciar
+  video.load();
+  $('#upkeep').hidden = false;
+}
+function endUpkeep() {
+  upkeep = null;
+  $('#upkeep').hidden = true;
+  $('#video-box').style.minHeight = '';
+}
+function resumeAfterUpdate() {
+  const { it, t } = upkeep;
+  endUpkeep();
+  if (state.current === it) setSource(it, t);
+}
+function watchServer() {
+  clearTimeout(pingTimer);
+  pingTimer = setTimeout(async () => {
+    if (upkeep) {
+      const r = await serverPing();
+      if (!upkeep) return watchServer();
+      if (r && !r.maintenance) resumeAfterUpdate();
+    } else {
+      const it = state.current;
+      if (it && it.kind === 'video' && !video.paused) {
+        const r = await serverPing();
+        if (r && r.maintenance && state.current === it && !upkeep) pauseForUpdate(it);
+      }
+    }
+    watchServer();
+  }, upkeep ? 3000 : 5000);
+}
+watchServer();
+
 // ---------- Mini reproductor ----------
 function syncMiniButtons() {
   $('#m-shuffle').classList.toggle('on', $('#shuffle').checked);
@@ -2919,6 +2970,7 @@ syncMiniButtons();
 
 function closePlayer() {
   saveProgress(true);
+  endUpkeep();
   radioNow(null);
   $('#mini').classList.remove('live');
   $('.mini-live').hidden = true;

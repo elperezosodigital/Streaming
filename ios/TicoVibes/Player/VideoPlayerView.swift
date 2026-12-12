@@ -20,6 +20,8 @@ final class VideoModel {
     private(set) var subtitleText: String?
     private(set) var finished = false
     var showControls = true
+    /// El servidor se está actualizando: el video quedó en pausa y sigue solo cuando vuelve.
+    private(set) var updating = false
 
     @ObservationIgnored private var cues: [Cue] = []
     @ObservationIgnored private var timeObserver: Any?
@@ -28,6 +30,8 @@ final class VideoModel {
     @ObservationIgnored private var endObs: NSObjectProtocol?
     @ObservationIgnored private var lastSaved: Double = 0
     @ObservationIgnored private var hideTask: Task<Void, Never>?
+    @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private var resumeAt: Double = 0
 
     var nextEpisode: MediaItem? {
         guard let sid = item.showId, let show = AppModel.shared.library.show(sid),
@@ -64,6 +68,50 @@ final class VideoModel {
                 selectSubtitle(es)
             }
         }
+        scheduleHide()
+        watchServer()
+    }
+
+    // MARK: Actualización del servidor sin cortar
+    // Mientras se ve algo del servidor, se le pregunta cada 5 s si se va a actualizar (/api/ping). Si sí, se pausa
+    // y se suelta el video; cuando el servidor vuelve a contestar, sigue solo en el mismo punto. Igual en Android y web.
+
+    private func watchServer() {
+        watchTask?.cancel()
+        watchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let wait: Double = self?.updating == true ? 3 : 5
+                try? await Task.sleep(for: .seconds(wait))
+                guard let self, !self.closed, !Task.isCancelled else { return }
+                await self.checkServer()
+            }
+        }
+    }
+
+    private func checkServer() async {
+        let api = AppModel.shared.api
+        if updating {
+            if let p = await api.ping(), p.maintenance != true, updating, !closed { resumeAfterUpdate() }
+            return
+        }
+        // Una película descargada en el aparato no depende del servidor.
+        guard isPlaying, LocalFiles.shared.file(for: item.id) == nil else { return }
+        if let p = await api.ping(), p.maintenance == true, isPlaying, !updating, !closed { pauseForUpdate() }
+    }
+
+    private func pauseForUpdate() {
+        save(force: true)
+        resumeAt = position
+        updating = true
+        showControls = true
+        hideTask?.cancel()
+        player.pause()
+        player.replaceCurrentItem(with: nil) // suelta la conexión para que el servidor pueda reiniciar
+    }
+
+    private func resumeAfterUpdate() {
+        updating = false
+        load(at: resumeAt)
         scheduleHide()
     }
 
@@ -114,19 +162,20 @@ final class VideoModel {
     }
 
     private func tick(_ t: Double) {
-        guard t.isFinite else { return }
+        guard t.isFinite, !updating else { return }
         position = t
         subtitleText = cues.isEmpty ? nil : WebVTT.cue(at: t, in: cues)
         if abs(t - lastSaved) >= 10 { save() }
     }
 
     func save(force: Bool = false) {
-        guard duration > 0, force || position > 15 else { return }
+        guard !updating, duration > 0, force || position > 15 else { return }
         lastSaved = position
         AppModel.shared.saveProgress(item, seconds: finished ? duration : position, duration: duration)
     }
 
     func togglePlay() {
+        if updating { return }
         if isPlaying { player.pause() } else {
             if finished { seek(to: 0) }
             player.play()
@@ -146,6 +195,7 @@ final class VideoModel {
     func change(quality q: VideoQuality) {
         guard q != quality else { return }
         quality = q
+        if updating { return } // al volver el servidor se carga con la calidad nueva
         load(at: position)
     }
 
@@ -176,7 +226,7 @@ final class VideoModel {
     }
 
     func playNextEpisode() {
-        guard let next = nextEpisode else { return }
+        guard let next = nextEpisode, !updating else { return }
         save(force: true)
         item = next
         duration = next.seconds
@@ -201,6 +251,7 @@ final class VideoModel {
         player.pause()
         player.replaceCurrentItem(with: nil)
         hideTask?.cancel()
+        watchTask?.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObs { NotificationCenter.default.removeObserver(endObs) }
         timeObserver = nil
@@ -295,7 +346,18 @@ struct VideoPlayerView: View {
                 .allowsHitTesting(false)
             }
 
-            if model.buffering && model.failed == nil {
+            if model.updating {
+                VStack(spacing: 10) {
+                    ProgressView().controlSize(.large).tint(.white)
+                    Text("TicoVibes se está actualizando").font(.headline)
+                    Text("Sigue solo en un momento, donde quedaste.").font(.subheadline).opacity(0.8)
+                }
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+                .padding(24)
+                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+                .allowsHitTesting(false)
+            } else if model.buffering && model.failed == nil {
                 ProgressView().controlSize(.large).tint(.white)
             }
 

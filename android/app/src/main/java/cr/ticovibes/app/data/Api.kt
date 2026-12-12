@@ -184,6 +184,20 @@ class Api(serverUrl: String, private val password: String, private val token: St
     }
 
     /** Guarda el minuto en el servidor para seguir en otro dispositivo. Bloquea: llamar fuera del hilo principal. */
+    /** ¿El servidor se va a actualizar? true = sí (pausar el video), false = todo bien, null = no contesta. */
+    fun maintenanceBlocking(): Boolean? = runCatching<Boolean?> {
+        val conn = URL("$baseUrl/api/ping").openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 4000
+            conn.readTimeout = 4000
+            conn.useCaches = false
+            if (conn.responseCode !in 200..299) null
+            else JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optBoolean("maintenance")
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
     fun saveProgressBlocking(id: String, seconds: Long, durationSec: Long, updatedAt: Long? = null): Boolean =
         runCatching {
             val conn = URL("$baseUrl/api/progress/$id").openConnection() as HttpURLConnection

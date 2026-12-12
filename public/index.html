@@ -30,7 +30,10 @@
   </header>
 
   <section id="player" hidden>
-    <video id="video" controls playsinline hidden></video>
+    <div id="video-box">
+      <video id="video" controls playsinline hidden></video>
+      <div id="upkeep" hidden role="status"><span class="upkeep-spin"></span><b>TicoVibes se está actualizando</b><span>Sigue solo en un momento, donde quedaste.</span></div>
+    </div>
     <div id="seek-wrap" hidden>
       <input id="seek" type="range" min="0" max="0" step="1" value="0" aria-label="Avance">
       <span id="seek-time">0:00 / 0:00</span>
