@@ -8,6 +8,7 @@
 const fs = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
+const { certAge } = require('./ninos');
 
 // Formatos que el navegador reproduce directo, sin convertir.
 const VIDEO_NATIVE = {
@@ -161,6 +162,9 @@ async function readNfo(file) {
   try { xml = await fs.readFile(file, 'utf8'); } catch { return null; }
   const tag = (t) => { const m = new RegExp(`<${t}>([\\s\\S]*?)</${t}>`, 'i').exec(xml); return m ? decodeXml(m[1]) : null; };
   const info = { title: tag('title'), year: Number(tag('year')) || null, plot: tag('plot') || tag('outline') };
+  // Edad (perfil infantil) y géneros, si el .nfo los trae.
+  info.age = certAge(tag('mpaa'));
+  info.genres = [...xml.matchAll(/<genre>([\s\S]*?)<\/genre>/gi)].map((m) => decodeXml(m[1]).trim()).filter(Boolean);
   return info.title || info.plot ? info : null;
 }
 
@@ -263,6 +267,8 @@ async function scanMovies(root, out) {
         title: (nfo && nfo.title) || parsed.name,
         parsedTitle: parsed.name,
         fromNfo: !!(nfo && nfo.title),
+        age: nfo && nfo.age != null ? nfo.age : undefined,
+        genres: nfo && nfo.genres && nfo.genres.length ? nfo.genres : undefined,
         year: (nfo && nfo.year) || parsed.year,
         plot: nfo ? nfo.plot : null,
         folder: parts.length > (ownFolder ? 1 : 0) ? parts.slice(0, ownFolder ? -1 : undefined).join(' / ') : 'Películas',
@@ -301,6 +307,8 @@ async function scanShows(root, out) {
         name: (nfo && nfo.title) || parsed.name,
         parsedName: parsed.name,
         fromNfo: !!(nfo && nfo.title),
+        age: nfo && nfo.age != null ? nfo.age : undefined,
+        genres: nfo && nfo.genres && nfo.genres.length ? nfo.genres : undefined,
         year: (nfo && nfo.year) || parsed.year,
         plot: nfo ? nfo.plot : null,
         imageFile: cover ? path.join(showDir, cover) : null,

@@ -38,6 +38,8 @@ const { Lyrics } = require('./lyrics');
 const { Karaoke } = require('./karaoke');
 const { Marcas } = require('./marcas');
 const { Trickplay } = require('./trickplay');
+const { recommend } = require('./recomendar');
+const ninos = require('./ninos');
 const { EmbeddedSubs } = require('./subtitulos');
 
 // ---------- Configuración ----------
@@ -443,7 +445,7 @@ async function handlePublic(req, res, url, publicMode = false) {
     return streamFile({ file: path.join(ANDROID_DIR, 'TicoVibes.apk'), size: info.size, mime: 'application/vnd.android.package-archive' }, req, res), true;
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/')) {
     serveStatic(p, res);
     return true;
   }
@@ -771,7 +773,7 @@ function publicAllowed(req, p) {
     return !!item && item.kind === 'audio' && (kar[1] ? (m === 'GET' || m === 'POST') : (m === 'GET' || m === 'HEAD'));
   }
   if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/') || p.startsWith('/radio/') || p.startsWith('/karaoke/')) return false;
-  if (p.startsWith('/download/') || p.startsWith('/app/') || p.startsWith('/trickplay/')) return false; // video: solo en casa/Tailscale
+  if (p.startsWith('/download/') || p.startsWith('/app/') || p.startsWith('/trickplay/') || p.startsWith('/trailer/')) return false; // video: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos
 }
 
@@ -803,6 +805,16 @@ async function handle(req, res, { publicMode = false } = {}) {
     })));
   }
   if (needsAdmin(p, req.method) && !user.admin) return sendJSON(res, 403, { error: 'Solo el administrador puede hacer esto' });
+  // Perfil infantil: lo que no le toca no existe (ni la portada, ni el video, ni la descarga).
+  const kidAge = ninos.kidAge(user);
+  if (kidAge) {
+    const km = /^\/(?:stream|hls|download|art|trailer|trickplay|api\/info|api\/subs|api\/download|api\/trickplay|api\/me\/ratings)\/([a-f0-9]{16})(?:\/|$)/.exec(p);
+    if (km) {
+      const it = library.items.get(km[1]);
+      const ok = it ? ninos.allowedItem(it, (id) => library.shows.get(id), kidAge) : ninos.allowedTitle(library.shows.get(km[1]), kidAge);
+      if (!ok) return sendJSON(res, 404, { error: 'No existe' });
+    }
+  }
 
   // ----- Mi usuario -----
   if (p === '/api/me' && req.method === 'GET') return sendJSON(res, 200, users.private(user));
@@ -850,7 +862,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (p === '/api/admin/users' && req.method === 'POST') {
     const body = await readBody(req);
     try {
-      const created = users.create({ name: body.name, password: body.pin || body.password, admin: !!body.isAdmin, theme: body.theme, email: body.email });
+      const created = users.create({ name: body.name, password: body.pin || body.password, admin: !!body.isAdmin, theme: body.theme, email: body.email, kids: body.kids });
       return sendJSON(res, 201, users.private(created));
     } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
@@ -871,6 +883,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (body.isAdmin != null) changes.admin = body.isAdmin;
     if (body.pin !== undefined) changes.password = body.pin;
     if (body.email !== undefined) changes.email = body.email;
+    if (body.kids !== undefined) changes.kids = body.kids;
     try { return sendJSON(res, 200, users.private(users.update(mu[1], changes))); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
@@ -884,7 +897,9 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (p === '/api/remote/events' && req.method === 'GET') return voice.events(req, res, url, user);
 
   if (p === '/api/library' && req.method === 'GET') {
-    return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
+    const all = library.toJSON();
+    const seen = kidAge ? ninos.filterLibrary(all, kidAge) : all;
+    return sendJSON(res, 200, { ...all, ...seen, ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), video: users.private(user).video },
       requestsPending: user.admin ? requests.pendingCount() : undefined });
@@ -1379,6 +1394,32 @@ async function handle(req, res, { publicMode = false } = {}) {
       }
     } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
+  // ----- Me gusta / No me gusta y recomendaciones de películas y series (como Netflix) -----
+  if (p === '/api/me/ratings' && req.method === 'GET') return sendJSON(res, 200, personal.ratings(user.id));
+  const rm = /^\/api\/me\/ratings\/([a-f0-9]{16})$/.exec(p);
+  if (rm && (req.method === 'PUT' || req.method === 'DELETE')) {
+    const it = library.items.get(rm[1]);
+    const title = library.shows.get(rm[1]) || (it && it.kind === 'video' && it.category === 'movie' ? it : null);
+    if (!title) return sendJSON(res, 404, { error: 'Solo se califican películas y series' });
+    const body = req.method === 'PUT' ? await readBody(req) : {};
+    try { return sendJSON(res, 200, personal.rate(user.id, rm[1], req.method === 'PUT' ? body.value : 0)); }
+    catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (p === '/api/me/recommendations' && req.method === 'GET') {
+    let { items, shows } = { items: [...library.items.values()], shows: [...library.shows.values()] };
+    if (kidAge) ({ items, shows } = ninos.filterLibrary({ items, shows }, kidAge));
+    return sendJSON(res, 200, { rows: recommend({ items, shows, progress: meta.progressFor(user.id), ratings: personal.ratings(user.id) }) });
+  }
+  // Tráiler propio de una película (archivo «-trailer» junto a ella o en su carpeta «trailers»).
+  const tm = /^\/trailer\/([a-f0-9]{16})$/.exec(p);
+  if (tm && (req.method === 'GET' || req.method === 'HEAD')) {
+    const it = library.items.get(tm[1]);
+    if (!it || !it.trailerFile) return sendJSON(res, 404, { error: 'Sin tráiler' });
+    let st;
+    try { st = fs.statSync(it.trailerFile); } catch { return sendJSON(res, 404, { error: 'Sin tráiler' }); }
+    const mime = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska' }[it.trailerExt] || 'application/octet-stream';
+    return streamFile({ file: it.trailerFile, size: st.size, mime }, req, res);
+  }
   // Mezclas «Para ti» (diarias, Descubrimiento semanal, En repetición, Favoritas olvidadas, Nuevo para ti).
   if (p === '/api/me/mixes' && req.method === 'GET') {
     const audio = [...library.items.values()].filter((i) => i.kind === 'audio');
@@ -1394,6 +1435,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (p === '/api/explore' && req.method === 'GET') {
     let items = [...library.items.values()];
     if (publicMode) items = items.filter((i) => i.kind === 'audio');
+    if (kidAge) items = items.filter((i) => ninos.allowedItem(i, (id) => library.shows.get(id), kidAge));
     const list = users.list().map((u) => ({ id: u.id, name: u.name }));
     const out = explore({ userId: user.id, items, personal, progressOf: (id) => meta.progressFor(id), userList: list });
     if (publicMode) { out.topVideo = []; out.watching = []; }

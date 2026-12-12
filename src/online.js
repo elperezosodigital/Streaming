@@ -305,12 +305,12 @@ class Online {
         : it.category === 'show' ? this.store.get(`ep:${it.id}`) : null;
       if (it.category === 'movie' && m && !m.notFound) {
         if (!it.fromNfo) { it.title = m.title || it.title; it.plot = m.overview || it.plot; it.year = m.year || it.year; }
-        it.genres = m.genres;
+        if (m.genres && m.genres.length) it.genres = m.genres;
         it.rating = m.rating;
         it.onlineImage = m.poster;
         it.backdropFile = m.backdrop;
         it.tmdbId = m.tmdbId;
-        it.age = m.age ?? undefined; // edad recomendada (perfil infantil)
+        if (m.age != null) it.age = m.age; // edad recomendada (perfil infantil); si no, la del .nfo
         it.trailerKey = m.trailer || undefined; // tráiler en YouTube
         it.cast = m.cast && m.cast.length ? m.cast : undefined;
         it.director = m.director || undefined;
@@ -332,12 +332,12 @@ class Online {
       const m = this.store.get(`show:${sh.id}`);
       if (!m || m.notFound) continue;
       if (!sh.fromNfo) { sh.name = m.name || sh.name; sh.plot = m.overview || sh.plot; sh.year = m.year || sh.year; }
-      sh.genres = m.genres;
+      if (m.genres && m.genres.length) sh.genres = m.genres;
       sh.rating = m.rating;
       sh.onlineImage = m.poster;
       sh.backdropFile = m.backdrop;
       sh.tmdbId = m.tmdbId;
-      sh.age = m.age ?? undefined;
+      if (m.age != null) sh.age = m.age;
       sh.trailerKey = m.trailer || undefined;
       sh.cast = m.cast && m.cast.length ? m.cast : undefined;
       sh.tmdbRecs = m.recs;
