@@ -394,8 +394,10 @@ async function handlePublic(req, res, url, publicMode = false) {
   }
   // Página de descarga de las apps y atajo corto para escribir en el control del Fire TV (app Downloader).
   if ((p === '/apps' || p === '/apps/') && req.method === 'GET') return serveStatic('/apps.html', res), true;
+  // /tv (lo que se escribe en Downloader) va directo a la versión más nueva publicada en GitHub, así nunca
+  // entrega una copia vieja si la del servidor no se pudo actualizar o si algo en el camino la guardó.
   if (p === '/tv' && (req.method === 'GET' || req.method === 'HEAD')) {
-    res.writeHead(302, { Location: '/app/android.apk' });
+    res.writeHead(302, { Location: LATEST_APK, 'Cache-Control': 'no-store' });
     return res.end(), true;
   }
   if (p === '/app/android.apk' && (req.method === 'GET' || req.method === 'HEAD')) {
@@ -412,6 +414,7 @@ async function handlePublic(req, res, url, publicMode = false) {
   return false;
 }
 
+const LATEST_APK = 'https://github.com/elperezosodigital/Streaming/releases/latest/download/TicoVibes.apk';
 const ANDROID_DIR = path.join(config.dataDir, 'apps', 'android');
 function androidApp() {
   try {

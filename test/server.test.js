@@ -258,3 +258,10 @@ test('sirve el reproductor web', async () => {
   assert.strictEqual(r.status, 200);
   assert.match(await r.text(), /TicoVibes/);
 });
+
+test('/tv lleva a la app de Android más nueva publicada en GitHub', async () => {
+  const r = await fetch(base + '/tv', { redirect: 'manual' });
+  assert.strictEqual(r.status, 302);
+  assert.match(r.headers.get('location'), /^https:\/\/github\.com\/elperezosodigital\/Streaming\/releases\/latest\/download\/TicoVibes\.apk$/);
+  assert.strictEqual(r.headers.get('cache-control'), 'no-store');
+});
