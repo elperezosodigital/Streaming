@@ -10,7 +10,7 @@ const net = require('node:net');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { firstUrlIn, parseIcyTitle } = require('../src/radio');
+const { firstUrlIn, parseIcyTitle, liveFromYoutube } = require('../src/radio');
 
 const PORT = 19080 + Math.floor(Math.random() * 500);
 const PUB = PORT + 600;
@@ -98,6 +98,9 @@ test('arranca con las emisoras de Costa Rica y el catálogo las marca', async ()
   const list = (await (await fetch(`${base}/api/radio`, auth())).json()).stations;
   assert.strictEqual(list.length, cat.length);
   assert.ok(list.every((s) => s.stream === `/radio/${s.id}`));
+  // Las que transmiten video en YouTube (Teletica Radio, Columbia, Fides, Faro, María, Omega, Sinaí).
+  assert.strictEqual(list.filter((s) => s.video).length, cat.filter((c) => c.youtube).length);
+  assert.ok(list.find((s) => s.name.startsWith('Teletica Radio 91.5')).video);
   const c = (await (await fetch(`${base}/api/radio/catalog`, auth())).json()).stations;
   assert.ok(c.every((s) => s.added));
   // Se dejan solo las de prueba, para que no salga a internet.
@@ -167,4 +170,30 @@ test('por internet se escucha pero no se administra; usuarios normales no agrega
   assert.strictEqual((await fetch(`${base}/api/radio`, as)).status, 200);
   assert.strictEqual((await fetch(`${base}/api/radio`, { ...as, method: 'POST', body: JSON.stringify({ name: 'x', url: 'http://x' }) })).status, 403);
   assert.strictEqual((await fetch(`${base}/api/radio/search`, as)).status, 403);
+});
+
+test('video en vivo de YouTube: lee la página /live del canal', () => {
+  const page = (extra) => `<link rel="canonical" href="https://www.youtube.com/watch?v=abcDEF12345">"playabilityStatus":{"status":"OK"`
+    + `,"playableInEmbed":true},"videoDetails":{"isLive":true${extra || ''}}`;
+  assert.deepStrictEqual(liveFromYoutube(page()), { live: true, videoId: 'abcDEF12345',
+    embed: 'https://www.youtube.com/embed/abcDEF12345?autoplay=1&playsinline=1&rel=0&modestbranding=1' });
+  assert.strictEqual(liveFromYoutube(page(',"isUpcoming":true')), null, 'una transmisión programada no cuenta');
+  assert.strictEqual(liveFromYoutube('<link rel="canonical" href="https://www.youtube.com/channel/UCx">'), null);
+  assert.strictEqual(liveFromYoutube(page().replace('"playableInEmbed":true', '"playableInEmbed":false')).live, false);
+});
+
+test('canal de YouTube de una emisora: solo el administrador lo pone; todos preguntan si hay video', async () => {
+  const bad = await fetch(`${base}/api/radio/${stationId}`, auth({ method: 'PUT', body: JSON.stringify({ youtube: 'nada' }) }));
+  assert.strictEqual(bad.status, 400);
+  const none = await (await fetch(`${base}/api/radio/${stationId}/video`, auth())).json();
+  assert.strictEqual(none.live, false);
+  assert.strictEqual((await fetch(`${pub}/api/radio/${stationId}/video`, auth())).status, 200, 'también por internet');
+  // /video, /now y /logo solo se leen: no sirven para cambiar la emisora.
+  assert.strictEqual((await fetch(`${base}/api/radio/${stationId}/video`, auth({ method: 'PUT', body: '{"name":"x"}' }))).status, 405);
+  const ok = await (await fetch(`${base}/api/radio/${stationId}`, auth({ method: 'PUT',
+    body: JSON.stringify({ youtube: 'https://www.youtube.com/channel/UCcSO5WT9IWDbisSE1-1SotA' }) }))).json();
+  assert.strictEqual(ok.video, true);
+  assert.strictEqual(ok.youtube, 'UCcSO5WT9IWDbisSE1-1SotA');
+  const off = await (await fetch(`${base}/api/radio/${stationId}`, auth({ method: 'PUT', body: JSON.stringify({ youtube: '' }) }))).json();
+  assert.strictEqual(off.video, false);
 });

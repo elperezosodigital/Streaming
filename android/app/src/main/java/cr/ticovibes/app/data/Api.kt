@@ -30,7 +30,9 @@ data class UserProfile(
 data class Login(val token: String, val user: UserProfile)
 
 /** Emisora de radio en vivo. */
-data class Station(val id: String, val name: String, val tags: List<String>, val logo: String?, val stream: String) {
+data class Station(val id: String, val name: String, val tags: List<String>, val logo: String?, val stream: String,
+                   /** La emisora también transmite video (en su canal de YouTube). */
+                   val video: Boolean = false) {
     val tagline: String get() = tags.take(3).joinToString(" · ").ifEmpty { "Radio en vivo" }
 }
 
@@ -228,8 +230,14 @@ class Api(serverUrl: String, private val password: String, private val token: St
             val o = arr.getJSONObject(i)
             val tags = o.optJSONArray("tags")
             Station(o.getString("id"), o.optString("name"), (0 until (tags?.length() ?: 0)).map { tags!!.getString(it) },
-                absolute(o.optStringOrNull("logo")), baseUrl + o.optString("stream", "/radio/" + o.getString("id")))
+                absolute(o.optStringOrNull("logo")), baseUrl + o.optString("stream", "/radio/" + o.getString("id")), o.optBoolean("video"))
         }
+    }
+
+    /** ¿La emisora está transmitiendo video ahora? embed = reproductor de YouTube para incrustar. */
+    data class RadioVideo(val live: Boolean, val embed: String?, val reason: String?)
+    suspend fun radioVideo(id: String): RadioVideo = getJson("/api/radio/$id/video").let {
+        RadioVideo(it.optBoolean("live"), it.optStringOrNull("embed"), it.optStringOrNull("reason"))
     }
 
     data class Country(val code: String, val name: String)

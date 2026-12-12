@@ -172,6 +172,10 @@ struct Api {
         return r.stations
     }
 
+    /// ¿La emisora está transmitiendo video ahora? embed = reproductor de YouTube para incrustar.
+    struct RadioVideo: Codable { var live: Bool; var embed: String? = nil; var reason: String? = nil }
+    func radioVideo(_ id: String) async throws -> RadioVideo { try await get("/api/radio/\(id)/video") }
+
     struct Country: Codable, Hashable { let code: String; let name: String }
     struct MyRadio: Codable { var favorites: [Station]; var recent: [Station] }
     private struct Stations: Codable { let stations: [Station] }

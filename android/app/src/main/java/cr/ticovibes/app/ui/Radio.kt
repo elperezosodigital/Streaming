@@ -36,6 +36,8 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import cr.ticovibes.app.MusicService
 import cr.ticovibes.app.PlayerActivity
+import cr.ticovibes.app.RadioVideoActivity
+import android.widget.Toast
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Station
 
@@ -78,10 +80,16 @@ fun RadioTab(api: Api) {
     androidx.activity.compose.BackHandler(enabled = country != null) { country = null }
     val favIds = mine.favorites.map { it.id }.toSet()
     val toggle: (Station) -> Unit = { s -> scope.launch { runCatching { api.favoriteStation(s.id, !favIds.contains(s.id)) }.onSuccess { mine = it } } }
+    val played: (Station) -> Unit = { s -> scope.launch { api.stationPlayed(s.id); runCatching { mine = api.myRadio() } } }
+    // En la tele (Fire TV) una emisora que está transmitiendo video se ve en vez de solo oírse.
+    // En celular y tablet suena el audio y el botón «Video» de la tarjeta abre el video.
     val play: (List<Station>, Int) -> Unit = { list, i ->
-        playRadio(ctx, api, list, i)
-        scope.launch { api.stationPlayed(list[i].id); runCatching { mine = api.myRadio() } }
+        val s = list[i]
+        if (Device.isTv && s.video) scope.launch { if (!openRadioVideo(ctx, api, s, quiet = true)) playRadio(ctx, api, list, i) }
+        else playRadio(ctx, api, list, i)
+        played(s)
     }
+    val video: (Station) -> Unit = { s -> scope.launch { if (openRadioVideo(ctx, api, s, quiet = false)) played(s) } }
 
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar emisora") }, singleLine = true, keyboardActions = closeKeyboard(),
@@ -94,7 +102,7 @@ fun RadioTab(api: Api) {
                 val list = found
                 if (list == null) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 else if (list.isEmpty()) Text("Ninguna emisora coincide.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
-                else StationGrid(list, api, favIds, toggle, play)
+                else StationGrid(list, api, favIds, toggle, play, video)
             }
             c != null -> {
                 Row(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { country = null }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -104,13 +112,13 @@ fun RadioTab(api: Api) {
                 val list = countryList
                 if (list == null) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 else if (list.isEmpty()) Text("No se pudieron traer las emisoras de este país.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
-                else StationGrid(list, api, favIds, toggle, play)
+                else StationGrid(list, api, favIds, toggle, play, video)
             }
             error != null && !loaded -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text(error!!, color = MaterialTheme.colorScheme.error) }
             !loaded -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-                item { StationRow("Favoritas", mine.favorites, api, favIds, toggle, play, "Toque el corazón de una emisora para tenerla aquí.") }
-                item { StationRow("Escuchadas recientemente", mine.recent, api, favIds, toggle, play, "Aquí aparecen las emisoras que escuche.") }
+                item { StationRow("Favoritas", mine.favorites, api, favIds, toggle, play, video, "Toque el corazón de una emisora para tenerla aquí.") }
+                item { StationRow("Escuchadas recientemente", mine.recent, api, favIds, toggle, play, video, "Aquí aparecen las emisoras que escuche.") }
                 if (countries.isNotEmpty()) item {
                     SectionTitle("Por país")
                     LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
@@ -124,7 +132,7 @@ fun RadioTab(api: Api) {
                         }
                     }
                 }
-                item { StationRow("Destacadas", featured, api, favIds, toggle, play, null) }
+                item { StationRow("Destacadas", featured, api, favIds, toggle, play, video, null) }
             }
         }
     }
@@ -132,25 +140,26 @@ fun RadioTab(api: Api) {
 
 @Composable
 private fun StationRow(title: String, list: List<Station>, api: Api, favs: Set<String>, onFav: (Station) -> Unit,
-                       play: (List<Station>, Int) -> Unit, empty: String?) {
+                       play: (List<Station>, Int) -> Unit, video: (Station) -> Unit, empty: String?) {
     SectionTitle(title)
     if (list.isEmpty()) { if (empty != null) Text(empty, color = CR.Texto2, modifier = Modifier.padding(horizontal = 8.dp)); return }
     LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
         itemsIndexed(list, key = { _, s -> title + s.id }) { i, s ->
-            Box(Modifier.width(150.dp)) { StationCard(s, api, favs.contains(s.id), { onFav(s) }) { play(list, i) } }
+            Box(Modifier.width(150.dp)) { StationCard(s, api, favs.contains(s.id), { onFav(s) }, { video(s) }) { play(list, i) } }
         }
     }
 }
 
 @Composable
-private fun StationGrid(list: List<Station>, api: Api, favs: Set<String>, onFav: (Station) -> Unit, play: (List<Station>, Int) -> Unit) {
+private fun StationGrid(list: List<Station>, api: Api, favs: Set<String>, onFav: (Station) -> Unit, play: (List<Station>, Int) -> Unit,
+                        video: (Station) -> Unit) {
     LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-        itemsIndexed(list, key = { _, s -> s.id }) { i, s -> StationCard(s, api, favs.contains(s.id), { onFav(s) }) { play(list, i) } }
+        itemsIndexed(list, key = { _, s -> s.id }) { i, s -> StationCard(s, api, favs.contains(s.id), { onFav(s) }, { video(s) }) { play(list, i) } }
     }
 }
 
 @Composable
-private fun StationCard(s: Station, api: Api, fav: Boolean, onFav: () -> Unit, onClick: () -> Unit) {
+private fun StationCard(s: Station, api: Api, fav: Boolean, onFav: () -> Unit, onVideo: () -> Unit, onClick: () -> Unit) {
     Column(Modifier.padding(6.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             Box(Modifier.fillMaxSize().tvFocusable(RoundedCornerShape(8.dp), onClick = onClick)) {
@@ -161,6 +170,14 @@ private fun StationCard(s: Station, api: Api, fav: Boolean, onFav: () -> Unit, o
                 .tvFocusable(RoundedCornerShape(17.dp), onClick = onFav), Alignment.Center) {
                 Icon(if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (fav) "Quitar de favoritas" else "Agregar a favoritas",
                     tint = if (fav) Color(0xFFFF5A5F) else Color.White, modifier = Modifier.size(18.dp))
+            }
+            // «Video»: la emisora también transmite en video (se ve si está en vivo en ese momento).
+            if (s.video) Row(Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(6.dp))
+                .background(Color.Black.copy(alpha = 0.7f)).tvFocusable(RoundedCornerShape(6.dp), onClick = onVideo)
+                .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Videocam, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Video", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -211,6 +228,23 @@ fun playRadio(ctx: Context, api: Api, stations: List<Station>, index: Int) {
     p.play()
     MusicService.connect(ctx)
     ctx.startActivity(PlayerActivity.attachIntent(ctx))
+}
+
+/**
+ * Abre el video en vivo de la emisora, si en este momento está transmitiendo. Pausa la música o la
+ * radio que estuviera sonando. Devuelve false si no hay video ahora (quiet = sin aviso en pantalla).
+ */
+suspend fun openRadioVideo(ctx: Context, api: Api, s: Station, quiet: Boolean): Boolean {
+    val v = runCatching { api.radioVideo(s.id) }.getOrNull()
+    val embed = v?.embed
+    if (v == null || !v.live || embed == null) {
+        val why = v?.reason ?: "No se pudo revisar el video de la emisora"
+        Toast.makeText(ctx, if (quiet) "$why. Suena el audio." else why, Toast.LENGTH_LONG).show()
+        return false
+    }
+    runCatching { MusicService.player(ctx).pause() }
+    ctx.startActivity(RadioVideoActivity.intent(ctx, embed))
+    return true
 }
 
 /** ¿Lo que suena es radio? */

@@ -461,7 +461,7 @@ function needsAdmin(p, method) {
   if (p.startsWith('/api/libraries') || p === '/api/rescan' || p === '/api/fs') return true;
   if (p.startsWith('/api/metadata')) return true;
   // Radio: todos escuchan; solo el administrador agrega, cambia o busca emisoras.
-  if (p.startsWith('/api/radio') && !/^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p) && method !== 'GET') return true;
+  if (p.startsWith('/api/radio') && !/^\/api\/radio\/[a-f0-9]{12}\/(logo|now|video)$/.test(p) && method !== 'GET') return true;
   if (p === '/api/radio/search' || p === '/api/radio/catalog') return true;
   if (p.startsWith('/api/optimize') && method !== 'GET') return true;
   return false;
@@ -724,7 +724,7 @@ function publicAllowed(req, p) {
   if (p === '/api/identify/capabilities' || p === '/api/identify/shazam-token') return m === 'GET';
   if (p === '/api/identify/audio') return m === 'POST';
   // Radio en vivo: escuchar sí; agregar o buscar emisoras solo desde casa.
-  if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p)) return m === 'GET' || m === 'HEAD';
+  if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now|video)$/.test(p)) return m === 'GET' || m === 'HEAD';
   if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
   // Lo de cada usuario: su música, sus emisoras y Explorar (que por internet solo trae música).
   if (p === '/api/me/playlists' || /^\/api\/me\/playlists\/[a-f0-9]{12}$/.test(p)) return true; // sus playlists
@@ -1289,7 +1289,9 @@ async function handle(req, res, { publicMode = false } = {}) {
       return sendJSON(res, 200, { results: await radio.search({ q: url.searchParams.get('q') || '', country: url.searchParams.get('country') || '' }) });
     } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
   }
-  m = /^\/api\/radio\/([a-f0-9]{12})(?:\/(logo|now))?$/.exec(p);
+  m = /^\/api\/radio\/([a-f0-9]{12})(?:\/(logo|now|video))?$/.exec(p);
+  // /logo, /now y /video solo se leen (antes un PUT a /now llegaba a "cambiar emisora" sin ser administrador).
+  if (m && m[2] && req.method !== 'GET' && req.method !== 'HEAD') return sendJSON(res, 405, { error: 'Método no permitido' });
   if (m && m[2] === 'logo') {
     const file = await radio.logo(m[1]);
     if (!file) return sendJSON(res, 404, { error: 'Sin logo' });
@@ -1297,6 +1299,9 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   if (m && m[2] === 'now') {
     try { return sendJSON(res, 200, await radio.nowPlaying(m[1])); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
+  }
+  if (m && m[2] === 'video') {
+    try { return sendJSON(res, 200, await radio.video(m[1])); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
   }
   if (m && req.method === 'PUT') {
     try { return sendJSON(res, 200, radio.public(radio.update(m[1], await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
