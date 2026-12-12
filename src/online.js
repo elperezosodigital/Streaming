@@ -99,6 +99,8 @@ class Online {
     const e = this.store.get(key);
     if (!e) return false;
     if (e.notFound) return Date.now() - e.fetchedAt < RETRY_MISSES_AFTER;
+    // x: 2 = también trae edad recomendada, tráiler, reparto y recomendaciones (lo de antes se vuelve a pedir una vez).
+    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 2)) return false;
     return true;
   }
 
@@ -111,8 +113,11 @@ class Online {
     if (!found.length && item.year) found = (await this.tmdb('/search/movie', { query })).results || [];
     const hit = found[0];
     if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
-    const details = await this.tmdb(`/movie/${hit.id}`).catch(() => hit);
+    const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations',
+      include_video_language: 'es,en,null' }).catch(() => hit);
     this.store.set(key, {
+      x: 2,
+      ...extras(details, 'movie'),
       tmdbId: hit.id,
       title: details.title || hit.title,
       originalTitle: details.original_title || null,
@@ -135,7 +140,8 @@ class Online {
       if (!found.length && show.year) found = (await this.tmdb('/search/tv', { query })).results || [];
       const hit = found[0];
       if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
-      const details = await this.tmdb(`/tv/${hit.id}`).catch(() => hit);
+      const details = await this.tmdb(`/tv/${hit.id}`, { append_to_response: 'content_ratings,videos,aggregate_credits,recommendations',
+        include_video_language: 'es,en,null' }).catch(() => hit);
       const seasons = {};
       for (const s of details.seasons || []) {
         seasons[s.season_number] = {
@@ -144,6 +150,8 @@ class Online {
         };
       }
       this.store.set(key, {
+        x: 2,
+        ...extras(details, 'tv'),
         tmdbId: hit.id,
         name: details.name || hit.name,
         overview: details.overview || hit.overview || null,
@@ -302,6 +310,11 @@ class Online {
         it.onlineImage = m.poster;
         it.backdropFile = m.backdrop;
         it.tmdbId = m.tmdbId;
+        it.age = m.age ?? undefined; // edad recomendada (perfil infantil)
+        it.trailerKey = m.trailer || undefined; // tráiler en YouTube
+        it.cast = m.cast && m.cast.length ? m.cast : undefined;
+        it.director = m.director || undefined;
+        it.tmdbRecs = m.recs; // privado: para «Porque viste…»
       }
       if (it.category === 'show' && m && !m.notFound) {
         if (!it.fromNfo) {
@@ -323,14 +336,56 @@ class Online {
       sh.rating = m.rating;
       sh.onlineImage = m.poster;
       sh.backdropFile = m.backdrop;
+      sh.tmdbId = m.tmdbId;
+      sh.age = m.age ?? undefined;
+      sh.trailerKey = m.trailer || undefined;
+      sh.cast = m.cast && m.cast.length ? m.cast : undefined;
+      sh.tmdbRecs = m.recs;
       sh.onlineSeasonImages = Object.fromEntries(Object.entries(m.seasons || {}).filter(([, s]) => s.poster).map(([n, s]) => [n, s.poster]));
       for (const it of library.items.values()) if (it.showId === sh.id) it.showName = sh.name;
     }
   }
 }
 
+// ---------- Edad recomendada, tráiler, reparto y recomendaciones (de la misma consulta de TMDB) ----------
+// Clasificaciones -> edad mínima. Se prefiere la de Estados Unidos, luego México y España.
+const AGES = {
+  US: { G: 0, PG: 7, 'PG-13': 13, R: 17, 'NC-17': 18, 'TV-Y': 0, 'TV-Y7': 7, 'TV-G': 0, 'TV-PG': 10, 'TV-14': 14, 'TV-MA': 17 },
+  MX: { AA: 0, A: 0, B: 12, 'B-15': 15, B15: 15, C: 18, D: 18 },
+  ES: { A: 0, TP: 0, APTA: 0, 7: 7, 12: 12, 13: 13, 16: 16, 18: 18 },
+};
+function ageOf(details, kind) {
+  const certs = {};
+  if (kind === 'movie') {
+    for (const r of (details.release_dates && details.release_dates.results) || []) {
+      const c = (r.release_dates || []).map((d) => String(d.certification || '').trim()).find(Boolean);
+      if (c) certs[r.iso_3166_1] = c;
+    }
+  } else {
+    for (const r of (details.content_ratings && details.content_ratings.results) || []) if (r.rating) certs[r.iso_3166_1] = String(r.rating).trim();
+  }
+  for (const country of ['US', 'MX', 'ES']) {
+    const c = certs[country];
+    if (c != null && AGES[country][c.toUpperCase()] != null) return AGES[country][c.toUpperCase()];
+  }
+  return null;
+}
+function trailerOf(details) {
+  const vids = ((details.videos && details.videos.results) || []).filter((v) => v.site === 'YouTube' && /trailer|teaser/i.test(v.type || ''));
+  const rank = (v) => (v.iso_639_1 === 'es' ? 0 : v.iso_639_1 === 'en' ? 2 : 3) + (v.type === 'Trailer' ? 0 : 1) + (v.official ? 0 : 0.5);
+  vids.sort((a, b) => rank(a) - rank(b));
+  return vids[0] ? vids[0].key : null;
+}
+function extras(details, kind) {
+  const credits = kind === 'movie' ? details.credits : details.aggregate_credits;
+  const cast = ((credits && credits.cast) || []).slice(0, 6).map((c) => c.name).filter(Boolean);
+  const director = kind === 'movie' ? (((credits && credits.crew) || []).find((c) => c.job === 'Director') || {}).name || null : null;
+  const recs = ((details.recommendations && details.recommendations.results) || []).slice(0, 20).map((r) => r.id);
+  return { age: ageOf(details, kind), trailer: trailerOf(details), cast, director, recs };
+}
+
 function albumKeyFor(artist, album) {
   return hash(`${artist.toLowerCase()}|${album.toLowerCase()}`);
 }
 
-module.exports = { Online };
+module.exports = { Online, ageOf, trailerOf };

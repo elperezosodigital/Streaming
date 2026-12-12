@@ -241,7 +241,22 @@ async function scanMovies(root, out) {
       const nfoName = files.find((f) => lower(f) === lower(stem(name)) + '.nfo') || (ownFolder ? folderNfo : null);
       const nfo = nfoName ? await readNfo(path.join(dir, nfoName)) : null;
       const img = ownImage(name, files) || (ownFolder ? findCover(files) : null);
+      // Tráiler propio: «Película-trailer.mp4» junto a ella, o en una carpeta «trailers» (como en Jellyfin).
+      let trailer = files.find((f) => mediaType('movie', f) && lower(stem(f)) === lower(stem(name)) + '-trailer')
+        || (ownFolder ? files.find((f) => mediaType('movie', f) && /^(.*[-_. ])?trailer$/i.test(stem(f))) : null);
+      let trailerFile = trailer ? path.join(dir, trailer) : null;
+      if (!trailerFile && ownFolder) {
+        const tdir = files.find((f) => lower(f) === 'trailers');
+        if (tdir) {
+          try {
+            const t = (await fs.readdir(path.join(dir, tdir))).find((f) => mediaType('movie', f));
+            if (t) trailerFile = path.join(dir, tdir, t);
+          } catch { /* no es carpeta */ }
+        }
+      }
       out.items.push({
+        trailerFile,
+        trailerExt: trailerFile ? path.extname(trailerFile).slice(1).toLowerCase() : undefined,
         ...baseItem(file, name, mediaType('movie', name), stat, files),
         kind: 'video',
         category: 'movie',
@@ -377,7 +392,7 @@ async function listFiles(dir) {
   return files;
 }
 
-const PRIVATE = new Set(['file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
+const PRIVATE = new Set(['tmdbRecs', 'trailerFile', 'file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
 function publicCopy(obj) {
   const pub = {};
   for (const [k, v] of Object.entries(obj)) if (!PRIVATE.has(k)) pub[k] = v;
