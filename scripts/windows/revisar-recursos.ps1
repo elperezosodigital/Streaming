@@ -82,6 +82,11 @@ if (Test-Path "$Carpeta\data") {
   W 'Archivos .json más grandes de data\:'
   foreach ($f in Get-ChildItem "$Carpeta\data" -Filter *.json -File | Sort-Object Length -Descending | Select-Object -First 10) { W ("  {0,-28} {1:N0} KB" -f $f.Name, ($f.Length / 1KB)) }
 }
+$tlog = "$Carpeta\logs\ticovibes.log"
+if (Test-Path $tlog) {
+  W ''; W '--- Lo que TicoVibes dijo al arrancar y avisos de los trabajos de fondo ---'
+  foreach ($x in Select-String -Path $tlog -Pattern 'ffmpeg encontrado|Karaoke:|Huellas de AcoustID|\[(etiquetas|miniaturas|marcas|subtítulos|análisis|karaoke|livianas|descargas)\]' | Select-Object -Last 25) { W $x.Line }
+}
 foreach ($l in 'ticovibes.log', 'actualizar.log') {
   $f = "$Carpeta\logs\$l"
   if (Test-Path $f) {
