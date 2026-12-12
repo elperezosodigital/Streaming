@@ -116,6 +116,8 @@ fun TvHome(
     LaunchedEffect(api.baseUrl, api.authHeader) { explore = runCatching { api.explore() }.getOrNull() }
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    var verJuntos by remember { mutableStateOf(false) }
+    if (verJuntos) VerJuntosDialog { verJuntos = false }
     val me = cr.ticovibes.app.data.UserProfile(prefs.userId, prefs.userName, null, null, prefs.isAdmin, false, prefs.avatar.ifBlank { null })
 
     Box(Modifier.fillMaxSize()) {
@@ -160,6 +162,14 @@ fun TvHome(
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                // Ver juntos: unirse con el código (o a una sesión abierta) a lo que otra persona está viendo.
+                val together = cr.ticovibes.app.VerJuntos.code != null
+                Row(Modifier.padding(end = 10.dp).tvFocusable(RoundedCornerShape(6.dp), grow = 1.05f) { verJuntos = true }
+                    .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (together) Icons.Filled.Groups else Icons.Filled.Group, null, tint = if (together) CR.Rojo else CR.Texto2)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Ver juntos", fontSize = 17.sp, color = if (together) CR.Blanco else CR.Texto2)
+                }
                 Box(Modifier.tvFocusable(RoundedCornerShape(24.dp)) { tab = TvTab.Perfil }.padding(3.dp)) { Avatar(me, api, 36.dp) }
             }
         }
@@ -223,6 +233,8 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         if (like.isEmpty()) null else seen to like
     }
 
+    // Columnas de la cuadrícula A-Z: tarjetas de unos 300 dp, como en Mi lista.
+    val azCols = ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 48) / 300).coerceIn(2, 6)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
         item { Hero(hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, genreBar) }
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
@@ -252,6 +264,20 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         genres.take(6).forEach { gn ->
             val list = all.filter { gn in it.genres }
             if (list.size >= 2) row(gn) { items(list, key = { "g$gn" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
+        }
+        // Todo el catálogo de la A a la Z al final de Series y de Películas (igual que en el celular, PR 104).
+        if (which != null) {
+            item(key = "todas") {
+                Text(if (which) "Todas las series de la A a la Z" else "Todas las películas de la A a la Z", fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 30.dp, top = 22.dp, bottom = 6.dp))
+            }
+            val az = all.sortedBy { it.name.lowercase() }
+            items(az.chunked(azCols), key = { "az" + it.first().key }) { line ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+                    line.forEach { t -> Box(Modifier.weight(1f)) { NfCard(t, api, nav, grow = false) } }
+                    repeat(azCols - line.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
         }
     }
 }
