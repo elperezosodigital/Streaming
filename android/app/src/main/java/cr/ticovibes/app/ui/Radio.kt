@@ -58,6 +58,8 @@ fun RadioTab(api: Api) {
     var q by rememberSaveable { mutableStateOf("") }
     var found by remember { mutableStateOf<List<Station>?>(null) }
     var country by rememberSaveable { mutableStateOf<String?>(null) }
+    // Canales de TV en vivo: van arriba (la sección ahora se llama «En vivo»). Vacío si están apagados.
+    val channels = rememberTvChannels(api).orEmpty()
     var countryList by remember { mutableStateOf<List<Station>?>(null) }
     LaunchedEffect(api.baseUrl, api.authHeader) {
         runCatching {
@@ -92,7 +94,7 @@ fun RadioTab(api: Api) {
     val video: (Station) -> Unit = { s -> scope.launch { if (openRadioVideo(ctx, api, s, quiet = false)) played(s) } }
 
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar emisora") }, singleLine = true, keyboardActions = closeKeyboard(),
+        OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar emisora de radio") }, singleLine = true, keyboardActions = closeKeyboard(),
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
             shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
@@ -114,9 +116,15 @@ fun RadioTab(api: Api) {
                 else if (list.isEmpty()) Text("No se pudieron traer las emisoras de este país.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
                 else StationGrid(list, api, favIds, toggle, play, video)
             }
-            error != null && !loaded -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text(error!!, color = MaterialTheme.colorScheme.error) }
-            !loaded -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
+            error != null && !loaded && channels.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text(error!!, color = MaterialTheme.colorScheme.error) }
+            !loaded && channels.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+                if (channels.isNotEmpty()) {
+                    item { LiveTvRows(api, channels) }
+                    if (loaded) item { Text("Radio", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(start = 8.dp, top = 22.dp)) }
+                }
+                if (loaded) {
                 item { StationRow("Favoritas", mine.favorites, api, favIds, toggle, play, video, "Toque el corazón de una emisora para tenerla aquí.") }
                 item { StationRow("Escuchadas recientemente", mine.recent, api, favIds, toggle, play, video, "Aquí aparecen las emisoras que escuche.") }
                 if (countries.isNotEmpty()) item {
@@ -133,6 +141,7 @@ fun RadioTab(api: Api) {
                     }
                 }
                 item { StationRow("Destacadas", featured, api, favIds, toggle, play, video, null) }
+                }
             }
         }
     }

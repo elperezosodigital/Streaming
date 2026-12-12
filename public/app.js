@@ -384,8 +384,8 @@ async function load() {
   if (radioTab) radioTab.hidden = state.noRadio;
   // TV en vivo: apagada en el demo; fuera de casa no (la web la recibe del servidor) ni en perfiles infantiles.
   state.noTv = setupInfo.tv === false || state.publicMode || !!lib.me.kids;
-  const tvTab = document.querySelector('.tab[data-view="tv"]');
-  if (tvTab) tvTab.hidden = state.noTv;
+  // La pestaña se llama «En vivo» (TV y radio): solo se esconde si no hay ninguna de las dos.
+  if (radioTab) radioTab.hidden = state.noRadio && state.noTv;
   const mine = await fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] }));
   state.mySongs = new Set(mine.songs || []);
   const pls = await fetch('/api/me/playlists').then((r) => r.json()).catch(() => ({}));
@@ -514,8 +514,8 @@ function route() {
 function render() {
   const { view, arg, sub } = route();
   if (state.publicMode && !PUBLIC_VIEWS.includes(view)) { location.hash = '#/explorar'; return; }
-  if (state.noRadio && view === 'radio') { location.hash = '#/explorar'; return; }
-  if (state.noTv && view === 'tv') { location.hash = '#/explorar'; return; }
+  if (view === 'tv') { location.hash = '#/radio'; return; } // la TV vive ahora dentro de «En vivo»
+  if (state.noRadio && state.noTv && view === 'radio') { location.hash = '#/explorar'; return; }
   const tabView = LIBRARY_VIEWS.includes(view) ? 'biblioteca' : view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tabView));
   const main = $('#view');
@@ -525,7 +525,7 @@ function render() {
   const q = state.query.toLowerCase();
   // No hay pestaña Buscar: cada biblioteca (Música, Películas, Series y Radio) tiene su buscador.
   $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || (view === 'series' && !!arg);
-  $('#search').placeholder = view === 'musica' ? (sub === 'artistas' ? 'Buscar artistas' : sub === 'albumes' ? 'Buscar álbumes' : sub === 'canciones' ? 'Buscar canciones' : 'Artistas, álbumes, canciones…') : view === 'radio' ? 'Buscar emisora' : view === 'series' ? 'Buscar series' : 'Buscar películas';
+  $('#search').placeholder = view === 'musica' ? (sub === 'artistas' ? 'Buscar artistas' : sub === 'albumes' ? 'Buscar álbumes' : sub === 'canciones' ? 'Buscar canciones' : 'Artistas, álbumes, canciones…') : view === 'radio' ? 'Buscar emisora de radio' : view === 'series' ? 'Buscar series' : 'Buscar películas';
   if (view === 'perfil') renderProfile(main);
   else if (view === 'resumen') renderResumen(main, arg);
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
@@ -536,7 +536,6 @@ function render() {
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
   else if (view === 'radio') renderRadio(main, q);
-  else if (view === 'tv') renderTv(main);
   else if (view === 'peliculas') renderMovies(main, q);
   else if (view === 'biblioteca') renderLibraryHome(main);
   else if (view === 'explorar' && arg) renderChart(main, arg);
@@ -1068,13 +1067,17 @@ let radioFindTimer = null;
 async function renderRadio(main, q) {
   const admin = state.me && state.me.isAdmin;
   const [, , country] = location.hash.split('/');
-  const head = el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, country ? '‹ Radio' : 'Radio'));
+  const head = el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, country ? '‹ En vivo' : 'En vivo'));
   if (country) head.firstChild.onclick = () => { location.hash = '#/radio'; };
-  if (admin && !state.publicMode && !country) {
+  if (admin && !state.publicMode && !country && !state.noRadio) {
     head.append(el('div', { class: 'music-actions' },
       el('button', { class: 'secondary', onclick: () => openRadioDialog() }, '+ Agregar emisoras')));
   }
   main.append(head);
+  // Arriba los canales de TV; abajo la radio de siempre.
+  if (!country && !q && !state.noTv) renderTv(main);
+  if (state.noRadio) return;
+  if (!country && !q && !state.noTv) main.append(el('h2', { class: 'row-title radio-title' }, 'Radio'));
   if (q) {
     clearTimeout(radioFindTimer);
     const grid = el('div', { class: 'grid square stations' });
@@ -1120,15 +1123,19 @@ async function renderRadio(main, q) {
 // ---------- TV en vivo de Costa Rica ----------
 // Solo señales oficiales: la que cada canal pone en su página (siempre al aire) o su canal de YouTube
 // cuando está transmitiendo. Al tocar un canal se pregunta al servidor qué se puede ver ahora.
+// Va arriba en «En vivo» (antes Radio), antes de las emisoras. Pedido de Hernan, 2026-12-12.
 async function renderTv(main) {
   const admin = state.me && state.me.isAdmin && !state.publicMode;
-  const head = el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'TV en vivo'));
+  const box = el('section', { class: 'tv-section' });
+  main.append(box);
+  const r = await fetch('/api/tv').then((x) => x.json()).catch(() => ({ channels: [] }));
+  if (route().view !== 'radio') return;
+  const list = r.channels || [];
+  if (!list.length) { box.remove(); return; }
+  main = box;
+  const head = el('div', { class: 'music-head' }, el('h2', { class: 'row-title' }, 'TV en vivo'));
   if (admin) head.append(el('div', { class: 'music-actions' }, el('button', { class: 'secondary', onclick: () => openTvDialog() }, '+ Agregar canal')));
   main.append(head);
-  const r = await fetch('/api/tv').then((x) => x.json()).catch(() => ({ channels: [] }));
-  if (route().view !== 'tv') return;
-  const list = r.channels || [];
-  if (!list.length) { main.append(el('p', { class: 'card-sub' }, 'No hay canales.')); return; }
   const tvCard = (c) => {
     const card = activate(el('div', { class: 'card album-card station tv-channel', 'data-id': c.id },
       thumb(c.logo, c.name.slice(0, 2).toUpperCase(), { badge: c.always ? 'EN VIVO' : null }),
@@ -1144,10 +1151,10 @@ async function renderTv(main) {
   const yt = list.filter((c) => !c.always);
   for (const [title, group] of [['Al aire siempre', always], ['Cuando transmiten', yt]]) {
     if (!group.length) continue;
-    main.append(el('h2', { class: 'row-title' }, title));
-    const grid = el('div', { class: 'grid square stations' });
-    group.forEach((c) => grid.append(tvCard(c)));
-    main.append(grid);
+    main.append(el('h3', { class: 'tv-sub' }, title));
+    const row = el('div', { class: 'row stations' });
+    group.forEach((c) => row.append(tvCard(c)));
+    main.append(row);
   }
   main.append(el('p', { class: 'card-sub tv-note' }, 'Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.'));
 }

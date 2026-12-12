@@ -28,6 +28,12 @@ final class AppModel {
     private(set) var radioEnabled: Bool = UserDefaults.standard.object(forKey: "radioEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(radioEnabled, forKey: "radioEnabled") }
     }
+    /// false cuando el servidor tiene la TV en vivo apagada (/api/setup tv: false, p. ej. el demo para Apple).
+    private(set) var tvEnabled: Bool = UserDefaults.standard.object(forKey: "tvEnabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(tvEnabled, forKey: "tvEnabled") }
+    }
+    /// La pestaña «En vivo» (TV + radio) se ve si el servidor tiene alguna de las dos.
+    var liveEnabled: Bool { radioEnabled || tvEnabled }
     private(set) var user: UserProfile?
     var palette: TicoPalette = Themes.volcan
     var library: Library = .empty { didSet { myLibrary = library.filtered { mySongs.contains($0.id) } } }
@@ -118,6 +124,7 @@ final class AppModel {
     /// Tailscale) que hay que probar: así, si el servidor se muda, la app la encuentra sola.
     private func learn(_ info: Api.Probe) -> Bool {
         if radioEnabled != (info.radio ?? true) { radioEnabled = info.radio ?? true }
+        if tvEnabled != (info.tv ?? true) { tvEnabled = info.tv ?? true }
         if let pub = info.publicUrl, !pub.isEmpty { awayText = pub }
         var privNueva = false
         if let priv = info.privateUrl, !priv.isEmpty, let u = Api.normalize(priv)?.absoluteString {

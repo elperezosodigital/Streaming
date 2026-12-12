@@ -4,9 +4,8 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,7 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cr.ticovibes.app.LiveTvActivity
@@ -28,8 +27,8 @@ import kotlinx.coroutines.launch
 /*
  * TV en vivo de Costa Rica (2026-12-12). Solo señales oficiales y gratis: la que cada canal publica en
  * su página (Quince UCR, Extra TV, Enlace, TV Sur…) o su canal de YouTube cuando está en vivo
- * (Teletica, Repretel, Multimedios, Trece…). Celular y tablet: pestaña «En vivo» dentro de TV (igual
- * que el iPhone). Fire TV: «En vivo» en la barra de arriba.
+ * (Teletica, Repretel, Multimedios, Trece…). Van arriba de la radio en la pestaña «En vivo» (antes Radio):
+ * celular y tablet igual que el iPhone; Fire TV en «En vivo» de la barra de arriba.
  */
 
 /** Canales del servidor (vacío si la TV está apagada o el perfil es infantil). */
@@ -40,47 +39,41 @@ fun rememberTvChannels(api: Api): List<Api.TvChannel>? {
     return list
 }
 
+/** Canales de TV en filas, arriba de la radio en «En vivo» (celular, tablet y Fire TV). */
 @Composable
-fun LiveTvGrid(api: Api, channels: List<Api.TvChannel>, tv: Boolean, topPadding: Dp = 0.dp) {
+fun LiveTvRows(api: Api, channels: List<Api.TvChannel>) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf<String?>(null) }
     val open: (Api.TvChannel) -> Unit = { c ->
         if (busy == null) { busy = c.id; scope.launch { openLiveTv(ctx, api, c); busy = null } }
     }
-    val always = channels.filter { it.always }
-    val youtube = channels.filter { !it.always }
-    val side = if (tv) 28.dp else 6.dp
-    LazyVerticalGrid(GridCells.Adaptive(if (tv) 200.dp else 110.dp), Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = side, end = side, top = topPadding, bottom = if (tv) 60.dp else 110.dp)) {
-        if (tv) item(span = { GridItemSpan(maxLineSpan) }) {
-            Text("TV en vivo", fontSize = 30.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(start = 6.dp, bottom = 8.dp))
-        }
-        for ((title, group) in listOf("Al aire siempre" to always, "Cuando transmiten" to youtube)) {
+    val card = if (Device.isTv) 170.dp else 120.dp
+    Column {
+        Text("TV en vivo", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black,
+            modifier = Modifier.padding(start = 8.dp, top = 8.dp))
+        for ((title, group) in listOf("Al aire siempre" to channels.filter { it.always }, "Cuando transmiten" to channels.filter { !it.always })) {
             if (group.isEmpty()) continue
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 6.dp, top = 12.dp, bottom = 4.dp))
-            }
-            items(group.size) { i ->
-                val c = group[i]
-                Column(Modifier.padding(6.dp)) {
-                    Box(Modifier.fillMaxWidth().aspectRatio(1f).tvFocusable(RoundedCornerShape(10.dp)) { open(c) }) {
-                        Poster(c.name, c.logo, api, Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)))
-                        if (c.always) Text("EN VIVO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CR.Blanco,
-                            modifier = Modifier.align(Alignment.TopStart).padding(6.dp).background(CR.Rojo, RoundedCornerShape(3.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
-                        if (busy == c.id) CircularProgressIndicator(color = CR.Dorado, modifier = Modifier.align(Alignment.Center).size(28.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, color = CR.Texto2, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 8.dp, top = 10.dp))
+            LazyRow(contentPadding = PaddingValues(horizontal = 2.dp)) {
+                items(group, key = { it.id }) { c ->
+                    Column(Modifier.width(card + 12.dp).padding(6.dp)) {
+                        Box(Modifier.size(card).tvFocusable(RoundedCornerShape(10.dp)) { open(c) }) {
+                            Poster(c.name, c.logo, api, Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)))
+                            if (c.always) Text("EN VIVO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                                modifier = Modifier.align(Alignment.TopStart).padding(6.dp).background(CR.Rojo, RoundedCornerShape(3.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
+                            if (busy == c.id) CircularProgressIndicator(color = CR.Dorado, modifier = Modifier.align(Alignment.Center).size(28.dp))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(c.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(c.subtitle, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(c.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(c.subtitle, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Text("Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.",
-                color = CR.Texto2, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 6.dp, top = 16.dp, end = 6.dp))
-        }
+        Text("Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.",
+            color = CR.Texto2, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp))
     }
 }
 

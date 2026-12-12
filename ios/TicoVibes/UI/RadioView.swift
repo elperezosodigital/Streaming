@@ -11,18 +11,24 @@ struct RadioView: View {
     @State private var found: [Station]?
     @State private var error: String?
     @State private var query = ""
+    @State private var channels: [TvChannel] = [] // TV en vivo (vacío si está apagada o el perfil es infantil)
 
     var body: some View {
         let pal = AppModel.shared.palette
         let q = query.trimmingCharacters(in: .whitespaces)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                // Arriba los canales de TV; abajo la radio (la sección ahora se llama «En vivo»).
+                if q.isEmpty && !channels.isEmpty { LiveTvRows(channels: channels) }
                 if !q.isEmpty {
                     if let found {
                         if found.isEmpty { Text("Ninguna emisora coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
                         else { StationGrid(stations: found, favorites: favIds, onFavorite: toggle) }
                     } else { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
+                } else if !AppModel.shared.radioEnabled {
+                    EmptyView() // solo TV en este servidor
                 } else if let list = stations {
+                    if !channels.isEmpty { title("Radio", pal).padding(.top, 14) }
                     if !mine.favorites.isEmpty {
                         title("Favoritas", pal)
                         StationRow(stations: mine.favorites, favorites: favIds, onFavorite: toggle)
@@ -72,11 +78,12 @@ struct RadioView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity) // de borde a borde aunque solo haya un mensaje
         .background(pal.bg)
         .hidesMiniPlayerAtBottom()
-        .navigationTitle("Radio")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar emisora")
+        .navigationTitle("En vivo")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar emisora de radio")
         .profileButton()
         .refreshable { await load() }
         .task { await load() }
+        .task { channels = AppModel.shared.tvEnabled ? ((try? await AppModel.shared.api.tvChannels()) ?? []) : [] }
         .task(id: q) {
             found = nil
             guard !q.isEmpty else { return }
@@ -101,6 +108,7 @@ struct RadioView: View {
 
     private func load() async {
         let api = AppModel.shared.api
+        guard AppModel.shared.radioEnabled else { stations = []; return }
         do { stations = try await api.radio(); error = nil }
         catch { if stations == nil { self.error = "No se pudieron cargar las emisoras." } }
         if let r = try? await api.myRadio() { mine = r }

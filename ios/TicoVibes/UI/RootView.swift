@@ -16,7 +16,7 @@ struct RootView: View {
 }
 
 /// Barra de abajo (pedido de Hernan, 2026-12-12; igual que Android): TV (películas y series estilo Netflix),
-/// Radio y Música (con lo que era Explorar adentro). No hay pestaña Buscar: cada una tiene su buscador.
+/// En vivo (TV y radio) y Música (con lo que era Explorar adentro). No hay pestaña Buscar: cada una tiene su buscador.
 /// El perfil se abre con la foto de arriba.
 struct MainTabs: View {
     @State private var tab = 2
@@ -29,8 +29,9 @@ struct MainTabs: View {
             Tab("TV", systemImage: "tv", value: 3) {
                 TabStack(path: $tvPath) { TVTabView() }.withMiniPlayer()
             }
-            if app.radioEnabled {
-                Tab("Radio", systemImage: "dot.radiowaves.left.and.right", value: 0) {
+            // «En vivo» (antes Radio, pedido de Hernan 2026-12-12): canales de TV arriba y la radio abajo.
+            if app.liveEnabled {
+                Tab("En vivo", systemImage: "dot.radiowaves.left.and.right", value: 0) {
                     NavigationStack { RadioView() }.withMiniPlayer()
                 }
             }

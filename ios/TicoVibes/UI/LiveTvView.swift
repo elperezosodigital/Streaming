@@ -3,9 +3,9 @@ import AVKit
 
 /// TV en vivo de Costa Rica (2026-12-12). Solo señales oficiales y gratis: la que cada canal publica en su
 /// página (Quince UCR, Extra TV, Enlace, TV Sur…) o su canal de YouTube cuando está en vivo (Teletica,
-/// Repretel, Multimedios, Trece…). Va como pestaña «En vivo» dentro de TV, igual que Android (LiveTv.kt).
-/// La señal va directo del canal al iPhone: no pasa por el servidor.
-struct LiveTvGrid: View {
+/// Repretel, Multimedios, Trece…). Va arriba en la pestaña «En vivo» (antes Radio), con la radio debajo;
+/// igual que Android (LiveTv.kt). La señal va directo del canal al iPhone: no pasa por el servidor.
+struct LiveTvRows: View {
     let channels: [TvChannel]
     @State private var busy: String?
     @State private var playing: LivePlayback?
@@ -15,32 +15,35 @@ struct LiveTvGrid: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let cols = [GridItem(.adaptive(minimum: 104), spacing: 12)]
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("TV en vivo").font(.title2.weight(.bold)).foregroundStyle(pal.fg).padding(.horizontal).padding(.top, 18)
             ForEach([("Al aire siempre", channels.filter(\.always)), ("Cuando transmiten", channels.filter { !$0.always })], id: \.0) { title, group in
                 if !group.isEmpty {
-                    Text(title).font(.title3.bold()).padding(.horizontal)
-                    LazyVGrid(columns: cols, spacing: 14) {
-                        ForEach(group) { c in
-                            Button { open(c) } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    ServerImage(url: app.api.tvLogoURL(c), title: c.name, icon: "tv")
-                                        .aspectRatio(1, contentMode: .fit)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                                        .overlay(alignment: .topLeading) { if c.always { LiveBadge().padding(6) } }
-                                        .overlay { if busy == c.id { ProgressView().tint(.white) } }
-                                    Text(c.label).font(.subheadline).lineLimit(1).foregroundStyle(pal.fg)
-                                    Text(c.subtitle).font(.caption).lineLimit(1).foregroundStyle(pal.muted)
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(pal.muted).padding(.horizontal).padding(.top, 4)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 12) {
+                            ForEach(group) { c in
+                                Button { open(c) } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ServerImage(url: app.api.tvLogoURL(c), title: c.name, icon: "tv")
+                                            .frame(width: 120, height: 120)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                            .overlay(alignment: .topLeading) { if c.always { LiveBadge().padding(6) } }
+                                            .overlay { if busy == c.id { ProgressView().tint(.white) } }
+                                        Text(c.label).font(.subheadline).lineLimit(1).foregroundStyle(pal.fg)
+                                        Text(c.subtitle).font(.caption).lineLimit(1).foregroundStyle(pal.muted)
+                                    }
+                                    .frame(width: 120)
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .padding(.horizontal)
                     }
-                    .padding(.horizontal)
                 }
             }
             Text("Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.")
-                .font(.footnote).foregroundStyle(pal.muted).padding(.horizontal).padding(.top, 8)
+                .font(.footnote).foregroundStyle(pal.muted).padding(.horizontal).padding(.top, 4)
         }
         .fullScreenCover(item: $playing) { p in LivePlayerView(playback: p) }
         .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {

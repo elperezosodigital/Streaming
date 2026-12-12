@@ -38,12 +38,12 @@ import cr.ticovibes.app.data.Show
 import kotlinx.coroutines.launch
 
 /**
- * Barra del celular y la tablet: TV (películas y series estilo Netflix), Radio y Música (con lo de Explorar
+ * Barra del celular y la tablet: TV (películas y series estilo Netflix), En vivo (TV y radio) y Música (con lo de Explorar
  * adentro). Pedido de Hernan, 2026-12-12; igual que el iPhone. La tele usa TvHome, estilo Netflix.
  */
 enum class Tab(val label: String, val icon: ImageVector) {
     Tv("TV", Icons.Filled.Tv),
-    Radio("Radio", Icons.Filled.Radio),
+    Radio("En vivo", Icons.Filled.Radio), // TV en vivo + radio (antes «Radio», Hernan 2026-12-12)
     Musica("Música", Icons.Filled.LibraryMusic),
     Ajustes("Ajustes", Icons.Filled.Settings),
 }
