@@ -451,3 +451,32 @@ test('Alexa: historial de lo que oyó y modelo con los nombres de la biblioteca 
   assert.ok(types.CANCION.includes('Contramarea'));
   assert.ok(types.DISPOSITIVO.length);
 });
+
+// ---------- Skill de Alexa dentro del servidor (POST /alexa) ----------
+const { verify, certUrlOk } = require('../src/alexa-endpoint');
+
+test('Alexa en el servidor: solo acepta pedidos firmados por Amazon y recientes', async () => {
+  assert.ok(certUrlOk('https://s3.amazonaws.com/echo.api/echo-api-cert-12.pem'));
+  assert.ok(certUrlOk('https://s3.amazonaws.com:443/echo.api/../echo.api/echo-api-cert-12.pem'));
+  assert.ok(!certUrlOk('http://s3.amazonaws.com/echo.api/echo-api-cert-12.pem'));
+  assert.ok(!certUrlOk('https://notamazon.com/echo.api/echo-api-cert-12.pem'));
+  assert.ok(!certUrlOk('https://s3.amazonaws.com/EcHo.aPi/echo-api-cert-12.pem'));
+  assert.ok(!certUrlOk('https://s3.amazonaws.com:563/echo.api/echo-api-cert-12.pem'));
+
+  const { privateKey, publicKey } = require('crypto').generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const now = new Date();
+  const raw = Buffer.from(JSON.stringify({ request: { type: 'LaunchRequest', timestamp: now.toISOString() } }));
+  const sign = (buf) => require('crypto').createSign('RSA-SHA256').update(buf).sign(privateKey, 'base64');
+  const req = (sig) => ({ headers: { signaturecertchainurl: 'https://s3.amazonaws.com/echo.api/echo-api-cert-12.pem', 'signature-256': sig } });
+  const opts = { now, getLeaf: async () => ({ publicKey }) };
+  assert.strictEqual((await verify(req(sign(raw)), raw, opts)).request.type, 'LaunchRequest');
+  await assert.rejects(verify(req(sign(raw)), Buffer.from(raw.toString().replace('Launch', 'Lunch')), opts), /firma/);
+  await assert.rejects(verify(req(sign(raw)), raw, { ...opts, now: new Date(now.getTime() + 200000) }), /vencido/);
+  await assert.rejects(verify({ headers: {} }, raw, opts), /sin firma/);
+
+  // Sin firma de Amazon, el servidor no hace nada (ni por internet ni en casa).
+  for (const b of [vbase, base]) {
+    const r = await fetch(`${b}/alexa`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: raw });
+    assert.strictEqual(r.status, 400, b);
+  }
+});
