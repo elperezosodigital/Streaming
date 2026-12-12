@@ -124,6 +124,10 @@ class MainActivity : ComponentActivity() {
                     BackHandler(enabled = stack.size == 1 && stack.last() == Screen.Home && tab != Tab.Explorar) { tab = Tab.Explorar }
 
                     LaunchedEffect(stack.size, stack.lastOrNull()) { BottomUi.atBottom = false } // otra página: vuelven
+                    // Al cambiar de pantalla, cerrar el teclado: en Fire TV se quedaba abierto sobre «¿Quién está viendo?».
+                    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                    val rootView = androidx.compose.ui.platform.LocalView.current
+                    LaunchedEffect(stack.lastOrNull()) { focusManager.clearFocus(force = true); cr.ticovibes.app.ui.hideIme(rootView) }
                     Box(Modifier.fillMaxSize().nestedScroll(BottomUi.scrollWatch)) {
                         when (val s = stack.last()) {
                             Screen.Connect -> ConnectScreen(prefs, onServer = ::showServer) {
