@@ -19,8 +19,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaController
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -31,8 +31,8 @@ import cr.ticovibes.app.data.Prefs
  * al salir de la app o apagar la pantalla, con controles en la notificación y en la pantalla de bloqueo.
  */
 @OptIn(UnstableApi::class)
-class MusicService : MediaSessionService() {
-    private var session: MediaSession? = null
+class MusicService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -40,22 +40,13 @@ class MusicService : MediaSessionService() {
             this, 0, PlayerActivity.attachIntent(this),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, player(this)).setId("musica").setSessionActivity(open)
-            .setCallback(object : MediaSession.Callback {
-                // Play en los audífonos (o en el carro) sin nada en la fila: vuelve la última música donde iba.
-                override fun onPlaybackResumption(
-                    mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
-                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-                    refreshAuth(this@MusicService)
-                    val last = LastQueue.load(this@MusicService)
-                        ?: return Futures.immediateFailedFuture(IllegalStateException("Sin música guardada"))
-                    return Futures.immediateFuture(last)
-                }
-            })
+        // MediaLibrarySession: además de los controles de siempre, Android Auto ve la biblioteca (CarLibrary.kt).
+        val car = CarLibrary(this)
+        session = MediaLibrarySession.Builder(this, player(this), car).setId("musica").setSessionActivity(open)
             .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = instance
