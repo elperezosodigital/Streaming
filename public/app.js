@@ -523,6 +523,7 @@ function render() {
   else if (view === 'resumen') renderResumen(main, arg);
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'estadisticas' && state.me && state.me.isAdmin) return renderStats(main);
+  else if (view === 'recursos' && state.me && state.me.isAdmin) return renderRecursos(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -2107,6 +2108,7 @@ async function renderLibraries(main) {
     data.libraries.length ? el('button', { onclick: () => startScan(null) }, 'Escanear todas') : null,
     data.libraries.length ? el('button', { title: 'Por ejemplo, si un disco cambió de letra', onclick: () => main.append(relocateForm(data)) }, 'Cambiar ruta de un disco') : null,
     data.libraries.some((l) => l.type === 'music') ? el('button', { title: 'FLAC falsos, archivos dañados, calidad por artista, álbumes incompletos y espacio', onclick: () => { location.hash = '#/estadisticas'; } }, 'Análisis y estadísticas de música') : null,
+    el('button', { title: 'Procesador, memoria, discos y lo que TicoVibes hace en segundo plano', onclick: () => { location.hash = '#/recursos'; } }, 'Recursos del server'),
     el('span', { class: 'scan-status' }, statusText)));
   if (data.relocation) main.append(relocationNotice(data.relocation));
 
@@ -2204,10 +2206,78 @@ function watchAudioStatus() {
     if (!d || !span) return watchAudioStatus();
     const s = d.status;
     if (!s.running) { if (!isInteracting()) render(); return; }
-    span.textContent = s.waiting ? 'Esperando: TicoVibes está convirtiendo un video. Sigue solo cuando termine.'
+    span.textContent = s.waiting ? 'Esperando su turno: sigue solo cuando se pueda.'
       : `Analizando ${s.done + 1} de ${s.total}${s.current ? `: ${s.current}` : ''}${s.etaSeconds ? ` · faltan ${fmtEta(s.etaSeconds)}` : ''}`;
     watchAudioStatus();
   }, 5000);
+}
+
+// ---------- Recursos del server (solo admin) ----------
+// Se actualiza en su lugar cada 5 segundos mientras la pantalla está abierta (sin redibujar todo).
+let recursosTimer = null;
+function meter(pct, warn = 80) {
+  const v = Math.max(0, Math.min(100, Math.round(pct || 0)));
+  return el('div', { class: 'meter' + (v >= warn ? ' hot' : '') }, el('div', { class: 'meter-fill', style: `width:${v}%` }));
+}
+function recursosBody(d) {
+  const frag = document.createDocumentFragment();
+  const usedMem = d.memory.total - d.memory.free;
+  const cpuNow = d.cpu.now == null ? 'midiendo…' : `${d.cpu.now} %`;
+  const avg = d.cpu.history.length ? Math.round(d.cpu.history.reduce((a, b) => a + b, 0) / d.cpu.history.length) : null;
+  const hours = Math.floor(d.uptime / 3600);
+  frag.append(el('div', { class: 'res-grid' },
+    el('div', { class: 'lib' }, el('h3', {}, 'Procesador'), el('div', { class: 'card-sub' }, d.cpu.model.trim(), ` · ${d.cpu.threads} hilos`),
+      meter(d.cpu.now), el('div', { class: 'res-num' }, cpuNow, avg != null ? el('span', { class: 'card-sub' }, ` · promedio de los últimos minutos ${avg} %`) : null)),
+    el('div', { class: 'lib' }, el('h3', {}, 'Memoria'), el('div', { class: 'card-sub' }, `${fmtBytes(d.memory.total)} en total · TicoVibes usa ${Math.round(d.memory.ticovibes / 1e6)} MB`),
+      meter((usedMem / d.memory.total) * 100, 90), el('div', { class: 'res-num' }, `${fmtBytes(usedMem)} en uso · ${fmtBytes(d.memory.free)} libres`)),
+    el('div', { class: 'lib' }, el('h3', {}, 'Ahora mismo'),
+      el('div', { class: 'card-sub' }, `Encendido hace ${hours >= 1 ? `${hours} h` : `${Math.round(d.uptime / 60)} min`}${d.now.encoder ? ` · convierte con ${d.now.encoder}` : ''}`),
+      el('div', { class: 'res-num' }, d.now.converting ? `Convirtiendo ${d.now.converting} video${d.now.converting > 1 ? 's' : ''} en vivo`
+        : d.now.watching ? 'Alguien está viendo video' : d.now.streams ? `${d.now.streams} reproducción${d.now.streams > 1 ? 'es' : ''} abierta${d.now.streams > 1 ? 's' : ''}` : 'Nadie está viendo nada'))));
+
+  frag.append(el('h3', { class: 'row-title' }, 'Discos'));
+  frag.append(el('div', { class: 'res-grid' }, ...d.disks.map((k) => el('div', { class: 'lib' + (k.lowSpace ? ' res-warn' : '') },
+    el('h3', {}, k.label), el('div', { class: 'card-sub' }, k.uses.join(' · ')),
+    meter(((k.total - k.free) / k.total) * 100, 95),
+    el('div', { class: 'res-num' }, `${fmtBytes(k.free)} libres de ${fmtBytes(k.total)}`),
+    k.lowSpace ? el('div', { class: 'error' }, 'Casi lleno: un SSD casi lleno se pone más lento y las descargas pueden fallar.') : null))));
+
+  const f = d.fondo;
+  const why = f.paused ? 'En pausa: no se hace nada de fondo hasta que lo reanudes.'
+    : f.holder ? null
+    : f.waiting ? `Esperando: ${f.waiting}. Sigue solo cuando termine.`
+    : d.jobs.some((j) => !j.urgent && j.pending) ? 'Libre: lo pendiente sigue en unos segundos.' : 'Nada pendiente.';
+  frag.append(el('h3', { class: 'row-title' }, 'Trabajos de fondo'));
+  frag.append(el('p', { class: 'card-sub' }, 'Lo que nadie está esperando va de uno en uno, con prioridad baja, y se detiene mientras alguien ve una película o se convierte un video. ',
+    'Lo que alguien pidió (karaoke, versiones livianas, descargas) no espera turno.'));
+  frag.append(el('div', { class: 'toolbar' },
+    el('button', { onclick: async () => {
+      await fetch('/api/admin/recursos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paused: !f.paused }) });
+      refreshRecursos(true);
+    } }, f.paused ? 'Reanudar trabajos de fondo' : 'Pausar trabajos de fondo'),
+    why ? el('span', { class: 'card-sub' }, why) : null));
+  const rows = el('div', { class: 'res-jobs' });
+  for (const j of d.jobs) {
+    const active = j.current && (j.urgent || f.holder === j.key);
+    const state = active ? `Ahora: ${j.current}${j.sheet ? ` (hoja ${j.sheet})` : ''}` : j.pending ? `${j.pending} en espera` : 'Al día';
+    rows.append(el('div', { class: 'res-job' + (active ? ' on' : '') }, el('strong', {}, j.name), el('span', { class: 'card-sub' }, state)));
+  }
+  frag.append(rows);
+  return frag;
+}
+async function refreshRecursos(force = false) {
+  clearTimeout(recursosTimer);
+  if (route().view !== 'recursos') return;
+  const d = await fetch('/api/admin/recursos').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const box = document.querySelector('.recursos');
+  if (!box || route().view !== 'recursos') return;
+  if (d && (force || !isInteracting())) box.replaceChildren(recursosBody(d));
+  else if (!d && force) box.replaceChildren(el('p', { class: 'error' }, 'No pude leer los recursos del server.'));
+  recursosTimer = setTimeout(refreshRecursos, 5000);
+}
+function renderRecursos(main) {
+  main.append(el('h2', { class: 'row-title' }, 'Recursos del server'), el('div', { class: 'recursos' }, el('p', { class: 'card-sub' }, 'Cargando…')));
+  refreshRecursos(true);
 }
 
 async function renderStats(main) {
@@ -2222,11 +2292,11 @@ async function renderStats(main) {
   const st = audioData.status; const rep = audioData.report;
   const statusText = !audioData.ffmpeg ? 'Necesita ffmpeg instalado en el servidor.'
     : st.paused ? `En pausa. Analizadas ${rep.analyzed} de ${rep.songs} canciones.`
-    : st.waiting ? `Esperando: TicoVibes está convirtiendo un video. Sigue solo cuando termine (${rep.analyzed} de ${rep.songs}).`
+    : st.waiting ? `Esperando su turno (se está viendo o convirtiendo un video, u otro trabajo de fondo va primero). Sigue solo (${rep.analyzed} de ${rep.songs}).`
     : st.running ? `Analizando ${st.done + 1} de ${st.total}${st.current ? `: ${st.current}` : ''}${st.etaSeconds ? ` · faltan ${fmtEta(st.etaSeconds)}` : ''}`
     : rep.analyzed === rep.songs ? `Listo: las ${rep.songs} canciones están analizadas.` : `Analizadas ${rep.analyzed} de ${rep.songs} canciones.`;
   main.append(el('p', { class: 'card-sub' },
-    'TicoVibes escucha cada canción en segundo plano, una a la vez y con prioridad baja, y se detiene solo mientras convierte un video. ',
+    'TicoVibes escucha cada canción en segundo plano, una a la vez y con prioridad baja, y se detiene mientras convierte un video o alguien ve una película. ',
     'Revisa si los FLAC son de verdad, si hay archivos dañados, mide el volumen para igualarlo, y calcula BPM y tono (aproximados).'));
   main.append(el('div', { class: 'toolbar' },
     audioData.ffmpeg ? el('button', { onclick: async () => {

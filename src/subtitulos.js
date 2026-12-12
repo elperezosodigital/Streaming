@@ -7,6 +7,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { JsonStore } = require('./store');
@@ -23,6 +24,7 @@ class EmbeddedSubs {
     this.meta = meta;
     this.enabled = false;
     this.blocked = () => false;
+    this.fondo = null; // turno de los trabajos de fondo (src/fondo.js), lo pone el server
     this.urgent = [];
     this.queue = [];
     this.lib = null;
@@ -75,18 +77,27 @@ class EmbeddedSubs {
     (async () => {
       for (;;) {
         let id = this.urgent.shift();
+        let bulk = false;
         if (!id) {
           if (!this.queue.length) break;
-          if (this.blocked()) { await sleep(30000); continue; }
+          if (this.fondo ? !this.fondo.take('subtitulos') : this.blocked()) { await sleep(30000); continue; }
           id = this.queue.shift();
+          bulk = true;
         }
         const item = this.lib && this.lib.items.get(id);
-        if (!item || this.valid(item)) continue;
-        this.busy = id;
-        try { await this.extract(item); } catch (err) { console.error('[subtítulos]', err.message); }
-        this.busy = null;
+        if (item && !this.valid(item)) {
+          this.busy = id;
+          try { await this.extract(item); } catch (err) { console.error('[subtítulos]', err.message); }
+          this.busy = null;
+        }
+        if (bulk && this.fondo) this.fondo.free('subtitulos');
       }
-    })().finally(() => { this.running = false; });
+    })().finally(() => { this.running = false; if (this.fondo) this.fondo.free('subtitulos'); });
+  }
+
+  status() {
+    const cur = this.busy && this.lib && this.lib.items.get(this.busy);
+    return { pending: this.queue.length + this.urgent.length, current: cur ? cur.title : null };
   }
 
   async extract(item) {
@@ -96,7 +107,8 @@ class EmbeddedSubs {
     const args = ['-v', 'error', '-nostdin', '-y', '-i', item.file];
     for (const s of streams) args.push('-map', `0:s:${s.n}`, '-c:s', 'srt', path.join(dir, `${s.n}.srt`));
     const ok = await new Promise((resolve) => {
-      const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+      try { os.setPriority(ff.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* sigue normal */ }
       let err = '';
       ff.stderr.on('data', (d) => { err += d; });
       ff.on('error', () => resolve(false));

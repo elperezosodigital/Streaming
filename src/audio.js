@@ -28,6 +28,7 @@ class AudioAnalysis {
     this.acoustid = acoustid;
     this.library = null;
     this.blocked = () => false; // lo pone el servidor: convirtiendo video, preparando descargas…
+    this.fondo = null; // turno de los trabajos de fondo (src/fondo.js), lo pone el server
     this.enabled = true;
     this.queue = [];
     this.status = { running: false, done: 0, total: 0, current: null, startedAt: null, msPerSong: null, waiting: false, acoustidError: null };
@@ -118,7 +119,7 @@ class AudioAnalysis {
     try {
       while (this.queue.length) {
         if (this.paused || !this.enabled) break;
-        if (this.blocked()) {
+        if (this.fondo ? !this.fondo.take('audio') : this.blocked()) {
           this.status.waiting = true;
           await new Promise((r) => setTimeout(r, 20000));
           continue;
@@ -145,8 +146,10 @@ class AudioAnalysis {
         this.store.set(id, r);
         this.apply(item);
         this.status.done++;
+        if (this.fondo) this.fondo.free('audio');
       }
     } finally {
+      if (this.fondo) this.fondo.free('audio');
       this.status.running = false;
       this.status.current = null;
       this.status.waiting = false;

@@ -44,6 +44,9 @@ const { Trickplay } = require('./trickplay');
 const { recommend } = require('./recomendar');
 const ninos = require('./ninos');
 const { EmbeddedSubs } = require('./subtitulos');
+const { Fondo } = require('./fondo');
+const recursos = require('./recursos');
+const zlib = require('zlib');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -155,6 +158,17 @@ audioAnalysis.blocked = () => !!optimizer.current || !!downloads.current || hls.
 karaoke.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0;
 // Lo de las series y videos (marcas, miniaturas, subtítulos internos) también espera.
 marcas.blocked = trickplay.blocked = embeddedSubs.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0 || !!karaoke.current;
+// Turno de los trabajos de fondo (src/fondo.js): uno a la vez, y ninguno mientras se convierte video, se separa
+// una voz o alguien está viendo una película o un episodio.
+const fondo = new Fondo({ dataDir: config.dataDir });
+fondo.busy = () => {
+  if (optimizer.current || downloads.current || hls.jobs.size > 0 || activity.transcoding > 0) return 'convirtiendo video';
+  if (karaoke.current) return 'separando una voz (karaoke)';
+  if (Date.now() - activity.videoLast < 90000) return 'alguien está viendo video';
+  return null;
+};
+audioAnalysis.fondo = marcas.fondo = trickplay.fondo = embeddedSubs.fondo = fondo;
+const cpu = new recursos.CpuSampler();
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
 
@@ -170,6 +184,29 @@ const STATIC_TYPES = {
   '.webp': 'image/webp',
   '.json': 'application/json; charset=utf-8',
 };
+
+// Para respuestas grandes que las apps piden seguido (la biblioteca entera): con ETag, si no cambió nada se contesta
+// 304 sin volver a mandarla; y comprimida con gzip si el cliente lo acepta (todas las apps y navegadores lo hacen).
+// La última versión comprimida se guarda para no comprimirla otra vez en cada pedido.
+const gzCache = new Map(); // etag -> Buffer
+function sendBigJSON(req, res, body) {
+  const text = JSON.stringify(body);
+  const etag = `"${crypto.createHash('sha1').update(text).digest('base64url').slice(0, 22)}"`;
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-cache', ETag: etag, Vary: 'Accept-Encoding' };
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+  if (text.length > 4096 && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    let gz = gzCache.get(etag);
+    if (!gz) {
+      gz = zlib.gzipSync(text, { level: 6 });
+      gzCache.set(etag, gz);
+      while (gzCache.size > 8) gzCache.delete(gzCache.keys().next().value);
+    }
+    res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
+    return res.end(gz);
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': Buffer.byteLength(text) });
+  res.end(text);
+}
 
 function sendJSON(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -468,11 +505,16 @@ const maintenance = { until: 0 };
 const BOOT_ID = crypto.randomBytes(6).toString('hex');
 
 // Cuántas reproducciones hay abiertas y cuándo fue la última petición de video/audio.
-const activity = { open: 0, last: 0, transcoding: 0 };
+const activity = { open: 0, last: 0, transcoding: 0, videoLast: 0 };
 function trackActivity(p, res) {
   // Una descarga en curso también cuenta: la actualización nocturna no la corta.
   if (!p.startsWith('/stream/') && !p.startsWith('/hls/') && !p.startsWith('/download/')) return;
   activity.open++; activity.last = Date.now();
+  if (p.startsWith('/hls/')) activity.videoLast = Date.now();
+  else if (p.startsWith('/stream/')) {
+    const v = library.items.get(p.split('/')[2]);
+    if (v && v.kind === 'video') activity.videoLast = Date.now();
+  }
   if (p.startsWith('/stream/') || p.endsWith('/index.m3u8')) {
     const id = p.split('/')[2];
     const it = library.items.get(id);
@@ -802,7 +844,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (publicMode && p === '/api/library') {
     // Desde internet solo se ve la música.
     const all = library.toJSON();
-    return sendJSON(res, 200, { ...all, items: all.items.filter((i) => i.kind === 'audio'), shows: [],
+    return sendBigJSON(req, res, { ...all, items: all.items.filter((i) => i.kind === 'audio'), shows: [],
       ffmpeg: ffmpegAvailable, publicMode: true, onlineStatus: online.status, tagStatus: meta.status,
       libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false } });
   }
@@ -919,7 +961,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (p === '/api/library' && req.method === 'GET') {
     const all = library.toJSON();
     const seen = kidAge ? ninos.filterLibrary(all, kidAge) : all;
-    return sendJSON(res, 200, { ...all, ...seen, ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
+    return sendBigJSON(req, res, { ...all, ...seen, ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), video: users.private(user).video },
       requestsPending: user.admin ? requests.pendingCount() : undefined });
@@ -1360,6 +1402,36 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   // Administrador: cuántas canciones tienen karaoke y cuánto ocupan.
   if (p === '/api/admin/karaoke' && req.method === 'GET') return sendJSON(res, 200, karaoke.summary(library));
+  // Recursos: procesador, memoria, discos y lo que TicoVibes hace de fondo; con un botón para pausar lo de fondo.
+  if (p === '/api/admin/recursos' && req.method === 'GET') {
+    const k = karaoke.summary(library);
+    return sendJSON(res, 200, {
+      cpu: { ...cpu.read(), threads: os.cpus().length, model: (os.cpus()[0] || {}).model || '' },
+      memory: recursos.memory(), disks: recursos.disks(library, config.dataDir), uptime: Math.round(process.uptime()),
+      fondo: fondo.status(),
+      now: {
+        watching: Date.now() - activity.videoLast < 90000, streams: activity.open,
+        converting: hls.jobs.size + activity.transcoding, encoder: caps.encoderLabel || null,
+      },
+      jobs: [
+        { key: 'audio', name: 'Análisis de la música', pending: Math.max(0, audioAnalysis.status.total - audioAnalysis.status.done), current: audioAnalysis.status.current },
+        { key: 'marcas', name: 'Intro y créditos de las series', pending: Math.max(0, marcas.status.total - marcas.status.done), current: marcas.status.running ? 'revisando' : null },
+        { key: 'miniaturas', name: 'Miniaturas al adelantar', ...trickplay.status() },
+        { key: 'subtitulos', name: 'Subtítulos internos', ...embeddedSubs.status() },
+        { key: 'karaoke', name: 'Karaoke (pedido con el micrófono)', pending: k.queue, current: k.current ? k.current.title : null, urgent: true },
+        { key: 'livianas', name: 'Versiones livianas', pending: Object.values(optimizer.all()).filter((j) => j.status === 'queued').length, current: optimizer.current ? (library.items.get(optimizer.current.id) || {}).title || null : null, urgent: true },
+        { key: 'descargas', name: 'Descargas para ver sin internet', pending: Object.values(downloads.jobs.all()).filter((j) => j.status === 'queued').length, current: downloads.current ? 'preparando' : null, urgent: true },
+      ],
+    });
+  }
+  if (p === '/api/admin/recursos' && req.method === 'POST') {
+    const body = await readBody(req);
+    if (typeof body.paused === 'boolean') {
+      fondo.setPaused(body.paused);
+      console.log(`[recursos] Trabajos de fondo ${body.paused ? 'en pausa' : 'reanudados'}`);
+    }
+    return sendJSON(res, 200, { ok: true, fondo: fondo.status() });
+  }
   m = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
     if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
