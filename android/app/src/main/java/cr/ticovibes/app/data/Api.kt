@@ -654,6 +654,28 @@ class Api(serverUrl: String, private val password: String, private val token: St
         }
     }
 
+    // ---------- Avisos al celular (pedidos que llegaron y episodios nuevos) ----------
+    data class Aviso(val id: String, val at: Long, val kind: String, val title: String, val body: String)
+    data class AvisoPrefs(val pedidos: Boolean = true, val episodios: Boolean = true)
+    data class Avisos(val avisos: List<Aviso>, val now: Long, val prefs: AvisoPrefs)
+
+    private fun avisoPrefs(o: JSONObject?) = AvisoPrefs(o?.optBoolean("pedidos", true) ?: true, o?.optBoolean("episodios", true) ?: true)
+
+    suspend fun avisos(since: Long = 0): Avisos {
+        val o = getJson("/api/me/avisos?since=$since")
+        val arr = o.optJSONArray("avisos") ?: JSONArray()
+        val list = (0 until arr.length()).map { i ->
+            val a = arr.getJSONObject(i)
+            Aviso(a.optString("id"), a.optLong("at"), a.optString("kind"), a.optString("title"), a.optString("body"))
+        }
+        return Avisos(list, o.optLong("now"), avisoPrefs(o.optJSONObject("prefs")))
+    }
+
+    suspend fun saveAvisoPrefs(p: AvisoPrefs): AvisoPrefs =
+        avisoPrefs(JSONObject(request("/api/me/avisos", "PUT", JSONObject().put("pedidos", p.pedidos).put("episodios", p.episodios))).optJSONObject("prefs"))
+
+    suspend fun testAviso() { request("/api/me/avisos/prueba", "POST", JSONObject()) }
+
     private suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
 
     private suspend fun request(path: String, method: String, body: JSONObject? = null, auth: Boolean = true): String = withContext(Dispatchers.IO) {

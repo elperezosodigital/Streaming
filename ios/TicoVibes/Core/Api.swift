@@ -450,6 +450,33 @@ struct Api {
     // MARK: Alexa (vincular un Echo a este perfil)
 
     struct AlexaStatus: Codable { var linked: Int; var enabled: Bool?; var code: String?; var expiresIn: Int? }
+    // MARK: Avisos al celular (pedidos que llegaron y episodios nuevos)
+    struct AvisoPrefs: Codable, Equatable { var pedidos: Bool = true; var episodios: Bool = true }
+    struct Aviso: Codable, Identifiable, Hashable {
+        struct Target: Codable, Hashable { var show: String? = nil; var item: String? = nil; var request: String? = nil }
+        let id: String; let at: Double; let kind: String; let title: String; let body: String; var target: Target? = nil
+    }
+    struct Avisos: Codable { let avisos: [Aviso]; let now: Double; let prefs: AvisoPrefs; var iphone: Bool? = nil }
+    func avisos(since: Double = 0) async throws -> Avisos { try await get("/api/me/avisos?since=\(Int64(since))") }
+    func saveAvisoPrefs(_ p: AvisoPrefs) async throws -> AvisoPrefs {
+        struct R: Codable { let prefs: AvisoPrefs }
+        let r: R = try await send("/api/me/avisos", method: "PUT", body: ["pedidos": p.pedidos, "episodios": p.episodios])
+        return r.prefs
+    }
+    func registerPush(token: String, sandbox: Bool, name: String) async throws {
+        struct Ok: Codable {}
+        let _: Ok = try await send("/api/me/avisos/device", method: "POST",
+                                   body: ["token": token, "platform": "ios", "env": sandbox ? "sandbox" : "production", "name": name])
+    }
+    func forgetPush(token: String) async {
+        struct Ok: Codable {}
+        let _: Ok? = try? await send("/api/me/avisos/device", method: "DELETE", body: ["token": token])
+    }
+    func testAviso() async throws {
+        struct Ok: Codable {}
+        let _: Ok = try await send("/api/me/avisos/prueba", method: "POST", body: [:])
+    }
+
     func alexaStatus() async throws -> AlexaStatus { try await get("/api/me/alexa") }
     func alexaCode() async throws -> AlexaStatus { try await send("/api/me/alexa", method: "POST", body: [:]) }
     func alexaUnlink() async throws -> AlexaStatus { try await send("/api/me/alexa", method: "DELETE", body: [:]) }

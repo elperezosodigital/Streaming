@@ -208,6 +208,7 @@ final class AppModel {
     func markConnected() { connected = true }
 
     func changeServer() {
+        AvisosManager.shared.forget(api)
         connected = false
         signOutLocally()
     }
@@ -215,7 +216,7 @@ final class AppModel {
     func signedIn(_ r: LoginResponse) {
         token = r.token
         setUser(r.user)
-        Task { await refresh() }
+        Task { await refresh(); await AvisosManager.shared.start() }
     }
 
     private func setUser(_ u: UserProfile) {
@@ -238,6 +239,7 @@ final class AppModel {
 
     func signOut() {
         let a = api
+        AvisosManager.shared.forget(a) // este iPhone deja de recibir los avisos de quien sale
         Task { await a.logout() }
         AudioPlayer.shared.stop()
         signOutLocally()

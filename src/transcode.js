@@ -136,7 +136,7 @@ const HW_ENCODERS = [
 ];
 // decoder: con qué se decodifica en la GPU ('d3d11va', 'dxva2', 'cuda'…) o null = con el procesador.
 const caps = { encoder: 'libx264', encoderLabel: 'Procesador (libx264)', hwaccel: false, decoder: null, tonemap: false, qsvFull: false,
-  qsvTonemap: false };
+  qsvTonemap: false, qsvInit: null, qsvErrors: [] };
 
 // Formas de decodificar en la GPU, de la mejor a la peor, según el sistema. En Windows va primero
 // D3D11: TicoVibes corre como SYSTEM, sin escritorio, y ahí DXVA2 (Direct3D 9) suele fallar con
@@ -149,6 +149,27 @@ function decoderCandidates(encoder, platform = process.platform) {
 
 function run(args) {
   return new Promise((resolve) => execFile(FFMPEG, args, { timeout: 15000 }, (err, stdout) => resolve(err ? null : stdout)));
+}
+
+// Como run, pero devuelve también el error de ffmpeg (la última línea), para anotarlo.
+function runErr(args) {
+  return new Promise((resolve) => execFile(FFMPEG, args, { timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
+    const lines = String(stderr || (err && err.message) || '').trim().split(/\r?\n/).filter(Boolean);
+    resolve({ ok: !err, err: err ? (lines.slice(-2).join(' | ') || 'falló').slice(0, 300) : null });
+  }));
+}
+
+// Formas de abrir la GPU de Intel para Quick Sync, de la que más suele servir a la que menos (como SYSTEM en
+// Windows, D3D11 primero). Cada una deja un dispositivo Quick Sync llamado "hw".
+function qsvInitCandidates(decoder, platform = process.platform) {
+  if (platform !== 'win32') return [['-init_hw_device', 'qsv=hw']];
+  const list = [
+    ['-init_hw_device', 'd3d11va=dx', '-init_hw_device', 'qsv=hw@dx'],
+    ['-init_hw_device', 'qsv=hw,child_device_type=d3d11va'],
+    ['-init_hw_device', 'qsv=hw'],
+  ];
+  if (decoder !== 'd3d11va') list.push(['-init_hw_device', 'qsv=hw,child_device_type=dxva2']);
+  return list;
 }
 
 // pref: "auto" (por defecto), "none" o un codificador concreto como "h264_nvenc".
@@ -176,15 +197,27 @@ async function detectCapabilities(pref = 'auto') {
       if (ok !== null) { caps.decoder = dev; break; }
     }
   }
+  caps.qsvErrors = [];
   if (caps.encoder === 'h264_qsv') {
     // Quick Sync de punta a punta: decodificar, achicar y pasar HDR a SDR en la GPU de Intel, sin que los
     // cuadros 4K pasen por el procesador. Se prueba con un video sintético; si falla, se sigue como antes.
-    const qsvTest = (vpp) => run(['-hide_banner', '-loglevel', 'error', '-init_hw_device', 'qsv=hw', '-filter_hw_device', 'hw',
-      '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:d=0.5', '-frames:v', '5', '-vf',
-      `format=p010le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,hwupload=extra_hw_frames=16,${vpp}`,
-      '-c:v', 'h264_qsv', '-f', 'null', '-']);
-    caps.qsvFull = (await qsvTest('vpp_qsv=w=1280:format=nv12')) !== null;
-    caps.qsvTonemap = caps.qsvFull && (await qsvTest('vpp_qsv=w=1280:format=nv12:tonemap=1')) !== null;
+    // Hay varias formas de abrir la GPU para Quick Sync: TicoVibes corre como SYSTEM (sin escritorio) y ahí
+    // la que usa Direct3D 9 suele fallar, así que se prueba primero con Direct3D 11. Se usa la primera que sirva
+    // y, si ninguna sirve, se anota en el registro por qué (para poder arreglarlo).
+    for (const init of qsvInitCandidates(caps.decoder)) {
+      const qsvTest = (vpp) => runErr(['-hide_banner', '-loglevel', 'error', ...init, '-filter_hw_device', 'hw',
+        '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:d=0.5', '-frames:v', '5', '-vf',
+        `format=p010le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,hwupload=extra_hw_frames=16,${vpp}`,
+        '-c:v', 'h264_qsv', '-f', 'null', '-']);
+      const full = await qsvTest('vpp_qsv=w=1280:format=nv12');
+      if (!full.ok) { caps.qsvErrors.push(`${init.join(' ')}: ${full.err}`); continue; }
+      caps.qsvFull = true;
+      caps.qsvInit = init;
+      const tm = await qsvTest('vpp_qsv=w=1280:format=nv12:tonemap=1');
+      caps.qsvTonemap = tm.ok;
+      if (!tm.ok) caps.qsvErrors.push(`HDR en la GPU (${init.join(' ')}): ${tm.err}`);
+      break;
+    }
   }
   return caps;
 }
@@ -201,6 +234,22 @@ function encoderArgs(kbps) {
   }
 }
 
+// Códecs que Quick Sync decodifica en la GPU.
+const QSV_DECODE = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg2video', 'vc1']);
+
+// ¿Este video puede ir entero por Quick Sync (decodificar, achicar, HDR->SDR y codificar en la GPU)?
+function canQsv(info) {
+  if (!caps.qsvFull) return false;
+  if (info.video && !QSV_DECODE.has(info.video)) return false;
+  return !info.hdr || caps.qsvTonemap;
+}
+
+// Cómo abrir la GPU y decodificar en ella con Quick Sync (con la forma que sirvió al arrancar).
+function qsvInputArgs() {
+  return caps.qsvInit ? [...caps.qsvInit, '-hwaccel', 'qsv', '-hwaccel_device', 'hw', '-hwaccel_output_format', 'qsv']
+    : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv'];
+}
+
 // Arma los argumentos de ffmpeg. quality: "original" o una clave de QUALITIES.
 // audioTrack: qué pista de audio (0 = la primera); sirve para elegir el idioma.
 function buildArgs(file, info, startSeconds, quality, audioTrack = 0) {
@@ -211,14 +260,21 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0) {
   const codec = a ? info.audioTracks[a].codec : info.audio;
   const copyAudio = codec === 'aac' || codec === 'mp3';
 
+  const qsv = !copyVideo && canQsv(info);
   const args = ['-hide_banner', '-loglevel', 'error'];
   // Decodificar en la GPU alivia mucho el 4K HEVC; si falla, ffmpeg sigue con el procesador.
-  if (!copyVideo && caps.decoder) args.push('-hwaccel', caps.decoder);
+  // Con Quick Sync de punta a punta, además se achica y se pasa HDR a SDR en la GPU.
+  if (qsv) args.push(...qsvInputArgs());
+  else if (!copyVideo && caps.decoder) args.push('-hwaccel', caps.decoder);
   if (startSeconds > 0) args.push('-ss', String(startSeconds));
   args.push('-i', file, '-map', '0:v:0', '-map', `0:a:${a}?`);
 
   if (copyVideo) {
     args.push('-c:v', 'copy');
+  } else if (qsv) {
+    const w = needsScale ? q.width : info.width;
+    const kbps = q ? q.bitrate : (info.width >= 3000 ? 20000 : info.width >= 1600 ? 8000 : 4000);
+    args.push('-vf', `vpp_qsv=${w ? `w=${w}:` : ''}format=nv12${info.hdr ? ':tonemap=1' : ''}`, ...encoderArgs(kbps), '-g', '48');
   } else {
     const filters = [];
     // Primero se achica y después se pasan los colores HDR a normales: el tonemap trabaja con
@@ -292,4 +348,4 @@ function streamLiveMp3(file, req, res, startSeconds = 0) {
   req.on('close', () => { try { ff.kill('SIGKILL'); } catch {} });
 }
 
-module.exports = { audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, buildArgs, caps, QUALITIES };
+module.exports = { audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, caps, QUALITIES };

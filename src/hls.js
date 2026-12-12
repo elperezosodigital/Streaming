@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { probe, caps, QUALITIES, audioIndex } = require('./transcode');
+const { probe, caps, QUALITIES, audioIndex, canQsv, qsvInputArgs } = require('./transcode');
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const SEG = 6; // segundos por trozo
@@ -32,14 +32,10 @@ function encoderArgs(kbps) {
 }
 
 // Argumentos de ffmpeg para producir trozos desde el número `start`.
-// Códecs que Quick Sync decodifica en la GPU.
-const QSV_DECODE = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg2video', 'vc1']);
-
 // ¿Este video puede ir entero por Quick Sync (decodificar, achicar, HDR->SDR y codificar en la GPU)?
 function useQsv(item, info, soft) {
-  if (soft || item.kind === 'audio' || !caps.qsvFull) return false;
-  if (info.video && !QSV_DECODE.has(info.video)) return false;
-  return !info.hdr || caps.qsvTonemap;
+  if (soft || item.kind === 'audio') return false;
+  return canQsv(info);
 }
 
 function buildHlsArgs(item, info, quality, start, dir, soft = false, audioTrack = 0) {
@@ -47,7 +43,7 @@ function buildHlsArgs(item, info, quality, start, dir, soft = false, audioTrack 
   const am = `0:a:${audioIndex(info, audioTrack)}?`; // pista de audio elegida (idioma)
   const qsv = useQsv(item, info, soft);
   const args = ['-hide_banner', '-loglevel', 'error'];
-  if (qsv) args.push('-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv');
+  if (qsv) args.push(...qsvInputArgs());
   else if (!audioOnly && caps.decoder) args.push('-hwaccel', caps.decoder);
   if (start > 0) args.push('-ss', String(start * SEG));
   args.push('-i', item.file);
