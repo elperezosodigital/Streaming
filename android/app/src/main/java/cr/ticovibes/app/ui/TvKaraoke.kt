@@ -1,5 +1,7 @@
 package cr.ticovibes.app.ui
 
+import android.os.SystemClock
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,7 +52,20 @@ fun TvNowPlaying(player: Player, api: Api, onClose: () -> Unit) {
     }
     // Cada 80 ms: así el relleno de las palabras se ve suave.
     var position by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(player) { while (true) { position = player.currentPosition; delay(80) } }
+    // En Fire TV la posición del reproductor (MediaController) solo cambia cuando llega un aviso del servicio,
+    // cada ~1 s; sin esto la línea se llenaba de golpe. Entre avisos se calcula con el reloj mientras suena.
+    LaunchedEffect(player) {
+        var raw = -1L; var rawAt = 0L
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            val p = player.currentPosition
+            if (p != raw) { raw = p; rawAt = now }
+            val est = if (player.isPlaying) raw + ((now - rawAt) * player.playbackParameters.speed).toLong() else raw
+            // Si el aviso nuevo llega un poquito atrás de lo calculado, no se devuelve (se vería un parpadeo).
+            position = if (player.isPlaying && est < position && position - est < 400) position else est
+            delay(40)
+        }
+    }
 
     val id = remember(tick) { player.currentMediaItem?.mediaId }
     val title = remember(tick) { player.mediaMetadata.title?.toString() ?: "" }
