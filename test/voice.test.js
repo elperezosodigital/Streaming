@@ -162,7 +162,7 @@ test('puerto público: la página para bajar la app y el APK sí salen a interne
   assert.strictEqual(info.versionCode, 123);
   const tv = await fetch(`${vbase}/tv`, { redirect: 'manual' });
   assert.strictEqual(tv.status, 302);
-  assert.strictEqual(tv.headers.get('location'), '/app/android.apk');
+  assert.match(tv.headers.get('location'), /releases\/latest\/download\/TicoVibes\.apk$/);
   const apk = await fetch(`${vbase}/app/android.apk`);
   assert.strictEqual(apk.status, 200);
   assert.strictEqual((await apk.arrayBuffer()).byteLength, 2048);
