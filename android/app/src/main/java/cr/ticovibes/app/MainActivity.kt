@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
         prefs = Prefs(this)
         Device.isTv = isTv
         Downloads.init(this)
+        if (!isTv) Avisos.schedule(this) // avisos al celular: pedidos que llegaron y episodios nuevos
         Themes.current = Themes.byId(prefs.theme)
         when {
             !prefs.isConfigured -> stack.add(Screen.Connect)
@@ -200,6 +201,10 @@ class MainActivity : ComponentActivity() {
         // Volviendo de dar permiso para instalar apps: seguir con la instalación.
         pendingApk?.let { apk -> if (Updater.ensurePermissionQuiet(this)) { pendingApk = null; Updater.install(this, apk) } }
         Downloads.retryFailed(this) // lo que no bajó se vuelve a intentar solo
+        if (!isTv && prefs.isLoggedIn) {
+            askNotificationsOnce()
+            lifecycleScope.launch { Avisos.check(this@MainActivity) }
+        }
         refreshTick++ // al volver del reproductor, actualizar "Continuar viendo" y barras de progreso
         if (library != null) syncProgress()
         // ¿Saliste de la casa o volviste? Cambiar de dirección y recargar.
@@ -208,6 +213,15 @@ class MainActivity : ComponentActivity() {
             prefs.pickRoute()
             if (Route.active != before) reload()
         }
+    }
+
+    /** Android 13+: pedir permiso para los avisos una sola vez (si dice que no, se puede prender en el perfil). */
+    private fun askNotificationsOnce() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val sp = getSharedPreferences("avisos", MODE_PRIVATE)
+        if (sp.getBoolean("asked", false) || Avisos.allowed(this)) return
+        sp.edit().putBoolean("asked", true).apply()
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
     }
 
     /** Trae lo que se vio en otros dispositivos (web, Mac, iPhone…). */
@@ -315,6 +329,7 @@ class MainActivity : ComponentActivity() {
         library = null; tab = Tab.Musica; mySongs = emptySet(); MyMusic.loaded = false; MyMusic.playlists = emptyList(); MyMusic.shared = emptyList(); Jam.leaveLocal()
         stack.clear(); stack.add(Screen.Home)
         reload()
+        if (!isTv) { askNotificationsOnce(); lifecycleScope.launch { Avisos.check(this@MainActivity) } }
     }
 
     private fun switchUser() {
