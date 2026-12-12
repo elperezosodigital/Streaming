@@ -22,6 +22,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import cr.ticovibes.app.data.Prefs
 
@@ -39,7 +40,19 @@ class MusicService : MediaSessionService() {
             this, 0, PlayerActivity.attachIntent(this),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, player(this)).setId("musica").setSessionActivity(open).build()
+        session = MediaSession.Builder(this, player(this)).setId("musica").setSessionActivity(open)
+            .setCallback(object : MediaSession.Callback {
+                // Play en los audífonos (o en el carro) sin nada en la fila: vuelve la última música donde iba.
+                override fun onPlaybackResumption(
+                    mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
+                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                    refreshAuth(this@MusicService)
+                    val last = LastQueue.load(this@MusicService)
+                        ?: return Futures.immediateFailedFuture(IllegalStateException("Sin música guardada"))
+                    return Futures.immediateFuture(last)
+                }
+            })
+            .build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -95,6 +108,7 @@ class MusicService : MediaSessionService() {
                     p.addListener(OfflineGuard(app, p))
                     p.addListener(EndlessShuffle(app, p))
                     KaraokeMode.attach(app, p) // micrófono de la letra: música sin voz + voz aparte
+                    LastQueue.watch(app, p) // para seguir con play en los audífonos aunque se cierre la app
                 }
         }
 

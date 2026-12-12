@@ -87,6 +87,8 @@ final class AudioPlayer {
                 guard let self else { return }
                 self.position = t.seconds.isFinite ? t.seconds : 0
                 if let d = self.player.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
+                // Cada tanto se guarda por dónde va, por si iOS cierra la app.
+                if self.isPlaying, Date().timeIntervalSince(self.lastSave) > 15 { self.saveQueue() }
             }
         }
         statusObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
@@ -104,6 +106,7 @@ final class AudioPlayer {
             }
         }
         setupRemoteCommands()
+        restoreQueue()
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let up = path.status == .satisfied
             Task { @MainActor in self?.networkChanged(up) }
@@ -202,13 +205,14 @@ final class AudioPlayer {
         if isPlaying { pause() } else { resume() }
     }
 
-    func pause() { wantsToPlay = false; player.pause(); voice.pause() }
+    func pause() { wantsToPlay = false; player.pause(); voice.pause(); saveQueue() }
 
     func resume() {
         Self.configureSession()
         try? AVAudioSession.sharedInstance().setActive(true)
         wantsToPlay = true
-        if player.currentItem == nil { loadCurrent(autoplay: true) } else { player.play() }
+        // Sin canción cargada (p. ej. la fila guardada al abrir la app): sigue donde iba.
+        if player.currentItem == nil { loadCurrent(autoplay: true, keepPosition: true) } else { player.play() }
     }
 
     func stop() {
@@ -221,6 +225,7 @@ final class AudioPlayer {
         index = 0
         artwork = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        UserDefaults.standard.removeObject(forKey: Self.savedKey)
         SharedState.save(.empty)
         SharedState.saveArtwork(nil)
         reloadWidgets()
@@ -439,6 +444,7 @@ final class AudioPlayer {
         if autoplay { player.play() }
         updateNowPlaying()
         publishSnapshot()
+        saveQueue()
         let id = item.id
         let artURL = item.isRadio ? api.radioLogoURL(item) : api.artURL(id)
         Task {
@@ -581,11 +587,59 @@ final class AudioPlayer {
         MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
     }
 
+    // MARK: Última música (play en los audífonos, como Apple Music)
+
+    /// La fila, la canción y por dónde iba. Al abrir la app (también cuando iOS la abre por detrás porque
+    /// se apretó play en los audífonos o en el carro) se recupera, y play sigue donde quedó.
+    private struct SavedQueue: Codable {
+        var queue: [MediaItem]
+        var index: Int
+        var position: Double
+        var shuffled: Bool
+    }
+    private static let savedKey = "ultimaFila"
+    @ObservationIgnored private var lastSave = Date.distantPast
+
+    func saveQueue() {
+        lastSave = Date()
+        guard queue.indices.contains(index) else { UserDefaults.standard.removeObject(forKey: Self.savedKey); return }
+        // Filas muy largas (Aleatorio sin fin): se guarda un tramo alrededor de la que suena.
+        let from = max(0, index - 20), to = min(queue.count, from + 300)
+        let saved = SavedQueue(queue: Array(queue[from..<to]), index: index - from,
+                               position: isRadio ? 0 : position, shuffled: shuffled)
+        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: Self.savedKey) }
+    }
+
+    private func restoreQueue() {
+        guard queue.isEmpty, let data = UserDefaults.standard.data(forKey: Self.savedKey),
+              let saved = try? JSONDecoder().decode(SavedQueue.self, from: data),
+              saved.queue.indices.contains(saved.index) else { return }
+        queue = saved.queue
+        original = saved.queue
+        index = saved.index
+        position = saved.position
+        shuffled = saved.shuffled
+        duration = current?.seconds ?? 0
+        updateNowPlaying() // en pausa: así iOS sabe qué sigue al apretar play
+    }
+
     private func setupRemoteCommands() {
         let c = MPRemoteCommandCenter.shared()
-        c.playCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.resume() }; return .success }
+        c.playCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.current != nil else { return .noActionableNowPlayingItem }
+                self.resume()
+                return .success
+            }
+        }
         c.pauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.pause() }; return .success }
-        c.togglePlayPauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.togglePlay() }; return .success }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.current != nil else { return .noActionableNowPlayingItem }
+                self.togglePlay()
+                return .success
+            }
+        }
         c.nextTrackCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.next() }; return .success }
         c.previousTrackCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.previous() }; return .success }
         c.changePlaybackPositionCommand.addTarget { [weak self] e in
