@@ -81,6 +81,69 @@ class PlayerActivity : ComponentActivity() {
         override fun run() { savePosition(); handler.postDelayed(this, 10_000) }
     }
 
+    // Actualización del servidor sin cortar: mientras se ve un video del servidor, se le pregunta cada 5 s si se
+    // va a actualizar (/api/ping). Si sí, se pausa y se suelta el video; cuando vuelve, sigue solo en el mismo punto.
+    // Igual que en el iPhone y la web.
+    private var updating = false
+    private var checking = false
+    private var resumeIdx = 0
+    private var resumeMs = 0L
+    private var updatingView: View? = null
+
+    private val watcher = object : Runnable {
+        override fun run() {
+            handler.postDelayed(this, if (updating) 3_000 else 5_000)
+            if (musicMode || !::player.isInitialized || checking) return
+            if (!updating) {
+                if (!player.isPlaying) return
+                val id = player.currentMediaItem?.mediaId ?: return
+                if (Downloads.localFile(id) != null) return // descargado: no depende del servidor
+            }
+            checking = true
+            val api = prefs.api()
+            runCatching {
+                io.execute {
+                    val m = api.maintenanceBlocking()
+                    handler.post {
+                        checking = false
+                        if (isFinishing || isDestroyed) return@post
+                        if (updating) { if (m == false) resumeAfterUpdate() }
+                        else if (m == true && player.isPlaying) pauseForUpdate()
+                    }
+                }
+            }.onFailure { checking = false }
+        }
+    }
+
+    private fun pauseForUpdate() {
+        savePosition()
+        resumeIdx = player.currentMediaItemIndex
+        val e = queue.getOrNull(resumeIdx)
+        // En la versión convertida con ?t= la posición es relativa a donde empezó.
+        resumeMs = if (e != null && e.id in fellBack) player.currentPosition + fallbackStart * 1000 else player.currentPosition
+        updating = true
+        player.pause()
+        player.stop() // suelta la conexión para que el servidor pueda reiniciar
+        view?.hideController()
+        updatingView?.visibility = View.VISIBLE
+    }
+
+    private fun resumeAfterUpdate() {
+        updating = false
+        updatingView?.visibility = View.GONE
+        val e = queue.getOrNull(resumeIdx)
+        if (e != null && e.id in fellBack) {
+            val sec = resumeMs / 1000
+            fallbackStart = sec
+            player.replaceMediaItem(resumeIdx, mediaItemFor(e, direct = false, startSeconds = sec))
+            player.seekTo(resumeIdx, C.TIME_UNSET)
+        } else {
+            player.seekTo(resumeIdx, resumeMs)
+        }
+        player.prepare()
+        player.play()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -170,6 +233,33 @@ class PlayerActivity : ComponentActivity() {
                 })
             }
         }
+        // Aviso mientras el servidor se actualiza (el video sigue solo cuando vuelve).
+        updatingView = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            val pad = (24 * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(0xB3000000.toInt()); cornerRadius = 14 * density }
+            addView(android.widget.ProgressBar(this@PlayerActivity))
+            addView(android.widget.TextView(this@PlayerActivity).apply {
+                text = "TicoVibes se está actualizando"
+                textSize = 18f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(android.graphics.Color.WHITE)
+                gravity = Gravity.CENTER
+                setPadding(0, (10 * density).toInt(), 0, (4 * density).toInt())
+            })
+            addView(android.widget.TextView(this@PlayerActivity).apply {
+                text = "Sigue solo en un momento, donde quedaste."
+                textSize = 14f
+                setTextColor(0xCCFFFFFF.toInt())
+                gravity = Gravity.CENTER
+            })
+            visibility = View.GONE
+        }
+        root.addView(updatingView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
+        ))
         setContentView(root)
 
         val startSeconds = intent.getLongExtra(EXTRA_START_SECONDS, 0L)
@@ -241,7 +331,7 @@ class PlayerActivity : ComponentActivity() {
 
     /** Elegir la calidad mientras se ve: sigue desde el mismo minuto. */
     private fun showQualityDialog() {
-        if (musicMode || !::player.isInitialized) return
+        if (musicMode || !::player.isInitialized || updating) return
         val e = queue.getOrNull(player.currentMediaItemIndex) ?: return
         if (Downloads.localFile(e.id) != null) {
             Toast.makeText(this, "Este video está descargado: se ve desde el aparato", Toast.LENGTH_SHORT).show()
@@ -317,6 +407,7 @@ class PlayerActivity : ComponentActivity() {
             if (event.action == KeyEvent.ACTION_UP) showQualityDialog()
             return true
         }
+        if (updating && event.keyCode != KeyEvent.KEYCODE_BACK) return true // esperando al servidor
         if (event.action == KeyEvent.ACTION_DOWN && !v.isControllerFullyVisible) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> { player.seekBack(); v.showController(); return true }
@@ -328,7 +419,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun savePosition() {
-        if (!::player.isInitialized) return
+        if (!::player.isInitialized || updating) return
         val id = player.currentMediaItem?.mediaId ?: return
         val entry = queue.firstOrNull { it.id == id } ?: return
         if (entry.audio) return // en música no se guarda progreso
@@ -347,11 +438,12 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() { super.onStart(); handler.post(saver) }
+    override fun onStart() { super.onStart(); handler.post(saver); handler.post(watcher) }
 
     override fun onStop() {
         super.onStop()
         handler.removeCallbacks(saver)
+        handler.removeCallbacks(watcher)
         savePosition()
         if (::player.isInitialized && !musicMode) player.pause()
     }

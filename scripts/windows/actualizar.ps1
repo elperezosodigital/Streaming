@@ -1,19 +1,21 @@
 ﻿# Actualización de TicoVibes. Dos tareas programadas lo corren:
 #   - "TicoVibes - Revisar cambios" cada 5 minutos con -Rapido: si en GitHub hay un commit nuevo en main (un PR
-#     recién unido), actualiza enseguida; si alguien está viendo algo, no espera: vuelve a probar a los 5 minutos.
+#     recién unido), actualiza enseguida, aunque alguien esté viendo algo (ver paso 3).
 #   - "TicoVibes - Actualizar" cada noche a las 4:00 AM (red de seguridad).
 # Este script crea la tarea de cada 5 minutos si falta, así que basta con que corra una vez.
-# 1. Espera a que nadie esté viendo nada (hasta $EsperaMax minutos; si no, lo deja para otra noche).
-# 2. Baja la app de Android más nueva (GitHub Releases "android-*") a data\apps\android\ para el aviso en la app.
-# 2b. Si falta, baja fpcalc (Chromaprint, oficial y con SHA256 revisado) a data\bin para las huellas de AcoustID.
-# 3. Si hay código nuevo, lo baja y reinicia el servidor. data\ y config.json no se tocan.
+# 1. Baja la app de Android más nueva (GitHub Releases "android-*") a data\apps\android\ para el aviso en la app.
+# 1b. Si falta, baja fpcalc (Chromaprint, oficial y con SHA256 revisado) a data\bin para las huellas de AcoustID.
+# 2. Si hay código nuevo, lo baja.
+# 3. Avisa a los reproductores (POST /api/maintenance): las apps y la web pausan el video, muestran
+#    "TicoVibes se está actualizando" y lo reanudan solas en el mismo punto cuando el servidor vuelve.
+#    Después reinicia el servidor. data\ y config.json no se tocan.
 param(
   [string]$Carpeta = 'C:\TicoVibes',
   [string]$Rama = 'main',
   [int]$Puerto = 8080,
   [string]$Git = 'git',
-  [int]$EsperaMax = 120,
-  [int]$Quieto = 300,
+  [int]$EsperaMax = 120, # ya no se usa: antes se esperaba a que nadie viera nada
+  [int]$Quieto = 300,    # ya no se usa
   [switch]$Rapido
 )
 $ErrorActionPreference = 'Continue'
@@ -57,26 +59,6 @@ if ($Rapido) {
   if ($local -and $remoto -eq $local.Trim()) { exit 0 }
 }
 
-# 1. ¿Alguien viendo?
-$inicio = Get-Date
-while ($true) {
-  try { $st = Invoke-RestMethod "http://127.0.0.1:$Puerto/api/status" -TimeoutSec 5 } catch { $st = $null }
-  if (-not $st) { Log 'El servidor no responde; actualizo igual'; break }
-  if ($st.watching -eq 0 -and $st.idleSeconds -ge $Quieto) { break }
-  if ($Rapido) {
-    # Para no anotar lo mismo cada 5 minutos durante una película, se avisa una sola vez por commit.
-    $aviso = Join-Path $Carpeta 'logs\pendiente.txt'
-    if ((Get-Content $aviso -ErrorAction SilentlyContinue) -ne $remoto) {
-      Log "Hay código nuevo, pero alguien está viendo ($($st.watching)); se actualiza cuando terminen"
-      Set-Content -Path $aviso -Value $remoto -ErrorAction SilentlyContinue
-    }
-    exit 0
-  }
-  if (((Get-Date) - $inicio).TotalMinutes -ge $EsperaMax) { Log "Siguen viendo ($($st.watching) reproducción/es); lo dejo para mañana"; exit 0 }
-  Log "Hay alguien viendo ($($st.watching)); espero 5 minutos"
-  Start-Sleep 300
-}
-
 # Carpeta de datos (config.json puede cambiarla).
 $data = Join-Path $Carpeta 'data'
 $cfgFile = Join-Path $Carpeta 'config.json'
@@ -84,7 +66,7 @@ if (Test-Path $cfgFile) {
   try { $cfg = (Get-Content $cfgFile -Raw) | ConvertFrom-Json; if ($cfg.dataDir) { $data = [IO.Path]::GetFullPath((Join-Path $Carpeta $cfg.dataDir)) } } catch {}
 }
 
-# 2. App de Android.
+# 1. App de Android.
 try {
   $rel = Invoke-RestMethod "$Api/releases?per_page=30" -Headers @{ 'User-Agent' = 'TicoVibes' } -TimeoutSec 30 |
     Where-Object { $_.tag_name -like 'android-*' -and -not $_.draft } | Select-Object -First 1
@@ -112,7 +94,7 @@ try {
   }
 } catch { Log "No se pudo revisar la app de Android: $($_.Exception.Message)" }
 
-# 2b. fpcalc (Chromaprint) para las huellas de AcoustID: version oficial de github.com/acoustid/chromaprint,
+# 1b. fpcalc (Chromaprint) para las huellas de AcoustID: version oficial de github.com/acoustid/chromaprint,
 #     con su huella SHA256 revisada. Va a data\bin\fpcalc.exe (TicoVibes lo busca ahi al arrancar).
 $fpcalc = Join-Path $data 'bin\fpcalc.exe'
 if (-not (Test-Path $fpcalc)) {
@@ -132,7 +114,7 @@ if (-not (Test-Path $fpcalc)) {
   } catch { Log "No se pudo instalar fpcalc: $($_.Exception.Message)" }
 }
 
-# 3. Código del servidor.
+# 2. Código del servidor.
 G fetch -q origin $Rama 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0 -and $Rama -ne 'main') {
   Log "La rama $Rama ya no existe; sigo con main"
@@ -146,6 +128,22 @@ if ($antes -eq $nuevo) { Log 'El servidor ya está al día'; exit 0 }
 G checkout -q -B $Rama FETCH_HEAD 2>&1 | Out-Null
 G reset -q --hard FETCH_HEAD 2>&1 | Out-Null
 Log "Código actualizado: $(G log -1 --format='%h %s')"
+
+# 3. Aviso de pausa: los reproductores abiertos preguntan cada 5 segundos; se les da hasta 12 para pausar.
+#    El aviso vence solo a los 5 minutos si algo sale mal (y se borra al arrancar el servidor nuevo).
+function Avisar([int]$p) {
+  try { Invoke-RestMethod "http://127.0.0.1:$p/api/maintenance" -Method Post -ContentType 'application/json' -Body '{"seconds":300}' -TimeoutSec 5 } catch { $null }
+}
+$av = Avisar $Puerto
+if (Get-ScheduledTask -TaskName 'TicoVibes Demo' -ErrorAction SilentlyContinue) { Avisar 8090 | Out-Null }
+if ($av -and $av.watching -gt 0) {
+  Log "Aviso de pausa a los reproductores ($($av.watching) abierta/s); se reanudan solos al volver"
+  for ($i = 0; $i -lt 12; $i++) {
+    Start-Sleep 1
+    try { $st = Invoke-RestMethod "http://127.0.0.1:$Puerto/api/status" -TimeoutSec 3 } catch { $st = $null }
+    if (-not $st -or $st.watching -eq 0) { break }
+  }
+}
 
 # Instalaciones viejas: el arranque no se reiniciaba solo si TicoVibes se caía. Se le agrega el ciclo.
 $cmd = Join-Path $Carpeta 'iniciar-ticovibes.cmd'

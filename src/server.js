@@ -388,6 +388,20 @@ async function handlePublic(req, res, url, publicMode = false) {
     if (!isLoopback(req)) return sendJSON(res, 403, { error: 'Solo desde el servidor' }), true;
     return sendJSON(res, 200, { watching: activity.open, idleSeconds: Math.round((Date.now() - activity.last) / 1000) }), true;
   }
+  // Actualización sin cortar a nadie: actualizar.ps1 avisa aquí antes de reiniciar. Los reproductores preguntan
+  // /api/ping cada pocos segundos mientras ven algo; si hay aviso, pausan y esperan a que el servidor vuelva.
+  if (p === '/api/maintenance' && req.method === 'POST') {
+    if (!isLoopback(req)) return sendJSON(res, 403, { error: 'Solo desde el servidor' }), true;
+    const body = await readBody(req).catch(() => ({}));
+    const secs = Math.max(0, Math.min(900, Number(body.seconds ?? 180) || 0));
+    maintenance.until = secs ? Date.now() + secs * 1000 : 0;
+    if (secs) console.log(`[actualización] ${new Date().toLocaleString('es-CR')} aviso de pausa a los reproductores (${activity.open} abiertas)`);
+    return sendJSON(res, 200, { ok: true, maintenance: secs > 0, watching: activity.open }), true;
+  }
+  if (p === '/api/ping' && (req.method === 'GET' || req.method === 'HEAD')) {
+    res.setHeader('Cache-Control', 'no-store');
+    return sendJSON(res, 200, { ok: true, boot: BOOT_ID, maintenance: maintenance.until > Date.now() }), true;
+  }
   // App de Android/Fire TV: la versión más nueva publicada en data/apps/android/ (el servidor la baja de GitHub cada hora).
   if (p === '/api/app/android' && req.method === 'GET') {
     const info = androidApp();
@@ -419,6 +433,10 @@ const LATEST_APK = 'https://github.com/elperezosodigital/Streaming/releases/late
 const ANDROID_DIR = path.join(config.dataDir, 'apps', 'android');
 const androidUpdates = new AndroidApp({ dir: ANDROID_DIR });
 function androidApp() { return androidUpdates.current(); }
+
+// Aviso de actualización (ver /api/maintenance). Se borra solo al vencer o al reiniciar el proceso.
+const maintenance = { until: 0 };
+const BOOT_ID = crypto.randomBytes(6).toString('hex');
 
 // Cuántas reproducciones hay abiertas y cuándo fue la última petición de video/audio.
 const activity = { open: 0, last: 0, transcoding: 0 };
@@ -693,6 +711,7 @@ function publicAllowed(req, p) {
   const m = req.method;
   if (p.startsWith('/api/voice/') || p.startsWith('/s/')) return true; // traen su propio secreto
   // Página para bajar la app (teléfono y Fire TV): pública, para instalarla desde cualquier lado.
+  if (p === '/api/ping') return m === 'GET' || m === 'HEAD'; // ¿el servidor se está actualizando?
   if (p === '/apps' || p === '/apps/' || p === '/tv' || p === '/app/android.apk' || p === '/api/app/android') return m === 'GET' || m === 'HEAD';
   if (p === '/api/setup') return m === 'GET'; // crear el primer administrador solo desde casa
   // La lista de perfiles no sale a internet (se entra con usuario y contraseña); la foto sí, pero solo con sesión.
