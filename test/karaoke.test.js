@@ -50,7 +50,7 @@ test('sin Demucs instalado no hay karaoke', () => {
 
 test('a pedido: separa, guarda y queda listo; si la canción cambia, se vuelve a separar', { skip: process.platform === 'win32' }, async () => {
   const { root, py, add, library } = setup();
-  const k = new Karaoke({ dataDir: root, python: py, model: 'falso', isNight: () => false });
+  const k = new Karaoke({ dataDir: root, python: py, model: 'falso' });
   try {
     const song = add('a'.repeat(16), 'Pura vida.flac');
     k.start(library);
@@ -68,10 +68,9 @@ test('a pedido: separa, guarda y queda listo; si la canción cambia, se vuelve a
   } finally { k.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('un error queda anotado y se puede reintentar; lo de la noche espera a la noche', { skip: process.platform === 'win32' }, async () => {
+test('un error queda anotado y se puede reintentar', { skip: process.platform === 'win32' }, async () => {
   const { root, py, add, library } = setup();
-  let night = false;
-  const k = new Karaoke({ dataDir: root, python: py, model: 'falso', isNight: () => night });
+  const k = new Karaoke({ dataDir: root, python: py, model: 'falso' });
   try {
     const bad = add('b'.repeat(16), 'mala.flac');
     k.start(library);
@@ -79,25 +78,17 @@ test('un error queda anotado y se puede reintentar; lo de la noche espera a la n
     await waitFor(() => k.status(bad).state === 'error');
     assert.match(k.status(bad).error, /ffmpeg/);
 
-    const a = add('c'.repeat(16), 'Uno.flac');
-    const b = add('d'.repeat(16), 'Dos.flac');
-    assert.strictEqual(k.addNight([a, b]), 2);
-    k.kick();
-    assert.strictEqual(k.status(a).state, 'night', 'de día no se toca');
-    assert.strictEqual(k.current, null);
-    // Tocar el micrófono en una de la noche la hace ya.
-    k.request(b);
-    await waitFor(() => k.status(b).state === 'ready');
-    assert.strictEqual(k.status(a).state, 'night');
-    night = true; k.kick();
-    await waitFor(() => k.status(a).state === 'ready');
-    assert.deepStrictEqual(k.night(), []);
+    // Reintentar: si el archivo ya se arregló, se vuelve a pedir y sale bien.
+    fs.writeFileSync(bad.file, 'buena'); bad.file = bad.file.replace('mala', 'arreglada');
+    fs.renameSync(path.join(path.dirname(bad.file), 'mala.flac'), bad.file);
+    k.request(bad);
+    await waitFor(() => k.status(bad).state === 'ready');
   } finally { k.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('espera mientras se convierte video', { skip: process.platform === 'win32' }, async () => {
   const { root, py, add, library } = setup();
-  const k = new Karaoke({ dataDir: root, python: py, model: 'falso', isNight: () => false });
+  const k = new Karaoke({ dataDir: root, python: py, model: 'falso' });
   try {
     let busy = true;
     k.blocked = () => busy;

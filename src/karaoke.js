@@ -1,8 +1,8 @@
 // Karaoke (como Apple Music Sing): separa la voz de la música de una canción con Demucs, una sola vez, y lo guarda.
 // Las apps tocan a la vez instrumental.m4a y voz.m4a, y la barrita del micrófono baja o sube el volumen de la voz.
 //
-// - Se separa a pedido (la primera vez que alguien toca el micrófono en esa canción) o de noche, para los álbumes
-//   que el administrador marca (de 1 a 6 a. m., para no gastar el procesador de día).
+// - Solo se separa lo que alguien pide: la primera vez que toca el micrófono en esa canción (decisión de Hernan:
+//   nada de preparar álbumes enteros).
 // - Va de una canción a la vez, en prioridad baja, y espera mientras TicoVibes convierte una película.
 // - Necesita lo que deja scripts/windows/instalar-karaoke.ps1: Python con Demucs en data/karaoke/python y el
 //   modelo en data/karaoke/hf. Sin eso, las apps no muestran el micrófono.
@@ -21,18 +21,16 @@ const SCRIPT = path.join(__dirname, '..', 'scripts', 'karaoke', 'separar.py');
 // Cuánto tarda, en segundos por segundo de canción, antes de tener una medida propia
 // (medido en server-ticovibes, i5-8500 con 5 hilos: canción de 3:49 en 3:02).
 const DEFAULT_RATIO = 0.8;
-const NIGHT_FROM = 1; const NIGHT_TO = 6; // horas del server
 
 class Karaoke {
   constructor({ dataDir, ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg', python = process.env.TICOVIBES_KARAOKE_PYTHON,
-    model = process.env.TICOVIBES_KARAOKE_MODELO, isNight = null } = {}) {
+    model = process.env.TICOVIBES_KARAOKE_MODELO } = {}) {
     this.dir = path.join(dataDir, 'karaoke');
     this.stemsDir = path.join(this.dir, 'stems');
     this.store = new JsonStore(path.join(dataDir, 'karaoke.json'));
     this.ffmpeg = ffmpeg;
     this.pythonOverride = python || null;
     this.model = model || null; // solo para pruebas (p. ej. demucs_unittest); por defecto htdemucs
-    this.isNight = isNight || (() => { const h = new Date().getHours(); return h >= NIGHT_FROM && h < NIGHT_TO; });
     this.blocked = () => false; // lo pone el server: convirtiendo video, preparando descargas…
     this.library = null;
     this.queue = []; // a pedido, en orden
@@ -66,8 +64,6 @@ class Karaoke {
     if (r) songs[id] = r; else delete songs[id];
     this.store.set('songs', songs);
   }
-  night() { return this.store.get('night') || []; }
-  setNight(list) { this.store.set('night', [...new Set(list)]); }
 
   fresh(item, r) {
     return !!r && r.v === VERSION && r.size === item.size && r.mtime === item.mtime &&
@@ -94,13 +90,12 @@ class Karaoke {
       return { ...out, state: 'queued', position: ahead + 1, waiting: this.waiting,
         etaSec: Math.round((ahead + 1) * dur * this.ratio()) };
     }
-    if (this.night().includes(item.id)) return { ...out, state: 'night' };
     if (r && r.error && r.size === item.size && r.mtime === item.mtime) return { ...out, state: 'error', error: r.error };
     return out;
   }
 
   // ---------- Pedir ----------
-  // A pedido: pasa adelante de lo de la noche. Devuelve el estado.
+  // Alguien tocó el micrófono: a la fila (si falta). Devuelve el estado.
   request(item) {
     if (!item || item.kind !== 'audio') return { available: this.available, state: 'none' };
     if (!this.available) return this.status(item);
@@ -110,18 +105,6 @@ class Karaoke {
     if (!(this.current && this.current.id === item.id) && !this.queue.includes(item.id)) this.queue.push(item.id);
     this.kick();
     return this.status(item);
-  }
-
-  // De noche: el administrador marca canciones (un álbum entero, por ejemplo).
-  addNight(items) {
-    const ids = items.filter((it) => it && it.kind === 'audio' && !this.fresh(it, this.record(it.id))).map((it) => it.id);
-    this.setNight([...this.night(), ...ids]);
-    this.kick();
-    return ids.length;
-  }
-  removeNight(ids) {
-    const drop = new Set(ids);
-    this.setNight(this.night().filter((id) => !drop.has(id)));
   }
 
   forget(id) {
@@ -139,8 +122,7 @@ class Karaoke {
     }
     const cur = this.current && library && library.items.get(this.current.id);
     return {
-      available: this.available, ready, bytes, queue: this.queue.length, night: this.night().length,
-      nightHours: `${NIGHT_FROM}:00–${NIGHT_TO}:00`, waiting: this.waiting,
+      available: this.available, ready, bytes, queue: this.queue.length, waiting: this.waiting,
       current: cur ? { id: cur.id, title: cur.title, artist: cur.artist || null, progress: this.current.progress } : null,
       ratio: this.store.get('ratio') || null,
     };
@@ -164,12 +146,6 @@ class Karaoke {
       const it = this.library && this.library.items.get(id);
       if (it && !this.fresh(it, this.record(id))) return id;
       this.queue.shift();
-    }
-    if (!this.isNight()) return null;
-    for (const id of this.night()) {
-      const it = this.library && this.library.items.get(id);
-      if (it && !this.fresh(it, this.record(id))) return id;
-      this.removeNight([id]); // ya está o ya no existe
     }
     return null;
   }
@@ -199,7 +175,6 @@ class Karaoke {
       .finally(() => {
         if (this.queue[0] === id) this.queue.shift();
         this.queue = this.queue.filter((x) => x !== id);
-        this.removeNight([id]);
         this.current = null;
         setImmediate(() => this.kick());
       });

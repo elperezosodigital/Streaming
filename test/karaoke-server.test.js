@@ -67,9 +67,8 @@ test('pedir, esperar y tocar instrumental y voz', { skip: process.platform === '
   // Por internet la ruta existe para canciones (pide sesión), pero no para lo que no es canción.
   assert.strictEqual((await fetch(`http://127.0.0.1:${PUB}/karaoke/${song.id}/voz.m4a`)).status, 401);
   assert.strictEqual((await fetch(`http://127.0.0.1:${PUB}/karaoke/${'f'.repeat(16)}/voz.m4a`)).status, 404);
-  // Administrador: resumen y marcar para la noche.
+  // Administrador: resumen. Ya no se marcan álbumes para la noche.
   const sum = await (await get(PORT, '/api/admin/karaoke')).json();
   assert.strictEqual(sum.ready, 1);
-  const n = await (await get(PORT, '/api/admin/karaoke/night', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [song.id] }) })).json();
-  assert.strictEqual(n.added, 0, 'ya estaba lista');
+  assert.strictEqual((await get(PORT, '/api/admin/karaoke/night', { method: 'POST' })).status, 404);
 });
