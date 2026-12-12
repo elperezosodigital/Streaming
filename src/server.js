@@ -709,6 +709,8 @@ function publicAllowed(req, p) {
   if (p === '/api/radio' || /^\/radio\/[a-f0-9]{12}$/.test(p) || /^\/api\/radio\/[a-f0-9]{12}\/(logo|now)$/.test(p)) return m === 'GET' || m === 'HEAD';
   if (p === '/api/radio/countries' || p === '/api/radio/featured' || p === '/api/radio/find' || /^\/api\/radio\/country\/[A-Za-z]{2}$/.test(p)) return m === 'GET';
   // Lo de cada usuario: su música, sus emisoras y Explorar (que por internet solo trae música).
+  // Su propia foto de perfil (cambiarla o quitarla); la de otros, solo el admin y desde casa.
+  if (p === '/api/me/avatar') return m === 'PUT' || m === 'POST' || m === 'DELETE';
   if (p === '/api/me/playlists' || /^\/api\/me\/playlists\/[a-f0-9]{12}$/.test(p)) return true; // sus playlists
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
   if (/^\/api\/charts\/[\w-]{1,40}$/.test(p)) return m === 'GET'; // Top 100 (solo nombres y carátulas de internet)
