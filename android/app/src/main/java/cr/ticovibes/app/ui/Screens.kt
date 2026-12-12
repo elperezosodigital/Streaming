@@ -295,6 +295,8 @@ internal fun SettingsTab(
         Spacer(Modifier.height(18.dp))
         // Las bibliotecas se agregan desde la web; el administrador las escanea aquí arriba, una por una.
         TvButton("Cambiar servidor", Icons.Filled.Dns, primary = false, onClick = onChangeServer)
+        SectionTitle("Sonido")
+        Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { SoundSettings() }
         SectionTitle("Siri y Alexa")
         if (prefs.isLoggedIn) AlexaLink(api)
         Text("Ponle un nombre a este aparato (por ejemplo Sala o Cuarto) y di: \"Alexa, pídele a tico vibes que ponga Shrek en la Sala\".", color = CR.Texto2)

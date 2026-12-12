@@ -25,6 +25,7 @@ const { Charts } = require('./charts');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
+const mixes = require('./mixes');
 const { Escuchas, summary } = require('./resumen');
 const { Radio } = require('./radio');
 const { Mail } = require('./mail');
@@ -739,6 +740,7 @@ function publicAllowed(req, p) {
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
   if (/^\/api\/charts\/[\w-]{1,40}$/.test(p)) return m === 'GET'; // Top 100 (solo nombres y carátulas de internet)
   if (p === '/api/me/resumen') return m === 'GET'; // Tu año en TicoVibes (por internet, solo la música)
+  if (p === '/api/me/mixes' || p === '/api/me/autoplay') return m === 'GET'; // mezclas «Para ti» y autoplay (solo música)
   const played = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (played) { const it = library.items.get(played[1]); return !!it && it.kind === 'audio'; }
   const id = /^\/(?:stream|art|api\/info|api\/progress|api\/lyrics)\/([a-f0-9]{16})$/.exec(p);
@@ -1291,6 +1293,18 @@ async function handle(req, res, { publicMode = false } = {}) {
     const out = summary({ escuchas, userId: user.id, year, items: library.items, radio,
       progress: publicMode ? null : meta.progressFor(user.id) });
     return sendJSON(res, 200, { ...out, years });
+  }
+  // Mezclas «Para ti» (diarias, Descubrimiento semanal, En repetición, Favoritas olvidadas, Nuevo para ti).
+  if (p === '/api/me/mixes' && req.method === 'GET') {
+    const audio = [...library.items.values()].filter((i) => i.kind === 'audio');
+    return sendJSON(res, 200, { mixes: mixes.forYou({ userId: user.id, audio, mine: personal.of(user.id), all: personal.everyone() }) });
+  }
+  // Autoplay: canciones parecidas a las últimas que sonaron, para seguir cuando se acaba la fila.
+  if (p === '/api/me/autoplay' && req.method === 'GET') {
+    const ids = (k, n) => String(url.searchParams.get(k) || '').split(',').filter((x) => /^[a-f0-9]{16}$/.test(x)).slice(0, n);
+    const audio = [...library.items.values()].filter((i) => i.kind === 'audio');
+    const size = Math.min(50, Math.max(1, Number(url.searchParams.get('size')) || 25));
+    return sendJSON(res, 200, { songs: mixes.autoplay({ seeds: ids('seed', 5), exclude: ids('exclude', 300), audio, mine: personal.of(user.id), size }) });
   }
   if (p === '/api/explore' && req.method === 'GET') {
     let items = [...library.items.values()];

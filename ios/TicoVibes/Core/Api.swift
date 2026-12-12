@@ -251,6 +251,15 @@ struct Api {
     }
     func explore() async throws -> Explore { try await get("/api/explore") }
 
+    // MARK: Autoplay y mezclas «Para ti»
+
+    /// Autoplay: canciones parecidas a las últimas que sonaron (`seeds`, la más reciente primero).
+    func autoplay(seeds: [String], exclude: [String]) async throws -> [String] {
+        struct R: Codable { let songs: [String] }
+        let r: R = try await get("/api/me/autoplay?seed=\(seeds.prefix(5).joined(separator: ","))&exclude=\(exclude.suffix(300).joined(separator: ","))")
+        return r.songs
+    }
+
     // MARK: Letras (estilo Apple Music)
 
     /// Una línea de la letra: t = cuándo empieza (ms); words = tiempo de cada palabra si el .lrc lo trae.

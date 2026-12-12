@@ -3,7 +3,15 @@
 
 const $ = (sel) => document.querySelector(sel);
 const video = $('#video');
-const audio = $('#audio');
+// Música: dos reproductores que se turnan. Mientras uno termina la canción, el otro ya tiene lista la
+// siguiente: así las canciones van sin pausa y, con crossfade, una se funde con la otra.
+let audio = $('#audio');
+const audioEls = [audio, Object.assign(audio.cloneNode(), { id: 'audio2' })];
+audio.after(audioEls[1]);
+// Los avisos (terminó, pausa, avance…) solo cuentan para el reproductor que suena ahora.
+function onAudio(type, fn) {
+  for (const a of audioEls) a.addEventListener(type, (e) => { if (e.currentTarget === audio) fn(e); });
+}
 
 const state = {
   items: [], byId: new Map(), shows: [], showById: new Map(),
@@ -1108,12 +1116,12 @@ function radioRetry() {
   radioRetries++;
   setTimeout(() => { if (state.current === it) setSource(it, 0); }, 2000 * radioRetries);
 }
-audio.addEventListener('playing', () => {
+onAudio('playing', () => {
   radioRetries = 0;
   const it = state.current;
   if (it && it.kind === 'audio') $('#mini-artist').textContent = [it.artist, it.album].filter(Boolean).join(' — ') || it.folder || '';
 });
-audio.addEventListener('error', () => {
+onAudio('error', () => {
   const it = state.current;
   if (!it) return;
   if (it.kind === 'radio') return radioRetry();
@@ -2744,10 +2752,12 @@ function applyVolume() {
   const base = Number(localStorage.getItem('volume') || 1);
   const it = state.current;
   const g = levelOn() && it && it.kind === 'audio' && it.gainDb ? Math.pow(10, it.gainDb / 20) : 1;
-  audio.volume = Math.max(0, Math.min(1, base * g));
+  setElVolume(audio, Math.max(0, Math.min(1, base * g)) * (audio._fade == null ? 1 : audio._fade));
 }
 
 function setSource(it, start) {
+  if (it.kind === 'audio' && !start && usePreloaded(it)) return;
+  if (it.kind === 'audio') dropPreload();
   if (it.kind === 'radio') { applyVolume(); $('#seek-wrap').hidden = true; audio.src = it.stream; audio.play().catch(() => {}); return; }
   const m = it.kind === 'audio' ? audio : video;
   if (it.kind === 'audio') applyVolume();
@@ -2784,6 +2794,8 @@ async function playItem(it, queue) {
   if (it.kind === 'radio') fetch('/api/me/radio/played', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id }) }).catch(() => {});
   if (state.current && state.current.kind === 'video') saveProgress(true);
   endUpkeep();
+  if (!(preloaded && preloaded.item === it)) cancelFade();
+  if (it.kind === 'audio') rememberPlayed(it.id);
   state.current = it;
   if (queue) state.queue = queue;
   const isVideo = it.kind === 'video';
@@ -2884,6 +2896,13 @@ function step(dir) {
   let i;
   if (state.current.kind === 'radio') {
     i = (state.queue.findIndex((it) => it.id === state.current.id) + dir + state.queue.length) % state.queue.length;
+  } else if (state.current.kind === 'audio' && dir > 0) {
+    // Lo que sigue ya puede estar cargado en el otro reproductor; al acabarse la fila, el autoplay sigue con música parecida.
+    if (sleepTimer && sleepTimer.endOfSong) { finishSleep(); return; }
+    const n = nextAudioItem();
+    peek = null;
+    if (n) return playItem(n);
+    return autoplayMore(true);
   } else if (state.current.kind === 'audio' && $('#shuffle').checked && state.queue.length > 1) {
     return playItem(nextShuffled());
   } else {
@@ -2957,10 +2976,10 @@ $('#m-repeat').addEventListener('click', () => { repeat = { off: 'all', all: 'on
 $('#m-close').addEventListener('click', () => closePlayer());
 $('#m-vol').addEventListener('input', (e) => { localStorage.setItem('volume', e.target.value); applyVolume(); });
 $('#m-seek').addEventListener('input', (e) => { audio.currentTime = Number(e.target.value); });
-audio.addEventListener('play', () => { $('#m-play').textContent = '⏸'; });
-audio.addEventListener('pause', () => { $('#m-play').textContent = '▶'; });
-audio.addEventListener('loadedmetadata', () => { $('#m-seek').max = Math.floor(audio.duration || 0); $('#m-dur').textContent = fmtTime(audio.duration); });
-audio.addEventListener('timeupdate', () => {
+onAudio('play', () => { $('#m-play').textContent = '⏸'; });
+onAudio('pause', () => { $('#m-play').textContent = '▶'; });
+onAudio('loadedmetadata', () => { $('#m-seek').max = Math.floor(audio.duration || 0); $('#m-dur').textContent = fmtTime(audio.duration); });
+onAudio('timeupdate', () => {
   if (!$('#m-seek').matches(':active')) $('#m-seek').value = Math.floor(audio.currentTime);
   $('#m-cur').textContent = fmtTime(audio.currentTime);
 });
@@ -2968,13 +2987,296 @@ applyVolume();
 $('#m-vol').value = Number(localStorage.getItem('volume') || 1);
 syncMiniButtons();
 
+// ---------- Sin pausa, crossfade y autoplay ----------
+// Unos segundos antes de que termine la canción, la siguiente se carga en el otro reproductor. Al terminar
+// se cambia al instante (sin pausa) o, con crossfade, una baja mientras la otra sube.
+let peek = null;        // { from, item }: lo que sigue después de la que suena (ya elegido, también en aleatorio)
+let preloaded = null;   // { item, el }: la siguiente, ya cargando en el otro reproductor
+let fadingFrom = null;  // el reproductor que se está apagando en un crossfade
+let fadeTimer = null;
+let autoplayAsked = null;
+const recentPlayed = [];
+function crossfadeSecs() { return Math.max(0, Math.min(12, Number(localStorage.getItem('crossfade') || 0))); }
+function autoplayOn() { return localStorage.getItem('autoplay') !== '0'; }
+function rememberPlayed(id) {
+  const i = recentPlayed.indexOf(id);
+  if (i >= 0) recentPlayed.splice(i, 1);
+  recentPlayed.unshift(id);
+  recentPlayed.length = Math.min(recentPlayed.length, 5);
+}
+function setElVolume(el, v) {
+  if (el._gain) { el._gain.gain.value = v * (el._gainPre || 1); el.volume = 1; } else el.volume = v;
+}
+function nextAudioItem() {
+  const cur = state.current;
+  if (!cur || cur.kind !== 'audio') return null;
+  if (peek && peek.from === cur) return peek.item;
+  let item = null;
+  if ($('#shuffle').checked && state.queue.length > 1) item = nextShuffled();
+  else {
+    let i = state.queue.findIndex((x) => x.id === cur.id) + 1;
+    if (repeat === 'all') i %= state.queue.length;
+    item = state.queue[i] || null;
+  }
+  peek = { from: cur, item };
+  return item;
+}
+function otherAudio() { return audioEls.find((a) => a !== audio); }
+function audioSrc(it) { return `/stream/${it.id}${needsStereo(it) ? '?stereo=1' : ''}`; }
+function preloadNext() {
+  const n = nextAudioItem();
+  if (!n || n.needsTranscode || (preloaded && preloaded.item === n)) return;
+  const el = otherAudio();
+  if (el === fadingFrom) return;
+  el._fade = 1;
+  el.src = audioSrc(n);
+  el.preload = 'auto';
+  el.load();
+  preloaded = { item: n, el };
+}
+function dropPreload() {
+  if (!preloaded) return;
+  const el = preloaded.el;
+  preloaded = null;
+  if (el !== audio && el !== fadingFrom) { el.removeAttribute('src'); el.load(); }
+}
+function usePreloaded(it) {
+  if (!preloaded || preloaded.item !== it) return false;
+  if (preloaded.el.error) { dropPreload(); return false; } // no cargó: se abre de la forma normal
+  const old = audio;
+  audio = preloaded.el;
+  preloaded = null;
+  if (old !== fadingFrom) { old.pause(); old.removeAttribute('src'); old.load(); }
+  if (audio._fade == null) audio._fade = 1;
+  applyVolume();
+  $('#m-seek').max = Math.floor(audio.duration || 0);
+  $('#m-dur').textContent = fmtTime(audio.duration);
+  resumeAudioGraph();
+  audio.play().catch(() => {});
+  return true;
+}
+function cancelFade() {
+  clearInterval(fadeTimer);
+  fadeTimer = null;
+  if (fadingFrom) { const f = fadingFrom; fadingFrom = null; f.pause(); f.removeAttribute('src'); f.load(); }
+  if (audio) { audio._fade = 1; applyVolume(); }
+}
+// Una baja y la otra sube en `secs` segundos (curva de igual potencia: no se siente el hueco en el medio).
+function startCrossfade(secs) {
+  const old = audio;
+  fadingFrom = old;
+  const next = preloaded.el;
+  next._fade = 0;
+  const t0 = performance.now();
+  step(1); // cambia `audio` al que tiene la siguiente (ya suena, en 0)
+  clearInterval(fadeTimer);
+  fadeTimer = setInterval(() => {
+    const x = Math.min(1, (performance.now() - t0) / (secs * 1000));
+    next._fade = Math.sin(x * Math.PI / 2);
+    old._fade = Math.cos(x * Math.PI / 2);
+    const base = Number(localStorage.getItem('volume') || 1);
+    if (audio === next) applyVolume();
+    setElVolume(old, Math.max(0, Math.min(1, base)) * old._fade);
+    if (x >= 1) { clearInterval(fadeTimer); fadeTimer = null; if (fadingFrom === old) { fadingFrom = null; old.pause(); old.removeAttribute('src'); old.load(); } old._fade = 1; }
+  }, 50);
+}
+// Autoplay: canciones parecidas a las últimas que sonaron. `now`: la fila ya se acabó, poner a sonar ya.
+async function autoplayMore(now) {
+  const cur = state.current;
+  if (!cur || cur.kind !== 'audio' || !autoplayOn() || repeat !== 'off') { if (now) { audio.pause(); audio.currentTime = 0; } return; }
+  if (autoplayAsked === cur && !now) return;
+  autoplayAsked = cur;
+  const exclude = state.queue.slice(-300).map((x) => x.id);
+  const r = await fetch(`/api/me/autoplay?seed=${recentPlayed.join(',')}&exclude=${exclude.join(',')}`).then((x) => x.json()).catch(() => null);
+  const songs = ((r && r.songs) || []).map((id) => state.byId.get(id)).filter((x) => x && x.kind === 'audio');
+  if (state.current !== cur) return;
+  if (!songs.length) { if (now) { audio.pause(); audio.currentTime = 0; } return; }
+  for (const s of songs) s.autoplay = true;
+  // Sigue desde la que suena: lo anterior queda atrás y el aleatorio no mezcla lo nuevo con lo viejo.
+  const i = state.queue.findIndex((x) => x.id === cur.id);
+  state.queue = [...state.queue.slice(Math.max(0, i - 50), i + 1), ...songs];
+  shuffleBag = [];
+  if ($('#shuffle').checked) { $('#shuffle').checked = false; syncMiniButtons(); }
+  peek = null;
+  if (now) playItem(songs[0]);
+}
+onAudio('timeupdate', () => {
+  const it = state.current;
+  if (!it || it.kind !== 'audio' || it.needsTranscode || repeat === 'one' || !isFinite(audio.duration)) return;
+  const left = audio.duration - audio.currentTime;
+  if (left < 30 && !nextAudioItem() && !(sleepTimer && sleepTimer.endOfSong)) autoplayMore(false);
+  if (sleepTimer && sleepTimer.endOfSong) return;
+  const xf = crossfadeSecs();
+  if (left <= xf + 15) preloadNext();
+  if (xf > 0 && left <= xf && left > 0.3 && preloaded && preloaded.item === nextAudioItem() && !fadingFrom && preloaded.el.readyState >= 3) startCrossfade(left);
+});
+onAudio('playing', () => { if (state.current && state.current.autoplay) $('#mini-artist').textContent = `Autoplay · ${$('#mini-artist').textContent.replace(/^Autoplay · /, '')}`; });
+
+// ---------- Ecualizador ----------
+// 10 bandas con Web Audio. Se arma solo la primera vez que se mueve (si nunca se usa, la música va directa).
+const EQ_BANDS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const EQ_PRESETS = {
+  Plano: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  'Más graves': [6, 5, 4, 2, 0, 0, 0, 0, 0, 0],
+  'Menos graves': [-6, -5, -4, -2, 0, 0, 0, 0, 0, 0],
+  'Más agudos': [0, 0, 0, 0, 0, 1, 2, 4, 5, 6],
+  Voces: [-2, -2, -1, 1, 3, 4, 3, 1, 0, -1],
+  Acústico: [4, 3, 2, 1, 1, 1, 2, 3, 3, 2],
+  Clásica: [4, 3, 2, 1, -1, -1, 0, 2, 3, 4],
+  Dance: [5, 6, 4, 0, 1, 2, 4, 4, 3, 0],
+  Electrónica: [4, 4, 1, 0, -2, 2, 1, 1, 4, 5],
+  'Hip-hop': [5, 4, 1, 3, -1, -1, 1, -1, 2, 3],
+  Jazz: [4, 3, 1, 2, -2, -2, 0, 1, 3, 4],
+  Latino: [4, 3, 0, 0, -1, -1, -1, 0, 3, 4],
+  Pop: [-1, -1, 0, 2, 4, 4, 2, 0, -1, -2],
+  Rock: [5, 4, 3, 1, -1, -1, 1, 3, 4, 5],
+  'Noche (volumen bajo)': [5, 4, 3, 1, 0, 0, 1, 2, 3, 4],
+};
+function eqGains() { try { const g = JSON.parse(localStorage.getItem('eq')); if (Array.isArray(g) && g.length === 10) return g.map(Number); } catch {} return EQ_PRESETS.Plano.slice(); }
+let audioCtx = null;
+let eqFilters = [];
+function buildAudioGraph() {
+  if (audioCtx) return;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  audioCtx = new Ctx();
+  eqFilters = EQ_BANDS.map((f, i) => {
+    const b = audioCtx.createBiquadFilter();
+    b.type = i === 0 ? 'lowshelf' : i === EQ_BANDS.length - 1 ? 'highshelf' : 'peaking';
+    b.frequency.value = f;
+    b.Q.value = 1.1;
+    return b;
+  });
+  for (let i = 0; i < eqFilters.length - 1; i++) eqFilters[i].connect(eqFilters[i + 1]);
+  eqFilters[eqFilters.length - 1].connect(audioCtx.destination);
+  for (const a of audioEls) {
+    a._gain = audioCtx.createGain();
+    audioCtx.createMediaElementSource(a).connect(a._gain);
+    a._gain.connect(eqFilters[0]);
+  }
+  applyVolume();
+}
+function resumeAudioGraph() { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {}); }
+function applyEq() {
+  const g = eqGains();
+  if (!audioCtx && g.every((x) => !x)) return;
+  buildAudioGraph();
+  if (!audioCtx) return;
+  resumeAudioGraph();
+  // Con mucho refuerzo se baja un poco todo para que no sature.
+  const pre = Math.pow(10, -Math.max(0, ...g) / 2 / 20);
+  eqFilters.forEach((b, i) => { b.gain.value = g[i]; });
+  for (const a of audioEls) if (a._gain) a._gainPre = pre;
+  applyVolume();
+}
+onAudio('play', resumeAudioGraph);
+
+// ---------- Temporizador para dormir ----------
+let sleepTimer = null; // { until } o { endOfSong: true }
+let sleepTick = null;
+function setSleep(minutes) {
+  clearInterval(sleepTick);
+  sleepTimer = minutes === 'song' ? { endOfSong: true } : minutes ? { until: Date.now() + minutes * 60000 } : null;
+  if (sleepTimer && sleepTimer.until) sleepTick = setInterval(() => { if (Date.now() >= sleepTimer.until) finishSleep(); else syncSleepButton(); }, 1000);
+  if (sleepTimer) dropPreload();
+  syncSleepButton();
+}
+// Baja el volumen poco a poco (10 s) y pausa, como Apple Music.
+function finishSleep() {
+  clearInterval(sleepTick);
+  sleepTimer = null;
+  syncSleepButton();
+  const el = audio;
+  if (el.paused) { video.pause(); return; }
+  let f = 1;
+  const t = setInterval(() => {
+    f -= 0.05;
+    el._fade = Math.max(0, f);
+    applyVolume();
+    if (f <= 0) { clearInterval(t); el.pause(); video.pause(); el._fade = 1; applyVolume(); }
+  }, 500);
+}
+function syncSleepButton() {
+  const b = $('#m-sleep');
+  if (!b) return;
+  b.classList.toggle('on', !!sleepTimer);
+  b.title = !sleepTimer ? 'Temporizador para dormir' : sleepTimer.endOfSong ? 'Se detiene al terminar la canción'
+    : `Se detiene en ${fmtTime((sleepTimer.until - Date.now()) / 1000)}`;
+}
+function openSleepDialog() {
+  const dlg = el('dialog', { class: 'radio-dialog sleep-dialog' });
+  const close = () => { dlg.close(); dlg.remove(); };
+  const opt = (label, v) => el('button', { class: 'secondary', onclick: () => { setSleep(v); close(); } }, label);
+  dlg.append(el('h3', {}, 'Temporizador para dormir'),
+    el('p', { class: 'card-sub' }, sleepTimer ? (sleepTimer.endOfSong ? 'Se detiene al terminar la canción.' : `La música se detiene en ${fmtTime((sleepTimer.until - Date.now()) / 1000)}.`) : 'La música baja poco a poco y se detiene sola.'),
+    el('div', { class: 'sleep-options' }, opt('5 minutos', 5), opt('15 minutos', 15), opt('30 minutos', 30), opt('45 minutos', 45), opt('1 hora', 60),
+      opt('Al terminar la canción', 'song'), sleepTimer ? opt('Apagar el temporizador', 0) : null),
+    el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Cerrar')));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+// ---------- Sonido: crossfade, autoplay y ecualizador ----------
+function openSoundDialog() {
+  const dlg = el('dialog', { class: 'radio-dialog sound-dialog' });
+  const close = () => { dlg.close(); dlg.remove(); };
+  const xfLabel = el('span', {});
+  const showXf = (v) => { xfLabel.textContent = Number(v) ? `${v} s` : 'Sin pausa'; };
+  const xf = el('input', { type: 'range', min: 0, max: 12, step: 1, value: crossfadeSecs(), 'aria-label': 'Crossfade',
+    oninput: (e) => { localStorage.setItem('crossfade', e.target.value); showXf(e.target.value); } });
+  showXf(crossfadeSecs());
+  const ap = el('input', { type: 'checkbox', checked: autoplayOn(), onchange: (e) => localStorage.setItem('autoplay', e.target.checked ? '1' : '0') });
+  const sliders = el('div', { class: 'eq-bands' });
+  const preset = el('select', { 'aria-label': 'Ajuste del ecualizador' });
+  const fill = () => {
+    const g = eqGains();
+    const name = Object.keys(EQ_PRESETS).find((k) => EQ_PRESETS[k].every((x, i) => x === g[i])) || 'Personalizado';
+    preset.replaceChildren(...[...Object.keys(EQ_PRESETS), ...(name === 'Personalizado' ? ['Personalizado'] : [])].map((k) => el('option', { value: k, selected: k === name }, k)));
+    sliders.replaceChildren(...EQ_BANDS.map((f, i) => el('label', { class: 'eq-band' },
+      el('input', { type: 'range', min: -12, max: 12, step: 1, value: g[i], orient: 'vertical', 'aria-label': `${f} Hz`,
+        oninput: (e) => { const x = eqGains(); x[i] = Number(e.target.value); localStorage.setItem('eq', JSON.stringify(x)); applyEq(); },
+        onchange: fill }),
+      el('span', {}, f >= 1000 ? `${f / 1000}k` : String(f)))));
+  };
+  preset.addEventListener('change', () => { if (EQ_PRESETS[preset.value]) { localStorage.setItem('eq', JSON.stringify(EQ_PRESETS[preset.value])); applyEq(); fill(); } });
+  fill();
+  dlg.append(el('h3', {}, 'Sonido'),
+    el('label', { class: 'sound-row' }, el('strong', {}, 'Crossfade'), xf, xfLabel),
+    el('p', { class: 'card-sub' }, 'Funde el final de una canción con el principio de la siguiente. En 0, las canciones van seguidas, sin pausa.'),
+    el('label', { class: 'sound-row' }, ap, el('strong', {}, 'Autoplay')),
+    el('p', { class: 'card-sub' }, 'Al terminar un álbum o una playlist, sigue sonando música parecida.'),
+    el('div', { class: 'sound-row' }, el('strong', {}, 'Ecualizador'), preset), sliders,
+    el('p', { class: 'card-sub' }, 'El ecualizador se guarda en este aparato. Con el ecualizador, el Dolby Atmos suena en estéreo.'),
+    el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Listo')));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+// ---------- Enviar a otro aparato (Chromecast en Chrome, AirPlay en Safari) ----------
+function castAvailable() { return !!(audio.remote || audio.webkitShowPlaybackTargetPicker); }
+function castPrompt() {
+  if (audio.webkitShowPlaybackTargetPicker) return audio.webkitShowPlaybackTargetPicker();
+  if (audio.remote) audio.remote.prompt().catch(() => {});
+}
+{
+  const right = $('.mini-right');
+  const btn = (id, title, text, fn) => el('button', { class: 'icon', id, title, onclick: fn }, text);
+  right.prepend(btn('m-sleep', 'Temporizador para dormir', '☾', openSleepDialog), btn('m-sound', 'Sonido: crossfade, autoplay y ecualizador', '🎚', openSoundDialog));
+  if (castAvailable()) $('#m-close').before(btn('m-cast', 'Enviar a otro aparato (Chromecast o AirPlay)', '📡', castPrompt));
+  applyEq();
+}
+
 function closePlayer() {
   saveProgress(true);
   endUpkeep();
   radioNow(null);
   $('#mini').classList.remove('live');
   $('.mini-live').hidden = true;
-  for (const m of [video, audio]) { m.pause(); m.removeAttribute('src'); m.load(); }
+  cancelFade();
+  dropPreload();
+  for (const m of [video, ...audioEls]) { m.pause(); m.removeAttribute('src'); m.load(); }
   state.current = null;
   $('#player').hidden = true;
   $('#mini').hidden = true;
@@ -2983,7 +3285,7 @@ function closePlayer() {
   render();
 }
 
-audio.addEventListener('ended', () => {
+onAudio('ended', () => {
   // Radio: si la emisora corta la señal, se vuelve a sintonizar.
   if (state.current && state.current.kind === 'radio') return radioRetry();
   if (repeat === 'one') { audio.currentTime = 0; audio.play(); } else step(1);

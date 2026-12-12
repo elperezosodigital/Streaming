@@ -79,6 +79,7 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
     // La letra se pide apenas cambia la canción: así el botón ya sabe si hay o no.
     LaunchedEffect(id, radio) { if (id != null && !radio) LyricsCache.load(api, id) }
     val lyricsMissing = id == null || LyricsCache.missing(id)
+    var showSound by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(colorFor(title).copy(alpha = 0.55f), CR.AzulNoche, CR.AzulNoche)))) {
         IconButton(onClick = onClose, modifier = Modifier.padding(8.dp)) { Icon(Icons.Filled.KeyboardArrowDown, "Cerrar") }
@@ -186,7 +187,15 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                 controls(true)
             }
         }
+        // Arriba a la derecha (como en el iPhone): temporizador para dormir y Sonido.
+        Row(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            SleepTimerButton(radio)
+            if (!radio) Box(Modifier.size(48.dp).tvFocusable(CircleShape, grow = 1.12f) { showSound = true }, Alignment.Center) {
+                Icon(Icons.Filled.Tune, "Sonido", Modifier.size(26.dp), tint = CR.Texto2)
+            }
+        }
     }
+    if (showSound) SoundDialog { showSound = false }
 }
 
 /** Lo que suena en la emisora (título ICY que manda la señal), o sus géneros si no manda nada. */
@@ -232,6 +241,11 @@ internal fun QueueList(player: Player, api: Api, tick: Int, modifier: Modifier) 
         if (upcoming.isEmpty()) Text("No hay más canciones en la fila.", color = CR.Texto2)
         LazyColumn {
             items(upcoming, key = { (i, m) -> "$i:${m.mediaId}" }) { (i, m) ->
+                if (m.mediaId == cr.ticovibes.app.Autoplay.startId) Row(Modifier.padding(top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.AllInclusive, null, tint = CR.Texto2)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Autoplay · música parecida", fontWeight = FontWeight.Bold)
+                }
                 Row(
                     Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { player.seekTo(i, 0L); player.play() }
                         .padding(vertical = 6.dp, horizontal = 4.dp),

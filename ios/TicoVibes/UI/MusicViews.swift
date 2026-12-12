@@ -509,6 +509,7 @@ struct MiniPlayer: View {
 struct NowPlayingView: View {
     @State private var scrub: Double?
     @State private var showQueue = false
+    @State private var showSound = false
     /// Letra a pantalla completa (como Apple Music). Queda abierta para las canciones que siguen.
     @AppStorage("showLyrics") private var showLyrics = false
     @Environment(\.dismiss) private var dismiss
@@ -525,7 +526,22 @@ struct NowPlayingView: View {
             LinearGradient(colors: [color(for: player.current?.albumName ?? "", pal).opacity(0.85), pal.bg],
                            startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 22) {
-                Capsule().fill(pal.fg.opacity(0.35)).frame(width: 40, height: 5).padding(.top, 8)
+                // Arriba: temporizador para dormir (luna) y Sonido (crossfade, autoplay y ecualizador).
+                ZStack {
+                    Capsule().fill(pal.fg.opacity(0.35)).frame(width: 40, height: 5)
+                    HStack {
+                        SleepTimerMenu()
+                        Spacer()
+                        if !player.isRadio {
+                            Button { showSound = true } label: {
+                                Image(systemName: "slider.vertical.3").font(.title3).foregroundStyle(pal.fg.opacity(0.7))
+                                    .frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel("Sonido")
+                        }
+                    }
+                }
+                .padding(.top, 2)
                 let lyricsMode = showLyrics && !showQueue && !player.isRadio && player.current != nil
                 if lyricsMode, let song = player.current {
                     // Arriba la carátula chiquita con el nombre; la letra ocupa el resto de la pantalla.
@@ -653,6 +669,12 @@ struct NowPlayingView: View {
             .frame(maxWidth: 620) // en iPad y Mac no se estira de lado a lado
         }
         .presentationDragIndicator(.hidden)
+        .sheet(isPresented: $showSound) {
+            NavigationStack {
+                SoundSettingsView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { showSound = false } } }
+            }
+        }
         .onChange(of: player.current == nil) { _, empty in if empty { dismiss() } }
         // La letra se pide apenas cambia la canción: así el botón ya sabe si hay o no.
         .task(id: player.current?.id) {
@@ -731,6 +753,14 @@ struct QueueList: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(player.queue.enumerated()), id: \.offset) { i, s in
+                        if i > player.index, i == player.autoplayStart {
+                            HStack(spacing: 6) {
+                                Image(systemName: "infinity")
+                                Text("Autoplay · música parecida").font(.headline)
+                                Spacer()
+                            }
+                            .padding(.top, 14).padding(.bottom, 4)
+                        }
                         if i > player.index {
                             Button { player.jump(to: i) } label: { SongRow(song: s, showArt: true).padding(.vertical, 6) }
                                 .buttonStyle(.plain)
