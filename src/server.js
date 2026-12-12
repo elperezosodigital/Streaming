@@ -47,6 +47,7 @@ const ninos = require('./ninos');
 const { EmbeddedSubs } = require('./subtitulos');
 const { Fondo } = require('./fondo');
 const recursos = require('./recursos');
+const { SaludDiscos } = require('./discos');
 const zlib = require('zlib');
 
 // ---------- Configuración ----------
@@ -80,6 +81,8 @@ function loadConfig() {
       ['amzn1.ask.skill.3414e1f4-23b8-4b67-9f0d-6859b784f990'], // la skill "Tico Vibes" de Hernan
     // Tarjeta gráfica para convertir: "auto", "none", "h264_nvenc", "h264_qsv" o "h264_amf".
     hwaccel: process.env.HWACCEL || cfg.hwaccel || 'auto',
+    // smartctl (smartmontools) para leer la salud SMART de discos por USB; si no se pone, se busca solo.
+    smartctl: process.env.SMARTCTL_PATH || cfg.smartctl || '',
     // Aquí se guardan miniaturas, etiquetas leídas y el minuto donde quedaste.
     dataDir: path.resolve(root, process.env.DATA_DIR || cfg.dataDir || 'data'),
     // Radio en vivo: "radio": false la apaga (p. ej. el server demo para la revisión de Apple).
@@ -181,6 +184,9 @@ fondo.busy = () => {
 };
 audioAnalysis.fondo = marcas.fondo = trickplay.fondo = embeddedSubs.fondo = fondo;
 const cpu = new recursos.CpuSampler();
+// Salud de los discos: espacio y SMART, con avisos por correo a los administradores (src/discos.js; solo lee).
+const saludDiscos = new SaludDiscos({ dataDir: config.dataDir, mail, users, publicUrl: config.publicUrl, smartctl: config.smartctl });
+const revisarDiscos = () => saludDiscos.check(recursos.disks(library, config.dataDir)).catch((err) => console.error('[discos]', err.message));
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
 
@@ -1447,10 +1453,11 @@ async function handle(req, res, { publicMode = false } = {}) {
   // Recursos: procesador, memoria, discos y lo que TicoVibes hace de fondo; con un botón para pausar lo de fondo.
   if (p === '/api/admin/recursos' && req.method === 'GET') {
     const k = karaoke.summary(library);
+    if (!saludDiscos.last && !saludDiscos.checking) revisarDiscos();
     return sendJSON(res, 200, {
       cpu: { ...cpu.read(), threads: os.cpus().length, model: (os.cpus()[0] || {}).model || '' },
       memory: recursos.memory(), disks: recursos.disks(library, config.dataDir), uptime: Math.round(process.uptime()),
-      fondo: fondo.status(),
+      fondo: fondo.status(), salud: saludDiscos.status(),
       now: {
         watching: Date.now() - activity.videoLast < 90000, streams: activity.open,
         converting: hls.jobs.size + activity.transcoding, encoder: caps.encoderLabel || null,
@@ -1465,6 +1472,11 @@ async function handle(req, res, { publicMode = false } = {}) {
         { key: 'descargas', name: 'Descargas para ver sin internet', pending: Object.values(downloads.jobs.all()).filter((j) => j.status === 'queued').length, current: downloads.current ? 'preparando' : null, urgent: true },
       ],
     });
+  }
+  // Revisar los discos ahora (espacio y salud), sin esperar la revisión de cada hora.
+  if (p === '/api/admin/discos/revisar' && req.method === 'POST') {
+    await saludDiscos.check(recursos.disks(library, config.dataDir));
+    return sendJSON(res, 200, saludDiscos.status());
   }
   if (p === '/api/admin/recursos' && req.method === 'POST') {
     const body = await readBody(req);
@@ -1842,6 +1854,9 @@ async function main() {
   karaoke.start(library); // separa solo lo que alguien pide con el micrófono
   console.log(`Karaoke: ${karaoke.available ? 'Demucs listo' : 'no instalado (scripts\\windows\\instalar-karaoke.ps1)'}.`);
   snapshotDisks();
+  // Discos: primera revisión al minuto de arrancar y después cada hora.
+  setTimeout(revisarDiscos, 60000).unref();
+  setInterval(revisarDiscos, 3600 * 1000).unref();
   androidUpdates.start(); // App de Android: revisa GitHub cada hora y baja la versión nueva
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
 
