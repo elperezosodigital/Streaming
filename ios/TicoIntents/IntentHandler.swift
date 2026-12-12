@@ -22,7 +22,7 @@ final class IntentHandler: INExtension, INPlayMediaIntentHandling {
 
     func resolveMediaItems(for intent: INPlayMediaIntent) async -> [INPlayMediaMediaItemResolutionResult] {
         guard let catalog = SiriCatalog.load() else {
-            return [INPlayMediaMediaItemResolutionResult(mediaItemResolutionResult: .unsupported(forReason: .loginRequired))]
+            return [INPlayMediaMediaItemResolutionResult.unsupported(forReason: .loginRequired)]
         }
         let s = intent.mediaSearch
         let term = s?.mediaName ?? s?.artistName ?? s?.albumName ?? ""
@@ -33,7 +33,7 @@ final class IntentHandler: INExtension, INPlayMediaIntentHandling {
         var hits = catalog.search(term, kind: s.map { kind($0.mediaType) } ?? nil, artist: s?.mediaName != nil ? s?.artistName : nil)
         if hits.isEmpty, s?.mediaType != .unknown { hits = catalog.search(term) }
         guard let first = hits.first else {
-            return [INPlayMediaMediaItemResolutionResult(mediaItemResolutionResult: .unsupported(forReason: .unsupportedMediaType))]
+            return [INPlayMediaMediaItemResolutionResult.unsupported(forReason: .unsupportedMediaType)]
         }
         return [.success(with: item(first))]
     }
