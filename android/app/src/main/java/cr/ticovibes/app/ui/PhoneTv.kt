@@ -132,6 +132,7 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
             val like = all.filter { it.key != seen.key && it.genres.any { x -> x in seen.genres } }.take(15)
             if (like.isEmpty()) null else seen to like
         }
+        val cols = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp / 132).coerceIn(2, 8)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
             item { PhoneHero(hero, api, prefs, nav, hero.key in myList) { toggle(hero) } }
             if (continuing.isNotEmpty()) item {
@@ -162,6 +163,19 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
             genres.take(6).forEach { gn ->
                 val list = all.filter { gn in it.genres }
                 if (list.size >= 2) posterRow(gn, list, api, nav)
+            }
+            // Todo el catálogo de la A a la Z (se perdió en el rediseño: antes era «Todas las películas / series»). Igual que iPhone.
+            if (which != null) {
+                item(key = "todas") { SectionTitle(if (which) "Todas las series" else "Todas las películas") }
+                val az = all.sortedBy { it.name.lowercase() }
+                items(az.chunked(cols), key = { "az" + it.first().key }) { row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { t ->
+                            Box(Modifier.weight(1f)) { MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 124.dp) { t.open(nav) } }
+                        }
+                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
             }
         }
     }

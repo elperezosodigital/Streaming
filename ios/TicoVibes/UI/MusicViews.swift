@@ -39,6 +39,7 @@ struct MusicHomeView: View {
         let q = query.trimmingCharacters(in: .whitespaces)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if q.isEmpty { ConnectionBanner().padding(.bottom, 8) }
                 if !q.isEmpty {
                     MusicSearchResults(query: q, library: scope == .mine ? mine : lib,
                                        onArtist: { keepQuery = query; openArtist = ArtistRef(name: $0) },
@@ -83,6 +84,8 @@ struct MusicHomeView: View {
         }
         .navigationDestination(item: $openArtist) { ArtistView(name: $0.name) }
         .navigationDestination(item: $openAlbum) { AlbumView(album: $0) }
+        // Bajar para actualizar (lo tenían Explorar y Biblioteca; se perdió en el rediseño).
+        .refreshable { await app.refresh() }
         .hidesMiniPlayerAtBottom()
         .navigationTitle("Música")
         .profileButton()

@@ -50,6 +50,7 @@ struct TVTabView: View {
         let q = query.trimmingCharacters(in: .whitespaces)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                ConnectionBanner()
                 if !q.isEmpty {
                     let found = all.filter { $0.name.localizedStandardContains(q) }.sorted { $0.name < $1.name }
                     if found.isEmpty {
@@ -186,6 +187,12 @@ struct TVTabView: View {
                 let list = all.filter { $0.genres.contains(g) }
                 if list.count >= 2 { posterRow(g, list) }
             }
+            // Todo el catálogo de la A a la Z (se perdió en el rediseño: antes era «Todas las películas / series»).
+            if which != nil {
+                Text(which == true ? "Todas las series" : "Todas las películas").font(.title2.weight(.bold)).foregroundStyle(pal.fg)
+                    .padding(.horizontal).padding(.top, 6)
+                grid(all.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+            }
         }
     }
 
@@ -304,5 +311,19 @@ struct TitleLink<Label: View>: View {
     @ViewBuilder var label: Label
     var body: some View {
         if let m = title.movie { NavigationLink(value: m) { label } } else if let s = title.show { NavigationLink(value: s) { label } }
+    }
+}
+
+/// Aviso arriba cuando no se pudo hablar con el server (estaba en la vieja Biblioteca y se perdió en el rediseño).
+struct ConnectionBanner: View {
+    var body: some View {
+        let app = AppModel.shared
+        if let error = app.errorMessage {
+            Label(error, systemImage: "wifi.exclamationmark")
+                .font(.callout).foregroundStyle(app.palette.fg)
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(app.palette.panel, in: RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal)
+        }
     }
 }

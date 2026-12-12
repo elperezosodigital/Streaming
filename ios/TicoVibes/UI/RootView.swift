@@ -27,7 +27,7 @@ struct MainTabs: View {
         let app = AppModel.shared
         TabView(selection: $tab) {
             Tab("TV", systemImage: "tv", value: 3) {
-                NavigationStack(path: $tvPath) { TVTabView() }.withMiniPlayer()
+                TabStack(path: $tvPath) { TVTabView() }.withMiniPlayer()
             }
             if app.radioEnabled {
                 Tab("Radio", systemImage: "dot.radiowaves.left.and.right", value: 0) {
@@ -35,7 +35,7 @@ struct MainTabs: View {
                 }
             }
             Tab("Música", systemImage: "music.note.house.fill", value: 2) {
-                NavigationStack(path: $libPath) { MusicHomeView().libraryDestinations() }.withMiniPlayer()
+                TabStack(path: $libPath) { MusicHomeView().libraryDestinations() }.withMiniPlayer()
             }
         }
         .tabViewStyle(.sidebarAdaptable)
@@ -58,6 +58,26 @@ struct MainTabs: View {
         .task { await app.refresh() }
         #if DEBUG
         .task { await ScreenshotMode.route(tab: $tab, path: $libPath, tvPath: $tvPath) }
+        #endif
+    }
+}
+
+/// La pila de cada pestaña. SIN path: en iOS 26 una NavigationStack(path:) dentro de una pestaña no deja que la
+/// barra se encoja al bajar (tabBarMinimizeBehavior no hace nada; Apple Developer Forums 799604). Eso fue lo que
+/// rompió la barra en el rediseño TV · Radio · Música. El path solo se usa en las capturas (DEBUG) para abrir pantallas.
+struct TabStack<Content: View>: View {
+    @Binding var path: NavigationPath
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        #if DEBUG
+        if ScreenshotMode.screen != nil {
+            NavigationStack(path: $path) { content() }
+        } else {
+            NavigationStack { content() }
+        }
+        #else
+        NavigationStack { content() }
         #endif
     }
 }
