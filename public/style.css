@@ -654,3 +654,6 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 .tv-form .form-error { color: #ff6b6b; min-height: 1em; }
 .tv-form .dialog-actions button[type=submit] { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 16px; }
 .tv-note { margin-top: 18px; }
+.tv-section .music-head { margin-bottom: 0; }
+.tv-sub { font-size: .95rem; color: var(--muted, #9aa); margin: 10px 0 6px; font-weight: 600; }
+.radio-title { margin-top: 26px; }

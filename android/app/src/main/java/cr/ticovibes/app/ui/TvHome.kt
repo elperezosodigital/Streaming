@@ -44,7 +44,7 @@ import cr.ticovibes.app.data.Show
  * Fire TV con diseño tipo Netflix (2026-12-12, pedido de Hernan; solo en la tele, el celular sigue igual):
  * barra arriba con Buscar, Inicio, Series, Películas, Música y Mi lista, y la foto para Perfil.
  * Inicio junta películas y series (cada una con su etiqueta); Series y Películas muestran solo lo suyo
- * con un filtro de género. Música tiene Escuchar ahora, Mi biblioteca y Radio.
+ * con un filtro de género. Música tiene Escuchar ahora y Mi biblioteca; En vivo junta la TV y la radio.
  */
 
 enum class TvTab(val label: String) { Buscar(""), Inicio("Inicio"), Series("Series"), Peliculas("Películas"), EnVivo("En vivo"), Musica("Música"), MiLista("Mi lista"), Perfil("") }
@@ -116,7 +116,6 @@ fun TvHome(
     LaunchedEffect(api.baseUrl, api.authHeader) { explore = runCatching { api.explore() }.getOrNull() }
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
-    val channels = rememberTvChannels(api)
     var verJuntos by remember { mutableStateOf(false) }
     if (verJuntos) VerJuntosDialog { verJuntos = false }
     val me = cr.ticovibes.app.data.UserProfile(prefs.userId, prefs.userName, null, null, prefs.isAdmin, false, prefs.avatar.ifBlank { null })
@@ -128,7 +127,7 @@ fun TvHome(
             when {
                 tab == TvTab.Perfil -> Box(Modifier.padding(horizontal = 24.dp)) { settings() }
                 tab == TvTab.Musica -> TvMusic(music, library, lib, api, prefs, nav)
-                tab == TvTab.EnVivo -> LiveTvGrid(api, channels.orEmpty(), tv = true, topPadding = 8.dp)
+                tab == TvTab.EnVivo -> Box(Modifier.padding(horizontal = 24.dp)) { RadioTab(api) } // TV en vivo + radio
                 library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 lib == null -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(error ?: "No se pudo cargar la biblioteca", color = MaterialTheme.colorScheme.error)
@@ -147,7 +146,7 @@ fun TvHome(
             Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                 FlagStripe(Modifier.width(34.dp), height = 5.dp)
                 Spacer(Modifier.width(22.dp))
-                TvTab.entries.filter { it != TvTab.Perfil && (it != TvTab.EnVivo || !channels.isNullOrEmpty()) }.forEach { t ->
+                TvTab.entries.filter { it != TvTab.Perfil }.forEach { t ->
                     val on = t == tab
                     Row(
                         (if (t == TvTab.Inicio) Modifier.focusRequester(first) else Modifier)
@@ -446,11 +445,11 @@ private fun TvMusic(musicLib: @Composable () -> Unit, library: Library?, videoLi
     var sec by rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
         Row(Modifier.padding(bottom = 4.dp)) {
-            listOf("Escuchar ahora", "Mi biblioteca", "Radio").forEachIndexed { i, l -> UnderlineTab(l, sec == i) { sec = i } }
+            // La radio se mudó a «En vivo» en la barra de arriba (junto con la TV).
+            listOf("Escuchar ahora", "Mi biblioteca").forEachIndexed { i, l -> UnderlineTab(l, sec == i) { sec = i } }
         }
         Box(Modifier.fillMaxSize()) {
             when {
-                sec == 2 -> RadioTab(api)
                 library == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 sec == 1 -> musicLib()
                 else -> ExploreTab(library, videoLib ?: library, api, prefs, nav, cr.ticovibes.app.MyMusic.songs, musicOnly = true)
