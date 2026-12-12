@@ -1781,6 +1781,7 @@ async function main() {
     radio.ffmpeg = true;
     downloads.next();
     console.log(`ffmpeg encontrado. Conversión con: ${caps.encoderLabel}${caps.decoder ? `, decodifica en la GPU (${caps.decoder})` : caps.hwaccel ? ', decodifica con el procesador' : ''}${caps.tonemap ? ', HDR a SDR disponible' : ''}${caps.qsvFull ? `, Quick Sync de punta a punta${caps.qsvTonemap ? ' (HDR en la GPU)' : ''}` : ''}.`);
+    for (const e of caps.qsvErrors) console.log(`[quick sync] No funcionó ${e}`);
   } else {
     console.log('ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...) y sin elegir calidad.');
   }

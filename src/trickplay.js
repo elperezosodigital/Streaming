@@ -33,7 +33,10 @@ function trickArgs(file, info, out, height, sheet = 0) {
   }
   filters.push('format=yuvj420p', `tile=${COLS}x${ROWS}`);
   const seek = sheet > 0 ? ['-ss', String(sheet * SHEET_SECS)] : [];
-  return ['-v', 'error', '-nostdin', '-y', '-skip_frame', 'nokey', '-threads', '2', ...seek, '-t', String(SHEET_SECS), '-i', file,
+  // Decodificar en la GPU (si hay): un cuadro clave 4K HEVC cuesta mucho al procesador. Si la GPU no puede con
+  // ese archivo, ffmpeg sigue solo con el procesador.
+  const hw = caps.decoder ? ['-hwaccel', caps.decoder] : [];
+  return ['-v', 'error', '-nostdin', '-y', '-skip_frame', 'nokey', '-threads', '2', ...hw, ...seek, '-t', String(SHEET_SECS), '-i', file,
     '-an', '-sn', '-dn', '-map', '0:v:0', '-vf', filters.join(','), '-q:v', '6', '-frames:v', '1', '-update', '1', out];
 }
 
