@@ -367,3 +367,87 @@ test('Alexa por usuario: el código une un Echo a un perfil y "continuar viendo"
   await fetch(`${base}/api/me/alexa`, { method: 'DELETE', headers: mama });
   assert.strictEqual((await play('amzn1.ask.account.MAMA')).episode, 2, 'desvinculado vuelve al perfil de voz');
 });
+
+// ---------- Alexa: entender nombres mal oídos, colas, siguiente/anterior ----------
+const voz = require('../src/voz-buscar');
+
+test('voz: entiende nombres como los escribe Alexa', () => {
+  let n = 0;
+  const mk = (o) => ({ id: String(++n).padStart(16, '0'), kind: 'audio', ...o });
+  const items = [
+    mk({ title: 'Tití Me Preguntó', artist: 'Bad Bunny', album: 'Un Verano Sin Ti', folder: 'Bad Bunny / Un Verano Sin Ti', track: 5 }),
+    mk({ title: 'Me Porto Bonito', artist: 'Bad Bunny, Chencho Corleone', album: 'Un Verano Sin Ti', folder: 'Bad Bunny / Un Verano Sin Ti', track: 3 }),
+    mk({ title: 'Levitating', artist: 'Dua Lipa', album: 'Future Nostalgia', folder: 'Dua Lipa / Future Nostalgia' }),
+    mk({ title: 'Shape of You', artist: 'Ed Sheeran', album: 'Divide', folder: 'Ed Sheeran / Divide' }),
+    mk({ title: 'Yellow', artist: 'Coldplay', album: 'Parachutes', folder: 'Coldplay / Parachutes' }),
+    mk({ title: 'Thriller', artist: 'Michael Jackson', album: 'Thriller', folder: 'Michael Jackson / Thriller', track: 4 }),
+    mk({ title: 'Billie Jean', artist: 'Michael Jackson', album: 'Thriller', folder: 'Michael Jackson / Thriller', track: 6 }),
+    mk({ kind: 'video', title: 'Shrek 2', year: 2004 }),
+  ];
+  const m = new Map(items.map((i) => [i.id, i]));
+  const r = (q) => { const x = voz.resolve(m, { q, prefer: 'audio' }); return x && `${x.match.type}:${x.match.name}`; };
+  assert.strictEqual(r('música de bad boni'), 'artist:Bad Bunny');
+  assert.strictEqual(r('dualipa'), 'artist:Dua Lipa');
+  assert.strictEqual(r('ed chiran'), 'artist:Ed Sheeran');
+  assert.strictEqual(r('col plei'), 'artist:Coldplay');
+  assert.strictEqual(r('titi me pregunto'), 'song:Tití Me Preguntó');
+  assert.strictEqual(r('pon levitating de dua lipa'), 'song:Levitating');
+  assert.strictEqual(r('pon el álbum thriller'), 'album:Thriller');
+  assert.strictEqual(r('la canción thriller'), 'song:Thriller');
+  assert.strictEqual(r('shrek dos'), 'movie:Shrek 2');
+  assert.strictEqual(r('pon matrix'), null);
+  // El álbum va en orden; una canción sigue con el resto de su álbum.
+  const album = voz.resolve(m, { q: 'el disco un verano sin ti' });
+  assert.deepStrictEqual(voz.queueFor(album).map((i) => i.title), ['Me Porto Bonito', 'Tití Me Preguntó']);
+  assert.deepStrictEqual(voz.queueFor(voz.resolve(m, { q: 'thriller de michael jackson' })).map((i) => i.title), ['Thriller', 'Billie Jean']);
+  // Alexa ya separó las partes (intención de música).
+  assert.strictEqual(voz.resolve(m, { song: 'levitating', artist: 'dua lipa' }).match.name, 'Levitating');
+  assert.strictEqual(voz.resolve(m, { artist: 'bad boni' }).match.name, 'Bad Bunny');
+});
+
+test('Alexa: "música de Malpaís" arma una cola con siguiente y anterior', async () => {
+  const post = (body) => fetch(`${vbase}/api/voice/play`, { method: 'POST', headers: bearer, body: JSON.stringify(body) });
+  const r = await (await post({ q: 'pon música de malpais en orden', here: true })).json();
+  assert.strictEqual(r.count, 3);
+  assert.match(r.token, /^[a-f0-9]{16}\.[a-f0-9]{8}$/);
+  assert.match(r.say, /música de Malpais/);
+  const n1 = await (await fetch(`${vbase}/api/voice/next/${r.token}`, { headers: bearer })).json();
+  assert.notStrictEqual(n1.id, r.id);
+  assert.ok(n1.token.endsWith(r.token.split('.')[1]), 'sigue en la misma cola');
+  const back = await (await fetch(`${vbase}/api/voice/prev/${n1.token}`, { headers: bearer })).json();
+  assert.strictEqual(back.id, r.id);
+  assert.strictEqual((await fetch(`${vbase}/api/voice/prev/${r.token}`, { headers: bearer })).status, 404);
+  // La intención de música manda las partes por separado.
+  const s = await (await post({ song: 'rapsodia', artist: 'malpais', here: true })).json();
+  assert.strictEqual(s.title, 'Rapsodia');
+  // Un nombre en la casilla equivocada igual se encuentra.
+  const wrong = await (await post({ artist: 'contramarea', here: true })).json();
+  assert.strictEqual(wrong.title, 'Contramarea');
+  // Lo que no existe no suena por casualidad.
+  assert.strictEqual((await post({ q: 'pon matrix', here: true })).status, 404);
+});
+
+test('Alexa: retomar un FLAC sin copia lista empieza en el punto exacto (MP3 en vivo)', async () => {
+  const song = (await (await fetch(`${vbase}/api/voice/search?q=rapsodia`, { headers: bearer })).json()).results[0];
+  const link = await (await fetch(`${vbase}/api/voice/link/${song.id}?offset=95000`, { headers: bearer })).json();
+  assert.match(link.url, /&stereo=1&alexa=1&live=1&t=95$/);
+  assert.strictEqual(link.offset, 0);
+  const mp3 = (await (await fetch(`${vbase}/api/voice/search?q=contramarea`, { headers: bearer })).json()).results[0];
+  const l2 = await (await fetch(`${vbase}/api/voice/link/${mp3.id}?offset=95000`, { headers: bearer })).json();
+  assert.strictEqual(l2.offset, 95000, 'el MP3 se adelanta normal');
+  const retry = await (await fetch(`${vbase}/api/voice/link/${mp3.id}r?offset=1000&retry=1`, { headers: bearer })).json();
+  assert.match(retry.url, /&live=1&t=1$/);
+});
+
+test('Alexa: historial de lo que oyó y modelo con los nombres de la biblioteca (solo admin)', async () => {
+  await fetch(`${vbase}/api/voice/log`, { method: 'POST', headers: bearer, body: JSON.stringify({ event: 'fallo', heard: 'x', error: 'MEDIA_ERROR' }) });
+  const hist = await (await fetch(`${base}/api/admin/voz`, { headers: basic })).json();
+  assert.ok(hist.some((x) => x.event === 'fallo'));
+  assert.ok(hist.some((x) => x.heard === 'pon música de malpais en orden'));
+  assert.strictEqual((await fetch(`${vbase}/api/admin/voz`, { headers: basic })).status, 404, 'no desde internet');
+  const model = await (await fetch(`${base}/api/admin/alexa-modelo?idioma=es-MX`, { headers: basic })).json();
+  const types = Object.fromEntries(model.interactionModel.languageModel.types.map((t) => [t.name, t.values.map((v) => v.name.value)]));
+  assert.ok(types.ARTISTA.includes('Malpais'));
+  assert.ok(types.CANCION.includes('Contramarea'));
+  assert.ok(types.DISPOSITIVO.length);
+});

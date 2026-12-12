@@ -37,7 +37,7 @@ function api(path, body) {
     const req = lib.request(url, {
       method: body ? 'POST' : 'GET',
       headers,
-      timeout: 6000, // Alexa espera máximo ~8 s
+      timeout: 6500, // Alexa espera máximo ~8 s
     }, (res) => {
       let text = '';
       res.setEncoding('utf8');
@@ -55,9 +55,21 @@ function api(path, body) {
   });
 }
 
+// Valor de una casilla. Si Alexa lo reconoció como un nombre de tu biblioteca (modelo generado
+// desde TicoVibes), usamos el nombre bien escrito en vez de lo que oyó.
 function slot(request, name) {
   const s = request.intent && request.intent.slots && request.intent.slots[name];
-  return s && s.value ? s.value : '';
+  if (!s || !s.value) return '';
+  const auth = (s.resolutions && s.resolutions.resolutionsPerAuthority) || [];
+  for (const a of auth) {
+    if (a.status && a.status.code === 'ER_SUCCESS_MATCH' && a.values && a.values[0]) return a.values[0].value.name;
+  }
+  return s.value;
+}
+
+// Le cuenta a TicoVibes qué oyó Alexa y qué pasó: se ve en Perfil → Alexa → «Lo que oyó Alexa».
+function report(entry) {
+  return api('/api/voice/log', entry).catch(() => {});
 }
 
 function audioState(event) {
@@ -87,31 +99,36 @@ function echoHasMusic(event) {
   return !!a.token && ['PLAYING', 'PAUSED', 'STOPPED', 'BUFFER_UNDERRUN'].includes(a.playerActivity);
 }
 
-function playDirective(song, behavior = 'REPLACE_ALL', offset = 0, previousToken) {
-  const stream = { url: song.url, token: song.id, offsetInMilliseconds: offset };
+// El token de cada canción es "<id>" o "<id>.<cola>": así el servidor sabe qué sigue.
+function playDirective(song, behavior = 'REPLACE_ALL', previousToken, tokenOverride) {
+  const stream = { url: song.url, token: tokenOverride || song.token || song.id, offsetInMilliseconds: song.offset || 0 };
   if (behavior === 'ENQUEUE') stream.expectedPreviousToken = previousToken;
   return {
     type: 'AudioPlayer.Play',
     playBehavior: behavior,
-    audioItem: { stream, metadata: { title: song.title, subtitle: song.folder || 'TicoVibes' } },
+    audioItem: { stream, metadata: { title: song.title, subtitle: song.artist || song.folder || 'TicoVibes' } },
   };
 }
 
 // ---------- Intenciones ----------
-async function play(event, query) {
-  if (!query) return say('¿Qué quieres escuchar o ver?', { end: false, reprompt: 'Dime una canción, álbum, película o serie.' });
+async function play(event, query, fields = {}) {
+  const asked = query || [fields.song, fields.album, fields.artist].filter(Boolean).join(' de ');
+  if (!asked) return say('¿Qué quieres escuchar o ver?', { end: false, reprompt: 'Dime un artista, una canción, un álbum, una película o una serie.' });
 
-  const { status, data } = await api('/api/voice/play', { q: query, here: supportsAudio(event), alexaUser: alexaUser(event) });
-  if (status === 404) return say(data.speech || `No encontré ${query}.`);
+  const { status, data } = await api('/api/voice/play', { q: query || undefined, ...fields, here: supportsAudio(event), alexaUser: alexaUser(event) });
+  if (status === 404) {
+    // No cerramos: así se puede repetir sin volver a decir "Alexa, pídele a tico vibes…".
+    return say(`${data.speech || `No encontré ${asked}.`} ¿Lo dices de otra forma?`, { end: false, reprompt: 'Dime el nombre del artista, la canción o el álbum.' });
+  }
   if (status !== 200) return say('No pude hablar con TicoVibes. Revisa que el servidor esté encendido.');
 
   if (data.device) return say(data.speech); // se mandó a un reproductor (tele, navegador)
 
   if (data.kind === 'audio' && supportsAudio(event)) {
-    return say(`Poniendo ${data.title}.`, { directives: [playDirective(data)] });
+    return say(`Poniendo ${data.say || data.title}.`, { directives: [playDirective(data)] });
   }
-  if (data.kind === 'audio') return say(`Encontré ${data.title}, pero este dispositivo no reproduce música.`);
-  return say(`Encontré ${data.title}. Para verlo, abre TicoVibes en la tele o en el navegador y activa el control remoto.`);
+  if (data.kind === 'audio') return say(`Encontré ${data.say || data.title}, pero este dispositivo no reproduce música.`);
+  return say(`Encontré ${data.say || data.title}. Para verlo, abre TicoVibes en la tele o en el navegador y activa el control remoto.`);
 }
 
 async function control(event, action, device) {
@@ -120,20 +137,28 @@ async function control(event, action, device) {
     const a = audioState(event);
     if (action === 'pause' || action === 'stop') return say('', { directives: [{ type: 'AudioPlayer.Stop' }] });
     if (action === 'resume') {
-      const { status, data } = await api(`/api/voice/link/${a.token}`);
+      const { status, data } = await api(`/api/voice/link/${a.token}?offset=${a.offsetInMilliseconds || 0}`);
       if (status !== 200) return say('No pude retomar la canción.');
-      return say('', { directives: [playDirective(data, 'REPLACE_ALL', a.offsetInMilliseconds || 0)] });
+      return say('', { directives: [playDirective(data, 'REPLACE_ALL', undefined, a.token)] });
     }
-    if (action === 'next') {
-      const { status, data } = await api(`/api/voice/next/${a.token}`);
-      if (status !== 200) return say('Esa era la última del álbum.');
+    if (action === 'next' || action === 'previous') {
+      const { status, data } = await api(`/api/voice/${action === 'next' ? 'next' : 'prev'}/${a.token}`);
+      if (status !== 200) return say(action === 'next' ? 'Esa era la última.' : 'Esta es la primera.');
       return say('', { directives: [playDirective(data)] });
     }
-    if (action === 'previous') return say('Por ahora solo puedo pasar a la siguiente.');
   }
   const { status, data } = await api('/api/voice/control', { action, device: device || undefined });
   if (status === 200) return say(action === 'pause' ? 'Pausado.' : 'Listo.');
   return say(data.speech || 'No pude hacerlo.');
+}
+
+// "¿Qué canción es esta?"
+async function nowPlaying(event) {
+  const a = audioState(event);
+  if (!a.token) return say('Ahora no está sonando nada de TicoVibes en este dispositivo.');
+  const { status, data } = await api(`/api/voice/link/${a.token}`);
+  if (status !== 200) return say('No sé cuál es.');
+  return say(data.artist ? `Es ${data.title}, de ${data.artist}.` : `Es ${data.title}.`);
 }
 
 async function devices() {
@@ -147,9 +172,19 @@ async function devices() {
 async function audioEvent(request) {
   if (request.type === 'AudioPlayer.PlaybackNearlyFinished' && request.token) {
     const { status, data } = await api(`/api/voice/next/${request.token}`);
-    if (status === 200) return say('', { directives: [playDirective(data, 'ENQUEUE', 0, request.token)] });
+    if (status === 200) return say('', { directives: [playDirective(data, 'ENQUEUE', request.token)] });
   }
-  return empty(); // PlaybackStarted, Finished, Stopped, Failed: no se responde nada.
+  if (request.type === 'AudioPlayer.PlaybackFailed' && request.token) {
+    const err = request.error || {};
+    await report({ event: 'fallo', heard: request.token, error: `${err.type || ''} ${err.message || ''}`.trim() });
+    // Un reintento, convirtiendo en vivo a MP3. El token termina en "r" para no reintentar sin fin.
+    if (!/r$/.test(request.token)) {
+      const offset = (request.currentPlaybackState && request.currentPlaybackState.offsetInMilliseconds) || 0;
+      const { status, data } = await api(`/api/voice/link/${request.token}?offset=${offset}&retry=1`);
+      if (status === 200) return say('', { directives: [playDirective(data, 'REPLACE_ALL', undefined, `${request.token}r`)] });
+    }
+  }
+  return empty(); // PlaybackStarted, Finished, Stopped: no se responde nada.
 }
 
 // ---------- Entrada ----------
@@ -180,6 +215,11 @@ exports.handler = async (event) => {
     const device = slot(request, 'dispositivo');
     switch (request.intent.name) {
       case 'PonerIntent': return await play(event, slot(request, 'consulta'));
+      case 'PonerMusicaIntent':
+        return await play(event, '', { artist: slot(request, 'artista') || undefined, album: slot(request, 'album') || undefined,
+          song: slot(request, 'cancion') || undefined });
+      case 'AnteriorIntent': return await control(event, 'previous', device);
+      case 'QueSuenaIntent': return await nowPlaying(event);
       case 'PausarIntent':
       case 'AMAZON.PauseIntent': return await control(event, 'pause', device);
       case 'SeguirIntent':
@@ -191,8 +231,9 @@ exports.handler = async (event) => {
       case 'DispositivosIntent': return await devices();
       case 'VincularIntent': return await link(event, slot(request, 'codigo'));
       case 'AMAZON.HelpIntent':
-        return say('Puedes decir: pon música de Malpaís; pon Lost temporada dos capítulo tres en la sala; pausa; ' +
-          'siguiente; o qué pantallas están conectadas. ¿Qué quieres?', { end: false, reprompt: '¿Qué quieres escuchar o ver?' });
+        return say('Puedes decir: pon música de Malpaís; pon el álbum Uno; pon Contramarea de Malpaís; ' +
+          'pon Lost temporada dos capítulo tres en la sala; siguiente; anterior; o qué canción es esta. ¿Qué quieres?',
+        { end: false, reprompt: '¿Qué quieres escuchar o ver?' });
       case 'AMAZON.CancelIntent':
       case 'AMAZON.StopIntent':
         if (echoHasMusic(event)) return say('', { directives: [{ type: 'AudioPlayer.Stop' }] });
@@ -202,7 +243,9 @@ exports.handler = async (event) => {
         return say('Eso todavía no lo sé hacer.');
       case 'AMAZON.FallbackIntent':
       default:
-        return say('No entendí. Prueba con: pon y el nombre de la canción o la película.', { end: false, reprompt: '¿Qué quieres?' });
+        await report({ event: 'no entendió', heard: '' });
+        return say('No entendí. Dime, por ejemplo: pon música de Malpaís, o pon la canción Contramarea.',
+          { end: false, reprompt: '¿Qué quieres escuchar?' });
     }
   } catch (err) {
     console.error(err);

@@ -10,8 +10,8 @@ Una skill propia, privada (solo para tu cuenta), que corre gratis en Amazon como
 
 Qué pasa con cada pedido:
 
-- **Música**: suena en el mismo Echo, con pausa, seguir y siguiente, y al terminar una canción
-  sigue con la próxima del álbum. Si dices "…en la sala", va a ese reproductor.
+- **Música**: suena en el mismo Echo, con pausa, seguir, siguiente y anterior. Un artista suena completo
+  en aleatorio; un álbum, en orden; una canción sigue con la próxima de su álbum. Si dices "…en la sala", va a ese reproductor.
   Alexa solo reproduce MP3/AAC: los FLAC, OGG o Atmos se mandan como copia AAC estéreo (necesita ffmpeg).
 - **Películas y series**: van al reproductor de TicoVibes abierto (Fire TV, navegador con 📡).
   "…en la sala" elige cuál. El video nunca sale por internet, así que no se abre en el Echo Show.
@@ -57,5 +57,24 @@ Opcional y más seguro: copia el **Skill ID** (amzn1.ask.skill…) y ponlo en `s
 - "No pude hablar con TicoVibes": la PC está apagada, TicoVibes no corre, o el túnel está caído
   (`Get-ScheduledTask 'TicoVibes Cloudflare'` en la PC; en Cloudflare el túnel debe verse Healthy).
 - "Token inválido": el token de `config.js` no coincide con `voiceToken` del servidor.
-- Alexa no entiende un título raro: di "pon la película …" o pídelo por partes. Si un nombre
-  falla mucho, avísame y agrego sinónimos.
+- Alexa no entiende un título raro: mira **Perfil → Alexa → Lo que oyó Alexa** (solo administrador) para ver
+  qué escribió Alexa y qué hizo TicoVibes. Casi siempre se arregla bajando el modelo con tu biblioteca (abajo).
+
+## Que Alexa entienda mejor tu música
+
+1. Entra a TicoVibes en casa como administrador → **Perfil → Alexa** → elige el idioma de tus Echo y toca
+   **Bajar modelo de Alexa**. Trae los artistas, álbumes y canciones de tu biblioteca.
+2. Consola de Alexa → **Build → Interaction Model → JSON Editor**: borra todo, pega ese archivo, **Save** y **Build skill**.
+3. Repítelo cuando agregues mucha música nueva.
+
+Aunque no lo hagas, TicoVibes ya tolera los errores típicos de Alexa ("bad boni" → Bad Bunny, "dualipa" → Dua Lipa).
+
+Frases que funcionan bien (con "Alexa, pídele a tico vibes…" o dentro de la skill):
+
+- "…música de Malpaís" (todas sus canciones, en aleatorio; "…en orden" para el orden de los álbumes)
+- "…el álbum Uno" / "…el disco Uno de Malpaís" (el álbum completo, en orden)
+- "…la canción Contramarea" / "…Contramarea de Malpaís" (esa canción y sigue con su álbum)
+- Mientras suena en el Echo: "Alexa, siguiente", "Alexa, anterior", "Alexa, pausa", "Alexa, continúa",
+  "Alexa, pídele a tico vibes qué canción es esta".
+- Las órdenes sueltas ("Alexa, siguiente") solo llegan a TicoVibes si la música de TicoVibes está sonando
+  (o en pausa) en ese Echo. Para la tele o el navegador di "Alexa, dile a tico vibes siguiente en la sala".

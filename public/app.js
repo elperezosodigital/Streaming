@@ -2003,7 +2003,29 @@ async function renderAlexaLink(main) {
   box.append(el('h2', { class: 'row-title' }, 'Alexa'),
     el('p', { class: 'card-sub' }, 'Vincula tu Echo para que use tu perfil: al pedirle una serie, sigue donde tú ibas.'),
     status, el('div', { class: 'toolbar' }, getCode, unlink), codeArea);
+  if (state.me && state.me.isAdmin && !state.publicMode) box.append(...alexaAdminTools());
   main.append(box);
+}
+
+// Solo admin: bajar el modelo de Alexa con los nombres de la biblioteca y ver qué ha oído Alexa.
+function alexaAdminTools() {
+  const idioma = el('select', {}, ...['es-US', 'es-MX', 'es-ES'].map((v) => el('option', { value: v }, v)));
+  const bajar = el('button', { onclick: () => { location.href = `/api/admin/alexa-modelo?idioma=${idioma.value}`; } }, 'Bajar modelo de Alexa');
+  const list = el('div', { class: 'voz-historial' });
+  const ver = el('button', { onclick: async () => {
+    const rows = await fetch('/api/admin/voz').then((r) => (r.ok ? r.json() : [])).catch(() => []);
+    if (!rows.length) { list.replaceChildren(el('p', { class: 'card-sub' }, 'Todavía no hay nada.')); return; }
+    list.replaceChildren(...rows.slice(0, 40).map((x) => el('p', { class: 'card-sub' },
+      `${new Date(x.at).toLocaleString('es-CR', { dateStyle: 'short', timeStyle: 'short' })} · `,
+      el('strong', {}, x.event === 'fallo' ? 'No pudo sonar' : x.event === 'no entendió' ? 'No entendió la frase' : `«${x.heard || ''}»`),
+      ` → ${x.error || x.result || ''}`)));
+  } }, 'Lo que oyó Alexa');
+  return [
+    el('h3', {}, 'Que Alexa entienda mejor (administrador)'),
+    el('p', { class: 'card-sub' }, 'El modelo trae los artistas, álbumes y canciones de tu biblioteca. Pégalo en la consola de Alexa ' +
+      '(Build → Interaction Model → JSON Editor), toca Save y Build. Repítelo cuando agregues mucha música.'),
+    el('div', { class: 'toolbar' }, idioma, bajar, ver), list,
+  ];
 }
 
 // ---------- Usuarios (solo administrador) ----------

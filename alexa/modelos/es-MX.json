@@ -16,21 +16,92 @@
             "ponme {consulta}",
             "ponga {consulta}",
             "que ponga {consulta}",
+            "que me ponga {consulta}",
+            "y pon {consulta}",
             "reproduce {consulta}",
             "reproduzca {consulta}",
+            "que reproduzca {consulta}",
+            "pon a sonar {consulta}",
+            "toca {consulta}",
+            "que toque {consulta}",
             "quiero ver {consulta}",
+            "quiero escuchar {consulta}",
+            "quiero oír {consulta}",
+            "escuchar {consulta}",
+            "ver {consulta}",
+            "poner {consulta}",
+            "busca {consulta}",
+            "búscame {consulta}",
             "pon la película {consulta}",
             "pon la serie {consulta}",
-            "busca {consulta}",
-            "poner {consulta}",
-            "ver {consulta}",
-            "que reproduzca {consulta}",
-            "pon música de {consulta}",
-            "pon canciones de {consulta}",
-            "quiero escuchar {consulta}",
-            "pon el álbum {consulta}",
-            "pon la canción {consulta}",
-            "escuchar {consulta}"
+            "la película {consulta}",
+            "la serie {consulta}",
+            "me pones {consulta}",
+            "me pone {consulta}",
+            "puedes poner {consulta}",
+            "a ver {consulta}",
+            "dale play a {consulta}",
+            "play {consulta}"
+          ]
+        },
+        {
+          "name": "PonerMusicaIntent",
+          "slots": [
+            {
+              "name": "artista",
+              "type": "ARTISTA"
+            },
+            {
+              "name": "album",
+              "type": "ALBUM"
+            },
+            {
+              "name": "cancion",
+              "type": "CANCION"
+            }
+          ],
+          "samples": [
+            "pon música de {artista}",
+            "ponme música de {artista}",
+            "que ponga música de {artista}",
+            "reproduce música de {artista}",
+            "música de {artista}",
+            "pon canciones de {artista}",
+            "canciones de {artista}",
+            "pon algo de {artista}",
+            "algo de {artista}",
+            "pon a {artista}",
+            "que ponga a {artista}",
+            "quiero escuchar a {artista}",
+            "quiero escuchar música de {artista}",
+            "pon lo mejor de {artista}",
+            "pon éxitos de {artista}",
+            "pon {artista}",
+            "pon el álbum {album}",
+            "ponme el álbum {album}",
+            "que ponga el álbum {album}",
+            "el álbum {album}",
+            "pon el disco {album}",
+            "el disco {album}",
+            "reproduce el álbum {album}",
+            "pon el álbum {album} de {artista}",
+            "el álbum {album} de {artista}",
+            "pon el disco {album} de {artista}",
+            "pon la canción {cancion}",
+            "ponme la canción {cancion}",
+            "que ponga la canción {cancion}",
+            "la canción {cancion}",
+            "reproduce la canción {cancion}",
+            "pon la canción {cancion} de {artista}",
+            "la canción {cancion} de {artista}",
+            "pon {cancion} de {artista}",
+            "ponme {cancion} de {artista}",
+            "que ponga {cancion} de {artista}",
+            "reproduce {cancion} de {artista}",
+            "quiero escuchar {cancion} de {artista}",
+            "{cancion} de {artista}",
+            "pon {cancion}",
+            "pon el tema {cancion}"
           ]
         },
         {
@@ -48,7 +119,12 @@
             "pausa la {dispositivo}",
             "pausa el {dispositivo}",
             "que pause",
-            "que pause la {dispositivo}"
+            "que pause la {dispositivo}",
+            "pausa la música",
+            "pon pausa",
+            "que pause la música",
+            "para la música",
+            "detén la música"
           ]
         },
         {
@@ -66,7 +142,12 @@
             "sigue en {dispositivo}",
             "continúa en la {dispositivo}",
             "que siga",
-            "que continúe"
+            "que continúe",
+            "sigue con la música",
+            "continúa la música",
+            "dale play",
+            "reanuda la música",
+            "quita la pausa"
           ]
         },
         {
@@ -83,7 +164,37 @@
             "el siguiente",
             "pon el siguiente capítulo",
             "siguiente en {dispositivo}",
-            "que ponga el siguiente"
+            "que ponga el siguiente",
+            "siguiente canción",
+            "la siguiente",
+            "pasa la canción",
+            "pasa a la siguiente",
+            "salta esta",
+            "salta esta canción",
+            "otra canción",
+            "cambia de canción",
+            "la que sigue"
+          ]
+        },
+        {
+          "name": "AnteriorIntent",
+          "slots": [
+            {
+              "name": "dispositivo",
+              "type": "DISPOSITIVO"
+            }
+          ],
+          "samples": [
+            "anterior",
+            "la anterior",
+            "canción anterior",
+            "la canción anterior",
+            "pon la anterior",
+            "regresa a la anterior",
+            "vuelve a la anterior",
+            "atrás",
+            "capítulo anterior",
+            "anterior en {dispositivo}"
           ]
         },
         {
@@ -100,7 +211,9 @@
             "quita la película",
             "apaga el video",
             "detén {dispositivo}",
-            "quita el video de la {dispositivo}"
+            "quita el video de la {dispositivo}",
+            "quita la música",
+            "apaga la música"
           ]
         },
         {
@@ -111,6 +224,20 @@
             "qué dispositivos hay",
             "dónde puedo ver",
             "qué reproductores están abiertos"
+          ]
+        },
+        {
+          "name": "QueSuenaIntent",
+          "slots": [],
+          "samples": [
+            "qué canción es esta",
+            "qué canción es",
+            "qué está sonando",
+            "qué suena",
+            "quién canta",
+            "quién canta esta canción",
+            "cómo se llama esta canción",
+            "qué es esto"
           ]
         },
         {
@@ -244,6 +371,126 @@
                   "tablet",
                   "tableta"
                 ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ARTISTA",
+          "values": [
+            {
+              "name": {
+                "value": "Malpaís"
+              }
+            },
+            {
+              "name": {
+                "value": "Bad Bunny"
+              }
+            },
+            {
+              "name": {
+                "value": "Dua Lipa"
+              }
+            },
+            {
+              "name": {
+                "value": "Ed Sheeran"
+              }
+            },
+            {
+              "name": {
+                "value": "Coldplay"
+              }
+            },
+            {
+              "name": {
+                "value": "Shakira"
+              }
+            },
+            {
+              "name": {
+                "value": "Karol G"
+              }
+            },
+            {
+              "name": {
+                "value": "Editus"
+              }
+            },
+            {
+              "name": {
+                "value": "Debi Nova"
+              }
+            },
+            {
+              "name": {
+                "value": "Gandhi"
+              }
+            }
+          ]
+        },
+        {
+          "name": "ALBUM",
+          "values": [
+            {
+              "name": {
+                "value": "Uno"
+              }
+            },
+            {
+              "name": {
+                "value": "Un Verano Sin Ti"
+              }
+            },
+            {
+              "name": {
+                "value": "Future Nostalgia"
+              }
+            },
+            {
+              "name": {
+                "value": "Parachutes"
+              }
+            },
+            {
+              "name": {
+                "value": "Thriller"
+              }
+            }
+          ]
+        },
+        {
+          "name": "CANCION",
+          "values": [
+            {
+              "name": {
+                "value": "Contramarea"
+              }
+            },
+            {
+              "name": {
+                "value": "Historia de un amor"
+              }
+            },
+            {
+              "name": {
+                "value": "Me Porto Bonito"
+              }
+            },
+            {
+              "name": {
+                "value": "Levitating"
+              }
+            },
+            {
+              "name": {
+                "value": "Yellow"
+              }
+            },
+            {
+              "name": {
+                "value": "Billie Jean"
               }
             }
           ]

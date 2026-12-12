@@ -3,12 +3,13 @@
 //
 // Rutas (todas bajo /api/voice/, protegidas con un token propio):
 //   GET  /api/voice/search?q=shrek            -> mejores coincidencias
-//   POST /api/voice/play     {q|id, device?, here?} -> busca y manda "reproducir" a un reproductor
-//                                              (here: la música se queda en quien pregunta, ej. el Echo)
+//   POST /api/voice/play     {q|id|artist|album|song, device?, here?} -> entiende lo pedido (voz-buscar.js)
+//                                              y lo manda a un reproductor (here: la música se queda en el Echo)
 //   POST /api/voice/control  {action, device?} pause | resume | stop | next | previous
 //   GET  /api/voice/devices                   -> reproductores conectados ahora
-//   GET  /api/voice/link/:id                  -> enlace firmado y temporal al archivo
-//   GET  /api/voice/next/:id                  -> siguiente canción del álbum (cola de Alexa)
+//   GET  /api/voice/link/:token?offset=ms     -> enlace firmado y temporal al archivo (token = id o id.cola)
+//   GET  /api/voice/next/:token, /prev/:token -> siguiente / anterior de la cola o del álbum (Alexa)
+//   POST /api/voice/log                       -> la skill avisa qué oyó y qué falló (historial para el admin)
 //   POST /api/voice/link-account {code, alexaUser} -> une un Echo (usuario de Alexa) a un perfil de TicoVibes
 //   (play acepta alexaUser: "continuar viendo" usa el perfil vinculado a ese Echo)
 // Reproductores:
@@ -20,6 +21,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const voz = require('./voz-buscar');
 
 // ---------- Búsqueda tolerante (sin tildes, mayúsculas ni puntuación) ----------
 const NUM_WORDS = {
@@ -138,11 +140,46 @@ function nextEpisode(items, showId, progressOf) {
 }
 
 function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl, progressOf = () => null, defaultUser = () => null,
-  alexaUser = () => null, linkAlexa = () => null }) {
+  alexaUser = () => null, linkAlexa = () => null, stereoReady = () => true, prepareStereo = () => {}, log = () => {} }) {
   const signKey = secret || crypto.randomBytes(32).toString('hex');
   const players = new Map(); // nombre -> Set de respuestas SSE abiertas
   const lastPlayed = new Map(); // nombre -> id
   const deviceUser = new Map(); // nombre -> id del perfil que abrió ese reproductor
+  // Colas de Alexa: "música de Malpaís" pone todas sus canciones. El token de cada canción en el Echo
+  // es "<id>.<cola>", así "siguiente" y "anterior" saben por dónde va. Viven en memoria: si el
+  // servidor se reinicia, se sigue con el álbum de la canción.
+  const queues = new Map(); // id de cola -> [ids]
+  function newQueue(ids) {
+    const qid = crypto.randomBytes(4).toString('hex');
+    queues.set(qid, ids);
+    if (queues.size > 300) queues.delete(queues.keys().next().value);
+    return qid;
+  }
+  function parseToken(tok) {
+    const m = /^([a-f0-9]{16})(?:\.([a-f0-9]{8}))?(r)?$/.exec(String(tok || ''));
+    return m ? { id: m[1], qid: m[2] || null, retried: !!m[3] } : null;
+  }
+  // Canción que está "delta" lugares de la actual (1 = siguiente, -1 = anterior).
+  function neighbor(tok, delta) {
+    const t = parseToken(tok);
+    const cur = t && library.items.get(t.id);
+    if (!cur || cur.kind !== 'audio') return null;
+    const q = t.qid && queues.get(t.qid);
+    if (q) {
+      const i = q.indexOf(cur.id);
+      const id = i >= 0 ? q[i + delta] : null;
+      const item = id && library.items.get(id);
+      return item ? { item, qid: t.qid } : null;
+    }
+    const album = [...library.items.values()].filter((i) => i.kind === 'audio' && i.folder === cur.folder).sort(voz.trackOrder);
+    const item = album[album.findIndex((i) => i.id === cur.id) + delta];
+    return item ? { item, qid: null } : null;
+  }
+  // Deja listas de antemano las copias que Alexa necesita (FLAC, Atmos…), una tras otra.
+  function warm(list) {
+    const pending = list.filter((it) => it && it.kind === 'audio' && !alexaNative(it) && !stereoReady(it)).slice(0, 3);
+    pending.reduce((p, it) => p.then(() => prepareStereo(it)).catch(() => {}), Promise.resolve());
+  }
 
   function safeEqual(a, b) {
     const x = Buffer.from(String(a));
@@ -180,8 +217,22 @@ function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl
       return `${proto}://${req.headers.host}${path}`;
     }
     // Alexa solo reproduce MP3/AAC: lo demás (flac, ogg, Atmos) va como copia AAC estéreo.
-    const alexaOk = ['mp3', 'm4a', 'aac', 'mp4'].includes(String(item.ext || '').toLowerCase()) && !item.atmos;
-    return absolute(req, path) + (alexaOk ? '' : '&stereo=1&alexa=1');
+    return absolute(req, path) + (alexaNative(item) ? '' : '&stereo=1&alexa=1');
+  }
+
+  function alexaNative(item) {
+    return ['mp3', 'm4a', 'aac', 'mp4'].includes(String(item.ext || '').toLowerCase()) && !item.atmos;
+  }
+
+  // Enlace para el Echo empezando en "offsetMs". Si la copia AAC aún no está, el MP3 en vivo no se
+  // puede adelantar: se le pide al servidor que empiece ya en ese punto (&t=) y el Echo arranca en 0.
+  // (Antes, "Alexa, continúa" con un FLAC recién pedido fallaba y había que decirlo dos veces.)
+  function alexaLink(req, item, offsetMs = 0, retry = false) {
+    const url = linkFor(req, item);
+    if (item.kind !== 'audio') return { url, offset: offsetMs };
+    if (retry && alexaNative(item)) return { url: `${url}&stereo=1&alexa=1&live=1${offsetMs ? `&t=${Math.floor(offsetMs / 1000)}` : ''}`, offset: 0 };
+    if (alexaNative(item) || (stereoReady(item) && !retry)) return { url, offset: offsetMs };
+    return { url: `${url}${offsetMs ? `&live=1&t=${Math.floor(offsetMs / 1000)}` : ''}`, offset: 0 };
   }
 
   function absolute(req, path) {
@@ -268,25 +319,37 @@ function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl
       return true;
     }
 
-    m = /^\/api\/voice\/link\/([a-f0-9]{16})$/.exec(p);
+    // Enlace de una canción del Echo (token "<id>" o "<id>.<cola>"). ?offset=ms para retomar.
+    m = /^\/api\/voice\/link\/([a-f0-9.r]{16,26})$/.exec(p);
     if (m && req.method === 'GET') {
-      const item = library.items.get(m[1]);
+      const t = parseToken(m[1]);
+      const item = t && library.items.get(t.id);
       if (!item) { send(res, 404, { error: 'No existe' }); return true; }
-      send(res, 200, { ...pub(item), url: linkFor(req, item), mime: item.needsTranscode ? 'video/mp4' : item.mime });
+      const { url: link, offset } = alexaLink(req, item, Number(url.searchParams.get('offset')) || 0, !!url.searchParams.get('retry'));
+      send(res, 200, { ...pub(item), token: m[1], url: link, offset, mime: item.needsTranscode ? 'video/mp4' : item.mime,
+        artist: item.kind === 'audio' ? voz.artistOf(item) || undefined : undefined });
       return true;
     }
 
-    // Siguiente canción del mismo álbum/carpeta (para la cola de Alexa).
-    m = /^\/api\/voice\/next\/([a-f0-9]{16})$/.exec(p);
+    // Siguiente / anterior de la cola (o del álbum) para el Echo.
+    m = /^\/api\/voice\/(next|prev)\/([a-f0-9.r]{16,26})$/.exec(p);
     if (m && req.method === 'GET') {
-      const cur = library.items.get(m[1]);
-      if (!cur || cur.kind !== 'audio') { send(res, 404, { error: 'No existe' }); return true; }
-      const album = items.filter((i) => i.kind === 'audio' && i.folder === cur.folder)
-        .sort((a, b) => ((a.disc || 0) - (b.disc || 0)) || ((a.track || 0) - (b.track || 0)) ||
-          String(a.file).localeCompare(String(b.file), 'es', { numeric: true }));
-      const next = album[album.findIndex((i) => i.id === cur.id) + 1];
-      if (!next) { send(res, 404, { error: 'Fin del álbum' }); return true; }
-      send(res, 200, { ...pub(next), url: linkFor(req, next), mime: next.mime });
+      const found = neighbor(m[2], m[1] === 'next' ? 1 : -1);
+      if (!found) { send(res, 404, { error: m[1] === 'next' ? 'Fin de la cola' : 'Es la primera' }); return true; }
+      const next = found.item;
+      const q = found.qid && queues.get(found.qid);
+      if (q) warm(q.slice(q.indexOf(next.id) + 1, q.indexOf(next.id) + 3));
+      const { url: link, offset } = alexaLink(req, next, 0);
+      send(res, 200, { ...pub(next), token: found.qid ? `${next.id}.${found.qid}` : next.id, url: link, offset, mime: next.mime,
+        artist: voz.artistOf(next) || undefined });
+      return true;
+    }
+
+    // La skill avisa lo que oyó y cómo terminó (para ver qué falla). Solo se guarda, no hace nada.
+    if (p === '/api/voice/log' && req.method === 'POST') {
+      const body = await readBody(req);
+      log({ via: 'alexa', ...Object.fromEntries(Object.entries(body).slice(0, 12).map(([k, v]) => [k, String(v).slice(0, 300)])) });
+      send(res, 200, { ok: true });
       return true;
     }
 
@@ -312,9 +375,42 @@ function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl
       }
       let item = body.id ? library.items.get(String(body.id)) : null;
       let t = 0;
+      let queue = null;
+      let what = null;
+      const asked = body.q || [body.song, body.album, body.artist].filter(Boolean).join(' de ');
+      if (!item && (body.q || body.artist || body.album || body.song) && !(body.q && parseEpisode(body.q))) {
+        // Entender qué se pidió: artista, álbum, canción, película o serie (tolera errores de Alexa).
+        const found = voz.resolve(library.items, { q: body.q, artist: body.artist, album: body.album, song: body.song,
+          prefer: body.here ? 'audio' : undefined });
+        if (found && (!body.kind || (body.kind === 'audio') === ['artist', 'album', 'song'].includes(found.match.type))) {
+          const e = found.match;
+          what = e;
+          if (['artist', 'album', 'song'].includes(e.type)) {
+            queue = voz.queueFor(found).slice(0, 500);
+            item = queue[0];
+          } else if (e.type === 'show') {
+            const target = pickDevice(body.device);
+            const userId = alexaUser(body.alexaUser) || (target && body.device !== 'none' && deviceUser.get(target)) || defaultUser();
+            const next = nextEpisode(items, e.showId, (id) => progressOf(id, userId));
+            if (next) ({ item, t } = next);
+            else item = e.item;
+          } else item = e.item;
+        } else if (!found && !body.q && (body.artist || body.album || body.song)) {
+          // Alexa pudo poner el nombre en la casilla equivocada ("pon Shrek" como artista): se busca en todo.
+          const again = voz.resolve(library.items, { q: asked, prefer: body.here ? 'audio' : undefined });
+          if (again) {
+            what = again.match;
+            if (['artist', 'album', 'song'].includes(what.type)) { queue = voz.queueFor(again).slice(0, 500); item = queue[0]; } else if (what.type === 'show') {
+              const next = nextEpisode(items, what.showId, (id) => progressOf(id, alexaUser(body.alexaUser) || defaultUser()));
+              item = next ? next.item : what.item; t = next ? next.t : 0;
+            } else item = what.item;
+          }
+        }
+      }
       if (!item && body.q) {
+        // Temporada y capítulo, o algo que lo anterior no encontró: búsqueda por palabras.
         const [best] = search(items, body.q, { kind: body.kind });
-        item = best && best.item;
+        if (best && (parseEpisode(body.q) || best.score >= 1)) item = best.item;
         // Pidió la serie, no un capítulo: seguimos donde iba.
         if (item && item.showId && !parseEpisode(body.q)) {
           // El "Continuar viendo" es del perfil abierto en ese reproductor, o del perfil de voz.
@@ -328,20 +424,29 @@ function createVoice({ library, token, secret, streamItem, publicUrl, privateUrl
           }
         }
       }
-      if (!item) { send(res, 404, { error: 'No encontré nada con ese nombre', speech: `No encontré ${body.q || 'eso'} en tu biblioteca.` }); return true; }
-      const link = linkFor(req, item);
+      if (!item) {
+        log({ via: body.here ? 'alexa' : 'voz', heard: asked, result: 'no encontrado' });
+        send(res, 404, { error: 'No encontré nada con ese nombre', speech: `No encontré ${(body.q ? voz.parseRequest(body.q).text : asked) || 'eso'} en tu biblioteca.` });
+        return true;
+      }
       // Alexa pide "aquí" para la música: suena en el Echo salvo que se nombre un reproductor.
       const keepHere = body.here && item.kind === 'audio' && !body.device;
       const device = keepHere ? null : pickDevice(body.device);
       let sentTo = null;
       if (device && body.device !== 'none') {
-        broadcast(device, { action: 'play', id: item.id, title: item.title, t });
+        broadcast(device, { action: 'play', id: item.id, title: item.title, t, queue: queue ? queue.map((i) => i.id) : undefined });
         lastPlayed.set(device, item.id);
         sentTo = device;
       }
-      const name = spoken(item);
+      let token = item.id;
+      if (queue && queue.length > 1) token = `${item.id}.${newQueue(queue.map((i) => i.id))}`;
+      if (keepHere) warm(queue || [item]);
+      const { url: link, offset } = keepHere ? alexaLink(req, item, 0) : { url: linkFor(req, item), offset: 0 };
+      const name = what && ['artist', 'album', 'song'].includes(what.type) ? voz.describe(what) : spoken(item);
       const speech = sentTo ? `Poniendo ${name} en ${sentTo}.` : `Encontré ${name}.`;
-      send(res, 200, { ...pub(item), t, device: sentTo, url: link, speech });
+      log({ via: body.here ? 'alexa' : 'voz', heard: asked, result: name, type: what ? what.type : item.kind, device: sentTo || undefined });
+      send(res, 200, { ...pub(item), t, device: sentTo, url: link, offset, token, say: name, speech,
+        artist: item.kind === 'audio' ? voz.artistOf(item) || undefined : undefined, count: queue ? queue.length : 1 });
       return true;
     }
 
