@@ -113,6 +113,15 @@ struct Api {
         let _: UserProfile = try await send("/api/me", method: "PUT", body: ["video": p.dict])
     }
 
+    // MARK: Me gusta, recomendaciones y tráileres (Netflix 2/3)
+    func ratings() async throws -> [String: Int] { try await get("/api/me/ratings") }
+    /// 1 me gusta, 2 me encanta, -1 no es para mí, 0 quitar.
+    func rate(_ id: String, _ value: Int) async throws -> [String: Int] {
+        try await send("/api/me/ratings/\(id)", method: "PUT", body: ["value": value])
+    }
+    func recommendations() async throws -> [RecRow] { (try await get("/api/me/recommendations") as RecsResponse).rows }
+    func trailerURL(_ id: String) -> URL { url("/trailer/\(id)") }
+
     /// Miniaturas al adelantar de una película o episodio (si la PC ya las hizo).
     func trickplay(_ id: String) async -> TrickplayInfo? { try? await get("/api/trickplay/\(id)") }
     func trickplaySheet(_ id: String, _ n: Int) -> URL { url("/trickplay/\(id)/\(n).jpg") }

@@ -76,6 +76,19 @@ final class AppModel {
         Task { try? await a.saveVideoPrefs(p) }
     }
 
+    /// Me gusta / no es para mí (id de película o serie -> 1, 2 o -1) y filas recomendadas.
+    var ratings: [String: Int] = [:]
+    var recommendations: [RecRow] = []
+    func rate(_ id: String, _ value: Int) {
+        let next = ratings[id] == value ? 0 : value
+        if next == 0 { ratings[id] = nil } else { ratings[id] = next }
+        let a = api
+        Task { @MainActor in
+            if let r = try? await a.rate(id, next) { ratings = r }
+            if let rows = try? await a.recommendations() { recommendations = rows }
+        }
+    }
+
     var preferredQuality: VideoQuality {
         didSet { ud.set(preferredQuality.rawValue, forKey: "quality") }
     }
@@ -265,6 +278,10 @@ final class AppModel {
                 ud.set(try? JSONEncoder().encode(p), forKey: "videoPrefs")
             }
             if let mine = try? await api.myMusic() { mySongs = mine }
+            if !away {
+                if let r = try? await api.ratings() { ratings = r }
+                if let rows = try? await api.recommendations() { recommendations = rows }
+            }
             if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
             await JamClient.shared.resume()
             HomePodSiri.saveCatalog() // «Oye Siri, pon … en TicoVibes» en el HomePod

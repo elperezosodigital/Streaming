@@ -39,11 +39,17 @@ struct MediaItem: Codable, Identifiable, Hashable {
     let credits: Double?
     /// Idiomas del audio que trae el archivo (solo si hay más de uno).
     let audioTracks: [AudioTrackInfo]?
+    /// Películas: edad recomendada, tráiler (archivo propio o YouTube), reparto y director.
+    let age: Int?
+    let trailerKey: String?
+    let trailerExt: String?
+    let cast: [String]?
+    let director: String?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
              season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
-             audioCodec, channels, atmos, size, intro, credits, audioTracks
+             audioCodec, channels, atmos, size, intro, credits, audioTracks, age, trailerKey, trailerExt, cast, director
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -84,6 +90,11 @@ struct MediaItem: Codable, Identifiable, Hashable {
         intro = c.lenient(.intro)
         credits = c.number(.credits)
         audioTracks = c.lenient(.audioTracks)
+        age = c.int(.age)
+        trailerKey = c.lenient(.trailerKey)
+        trailerExt = c.lenient(.trailerExt)
+        cast = c.lenient(.cast)
+        director = c.lenient(.director)
     }
 
     /// La intro, si el servidor sabe dónde está.
@@ -179,7 +190,16 @@ struct VideoPrefs: Codable, Equatable {
 }
 
 /// Lo de la persona que viene con la biblioteca.
-struct MeInfo: Codable { let video: VideoPrefs? }
+struct MeInfo: Codable { let video: VideoPrefs?; let kids: Int? }
+
+/// Filas de recomendaciones del servidor: «Recomendado para ti» y «Porque viste…».
+struct RecRow: Codable, Hashable {
+    struct Ref: Codable, Hashable { let type: String; let id: String }
+    let kind: String
+    let title: String
+    let titles: [Ref]
+}
+struct RecsResponse: Codable { let rows: [RecRow] }
 
 /// Miniaturas al adelantar: hojas de cols x rows fotos, una cada «interval» segundos.
 struct TrickplayInfo: Codable {
@@ -201,8 +221,11 @@ struct ShowInfo: Codable, Identifiable, Hashable {
     let genres: [String]?
     let rating: Double?
     let backdrop: String?
+    let age: Int?
+    let trailerKey: String?
+    let cast: [String]?
 
-    enum CodingKeys: String, CodingKey { case id, name, year, plot, genres, rating, backdrop }
+    enum CodingKeys: String, CodingKey { case id, name, year, plot, genres, rating, backdrop, age, trailerKey, cast }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -213,6 +236,9 @@ struct ShowInfo: Codable, Identifiable, Hashable {
         genres = c.lenient(.genres)
         rating = c.number(.rating)
         backdrop = c.lenient(.backdrop)
+        age = c.int(.age)
+        trailerKey = c.lenient(.trailerKey)
+        cast = c.lenient(.cast)
     }
 }
 
@@ -268,6 +294,7 @@ extension MediaItem {
         season = nil; episode = nil; artist = s.tagline; albumArtist = nil; album = "Radio en vivo"; track = nil; disc = nil
         subtitles = nil; genres = s.tags; rating = nil; backdrop = s.logo; width = nil; height = nil; hdr = nil
         audioCodec = nil; channels = nil; atmos = nil; size = nil; intro = nil; credits = nil; audioTracks = nil
+        age = nil; trailerKey = nil; trailerExt = nil; cast = nil; director = nil
     }
     var isRadio: Bool { kind == "radio" }
     var stationId: String { id.hasPrefix("radio:") ? String(id.dropFirst(6)) : id }
@@ -340,6 +367,9 @@ struct Show: Identifiable, Hashable {
     let plot: String?
     let genres: [String]
     let rating: Double?
+    var age: Int? = nil
+    var trailerKey: String? = nil
+    var cast: [String] = []
     let episodes: [MediaItem]
 
     var seasons: [Int] { Array(Set(episodes.compactMap { $0.season })).sorted() }
@@ -392,7 +422,7 @@ struct Library {
             .map { id, eps in
                 let i = info[id]
                 return Show(id: id, name: i?.name ?? eps[0].showName ?? "Serie", year: i?.year, plot: i?.plot,
-                            genres: i?.genres ?? [], rating: i?.rating,
+                            genres: i?.genres ?? [], rating: i?.rating, age: i?.age, trailerKey: i?.trailerKey, cast: i?.cast ?? [],
                             episodes: eps.sorted { (($0.season ?? 0), ($0.episode ?? 0)) < (($1.season ?? 0), ($1.episode ?? 0)) })
             }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -435,6 +465,8 @@ struct UserProfile: Codable, Identifiable, Hashable {
     let theme: String?
     let isAdmin: Bool?
     let hasPin: Bool?
+    /// Perfil infantil: edad máxima (7, 12 o 16); 0 o nil = adulto.
+    var kids: Int? = nil
     /// Foto de perfil: ruta relativa (/api/users/<id>/avatar?v=…) o nil.
     let avatar: String?
 }

@@ -208,7 +208,7 @@ struct ProfilePhotoSection: View {
                     if busy { ProgressView().tint(.white) }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(user.isAdmin == true ? "Administrador" : "Usuario").font(.caption).foregroundStyle(pal.muted)
+                    Text(user.isAdmin == true ? "Administrador" : (user.kids ?? 0) > 0 ? "Perfil infantil · hasta \(user.kids!) años" : "Usuario").font(.caption).foregroundStyle(pal.muted)
                     Text(app.serverText).font(.caption).foregroundStyle(pal.muted).lineLimit(1)
                     HStack(spacing: 14) {
                         PhotosPicker(selection: $pick, matching: .images) {

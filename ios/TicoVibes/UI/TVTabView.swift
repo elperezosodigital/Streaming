@@ -9,6 +9,7 @@ struct TVTitle: Identifiable, Hashable {
     var name: String { show?.name ?? movie!.title }
     var year: Int? { show?.year ?? movie!.year }
     var genres: [String] { show?.genres ?? movie!.genres ?? [] }
+    var age: Int? { show?.age ?? movie!.age }
     var isShow: Bool { show != nil }
     var added: Double { show.map { $0.episodes.map { $0.mtime ?? 0 }.max() ?? 0 } ?? movie!.mtime ?? 0 }
     var hasBackdrop: Bool { show != nil || movie!.backdrop != nil }
@@ -32,7 +33,7 @@ struct TVTitle: Identifiable, Hashable {
 
 /// Pestaña TV del iPhone y el iPad (pedido de Hernan, 2026-12-12): películas y series juntas y a la vez
 /// separadas, estilo Netflix. Arriba Inicio · Series · Películas · Mi lista; portada grande con Reproducir y
-/// Mi lista; filas de Continuar viendo, Top 10, Porque vio…, Nuevo en TicoVibes y géneros.
+/// Mi lista; filas de Continuar viendo, Top 10, Porque viste…, Nuevo en TicoVibes y géneros.
 /// Igual que Android (PhoneTv.kt). Fuera de casa solo aparece lo descargado (videoLibrary).
 struct TVTabView: View {
     enum View2: String, CaseIterable { case inicio = "Inicio", series = "Series", peliculas = "Películas", miLista = "Mi lista" }
@@ -167,8 +168,14 @@ struct TVTabView: View {
             let top = (explore?.topVideo ?? []).compactMap(titleOf).reduce(into: [TVTitle]()) { r, t in if !r.contains(t) { r.append(t) } }
             if which != false { top10(top.filter(\.isShow), "Top 10 series en la casa hoy") }
             if which != true { top10(top.filter { !$0.isShow }, "Top 10 películas en la casa hoy") }
-            if let seen = cont.lazy.compactMap({ titleOf($0.id) }).first {
-                posterRow("Porque vio \(seen.name)", Array(all.filter { $0.key != seen.key && $0.genres.contains(where: seen.genres.contains) }.prefix(15)))
+            // Recomendaciones del servidor (me gusta y lo visto); si aún no hay, lo parecido a lo último que vio.
+            let recRows = app.recommendations.map { row in
+                (row.title, row.titles.compactMap { byKey[($0.type == "show" ? "s:" : "m:") + $0.id] })
+            }.filter { $0.1.count >= 3 }
+            if !recRows.isEmpty {
+                ForEach(recRows, id: \.0) { title, list in posterRow(title, Array(list.prefix(20))) }
+            } else if let seen = cont.lazy.compactMap({ titleOf($0.id) }).first {
+                posterRow("Porque viste \(seen.name)", Array(all.filter { $0.key != seen.key && $0.genres.contains(where: seen.genres.contains) }.prefix(15)))
             }
             posterRow("Nuevo en TicoVibes", Array(all.sorted { $0.added > $1.added }.prefix(20)), tags: true)
             if which == nil {
@@ -211,19 +218,23 @@ struct TVTabView: View {
                         .frame(width: g.size.width, height: g.size.height).clipped()
                 }
                 .buttonStyle(.plain)
+                HeroTrailer(trailer: TrailerRef(t)).frame(width: g.size.width, height: g.size.height).clipped()
                 LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .center, endPoint: .bottom).allowsHitTesting(false)
                 VStack(alignment: wide ? .leading : .center, spacing: 4) {
                     Text(t.isShow ? "SERIE" : "PELÍCULA").font(.caption2.weight(.bold)).tracking(1.5).foregroundStyle(.white.opacity(0.8))
                     Text(t.name).font(.title.weight(.black)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(wide ? .leading : .center)
-                    if !t.genres.isEmpty { Text(t.genres.prefix(3).joined(separator: " · ")).font(.footnote).foregroundStyle(.white.opacity(0.85)) }
+                    let info = ([ageLabel(t.age)].compactMap { $0 } + t.genres.prefix(3)).joined(separator: " · ")
+                    if !info.isEmpty { Text(info).font(.footnote).foregroundStyle(.white.opacity(0.85)) }
                     HStack(spacing: 10) {
                         Button { if let ep { app.watching = ep } } label: { Label(label.trimmingCharacters(in: .whitespaces), systemImage: "play.fill").lineLimit(1) }
                             .buttonStyle(HeroButtonStyle(primary: true))
                         Button { app.toggleMyList(t.key) } label: { Label("Mi lista", systemImage: inList ? "checkmark" : "plus").lineLimit(1) }
                             .buttonStyle(HeroButtonStyle(primary: false))
+                        TrailerButton(trailer: TrailerRef(t), hero: true)
                     }
-                    .frame(maxWidth: wide ? 380 : .infinity)
+                    .frame(maxWidth: wide ? 480 : .infinity)
                     .padding(.top, 8)
+                    if !app.away { RateButtons(id: t.show?.id ?? t.movie!.id, compact: true, tint: .white) }
                 }
                 .padding(16)
             }
