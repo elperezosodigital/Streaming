@@ -45,6 +45,13 @@
             android:exported="false"
             android:theme="@style/Theme.TicoVibes.Player" />
 
+        <!-- Video en vivo de las emisoras de radio (reproductor de YouTube incrustado) -->
+        <activity
+            android:name=".RadioVideoActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@style/Theme.TicoVibes.Player" />
+
         <!-- Para abrir el APK de una actualización con el instalador de Android -->
         <provider
             android:name="androidx.core.content.FileProvider"

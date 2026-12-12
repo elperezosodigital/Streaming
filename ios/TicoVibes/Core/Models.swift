@@ -182,6 +182,7 @@ struct Station: Codable, Identifiable, Hashable {
     let tags: [String]?
     let logo: String?       // /api/radio/<id>/logo
     let stream: String?     // /radio/<id>
+    var video: Bool? = nil  // también transmite video (canal de YouTube); /api/radio/<id>/video dice si está en vivo
 
     var tagline: String {
         let t = (tags ?? []).prefix(3).joined(separator: " · ")

@@ -24,6 +24,8 @@ const USER_AGENT = 'TicoVibes/0.5 (servidor personal de streaming)';
 const clip = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
 const isHttp = (u) => /^https?:\/\//i.test(String(u || ''));
 const isPlaylist = (u, type = '') => /\.(pls|m3u)(\?|$)/i.test(u) || /audio\/(x-)?(scpls|mpegurl)|audio\/x-pn-realaudio/i.test(type);
+// Canal de YouTube de una emisora que transmite video: se acepta el id (UC…) o un enlace /channel/UC….
+const youtubeId = (v) => { const m = /(UC[\w-]{22})/.exec(String(v || '')); return m ? m[1] : null; };
 const isHls = (u, type = '') => /\.m3u8(\?|$)/i.test(u) || /application\/(vnd\.apple\.mpegurl|x-mpegurl)/i.test(type);
 
 // Países que se ofrecen en "Por país" (Costa Rica = la lista de la casa; los demás salen de Radio Browser).
@@ -123,6 +125,18 @@ function fromDirectory(s) {
   };
 }
 
+// Lee la página youtube.com/channel/<id>/live: si hay una transmisión en vivo que se puede
+// incrustar, devuelve su video. Si el canal solo tiene una "próxima transmisión", no cuenta.
+function liveFromYoutube(html) {
+  const canon = /<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})"/.exec(html);
+  if (!canon) return null;
+  const live = html.includes('"isLive":true') && html.includes('"status":"OK"') && !html.includes('"isUpcoming":true');
+  if (!live) return null;
+  if (html.includes('"playableInEmbed":false')) return { live: false, reason: 'La emisora no permite ver su video fuera de YouTube' };
+  const videoId = canon[1];
+  return { live: true, videoId, embed: `https://www.youtube.com/embed/${videoId}?autoplay=1&playsinline=1&rel=0&modestbranding=1` };
+}
+
 class Radio {
   constructor({ dataDir, ffmpegPath } = {}) {
     this.store = new JsonStore(path.join(dataDir, 'radio.json'));
@@ -135,6 +149,14 @@ class Radio {
       const now = Date.now();
       this.save(CATALOG.map((c, i) => ({ id: crypto.randomBytes(6).toString('hex'), ...c, codec: null, bitrate: null, directoryId: null, addedAt: now + i })));
     }
+    // Servidores que ya tenían la lista: las emisoras de la casa que transmiten video reciben su canal
+    // de YouTube (solo si nunca se tocó; si el administrador lo quitó queda en null y no vuelve).
+    const withVideo = new Map(CATALOG.filter((c) => c.youtube).map((c) => [c.url, c.youtube]));
+    const list = this.list();
+    let changed = false;
+    for (const st of list) if (st.youtube === undefined && withVideo.has(st.url)) { st.youtube = withVideo.get(st.url); changed = true; }
+    if (changed) this.save(list);
+    this.videoCache = new Map(); // id -> { at, info }
   }
 
   // Lista de emisoras de Costa Rica que trae TicoVibes, marcando las que ya están.
@@ -203,7 +225,8 @@ class Radio {
   // Lo que ven la web y las apps: sin enlaces de afuera (todo pasa por el servidor).
   public(s) {
     return { id: s.id, name: s.name, country: s.country, tags: s.tags || [], codec: s.codec, bitrate: s.bitrate,
-      homepage: s.homepage, featured: !!s.featured, hasLogo: !!s.logoUrl, stream: `/radio/${s.id}`, logo: s.logoUrl ? `/api/radio/${s.id}/logo` : null };
+      homepage: s.homepage, featured: !!s.featured, hasLogo: !!s.logoUrl, stream: `/radio/${s.id}`, logo: s.logoUrl ? `/api/radio/${s.id}/logo` : null,
+      video: !!s.youtube, youtube: s.youtube || null };
   }
   publicList() { return this.list().map((s) => this.public(s)); }
 
@@ -213,6 +236,7 @@ class Radio {
       logoUrl: isHttp(body.logoUrl) ? body.logoUrl : null, country: clip(body.country, 4).toUpperCase() || null,
       tags: Array.isArray(body.tags) ? body.tags.map((t) => clip(t, 30)).filter(Boolean).slice(0, 6) : [],
       codec: clip(body.codec, 20) || null, bitrate: Number(body.bitrate) || null, directoryId: clip(body.directoryId, 64) || null,
+      youtube: youtubeId(body.youtube),
     };
     if (!st.name) throw err('Escribe el nombre de la emisora');
     if (!isHttp(st.url)) throw err('El enlace de la emisora debe empezar con http:// o https://');
@@ -231,6 +255,11 @@ class Radio {
     if (body.name !== undefined) { const n = clip(body.name, 120); if (!n) throw err('Escribe el nombre de la emisora'); s.name = n; }
     if (body.url !== undefined) { if (!isHttp(body.url)) throw err('El enlace debe empezar con http:// o https://'); s.url = clip(body.url, 2000); }
     if (body.featured !== undefined) s.featured = !!body.featured;
+    if (body.youtube !== undefined) {
+      const y = youtubeId(body.youtube);
+      if (body.youtube && !y) throw err('El canal de YouTube debe ser un id que empiece con UC (o el enlace youtube.com/channel/UC…)');
+      s.youtube = y; this.videoCache.delete(id);
+    }
     if (body.logoUrl !== undefined) { s.logoUrl = isHttp(body.logoUrl) ? body.logoUrl : null; this.dropLogo(id); }
     this.save(list);
     return s;
@@ -356,6 +385,28 @@ class Radio {
   }
 
   // ---------- Qué está sonando (título ICY que mandan muchas emisoras) ----------
+  // ¿La emisora está transmitiendo video ahora? Mira la página /live de su canal de YouTube.
+  // Devuelve { live, videoId, embed } para que las apps la muestren con el reproductor de YouTube
+  // (iframe), que es la forma permitida de mostrar videos de YouTube dentro de otra app.
+  async video(id) {
+    const s = this.get(id);
+    if (!s) throw err('No existe esa emisora', 404);
+    if (!s.youtube) return { live: false, reason: 'Esta emisora no transmite video' };
+    const hit = this.videoCache.get(id);
+    if (hit && Date.now() - hit.at < 60000) return hit.info;
+    let info = { live: false, reason: 'La emisora no está transmitiendo video en este momento' };
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      const res = await fetch(`https://www.youtube.com/channel/${s.youtube}/live`, { signal: ctrl.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36',
+          'Accept-Language': 'es-CR,es;q=0.9', Cookie: 'SOCS=CAI; CONSENT=YES+' } }).finally(() => clearTimeout(timer));
+      info = liveFromYoutube(await res.text()) || info;
+    } catch { info = { live: false, reason: 'No se pudo revisar el video de la emisora' }; }
+    this.videoCache.set(id, { at: Date.now(), info });
+    return info;
+  }
+
   async nowPlaying(id) {
     const s = this.get(id);
     if (!s) throw err('No existe esa emisora', 404);
@@ -387,4 +438,4 @@ class Radio {
   }
 }
 
-module.exports = { Radio, firstUrlIn, parseIcyTitle, fromDirectory };
+module.exports = { Radio, firstUrlIn, parseIcyTitle, fromDirectory, liveFromYoutube };
