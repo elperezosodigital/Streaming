@@ -216,9 +216,20 @@ object BottomUi {
 fun closeKeyboard(then: () -> Unit = {}): androidx.compose.foundation.text.KeyboardActions {
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val view = androidx.compose.ui.platform.LocalView.current
     return androidx.compose.foundation.text.KeyboardActions(onAny = {
         keyboard?.hide()
-        if (!focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)) focus.clearFocus()
+        hideIme(view)
+        if (!focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)) focus.clearFocus(force = true)
         then()
     })
+}
+
+/**
+ * Cierra el teclado con el sistema, no solo con Compose. En Fire TV el teclado de pantalla completa
+ * se quedaba abierto (y Atrás no lo quitaba) cuando el campo que lo abrió desaparecía al cambiar de pantalla.
+ */
+fun hideIme(view: android.view.View) {
+    val imm = view.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+    imm?.hideSoftInputFromWindow(view.windowToken, 0)
 }
