@@ -161,6 +161,7 @@ Para fuera de casa, Siri y Alexa: `voiceToken`, `publicPort`, `publicUrl` y `pri
 
 - [Acceso externo](docs/acceso-externo.md): música y voz por Cloudflare Tunnel
   (`scripts\windows\cloudflare.ps1`), películas y series solo por Tailscale.
+- [Respaldos](docs/respaldos.md): copia nocturna de la configuración, usuarios y progreso, y cómo restaurar
 - [Atajos de Siri](siri/README.md) para iPhone, iPad y Mac.
 - [Skill de Alexa](alexa/README.md) propia, privada y gratis.
 - En cualquier reproductor, el botón **📡** le pone nombre ("Sala") para recibir órdenes de voz.

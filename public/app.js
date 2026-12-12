@@ -531,6 +531,7 @@ function render() {
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'estadisticas' && state.me && state.me.isAdmin) return renderStats(main);
   else if (view === 'recursos' && state.me && state.me.isAdmin) return renderRecursos(main);
+  else if (view === 'respaldos' && state.me && state.me.isAdmin) return renderRespaldos(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -2222,6 +2223,7 @@ async function renderLibraries(main) {
     data.libraries.length ? el('button', { title: 'Por ejemplo, si un disco cambió de letra', onclick: () => main.append(relocateForm(data)) }, 'Cambiar ruta de un disco') : null,
     data.libraries.some((l) => l.type === 'music') ? el('button', { title: 'FLAC falsos, archivos dañados, calidad por artista, álbumes incompletos y espacio', onclick: () => { location.hash = '#/estadisticas'; } }, 'Análisis y estadísticas de música') : null,
     el('button', { title: 'Procesador, memoria, discos y lo que TicoVibes hace en segundo plano', onclick: () => { location.hash = '#/recursos'; } }, 'Recursos del server'),
+    el('button', { title: 'Copia de la configuración, usuarios y progreso cada noche', onclick: () => { location.hash = '#/respaldos'; } }, 'Respaldos'),
     el('span', { class: 'scan-status' }, statusText)));
   if (data.relocation) main.append(relocationNotice(data.relocation));
 
@@ -2441,6 +2443,77 @@ async function refreshRecursos(force = false) {
 function renderRecursos(main) {
   main.append(el('h2', { class: 'row-title' }, 'Recursos del server'), el('div', { class: 'recursos' }, el('p', { class: 'card-sub' }, 'Cargando…')));
   refreshRecursos(true);
+}
+
+// ---------- Respaldos (solo admin) ----------
+// Un .zip por noche con la configuración, los usuarios, el progreso y las playlists (src/respaldo.js).
+const fmtSmall = (b) => (b < 1e6 ? `${Math.max(1, Math.round(b / 1024))} KB` : b < 1e9 ? `${(b / 1e6).toFixed(1)} MB` : fmtBytes(b));
+function respaldosBody(d, box) {
+  const frag = document.createDocumentFragment();
+  const s = d.settings;
+  const when = (t) => new Date(t).toLocaleString('es-CR', { dateStyle: 'medium', timeStyle: 'short' });
+  const last = d.last;
+  const msg = el('span', { class: 'card-sub' });
+  const reload = async (r) => {
+    const j = await r.json().catch(() => ({}));
+    if (j.settings) box.replaceChildren(respaldosBody(j, box));
+    if (j.error) box.prepend(el('p', { class: 'error' }, j.error));
+  };
+  frag.append(el('div', { class: 'res-grid' },
+    el('div', { class: 'lib' + (last && !last.ok ? ' res-warn' : '') }, el('h3', {}, 'Último respaldo'),
+      ...(!last ? [el('div', { class: 'res-num' }, 'Todavía no hay ninguno')]
+        : last.ok ? [el('div', { class: 'res-num' }, when(last.at)), el('div', { class: 'card-sub' }, `${last.count} archivos · ${fmtSmall(last.size)}`)]
+        : [el('div', { class: 'res-num' }, `Falló el ${when(last.at)}`), el('div', { class: 'error' }, last.error),
+          d.lastOk ? el('div', { class: 'card-sub' }, `El último bueno es del ${when(d.lastOk.at)}.`) : null])),
+    el('div', { class: 'lib' }, el('h3', {}, 'Cuándo'),
+      el('div', { class: 'res-num' }, s.enabled ? `Todas las noches a las ${s.hour}:00` : 'Apagado'),
+      el('div', { class: 'card-sub' }, `Guarda los últimos ${s.keep}. Si el server estaba apagado a esa hora, lo hace al encender.`))));
+  frag.append(el('div', { class: 'toolbar' },
+    el('button', { class: 'primary', disabled: d.running, onclick: async (e) => {
+      e.target.disabled = true; msg.textContent = 'Respaldando…';
+      await reload(await fetch('/api/admin/respaldos/ahora', { method: 'POST' }));
+    } }, d.running ? 'Respaldando…' : 'Respaldar ahora'), msg));
+
+  frag.append(el('h3', { class: 'row-title' }, 'Respaldos guardados'));
+  if (!d.files.length) frag.append(el('p', { class: 'card-sub' }, `No hay respaldos en ${s.folder}.`));
+  else frag.append(el('div', { class: 'res-jobs' }, ...d.files.map((f) => el('div', { class: 'res-job' },
+    el('strong', {}, f.day), el('span', { class: 'card-sub' }, fmtSmall(f.size), ' · ',
+      el('a', { href: `/api/admin/respaldos/${f.name}`, download: f.name }, 'Bajar'))))));
+
+  const folder = el('input', { type: 'text', value: s.folder, style: 'width:100%' });
+  const keep = el('input', { type: 'number', min: 1, max: 365, value: s.keep, style: 'width:6em' });
+  const hour = el('input', { type: 'number', min: 0, max: 23, value: s.hour, style: 'width:5em' });
+  const on = el('input', { type: 'checkbox' }); on.checked = s.enabled;
+  frag.append(el('h3', { class: 'row-title' }, 'Ajustes'),
+    el('div', { class: 'lib' },
+      el('label', {}, 'Carpeta donde se guardan', folder),
+      el('div', { class: 'toolbar' },
+        el('label', {}, 'Guardar los últimos ', keep, ' días'),
+        el('label', {}, 'Hora ', hour, ' (0 a 23)'),
+        el('label', {}, on, ' Respaldar cada noche'),
+        el('button', { onclick: async () => {
+          await reload(await fetch('/api/admin/respaldos', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ folder: folder.value, keep: Number(keep.value), hour: Number(hour.value), enabled: on.checked }) }));
+        } }, 'Guardar'))));
+
+  frag.append(el('h3', { class: 'row-title' }, 'Subirlos a Google Drive'),
+    el('p', { class: 'card-sub' }, 'En el server, abre Google Drive para computadoras → ⚙ Preferencias → Mi computadora → Agregar carpeta, ',
+      'elige ', el('strong', {}, s.folder), ' y marca «Sincronizar con Google Drive». Cada respaldo nuevo se sube solo, y los viejos que se borran aquí se van a la papelera de Drive. ',
+      'Los respaldos llevan las claves que pusiste en TicoVibes (TMDB, correo, Shazam): no compartas esa carpeta.'),
+    el('h3', { class: 'row-title' }, 'Cómo restaurar'),
+    el('p', { class: 'card-sub' }, 'En el server, PowerShell como administrador: ',
+      el('code', {}, 'irm https://raw.githubusercontent.com/elperezosodigital/Streaming/main/scripts/windows/restaurar-respaldo.ps1 | iex'),
+      '. Detiene TicoVibes, guarda lo de ahora en una carpeta aparte, pone el respaldo más nuevo y vuelve a arrancar. ',
+      'Las carátulas, miniaturas y demás se rehacen solas.'));
+  return frag;
+}
+async function renderRespaldos(main) {
+  const box = el('div', { class: 'recursos' }, el('p', { class: 'card-sub' }, 'Cargando…'));
+  main.append(el('h2', { class: 'row-title' }, 'Respaldos'), box);
+  const r = await fetch('/api/admin/respaldos').catch(() => null);
+  if (route().view !== 'respaldos') return;
+  const d = r && r.ok ? await r.json() : null;
+  box.replaceChildren(d ? respaldosBody(d, box) : el('p', { class: 'error' }, 'No pude leer los respaldos.'));
 }
 
 async function renderStats(main) {
