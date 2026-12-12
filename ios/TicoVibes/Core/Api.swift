@@ -207,15 +207,22 @@ struct Api {
         return Set(r.songs)
     }
     // MARK: Playlists de cada usuario
-    private struct Playlists: Codable { let playlists: [Playlist] }
-    func playlists() async throws -> [Playlist] { let r: Playlists = try await get("/api/me/playlists"); return r.playlists }
+    private struct Playlists: Codable { let playlists: [Playlist]; let shared: [Playlist]? }
+    func playlists() async throws -> [Playlist] { try await allPlaylists().mine }
+    /// Las suyas y las que otras personas de la casa compartieron.
+    func allPlaylists() async throws -> (mine: [Playlist], shared: [Playlist]) {
+        let r: Playlists = try await get("/api/me/playlists")
+        return (r.playlists, r.shared ?? [])
+    }
     func createPlaylist(name: String, songs: [String]) async throws -> Playlist {
         try await send("/api/me/playlists", method: "POST", body: ["name": name, "songs": songs])
     }
     /// name: nombre nuevo. add: al final. remove: quitar. order: el orden completo nuevo.
-    func changePlaylist(_ id: String, name: String? = nil, add: [String] = [], remove: [String] = [], order: [String]? = nil) async throws -> Playlist {
+    func changePlaylist(_ id: String, name: String? = nil, add: [String] = [], remove: [String] = [], order: [String]? = nil,
+                        shared: Bool? = nil) async throws -> Playlist {
         var body: [String: Any] = ["add": add, "remove": remove]
         if let name { body["name"] = name }
+        if let shared { body["shared"] = shared }
         if let order { body["songs"] = order }
         return try await send("/api/me/playlists/\(id)", method: "PUT", body: body)
     }
@@ -252,6 +259,55 @@ struct Api {
     func explore() async throws -> Explore { try await get("/api/explore") }
 
     // MARK: Autoplay y mezclas «Para ti»
+
+    /// Una mezcla que arma el servidor para esta persona (diaria, Descubrimiento semanal, En repetición…).
+    struct Mix: Codable, Identifiable, Hashable {
+        let id: String
+        let kind: String?
+        let name: String
+        let subtitle: String?
+        let songs: [String]
+        let cover: [String]?
+    }
+    func mixes() async throws -> [Mix] {
+        struct R: Codable { let mixes: [Mix] }
+        let r: R = try await get("/api/me/mixes")
+        return r.mixes
+    }
+
+    // MARK: Escuchar juntos (Jam)
+
+    struct JamMember: Codable, Hashable { let userId: String; let name: String }
+    struct JamState: Codable, Hashable {
+        let code: String
+        let hostId: String?
+        let hostName: String?
+        let version: Int?
+        let ended: Bool?
+        let members: [JamMember]?
+        let queue: [String]?
+        let index: Int?
+        let current: String?
+        let position: Double?
+        let playing: Bool?
+        let by: String?
+        let serverTime: Double?
+    }
+    struct JamList: Codable { let mine: JamState?; let open: [JamState] }
+    func jams() async throws -> JamList { try await get("/api/jam") }
+    func jamStart(queue: [String], index: Int, position: Double, playing: Bool) async throws -> JamState {
+        try await send("/api/jam", method: "POST", body: ["queue": queue, "index": index, "position": position, "playing": playing])
+    }
+    func jamJoin(_ code: String) async throws -> JamState { try await send("/api/jam/\(code)/join", method: "POST", body: [:]) }
+    func jamLeave(_ code: String) async { struct Ok: Codable {}; let _: Ok? = try? await send("/api/jam/\(code)/leave", method: "POST", body: [:]) }
+    func jamUpdate(_ code: String, queue: [String], index: Int, position: Double, playing: Bool) async throws -> JamState {
+        try await send("/api/jam/\(code)/state", method: "POST", body: ["queue": queue, "index": index, "position": position, "playing": playing])
+    }
+    func jamAdd(_ code: String, ids: [String]) async throws -> JamState { try await send("/api/jam/\(code)/add", method: "POST", body: ["ids": ids]) }
+    /// Espera hasta que cambie algo en la sesión (hasta 25 s).
+    func jamWait(_ code: String, version: Int) async throws -> JamState {
+        try await get("/api/jam/\(code)?v=\(version)")
+    }
 
     /// Autoplay: canciones parecidas a las últimas que sonaron (`seeds`, la más reciente primero).
     func autoplay(seeds: [String], exclude: [String]) async throws -> [String] {
@@ -519,7 +575,7 @@ struct Api {
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
         if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
-        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/identify") ? 30 : 12)
+        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/identify") ? 30 : path.hasPrefix("/api/jam/") && path.contains("?v=") ? 40 : 12)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

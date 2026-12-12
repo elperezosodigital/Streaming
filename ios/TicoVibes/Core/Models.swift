@@ -387,6 +387,13 @@ struct Playlist: Codable, Identifiable, Hashable {
     var songs: [String]
     var createdAt: Double?
     var updatedAt: Double?
+    /// Compartida con la casa (como las colaborativas de Spotify): toda la casa la ve y le agrega canciones.
+    var shared: Bool?
+    /// En las compartidas por otra persona: de quién es.
+    var owner: String?
+    var ownerName: String?
+    /// Quién agregó cada canción (id de canción -> nombre).
+    var addedByName: [String: String]?
 }
 
 /// Abre una playlist desde Biblioteca (se busca por id para ver siempre lo último guardado).

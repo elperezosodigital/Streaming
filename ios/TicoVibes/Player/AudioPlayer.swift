@@ -222,6 +222,19 @@ final class AudioPlayer {
         queue.append(item)
     }
 
+    /// Escuchar juntos: la fila cambió en la sesión (alguien agregó canciones) y la que suena sigue igual.
+    func replaceQueue(_ items: [MediaItem], currentIndex: Int) {
+        guard items.indices.contains(currentIndex), items[currentIndex].id == current?.id,
+              items.map(\.id) != queue.map(\.id) else { return }
+        dropPreload()
+        queue = items
+        original = items
+        index = currentIndex
+        shuffled = false
+        endless = false
+        autoplayStart = nil
+    }
+
     func togglePlay() {
         if current == nil { return }
         if isPlaying { pause() } else { resume() }
@@ -651,7 +664,10 @@ final class AudioPlayer {
     // MARK: Autoplay
 
     /// Al acabarse la fila sigue con música parecida (como Apple Music y Spotify). Se apaga en Sonido.
-    static var autoplayOn: Bool { UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true }
+    static var autoplayOn: Bool {
+        // En Escuchar juntos de otra persona, el autoplay lo pone quien la empezó.
+        (UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true) && !JamClient.shared.isGuest
+    }
     /// Desde qué lugar de la fila son canciones del autoplay (para mostrarlo en "A continuación").
     private(set) var autoplayStart: Int?
     @ObservationIgnored private var autoplayAsked: String?

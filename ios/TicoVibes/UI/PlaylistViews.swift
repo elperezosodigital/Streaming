@@ -81,7 +81,10 @@ struct PlaylistsView: View {
                     HStack(spacing: 14) {
                         PlaylistCover(playlist: p).frame(width: 60, height: 60)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(p.name).foregroundStyle(pal.fg).lineLimit(1)
+                            HStack(spacing: 5) {
+                                if p.shared == true { Image(systemName: "person.2.fill").font(.caption).foregroundStyle(pal.accent) }
+                                Text(p.name).foregroundStyle(pal.fg).lineLimit(1)
+                            }
                             Text(songCount(app.songs(of: p).count)).font(.caption).foregroundStyle(pal.muted)
                         }
                     }
@@ -92,11 +95,31 @@ struct PlaylistsView: View {
                 let ids = idx.map { list[$0].id }
                 Task { for id in ids { await app.deletePlaylist(id) } }
             }
+            // Las que otras personas de la casa compartieron: cualquiera les agrega canciones.
+            let shared = q.isEmpty ? app.sharedPlaylists : app.sharedPlaylists.filter { $0.name.localizedStandardContains(q) }
+            if !shared.isEmpty {
+                Section {
+                    ForEach(shared) { p in
+                        NavigationLink(value: PlaylistRef(id: p.id)) {
+                            HStack(spacing: 14) {
+                                PlaylistCover(playlist: p).frame(width: 60, height: 60)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(p.name).foregroundStyle(pal.fg).lineLimit(1)
+                                    Text("De \(p.ownerName ?? "otra persona") · \(songCount(app.songs(of: p).count))").font(.caption).foregroundStyle(pal.muted)
+                                }
+                            }
+                        }
+                        .listRowBackground(pal.bg)
+                    }
+                } header: {
+                    Label("Compartidas en la casa", systemImage: "person.2.fill").foregroundStyle(pal.muted)
+                }
+            }
         }
         .listStyle(.plain)
         .overlay {
             if !q.isEmpty && list.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
-            else if app.playlists.isEmpty {
+            else if app.playlists.isEmpty && app.sharedPlaylists.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "music.note.list").font(.largeTitle).foregroundStyle(pal.muted)
                     Text("Todavía no tiene playlists").font(.headline).foregroundStyle(pal.fg)
@@ -132,7 +155,8 @@ struct PlaylistView: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        if let p = app.playlists.first(where: { $0.id == id }) {
+        if let p = app.playlists.first(where: { $0.id == id }) ?? app.sharedPlaylists.first(where: { $0.id == id }) {
+            let own = app.playlists.contains { $0.id == id }
             let songs = app.songs(of: p)
             let total = songs.reduce(0.0) { $0 + ($1.duration ?? 0) }
             List {
@@ -142,6 +166,12 @@ struct PlaylistView: View {
                         .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
                         .padding(.top, 8).padding(.bottom, 10)
                     Text(p.name).font(.title2.weight(.bold)).foregroundStyle(pal.fg).multilineTextAlignment(.center)
+                    if !own {
+                        Label("Playlist de \(p.ownerName ?? "otra persona") · todos pueden agregar", systemImage: "person.2.fill")
+                            .font(.caption).foregroundStyle(pal.accent)
+                    } else if p.shared == true {
+                        Label("Compartida con la casa", systemImage: "person.2.fill").font(.caption).foregroundStyle(pal.accent)
+                    }
                     Text([songCount(songs.count), durationText(total)].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(pal.muted)
                     if !songs.isEmpty {
@@ -163,7 +193,15 @@ struct PlaylistView: View {
                 .listRowSeparator(.hidden)
 
                 ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
-                    Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
+                    Button { AudioPlayer.shared.play(songs, startAt: i) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            SongRow(song: s, showArt: true)
+                            // En las compartidas: quién la agregó (como en Spotify).
+                            if p.shared == true, let who = p.addedByName?[s.id], who != app.user?.name {
+                                Text("Agregada por \(who)").font(.caption2).foregroundStyle(pal.muted).padding(.leading, 58)
+                            }
+                        }
+                    }
                         .listRowBackground(pal.bg)
                         .contextMenu {
                             queueMenu(s)
@@ -184,12 +222,16 @@ struct PlaylistView: View {
             }
             .listStyle(.plain)
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                if own { ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        Button { Task { await app.changePlaylist(p.id, shared: !(p.shared ?? false)) } } label: {
+                            p.shared == true ? Label("Dejar de compartir", systemImage: "person.2.slash")
+                                : Label("Compartir con la casa", systemImage: "person.2")
+                        }
                         Button { newName = p.name; askName = true } label: { Label("Cambiar nombre", systemImage: "pencil") }
                         Button(role: .destructive) { askDelete = true } label: { Label("Borrar playlist", systemImage: "trash") }
                     } label: { Image(systemName: "ellipsis.circle") }
-                }
+                } }
                 if songs.count > 1 { ToolbarItem(placement: .primaryAction) { EditButton() } }
             }
             .alert("Cambiar nombre", isPresented: $askName) {
@@ -239,7 +281,15 @@ struct PlaylistPickerSheet: View {
                     }
                 }
                 .listRowBackground(pal.bg)
-                ForEach(app.playlists) { p in
+                if let code = JamClient.shared.code {
+                    Button {
+                        Task { await JamClient.shared.add(songs); dismiss() }
+                    } label: {
+                        Label("Agregar a Escuchar juntos (\(code))", systemImage: "person.2.wave.2.fill").foregroundStyle(pal.accent)
+                    }
+                    .listRowBackground(pal.bg)
+                }
+                ForEach(app.playlists + app.sharedPlaylists) { p in
                     let has = songs.allSatisfy { p.songs.contains($0) }
                     Button {
                         busy = true
