@@ -97,6 +97,8 @@ fun TvNowPlaying(player: Player, api: Api, onClose: () -> Unit) {
     val side = !radio && (showQueue || (showLyrics && (hasLyrics || loading)))
     val art = if (radio) null else id?.let { "${api.baseUrl}/art/$it" }
 
+    var showSound by remember { mutableStateOf(false) }
+    if (showSound) SoundDialog { showSound = false }
     Box(Modifier.fillMaxSize().background(CR.AzulNoche)) {
         // Fondo: la carátula grande y muy tenue, con los colores de la canción (como Apple Music).
         if (art != null) Poster(title, art, api, Modifier.fillMaxSize().alpha(0.28f), Icons.Filled.MusicNote)
@@ -166,6 +168,18 @@ fun TvNowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                         }
                         loading -> Text("Buscando la letra…", fontSize = 20.sp, color = Color.White.copy(alpha = 0.6f), modifier = Modifier.align(Alignment.CenterStart))
                     }
+                }
+            }
+        }
+        // Arriba a la derecha, como en el celular: temporizador para dormir, Escuchar juntos y Sonido.
+        Row(Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+            SleepTimerButton(radio)
+            if (!radio) {
+                Spacer(Modifier.width(8.dp))
+                JamButton()
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(48.dp).tvFocusable(CircleShape, grow = 1.12f) { showSound = true }, Alignment.Center) {
+                    Icon(Icons.Filled.Tune, "Sonido", Modifier.size(26.dp), tint = CR.Texto2)
                 }
             }
         }
