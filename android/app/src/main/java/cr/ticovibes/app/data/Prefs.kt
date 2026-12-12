@@ -221,6 +221,11 @@ class Prefs(context: Context) {
         token = ""; userId = ""; userName = ""; isAdmin = false; avatar = ""
     }
 
+    /** Mi lista (Fire TV, como en Netflix): "m:<id>" para películas y "s:<serie>" para series, lo último primero. */
+    var myList: List<String>
+        get() = (sp.getString("milista_$userId", "") ?: "").split('\n').filter { it.isNotBlank() }
+        set(v) = sp.edit().putString("milista_$userId", v.joinToString("\n")).apply()
+
     /** Nombre de este aparato para Siri y Alexa ("Sala", "Cuarto"…). Vacío = apagado. */
     var deviceName: String
         get() = sp.getString("deviceName", "") ?: ""

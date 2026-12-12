@@ -37,7 +37,7 @@ import cr.ticovibes.app.data.Route
 import cr.ticovibes.app.data.Show
 import kotlinx.coroutines.launch
 
-/** Los mismos menús en todos los aparatos: Radio, Explorar y Biblioteca (en la tele, también Ajustes). */
+/** Menús del celular y la tablet: Radio, Explorar y Biblioteca (la tele usa TvHome, estilo Netflix). */
 enum class Tab(val label: String, val icon: ImageVector) {
     Radio("Radio", Icons.Filled.Radio),
     Explorar("Explorar", Icons.Filled.Explore),
@@ -163,35 +163,10 @@ fun HomeScreen(
     }
 
     if (isTv) {
-        // Tele: barra a la izquierda con Radio, Explorar, Biblioteca y Ajustes.
-        val first = remember { FocusRequester() }
-        LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
-        Row(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxHeight().width(112.dp).background(CR.AzulPanel.copy(alpha = 0.6f)).padding(vertical = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlagStripe(Modifier.width(56.dp), height = 5.dp)
-                Spacer(Modifier.height(10.dp))
-                Tab.entries.forEachIndexed { i, t ->
-                    val on = t == tab
-                    Column(
-                        (if (i == 0) Modifier.focusRequester(first) else Modifier)
-                            .tvFocusable(RoundedCornerShape(8.dp), grow = 1.06f) { pick(t) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(t.icon, null, tint = if (on) CR.Rojo else CR.Texto2, modifier = Modifier.size(26.dp))
-                        Text(t.label, color = if (on) CR.Blanco else CR.Texto2, style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
-                    }
-                }
-            }
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                offlineBar()
-                Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black,
-                    modifier = Modifier.padding(start = 18.dp, top = 14.dp, bottom = 4.dp))
-                Box(Modifier.fillMaxSize().padding(horizontal = 12.dp)) { content() }
-            }
-        }
+        // Tele: diseño tipo Netflix, distinto del celular (pedido de Hernan, 2026-12-12). Ver TvHome.kt.
+        TvHome(library, videoLib, loading, error, api, prefs, refreshTick, nav, offlineBar, onReload,
+            settings = { SettingsTab(library, api, prefs, onReload, onChangeServer, onDeviceName, onTheme, onSwitchUser, onCheckUpdate) },
+            music = { if (library != null) MusicTab(library, api, nav, prefs.isAdmin, mySongs, onMyMusic) })
         return
     }
 
@@ -394,7 +369,7 @@ private fun EmptyText(text: String) {
 }
 
 @Composable
-private fun SettingsTab(
+internal fun SettingsTab(
     library: Library?, api: Api, prefs: Prefs, onReload: () -> Unit, onChangeServer: () -> Unit,
     onDeviceName: (String) -> Unit, onTheme: (TicoPalette) -> Unit, onSwitchUser: () -> Unit,
     onCheckUpdate: () -> Unit = {},

@@ -1,0 +1,417 @@
+package cr.ticovibes.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import cr.ticovibes.app.data.Api
+import cr.ticovibes.app.data.Library
+import cr.ticovibes.app.data.MediaItem
+import cr.ticovibes.app.data.Prefs
+import cr.ticovibes.app.data.Show
+
+/*
+ * Fire TV con diseño tipo Netflix (2026-12-12, pedido de Hernan; solo en la tele, el celular sigue igual):
+ * barra arriba con Buscar, Inicio, Series, Películas, Música y Mi lista, y la foto para Perfil.
+ * Inicio junta películas y series (cada una con su etiqueta); Series y Películas muestran solo lo suyo
+ * con un filtro de género. Música tiene Escuchar ahora, Mi biblioteca y Radio.
+ */
+
+enum class TvTab(val label: String) { Buscar(""), Inicio("Inicio"), Series("Series"), Peliculas("Películas"), Musica("Música"), MiLista("Mi lista"), Perfil("") }
+
+/** Una película o una serie, para las filas. */
+class Title(val movie: MediaItem?, val show: Show?) {
+    val isShow get() = show != null
+    val key get() = if (show != null) "s:" + show.id else "m:" + movie!!.id
+    val name get() = show?.name ?: movie!!.title
+    val year get() = show?.year ?: movie!!.year
+    val genres get() = show?.genres ?: movie!!.genres
+    val overview get() = show?.plot ?: movie!!.overview
+    val backdropPath get() = show?.backdrop ?: movie!!.backdrop
+    val added get() = show?.episodes?.maxOf { it.mtime } ?: movie!!.mtime
+    fun image(api: Api): String? = api.absolute(backdropPath) ?: if (show != null) api.showPosterUrl(show.id) else api.posterUrl(movie!!)
+    fun poster(api: Api): String? = if (show != null) api.showPosterUrl(show.id) else api.posterUrl(movie!!)
+    fun meta(): String {
+        val len = if (show != null) {
+            val n = show.episodes.mapNotNull { it.season }.distinct().size.coerceAtLeast(1)
+            if (n > 1) "$n temporadas" else "${show.episodes.size} episodios"
+        } else movie!!.durationSec.takeIf { it > 0 }?.let { s -> val m = s / 60; if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min" }
+        return listOfNotNull(year?.toString(), len, genres.take(2).joinToString(", ").ifBlank { null }).joinToString("  ·  ")
+    }
+    fun open(nav: Nav) { if (show != null) nav.openSeries(show.id) else nav.openMovie(movie!!) }
+}
+
+private fun titlesOf(lib: Library, which: Boolean?): List<Title> {
+    val m = if (which == true) emptyList() else lib.movies.map { Title(it, null) }
+    val s = if (which == false) emptyList() else lib.series.values.map { Title(null, it) }
+    return m + s
+}
+
+/** El próximo episodio de una serie (o la película) y si se sigue desde donde iba. */
+private fun playTarget(t: Title, prefs: Prefs): Pair<List<MediaItem>, Int> {
+    val show = t.show ?: return listOf(t.movie!!) to 0
+    val eps = show.episodes
+    val next = eps.firstOrNull { prefs.position(it.id) > 0 } ?: eps.firstOrNull { !prefs.isWatched(it.id) } ?: eps.first()
+    return eps to eps.indexOf(next)
+}
+
+/** Etiqueta de "Nuevo en TicoVibes": una serie con episodios recién llegados dice cuáles. */
+private fun newTag(t: Title): String {
+    val show = t.show ?: return "NUEVO"
+    val eps = show.episodes
+    val newest = eps.maxOf { it.mtime }
+    val fresh = eps.filter { newest - it.mtime < 7L * 86_400_000L }
+    if (fresh.size == eps.size) return "NUEVO"
+    val seasons = fresh.mapNotNull { it.season }.distinct()
+    val lastSeason = eps.mapNotNull { it.season }.maxOrNull()
+    return if (seasons.size == 1 && seasons[0] == lastSeason && eps.none { it.season == lastSeason && it !in fresh }) "NUEVA TEMPORADA" else "EPISODIOS NUEVOS"
+}
+
+@Composable
+fun TvHome(
+    library: Library?, videoLib: Library?, loading: Boolean, error: String?, api: Api, prefs: Prefs,
+    refreshTick: Int, nav: Nav, offlineBar: @Composable () -> Unit, onReload: () -> Unit,
+    settings: @Composable () -> Unit, music: @Composable () -> Unit,
+) {
+    var tab by rememberSaveable { mutableStateOf(TvTab.Inicio) }
+    BackHandler(enabled = tab != TvTab.Inicio) { tab = TvTab.Inicio }
+    var myList by remember(prefs.userId) { mutableStateOf(prefs.myList) }
+    val toggleList: (Title) -> Unit = { t ->
+        myList = if (t.key in myList) myList - t.key else listOf(t.key) + myList
+        prefs.myList = myList
+    }
+    var explore by remember { mutableStateOf<Api.Explore?>(null) }
+    LaunchedEffect(api.baseUrl, api.authHeader) { explore = runCatching { api.explore() }.getOrNull() }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    val me = cr.ticovibes.app.data.UserProfile(prefs.userId, prefs.userName, null, null, prefs.isAdmin, false, prefs.avatar.ifBlank { null })
+
+    Box(Modifier.fillMaxSize()) {
+        val lib = videoLib ?: library
+        val heroTab = tab == TvTab.Inicio || tab == TvTab.Series || tab == TvTab.Peliculas
+        Box(Modifier.fillMaxSize().padding(top = if (heroTab) 0.dp else 76.dp)) {
+            when {
+                tab == TvTab.Perfil -> Box(Modifier.padding(horizontal = 24.dp)) { settings() }
+                tab == TvTab.Musica -> TvMusic(music, library, lib, api, prefs, nav)
+                library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
+                lib == null -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(error ?: "No se pudo cargar la biblioteca", color = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.height(16.dp))
+                    TvButton("Reintentar", Icons.Filled.Refresh, onClick = onReload)
+                }
+                tab == TvTab.MiLista -> MyListGrid(lib, myList, api, prefs, nav, toggleList)
+                tab == TvTab.Buscar -> TvSearch(library, lib, api, prefs, nav, myList, toggleList)
+                else -> Browse(lib, if (tab == TvTab.Series) true else if (tab == TvTab.Peliculas) false else null,
+                    api, prefs, refreshTick, nav, explore, myList, toggleList)
+            }
+        }
+        // Barra de arriba (encima de la portada), como en Netflix.
+        Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to CR.AzulNoche, 0.6f to CR.AzulNoche.copy(alpha = 0.8f), 1f to Color.Transparent))) {
+            offlineBar()
+            Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlagStripe(Modifier.width(34.dp), height = 5.dp)
+                Spacer(Modifier.width(22.dp))
+                TvTab.entries.filter { it != TvTab.Perfil }.forEach { t ->
+                    val on = t == tab
+                    Row(
+                        (if (t == TvTab.Inicio) Modifier.focusRequester(first) else Modifier)
+                            .padding(horizontal = 2.dp)
+                            .tvFocusable(RoundedCornerShape(6.dp), grow = 1.05f) { tab = t }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (t == TvTab.Buscar) Icon(Icons.Filled.Search, "Buscar", tint = if (on) CR.Blanco else CR.Texto2)
+                        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(t.label, fontSize = 17.sp, color = if (on) CR.Blanco else CR.Texto2, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+                            Box(Modifier.padding(top = 3.dp).width(26.dp).height(3.dp).background(if (on) CR.Rojo else Color.Transparent))
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.tvFocusable(RoundedCornerShape(24.dp)) { tab = TvTab.Perfil }.padding(3.dp)) { Avatar(me, api, 36.dp) }
+            }
+        }
+    }
+}
+
+// ---------- Inicio, Series y Películas ----------
+
+@Composable
+private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, explore: Api.Explore?,
+                   myList: List<String>, toggleList: (Title) -> Unit) {
+    val all = remember(lib, which) { titlesOf(lib, which) }
+    var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
+    val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
+    if (all.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(top = 90.dp), Alignment.Center) {
+            Text(if (cr.ticovibes.app.data.Route.away) "Fuera de casa solo se ve lo que descargó en este aparato." else "Todavía no hay nada aquí.", color = CR.Texto2)
+        }
+        return
+    }
+    val byKey = remember(all) { all.associateBy { it.key } }
+    fun titleOfItem(id: String): Title? {
+        val it = lib.byId(id) ?: return null
+        return if (it.isEpisode) byKey["s:" + it.seriesKey] else byKey["m:" + it.id]
+    }
+    val genreBar: @Composable () -> Unit = {
+        if (which != null && genres.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
+            (listOf<String?>(null) + genres).forEach { g -> UnderlineTab(g ?: "Todos", g == genre) { genre = g } }
+        }
+    }
+    // Un género elegido: todos los de ese género en una cuadrícula.
+    val g = genre
+    if (g != null) {
+        val list = all.filter { g in it.genres }.sortedBy { it.name.lowercase() }
+        LazyVerticalGrid(GridCells.Adaptive(300.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 80.dp, bottom = 60.dp)) {
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                Column {
+                    Text("${if (which == true) "Series" else "Películas"}: $g", fontSize = 30.sp, fontWeight = FontWeight.Black)
+                    genreBar()
+                }
+            }
+            items(list.size) { i -> NfCard(list[i], api, nav, grow = false) }
+        }
+        return
+    }
+
+    val day = (System.currentTimeMillis() / 86_400_000L).toInt()
+    val hero = remember(all, day) { all.filter { it.backdropPath != null }.ifEmpty { all }.let { it[day % it.size] } }
+    val continuing = remember(lib, refreshTick, which) {
+        prefs.continueWatching().mapNotNull { lib.byId(it) }.filter { which == null || it.isEpisode == which }.distinctBy { it.seriesKey ?: it.id }.take(20)
+    }
+    val mine = myList.mapNotNull { byKey[it] }
+    val topIds = explore?.topVideo.orEmpty().mapNotNull { titleOfItem(it) }.distinctBy { it.key }
+    val newest = remember(all) { all.sortedByDescending { it.added }.take(20) }
+    // "Porque vio…": lo último que vio y otros títulos con los mismos géneros.
+    val because = remember(continuing, all) {
+        val seen = continuing.firstNotNullOfOrNull { titleOfItem(it.id) } ?: return@remember null
+        val like = all.filter { it.key != seen.key && it.genres.any { x -> x in seen.genres } }.take(15)
+        if (like.isEmpty()) null else seen to like
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
+        item { Hero(hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, genreBar) }
+        if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
+            items(continuing, key = { "c" + it.id }) { item ->
+                val t = titleOfItem(item.id) ?: return@items
+                NfCard(t, api, nav, tag = if (which == null) kindTag(t) else null, progress = prefs.progress(item.id),
+                    sub = item.episodeLabel()?.let { "$it · ${item.title}" } ?: "Seguir viendo") {
+                    val q = queueFor(lib, item); nav.play(q, q.indexOf(item).coerceAtLeast(0), true)
+                }
+            }
+        }
+        if (mine.isNotEmpty()) row("Mi lista") { items(mine, key = { "l" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
+        if (which != false) top10(topIds.filter { it.isShow }, "Top 10 series en la casa hoy", api, nav)
+        if (which != true) top10(topIds.filter { !it.isShow }, "Top 10 películas en la casa hoy", api, nav)
+        because?.let { (seen, like) ->
+            row("Porque vio ${seen.name}") { items(like, key = { "b" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
+        }
+        row("Nuevo en TicoVibes") { items(newest, key = { "n" + it.key }) { NfCard(it, api, nav, tag = newTag(it)) } }
+        if (which == null) {
+            val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }
+            if (watching.isNotEmpty()) row("Lo que están viendo los demás") {
+                items(watching, key = { (n, t) -> "w$n${t.key}" }) { (n, t) -> NfCard(t, api, nav, tag = kindTag(t), sub = "Lo está viendo $n") }
+            }
+        }
+        genres.take(6).forEach { gn ->
+            val list = all.filter { gn in it.genres }
+            if (list.size >= 2) row(gn) { items(list, key = { "g$gn" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
+        }
+    }
+}
+
+private fun kindTag(t: Title) = if (t.isShow) "SERIE" else "PELÍCULA"
+
+private fun LazyListScope.row(title: String, content: LazyListScope.() -> Unit) {
+    item(key = "t:$title") {
+        Column {
+            Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 30.dp, top = 22.dp, bottom = 6.dp))
+            LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), verticalAlignment = Alignment.Top, content = content)
+        }
+    }
+}
+
+private fun LazyListScope.top10(list: List<Title>, title: String, api: Api, nav: Nav) {
+    if (list.isEmpty()) return
+    row(title) {
+        itemsIndexed(list.take(10), key = { _, t -> "top" + t.key }) { i, t ->
+            Row(Modifier.padding(end = 10.dp), verticalAlignment = Alignment.Bottom) {
+                Text("${i + 1}", fontSize = 130.sp, fontWeight = FontWeight.Black, lineHeight = 120.sp,
+                    style = TextStyle(drawStyle = Stroke(width = 5f)), color = CR.Texto2, modifier = Modifier.offset(x = 14.dp))
+                Box(Modifier.width(120.dp).aspectRatio(2f / 3f).tvFocusable(RoundedCornerShape(6.dp)) { t.open(nav) }) {
+                    Poster(t.name, t.poster(api), api, Modifier.fillMaxSize())
+                }
+            }
+        }
+    }
+}
+
+/** Portada grande: imagen de fondo, tipo, título, datos y los botones Reproducir, Más información y Mi lista. */
+@Composable
+private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth().height(430.dp)) {
+        Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.6f to Color.Transparent)))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to CR.AzulNoche)))
+        Box(Modifier.padding(start = 20.dp, top = 76.dp)) { genreBar() }
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 40.dp, bottom = 28.dp).widthIn(max = 620.dp)) {
+            Text(if (t.isShow) "S E R I E" else "P E L Í C U L A", color = CR.Rojo, fontWeight = FontWeight.Black, fontSize = 13.sp)
+            Text(t.name, fontSize = 46.sp, lineHeight = 48.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(t.meta(), color = CR.Texto2, fontSize = 15.sp)
+            t.overview?.let { Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp)) }
+            Spacer(Modifier.height(14.dp))
+            Row {
+                val (q, i) = playTarget(t, prefs)
+                val ep = q[i]
+                val resume = prefs.position(ep.id) > 0
+                val label = when {
+                    t.isShow -> (if (resume) "Continuar " else "Ver ") + (ep.episodeLabel() ?: "")
+                    resume -> "Seguir viendo"
+                    else -> "Reproducir"
+                }
+                TvButton(label.trim(), Icons.Filled.PlayArrow) { nav.play(q, i, true) }
+                Spacer(Modifier.width(12.dp))
+                TvButton("Más información", Icons.Filled.Info, primary = false) { t.open(nav) }
+                Spacer(Modifier.width(12.dp))
+                TvButton(if (inList) "En Mi lista" else "Mi lista", if (inList) Icons.Filled.Check else Icons.Filled.Add, primary = false, onClick = onList)
+            }
+        }
+    }
+}
+
+/**
+ * Tarjeta ancha (16:9). Al pararse encima con el control se ensancha y muestra el año, la duración,
+ * los géneros y la descripción, como las tarjetas nuevas de Netflix.
+ */
+@Composable
+private fun NfCard(t: Title, api: Api, nav: Nav, tag: String? = null, progress: Float = 0f, sub: String? = null,
+                   grow: Boolean = true, onClick: (() -> Unit)? = null) {
+    var focused by remember { mutableStateOf(false) }
+    val w by animateDpAsState(if (focused && grow) 420.dp else 300.dp, label = "ancho")
+    Column(Modifier.then(if (grow) Modifier.width(w) else Modifier.fillMaxWidth()).padding(7.dp).animateContentSize()) {
+        Box(Modifier.fillMaxWidth().height(162.dp).onFocusChanged { focused = it.hasFocus }
+            .tvFocusable(RoundedCornerShape(8.dp), grow = 1f) { onClick?.invoke() ?: t.open(nav) }) {
+            Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.75f))))
+            if (tag != null) Text(tag, fontSize = 10.sp, fontWeight = FontWeight.Black, color = if (tag.startsWith("N") || tag.startsWith("E")) CR.OnAcento else Color.White,
+                modifier = Modifier.padding(8.dp).background(if (tag.startsWith("N") || tag.startsWith("E")) CR.Rojo else Color.Black.copy(alpha = 0.65f), RoundedCornerShape(3.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp))
+            Text(t.name, fontWeight = FontWeight.Black, fontSize = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomStart).padding(10.dp))
+            if (progress > 0f) LinearProgressIndicator(progress = { progress }, color = CR.Rojo, trackColor = Color.Black.copy(alpha = 0.5f),
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp))
+        }
+        if (focused) {
+            Column(Modifier.fillMaxWidth().background(CR.AzulPanel, RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp)).padding(12.dp)) {
+                if (sub != null) Text(sub, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(t.meta(), color = CR.Texto2, fontSize = 13.sp)
+                t.overview?.let { Text(it, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)) }
+            }
+        } else if (sub != null) Text(sub, color = CR.Texto2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+// ---------- Mi lista y Buscar ----------
+
+@Composable
+private fun MyListGrid(lib: Library, myList: List<String>, api: Api, prefs: Prefs, nav: Nav, toggle: (Title) -> Unit) {
+    val all = remember(lib) { titlesOf(lib, null).associateBy { it.key } }
+    val list = myList.mapNotNull { all[it] }
+    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
+        Text("Mi lista", fontSize = 30.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(start = 6.dp))
+        if (list.isEmpty()) Text("Toque “Mi lista” en una película o serie para guardarla aquí.", color = CR.Texto2, modifier = Modifier.padding(6.dp))
+        LazyVerticalGrid(GridCells.Adaptive(300.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
+            items(list.size) { i -> NfCard(list[i], api, nav, tag = kindTag(list[i]), grow = false) }
+        }
+    }
+}
+
+@Composable
+private fun TvSearch(library: Library?, lib: Library, api: Api, prefs: Prefs, nav: Nav, myList: List<String>, toggle: (Title) -> Unit) {
+    var q by rememberSaveable { mutableStateOf("") }
+    val n = q.trim().lowercase()
+    val all = remember(lib) { titlesOf(lib, null) }
+    val videos = if (n.isEmpty()) emptyList() else all.filter { it.name.lowercase().contains(n) }
+    val albums = if (n.isEmpty() || library == null) emptyList() else library.albums.entries.filter { (f, t) -> (albumTitle(f, t) + " " + t.first().artistName()).lowercase().contains(n) }.take(20)
+    val songs = if (n.isEmpty() || library == null) emptyList() else library.music.filter { it.title.lowercase().contains(n) }.take(12)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
+        item {
+            Column(Modifier.padding(horizontal = 30.dp)) {
+                Text("Buscar", fontSize = 30.sp, fontWeight = FontWeight.Black)
+                OutlinedTextField(q, { q = it }, placeholder = { Text("Películas, series, artistas, álbumes, canciones…") }, singleLine = true,
+                    keyboardActions = closeKeyboard(), leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    shape = RoundedCornerShape(8.dp), modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(vertical = 8.dp))
+            }
+        }
+        if (n.isEmpty()) row("Lo más nuevo") { items(all.sortedByDescending { it.added }.take(12), key = { "x" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
+        if (n.isNotEmpty() && videos.isEmpty() && albums.isEmpty() && songs.isEmpty()) item {
+            Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(30.dp))
+        }
+        if (videos.isNotEmpty()) row("Películas y series") { items(videos, key = { "v" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
+        if (albums.isNotEmpty()) row("Álbumes") {
+            items(albums, key = { "a" + it.key }) { (folder, tracks) ->
+                MediaCard(albumTitle(folder, tracks), tracks.first().artistName(), api.posterUrl(tracks.first()), api, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }
+            }
+        }
+        if (songs.isNotEmpty() && library != null) {
+            item { Text("Canciones", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 30.dp, top = 22.dp, bottom = 6.dp)) }
+            items(songs, key = { "s" + it.id }) { s ->
+                Box(Modifier.padding(horizontal = 24.dp).widthIn(max = 900.dp)) {
+                    SongRow(s, api, leadingArt = true, number = null, nav = nav) {
+                        val q2 = library.albums[s.folder] ?: listOf(s); nav.play(q2, q2.indexOf(s).coerceAtLeast(0), false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- Música ----------
+
+@Composable
+private fun TvMusic(musicLib: @Composable () -> Unit, library: Library?, videoLib: Library?, api: Api, prefs: Prefs, nav: Nav) {
+    var sec by rememberSaveable { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
+        Row(Modifier.padding(bottom = 4.dp)) {
+            listOf("Escuchar ahora", "Mi biblioteca", "Radio").forEachIndexed { i, l -> UnderlineTab(l, sec == i) { sec = i } }
+        }
+        Box(Modifier.fillMaxSize()) {
+            when {
+                sec == 2 -> RadioTab(api)
+                library == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
+                sec == 1 -> musicLib()
+                else -> ExploreTab(library, videoLib ?: library, api, prefs, nav, cr.ticovibes.app.MyMusic.songs, musicOnly = true)
+            }
+        }
+    }
+}

@@ -38,6 +38,8 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
+    // En la tele: letra tipo karaoke al lado de la carátula (como Apple Music en Apple TV).
+    if (Device.isTv) { TvNowPlaying(player, api, onClose); return }
     var tick by remember { mutableIntStateOf(0) }
     DisposableEffect(player) {
         val l = object : Player.Listener { override fun onEvents(p: Player, e: Player.Events) { tick++ } }
@@ -176,7 +178,7 @@ private fun ControlButton(icon: ImageVector, label: String, size: Dp, active: Bo
 
 /** "A continuación": las canciones que siguen en la fila; tocar una salta a ella. */
 @Composable
-private fun QueueList(player: Player, api: Api, tick: Int, modifier: Modifier) {
+internal fun QueueList(player: Player, api: Api, tick: Int, modifier: Modifier) {
     // El orden real de la fila (respeta el Aleatorio del reproductor).
     val upcoming = remember(tick) {
         val tl = player.currentTimeline
@@ -219,7 +221,7 @@ private fun QueueList(player: Player, api: Api, tick: Int, modifier: Modifier) {
  * con su avance (tocarlo detiene la descarga) y la marca de descargada al terminar. En la tele no se descarga.
  */
 @Composable
-private fun NowPlayingLibraryButtons(id: String, title: String, api: Api) {
+internal fun NowPlayingLibraryButtons(id: String, title: String, api: Api) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
