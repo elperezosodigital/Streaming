@@ -29,7 +29,7 @@ import cr.ticovibes.app.data.Prefs
  * visto en la casa, lo que ven los demás y géneros por descubrir (el servidor manda solo ids).
  */
 @Composable
-fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav: Nav, mySongs: Set<String>) {
+fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav: Nav, mySongs: Set<String>, musicOnly: Boolean = false) {
     var data by remember { mutableStateOf<Api.Explore?>(null) }
     var failed by remember { mutableStateOf(false) }
     // Top 100 abierto (Apple Music o Spotify): se muestra en lugar de Explorar; Atrás vuelve.
@@ -89,7 +89,8 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
         // Lo nuevo: álbumes y videos más recientes.
         val newest = d.newest.mapNotNull { id -> library.byId(id) ?: videoLib.byId(id) }
         val newAlbums = albumsOf(newest.filter { it.isAudio }.map { it.id })
-        val newVideos = newest.filter { it.isVideo }.distinctBy { it.seriesKey ?: it.id }
+        // En la tele (estilo Netflix) películas y series tienen sus pestañas: aquí solo va la música.
+        val newVideos = if (musicOnly) emptyList() else newest.filter { it.isVideo }.distinctBy { it.seriesKey ?: it.id }
         if (newAlbums.isNotEmpty() || newVideos.isNotEmpty()) item {
             SectionTitle("Lo nuevo en TicoVibes")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
@@ -120,12 +121,12 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
             SectionTitle("Lo más escuchado en la casa")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(top, key = { "t$it" }) { a -> AlbumCard(a, library, api, nav) } }
         }
-        val topVideo = d.topVideo.mapNotNull { videoLib.byId(it) }.distinctBy { it.seriesKey ?: it.id }
+        val topVideo = if (musicOnly) emptyList() else d.topVideo.mapNotNull { videoLib.byId(it) }.distinctBy { it.seriesKey ?: it.id }
         if (topVideo.isNotEmpty()) item {
             SectionTitle("Lo más visto en la casa")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(topVideo, key = { "tv" + it.id }) { v -> VideoCard(v, null, api, nav) } }
         }
-        val watching = d.watching.mapNotNull { w -> videoLib.byId(w.id)?.let { w to it } }
+        val watching = if (musicOnly) emptyList() else d.watching.mapNotNull { w -> videoLib.byId(w.id)?.let { w to it } }
         if (watching.isNotEmpty()) item {
             SectionTitle("Lo que están viendo los demás")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {

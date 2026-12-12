@@ -32,6 +32,7 @@ const { AudioAnalysis } = require('./audio');
 const { AcoustId } = require('./acoustid');
 const { musicStats, DiskHistory, spaceReport } = require('./musicstats');
 const { AndroidApp } = require('./androidapp');
+const { Lyrics } = require('./lyrics');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -100,6 +101,7 @@ const charts = new Charts({ dataDir: config.dataDir, requests, listas, library, 
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
+const lyrics = new Lyrics({ dataDir: config.dataDir });
 const escuchas = new Escuchas(config.dataDir);
 const acoustid = new AcoustId(config);
 const audioAnalysis = new AudioAnalysis({ dataDir: config.dataDir, acoustid });
@@ -733,7 +735,7 @@ function publicAllowed(req, p) {
   if (p === '/api/me/resumen') return m === 'GET'; // Tu año en TicoVibes (por internet, solo la música)
   const played = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (played) { const it = library.items.get(played[1]); return !!it && it.kind === 'audio'; }
-  const id = /^\/(?:stream|art|api\/info|api\/progress)\/([a-f0-9]{16})$/.exec(p);
+  const id = /^\/(?:stream|art|api\/info|api\/progress|api\/lyrics)\/([a-f0-9]{16})$/.exec(p);
   if (id) {
     const item = library.items.get(id[1]);
     return !!item && item.kind === 'audio';
@@ -1228,6 +1230,14 @@ async function handle(req, res, { publicMode = false } = {}) {
     const r = p.endsWith('/favorite') ? personal.favorite(user.id, body.id, body.on !== false) : personal.listened(user.id, body.id);
     if (!p.endsWith('/favorite')) escuchas.station(user.id, body.id);
     return sendJSON(res, 200, { favorites: radio.pick(r.favorites), recent: radio.pick(r.recent) });
+  }
+  // Letra de una canción (.lrc junto al archivo o LRCLIB), para el karaoke del reproductor.
+  m = /^\/api\/lyrics\/([a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'GET') {
+    const item = library.items.get(m[1]);
+    if (!item || item.kind !== 'audio') return sendJSON(res, 404, { error: 'No existe' });
+    const l = await lyrics.get(item).catch(() => null);
+    return sendJSON(res, 200, l ? { found: true, ...l } : { found: false, synced: [], plain: null });
   }
   m = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {

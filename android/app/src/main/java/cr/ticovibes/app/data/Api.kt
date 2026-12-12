@@ -329,6 +329,26 @@ class Api(serverUrl: String, private val password: String, private val token: St
         )
     }
 
+    // ---------- Letras (karaoke) ----------
+
+    /** Una línea de la letra: t = cuándo empieza (ms); words = tiempo de cada palabra si el .lrc lo trae. */
+    data class LyricLine(val t: Long, val text: String, val words: List<Pair<Long, String>>? = null)
+    data class Lyrics(val synced: List<LyricLine>, val plain: String?, val source: String?)
+
+    /** Letra de una canción: el .lrc de su carpeta o LRCLIB (lo busca el servidor). null = no tiene. */
+    suspend fun lyrics(id: String): Lyrics? {
+        val j = getJson("/api/lyrics/$id")
+        if (!j.optBoolean("found")) return null
+        val a = j.optJSONArray("synced")
+        val lines = (0 until (a?.length() ?: 0)).map { i ->
+            val o = a!!.getJSONObject(i)
+            val w = o.optJSONArray("words")
+            LyricLine(o.optLong("t"), o.optString("text"),
+                w?.let { (0 until it.length()).map { k -> it.getJSONObject(k).let { x -> x.optLong("t") to x.optString("w") } } })
+        }
+        return Lyrics(lines, j.str("plain"), j.str("source"))
+    }
+
     // ---------- Pedidos de música ----------
 
     data class MusicRequest(
