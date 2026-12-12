@@ -206,3 +206,19 @@ object BottomUi {
         }
     }
 }
+
+/**
+ * Qué hacer cuando se toca la tecla de acción del teclado (Next / Ir / Listo / Buscar).
+ * En Fire TV el teclado de pantalla completa siempre muestra «Next»: sin esto no se cerraba.
+ * Cierra el teclado, pasa el foco al siguiente control (el botón de abajo) y luego corre [then].
+ */
+@Composable
+fun closeKeyboard(then: () -> Unit = {}): androidx.compose.foundation.text.KeyboardActions {
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    return androidx.compose.foundation.text.KeyboardActions(onAny = {
+        keyboard?.hide()
+        if (!focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)) focus.clearFocus()
+        then()
+    })
+}

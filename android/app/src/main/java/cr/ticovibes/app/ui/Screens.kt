@@ -301,6 +301,7 @@ private fun VideoSection(library: Library, api: Api, prefs: Prefs, refreshTick: 
     LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
             OutlinedTextField(q, { q = it }, placeholder = { Text(if (series) "Buscar series" else "Buscar películas") }, singleLine = true,
+                keyboardActions = closeKeyboard(),
                 leadingIcon = { Icon(Icons.Filled.Search, null) },
                 trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
                 shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(6.dp))
@@ -454,7 +455,7 @@ private fun SettingsTab(
         Text("Ponle un nombre a este aparato (por ejemplo Sala o Cuarto) y di: \"Alexa, pídele a tico vibes que ponga Shrek en la Sala\".", color = CR.Texto2)
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(device, { device = it.take(40) }, label = { Text("Nombre de este aparato") }, singleLine = true,
+            OutlinedTextField(device, { device = it.take(40) }, label = { Text("Nombre de este aparato") }, singleLine = true, keyboardActions = closeKeyboard(),
                 modifier = Modifier.widthIn(max = 320.dp))
             Spacer(Modifier.width(12.dp))
             TvButton(if (device.isBlank()) "Apagar" else "Guardar", Icons.Filled.RecordVoiceOver, primary = false) { onDeviceName(device.trim()) }

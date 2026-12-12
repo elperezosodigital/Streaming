@@ -63,7 +63,7 @@ fun PlaylistNameDialog(title: String, initial: String, confirm: String, onDone: 
         containerColor = CR.AzulPanel,
         shape = RoundedCornerShape(8.dp),
         title = { Text(title) },
-        text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Nombre") }) },
+        text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Nombre") }, keyboardActions = closeKeyboard()) },
         confirmButton = { TextButton({ name.trim().takeIf { it.isNotEmpty() }?.let(onDone) }, enabled = name.isNotBlank()) { Text(confirm) } },
         dismissButton = { TextButton(onCancel) { Text("Cancelar") } },
     )

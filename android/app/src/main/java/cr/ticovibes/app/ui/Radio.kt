@@ -84,7 +84,7 @@ fun RadioTab(api: Api) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar emisora") }, singleLine = true,
+        OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar emisora") }, singleLine = true, keyboardActions = closeKeyboard(),
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
             shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))

@@ -71,7 +71,7 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
         val setText: (String) -> Unit = { if (inSection) sectionQ = it else q = it }
         OutlinedTextField(text, setText,
             placeholder = { Text(when { !inSection -> "Artistas, álbumes, canciones…"; view == MusicView.Artistas -> "Buscar artistas"; view == MusicView.Albumes -> "Buscar álbumes"; else -> "Buscar canciones" }) },
-            singleLine = true,
+            singleLine = true, keyboardActions = closeKeyboard(),
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             trailingIcon = { if (text.isNotEmpty()) IconButton({ setText("") }) { Icon(Icons.Filled.Close, "Borrar") } },
             shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
@@ -536,7 +536,7 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
             Row(Modifier.widthIn(max = 620.dp).padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(idQuery, { idQuery = it.take(150) },
                     label = { Text(when (idType) { "pelicula" -> "Ej.: Coco"; "serie" -> "Ej.: La Casa de Papel"; else -> "Ej.: Debi Nova - Gran Ola" }) },
-                    singleLine = true, modifier = Modifier.weight(1f))
+                    singleLine = true, keyboardActions = closeKeyboard { if (!idBusy) search() }, modifier = Modifier.weight(1f))
                 TvButton(if (idBusy) "Buscando…" else "Buscar", Icons.Filled.Search) { if (!idBusy) search() }
             }
             val canSong = hasMic && caps.shazamAndroid && cr.ticovibes.app.AudioCapture.shazamAvailable
@@ -566,11 +566,11 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
             Row { listOf("album" to "Álbum", "cancion" to "Canción", "artista" to "Artista", "pelicula" to "Película", "serie" to "Serie").forEach { (k, l) -> UnderlineTab(l, k == kind) { kind = k } } }
             val video = kind == "pelicula" || kind == "serie"
             Column(Modifier.widthIn(max = 520.dp).padding(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!video) OutlinedTextField(artist, { artist = it.take(100) }, label = { Text("Artista") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (!video) OutlinedTextField(artist, { artist = it.take(100) }, label = { Text("Artista") }, singleLine = true, keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
                 if (kind != "artista") OutlinedTextField(title, { title = it.take(150) },
                     label = { Text(when (kind) { "album" -> "Álbum"; "cancion" -> "Canción"; "pelicula" -> "Película"; else -> "Serie" }) },
-                    singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(note, { note = it.take(300) }, label = { Text("Nota (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    singleLine = true, keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(note, { note = it.take(300) }, label = { Text("Nota (opcional)") }, singleLine = true, keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
                 TvButton("Pedir", Icons.Filled.Send) {
                     if (!video && artist.isBlank()) { error = "Escribe el artista"; return@TvButton }
                     if (video && title.isBlank()) { error = "Escribe el nombre"; return@TvButton }
@@ -646,9 +646,9 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
                 val video = r.kind == "pelicula" || r.kind == "serie"
                 Column(Modifier.widthIn(max = 520.dp).padding(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Escríbelo igual que en la biblioteca: si coincide, pasa solo a Agregado.", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
-                    if (!video) OutlinedTextField(editArtist, { editArtist = it.take(120) }, label = { Text("Artista") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (r.kind != "artista") OutlinedTextField(editTitle, { editTitle = it.take(160) }, label = { Text("Nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (video) OutlinedTextField(editYear, { editYear = it.filter(Char::isDigit).take(4) }, label = { Text("Año") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (!video) OutlinedTextField(editArtist, { editArtist = it.take(120) }, label = { Text("Artista") }, singleLine = true, keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
+                    if (r.kind != "artista") OutlinedTextField(editTitle, { editTitle = it.take(160) }, label = { Text("Nombre") }, singleLine = true, keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
+                    if (video) OutlinedTextField(editYear, { editYear = it.filter(Char::isDigit).take(4) }, label = { Text("Año") }, singleLine = true, keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TvButton("Guardar", Icons.Filled.Check) {
                             scope.launch {

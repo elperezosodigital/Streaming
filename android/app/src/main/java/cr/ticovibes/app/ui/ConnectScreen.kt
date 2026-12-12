@@ -81,6 +81,7 @@ fun ConnectScreen(prefs: Prefs, onServer: (ServerKind) -> Unit, onLegacyConnecte
                 placeholder = { Text("192.168.1.50:8080") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                keyboardActions = closeKeyboard { if (!legacy) connect() },
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
@@ -96,6 +97,7 @@ fun ConnectScreen(prefs: Prefs, onServer: (ServerKind) -> Unit, onLegacyConnecte
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = closeKeyboard { connect() },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(14.dp))

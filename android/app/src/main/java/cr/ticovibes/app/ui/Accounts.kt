@@ -224,11 +224,11 @@ fun SetupScreen(api: Api, onLoggedIn: (Login) -> Unit) {
         Text("Será el administrador: podrá crear los demás perfiles.", color = CR.Texto2)
         Spacer(Modifier.height(20.dp))
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()) {
-            OutlinedTextField(name, { name = it.take(30) }, label = { Text("Tu nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(name, { name = it.take(30) }, label = { Text("Tu nombre") }, singleLine = true, keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(pin, { pin = it.filter(Char::isDigit).take(8) }, label = { Text("PIN (opcional)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth())
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(18.dp))
             if (busy) CircularProgressIndicator(color = CR.Rojo)
             else TvButton("Crear y entrar", Icons.Filled.ArrowForward, modifier = Modifier.fillMaxWidth()) {
@@ -260,11 +260,11 @@ fun LoginFormScreen(api: Api, onLoggedIn: (Login) -> Unit, onChangeServer: () ->
         Spacer(Modifier.height(20.dp))
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()) {
             OutlinedTextField(name, { name = it.take(30) }, label = { Text("Usuario") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth())
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(password, { password = it.take(64) }, label = { Text("Contraseña (tu PIN)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done), modifier = Modifier.fillMaxWidth())
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(18.dp))
             if (busy) CircularProgressIndicator(color = CR.Rojo)
             else TvButton("Entrar", Icons.Filled.ArrowForward, modifier = Modifier.fillMaxWidth()) {
