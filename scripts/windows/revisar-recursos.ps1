@@ -85,7 +85,7 @@ if (Test-Path "$Carpeta\data") {
 $tlog = "$Carpeta\logs\ticovibes.log"
 if (Test-Path $tlog) {
   W ''; W '--- Lo que TicoVibes dijo al arrancar y avisos de los trabajos de fondo ---'
-  foreach ($x in Select-String -Path $tlog -Pattern 'ffmpeg encontrado|Karaoke:|Huellas de AcoustID|\[(etiquetas|miniaturas|marcas|subtítulos|análisis|karaoke|livianas|descargas)\]' | Select-Object -Last 25) { W $x.Line }
+  foreach ($x in Select-String -Path $tlog -Pattern 'ffmpeg encontrado|Karaoke:|Huellas de AcoustID|\[(etiquetas|miniaturas|marcas|subtítulos|análisis|karaoke|liviana|descarga)\]' | Select-Object -Last 25) { W $x.Line }
 }
 foreach ($l in 'ticovibes.log', 'actualizar.log') {
   $f = "$Carpeta\logs\$l"
