@@ -62,6 +62,12 @@ final class AudioPlayer {
 
     var isRadio: Bool { current?.isRadio == true }
 
+    /// El tiempo exacto de la canción (sin esperar al aviso de cada medio segundo): para la letra palabra por palabra.
+    var preciseTime: Double {
+        let t = player.currentTime().seconds
+        return t.isFinite ? t : position
+    }
+
     private init() {
         player.automaticallyWaitsToMinimizeStalling = true
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),

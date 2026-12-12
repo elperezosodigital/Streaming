@@ -513,7 +513,14 @@ struct MiniPlayer: View {
 struct NowPlayingView: View {
     @State private var scrub: Double?
     @State private var showQueue = false
+    /// Letra a pantalla completa (como Apple Music). Queda abierta para las canciones que siguen.
+    @AppStorage("showLyrics") private var showLyrics = false
     @Environment(\.dismiss) private var dismiss
+
+    private var lyricsMissing: Bool {
+        guard let id = AudioPlayer.shared.current?.id else { return true }
+        return LyricsStore.shared.missing(id)
+    }
 
     var body: some View {
         let player = AudioPlayer.shared
@@ -523,7 +530,28 @@ struct NowPlayingView: View {
                            startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 22) {
                 Capsule().fill(pal.fg.opacity(0.35)).frame(width: 40, height: 5).padding(.top, 8)
-                if showQueue {
+                let lyricsMode = showLyrics && !showQueue && !player.isRadio && player.current != nil
+                if lyricsMode, let song = player.current {
+                    // Arriba la carátula chiquita con el nombre; la letra ocupa el resto de la pantalla.
+                    HStack(spacing: 12) {
+                        Group {
+                            if let img = player.artwork { Image(uiImage: img).resizable().scaledToFill() }
+                            else { ZStack { pal.panel; Image(systemName: "music.note").foregroundStyle(pal.muted) } }
+                        }
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(song.title).font(.headline).lineLimit(1)
+                            Text(song.songArtist).font(.subheadline).foregroundStyle(pal.fg.opacity(0.7)).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        NowPlayingLibraryButtons(song: song)
+                    }
+                    LyricsView(songId: song.id)
+                        .frame(maxHeight: .infinity)
+                        .transition(.opacity)
+                } else if showQueue {
                     QueueList().transition(.opacity)
                 } else {
                     Group {
@@ -540,7 +568,7 @@ struct NowPlayingView: View {
                     .frame(maxHeight: .infinity)
                 }
 
-                if let song = player.current {
+                if let song = player.current, !lyricsMode {
                     HStack(alignment: .center, spacing: 14) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(song.title).font(.title3.weight(.bold)).lineLimit(1)
@@ -597,6 +625,12 @@ struct NowPlayingView: View {
                         AirPlayButton(tint: UIColor(pal.fg)).frame(width: 30, height: 30)
                         Spacer()
                     } else {
+                    Button { withAnimation { showLyrics.toggle(); if showLyrics { showQueue = false } } } label: {
+                        Image(systemName: lyricsMode ? "quote.bubble.fill" : "quote.bubble")
+                            .foregroundStyle(lyricsMode ? pal.accent : pal.fg.opacity(lyricsMissing ? 0.3 : 0.7))
+                    }
+                    .accessibilityLabel("Letra")
+                    Spacer()
                     Button { player.toggleShuffle() } label: {
                         Image(systemName: "shuffle").foregroundStyle(player.shuffled ? pal.accent : pal.fg.opacity(0.7))
                     }
@@ -608,7 +642,7 @@ struct NowPlayingView: View {
                             .foregroundStyle(player.repeatMode == .off ? pal.fg.opacity(0.7) : pal.accent)
                     }
                     Spacer()
-                    Button { withAnimation { showQueue.toggle() } } label: {
+                    Button { withAnimation { showQueue.toggle(); if showQueue { showLyrics = false } } } label: {
                         Image(systemName: "list.bullet").foregroundStyle(showQueue ? pal.accent : pal.fg.opacity(0.7))
                     }
                     }
@@ -622,6 +656,10 @@ struct NowPlayingView: View {
         }
         .presentationDragIndicator(.hidden)
         .onChange(of: player.current == nil) { _, empty in if empty { dismiss() } }
+        // La letra se pide apenas cambia la canción: así el botón ya sabe si hay o no.
+        .task(id: player.current?.id) {
+            if let s = player.current, !s.isRadio { await LyricsStore.shared.load(s.id) }
+        }
     }
 }
 
