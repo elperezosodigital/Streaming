@@ -4,9 +4,8 @@ import UIKit
 /// CarPlay: Para ti, Playlists, Álbumes y Radio en la pantalla del carro (como Apple Music).
 /// La música suena con el mismo AudioPlayer de la app, así que la fila y Reproduciendo son los mismos.
 ///
-/// OJO: Apple solo deja que aparezca en el carro cuando aprueba el permiso «CarPlay audio» para la app
-/// (developer.apple.com/contact/carplay). Al aprobarlo se agrega `com.apple.developer.carplay-audio`
-/// a Config/TicoVibes.entitlements; sin eso este código no hace nada.
+/// Apple aprobó el permiso «CarPlay audio» (2026-12-12): va en Config/TicoVibes.entitlements
+/// (`com.apple.developer.carplay-audio`) y en el App ID de la app.
 @MainActor
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     private var interfaceController: CPInterfaceController?

@@ -456,7 +456,7 @@
 				INFOPLIST_FILE = "Config/TicoVibes-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = TicoVibes;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO; /* la escena de CarPlay va en Config/TicoVibes-Info.plist */
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleLightContent;
@@ -491,7 +491,7 @@
 				INFOPLIST_FILE = "Config/TicoVibes-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = TicoVibes;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO; /* la escena de CarPlay va en Config/TicoVibes-Info.plist */
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleLightContent;
