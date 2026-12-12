@@ -2130,6 +2130,7 @@ async function renderLibraries(main) {
   await renderUsersAdmin(main);
   renderMetadataSettings(main, data.metadata);
   renderMailSettings(main, data.mail || {});
+  renderApnsSettings(main);
   renderIdentifySettings(main);
   renderChartSettings(main);
   const optimizing = renderOptimize(main);
@@ -2526,6 +2527,48 @@ function renderMailSettings(main, ms) {
     msg.textContent = r.ok ? (data.configured ? '✓ Guardado. Listo para mandar correos.' : 'Guardado. Falta la clave o el remitente.') : `⚠ ${data.error}`;
   });
   main.append(form);
+}
+
+// Avisos al iPhone: la llave .p8 de Apple (Push Notifications). Android no necesita nada: pregunta solo.
+function renderApnsSettings(main) {
+  main.append(el('h2', { class: 'row-title' }, 'Avisos al celular'));
+  const box = el('div', { class: 'form' }, el('p', { class: 'card-sub' }, 'Revisando…'));
+  main.append(box);
+  fetch('/api/admin/apns').then((r) => r.json()).then((d) => {
+    const keyId = el('input', { type: 'text', value: d.keyId || '', placeholder: 'Key ID (10 letras y números)', maxlength: 10 });
+    const teamId = el('input', { type: 'text', value: d.teamId || '', placeholder: 'Team ID (10 letras y números)', maxlength: 10 });
+    const topic = el('input', { type: 'text', value: d.topic || 'com.elperezosodigital.ticovibes.app', placeholder: 'com.elperezosodigital.ticovibes.app' });
+    const key = el('textarea', { rows: 4, placeholder: d.keySaved ? 'Llave guardada ✓ (pega otra para cambiarla)' : '-----BEGIN PRIVATE KEY-----…' });
+    const status = () => d.configured
+      ? `✓ Listo. ${d.iphones} iPhone${d.iphones === 1 ? '' : 's'} registrado${d.iphones === 1 ? '' : 's'}.${d.lastError ? ` Último error de Apple: ${d.lastError.reason}.` : ''}`
+      : 'Los iPhone todavía no reciben avisos. Android ya los recibe (pregunta cada 15 minutos).';
+    const msg = el('p', { class: 'card-sub' }, status());
+    const form = el('form', { class: 'form' },
+      el('p', { class: 'card-sub' }, 'Cada persona recibe en su celular cuando llega algo que pidió o sale un episodio nuevo de una serie que ve. ',
+        'Para el iPhone hace falta una llave de Apple con «Apple Push Notifications service (APNs)»: ',
+        el('a', { href: 'https://developer.apple.com/account/resources/authkeys/list', target: '_blank', rel: 'noopener' }, 'Certificates, IDs & Profiles → Keys'), '.'),
+      el('label', {}, 'Key ID'), keyId, el('label', {}, 'Team ID'), teamId,
+      el('label', {}, 'Identificador de la app (bundle id)'), topic,
+      el('label', {}, 'Llave .p8 (ábrela con un editor de texto y pega todo)'), key,
+      msg,
+      el('div', { class: 'toolbar' },
+        el('button', { class: 'primary', type: 'submit' }, 'Guardar'),
+        el('button', { type: 'button', onclick: async () => {
+          msg.textContent = 'Mandando…';
+          const r = await fetch('/api/me/avisos/prueba', { method: 'POST' });
+          msg.textContent = r.ok ? '✓ Mandé un aviso de prueba a tus aparatos.' : '⚠ No se pudo mandar';
+        } }, 'Mandarme un aviso de prueba')));
+    [keyId, teamId, topic, key].forEach((i) => { i.style.width = '100%'; });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = { keyId: keyId.value, teamId: teamId.value, topic: topic.value, key: key.value };
+      const r = await fetch('/api/admin/apns', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await r.json().catch(() => ({}));
+      key.value = '';
+      if (r.ok) { d = data; msg.textContent = status(); } else msg.textContent = `⚠ ${data.error}`;
+    });
+    box.replaceWith(form);
+  }).catch(() => { box.textContent = 'No se pudo revisar los avisos.'; });
 }
 
 // Identificar por audio: estado de Whisper (diálogos) y la llave de ShazamKit para Android.
