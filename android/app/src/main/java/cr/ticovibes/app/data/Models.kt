@@ -42,6 +42,12 @@ data class MediaItem(
     /** Idiomas del audio (solo si hay más de uno) e idioma del audio principal. */
     val audioTracks: List<AudioTrack> = emptyList(),
     val audioLang: String? = null,
+    /** Películas: edad recomendada, tráiler (archivo propio o YouTube), reparto y director. */
+    val age: Int? = null,
+    val trailerKey: String? = null,
+    val trailerExt: String? = null,
+    val cast: List<String> = emptyList(),
+    val director: String? = null,
 ) {
     val isVideo get() = kind == "video"
     val isAudio get() = kind == "audio"
@@ -139,6 +145,11 @@ data class MediaItem(
                     (0 until a.length()).map { i -> a.getJSONObject(i).let { t -> AudioTrack(t.optInt("n"), t.optStringOrNull("lang"), t.optString("label")) } }
                 } ?: emptyList(),
                 audioLang = o.optStringOrNull("audioLang"),
+                age = o.optIntOrNull("age"),
+                trailerKey = o.optStringOrNull("trailerKey"),
+                trailerExt = o.optStringOrNull("trailerExt"),
+                cast = o.strings("cast"),
+                director = o.optStringOrNull("director"),
             )
         }
     }
@@ -156,7 +167,13 @@ data class Show(
     val genres: List<String> = emptyList(),
     val rating: Double? = null,
     val backdrop: String? = null,
+    val age: Int? = null,
+    val trailerKey: String? = null,
+    val cast: List<String> = emptyList(),
 )
+
+/** Filas de recomendaciones del servidor: «Recomendado para ti» y «Porque viste…» (type movie|show). */
+data class RecRow(val kind: String, val title: String, val titles: List<Pair<String, String>>)
 
 data class Library(
     val scannedAt: String?,
@@ -186,6 +203,9 @@ data class Library(
                     genres = info?.genres() ?: emptyList(),
                     rating = info?.optDouble("rating")?.takeIf { !it.isNaN() && it > 0 },
                     backdrop = info?.optStringOrNull("backdrop"),
+                    age = info?.optIntOrNull("age"),
+                    trailerKey = info?.optStringOrNull("trailerKey"),
+                    cast = info?.strings("cast") ?: emptyList(),
                 )
             }
             .sortedBy { it.second.name.lowercase() }
@@ -219,6 +239,9 @@ internal fun JSONObject.optStringOrNull(key: String): String? =
 
 internal fun JSONObject.genres(): List<String> =
     optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
+
+internal fun JSONObject.strings(key: String): List<String> =
+    optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
 
 internal fun JSONObject.optIntOrNull(key: String): Int? =
     if (has(key) && !isNull(key)) optInt(key) else null

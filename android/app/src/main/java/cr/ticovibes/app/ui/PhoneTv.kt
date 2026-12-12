@@ -36,7 +36,7 @@ import cr.ticovibes.app.data.Prefs
 /**
  * Pestaña TV del celular y la tablet (pedido de Hernan, 2026-12-12): películas y series juntas y a la vez
  * separadas, estilo Netflix. Arriba Inicio · Series · Películas · Mi lista; portada grande con Reproducir y
- * Mi lista; filas de Continuar viendo, Top 10, Porque vio…, Nuevo en TicoVibes y géneros.
+ * Mi lista; filas de Continuar viendo, Top 10, Porque viste…, Nuevo en TicoVibes y géneros.
  * Igual que el iPhone (TVTabView.swift). La tele tiene su propio diseño en TvHome.kt.
  */
 private enum class PhoneTvView(val label: String) { Inicio("Inicio"), Series("Series"), Peliculas("Películas"), MiLista("Mi lista") }
@@ -127,7 +127,9 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
         val mine = myList.mapNotNull { byKey[it] }
         val topIds = explore?.topVideo.orEmpty().mapNotNull { titleOfItem(it) }.distinctBy { it.key }
         val newest = remember(all) { all.sortedByDescending { it.added }.take(20) }
-        val because = remember(continuing, all) {
+        LaunchedEffect(api.baseUrl, api.authHeader, refreshTick) { Descubrir.load(api, force = true) }
+    val recs = recRows(byKey)
+    val because = remember(continuing, all) {
             val seen = continuing.firstNotNullOfOrNull { titleOfItem(it.id) } ?: return@remember null
             val like = all.filter { it.key != seen.key && it.genres.any { x -> x in seen.genres } }.take(15)
             if (like.isEmpty()) null else seen to like
@@ -147,7 +149,9 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
             posterRow("Mi lista", mine, api, nav)
             if (which != false) phoneTop10(topIds.filter { it.isShow }, "Top 10 series en la casa hoy", api, nav)
             if (which != true) phoneTop10(topIds.filter { !it.isShow }, "Top 10 películas en la casa hoy", api, nav)
-            because?.let { (seen, like) -> posterRow("Porque vio ${seen.name}", like, api, nav) }
+            // Recomendaciones del servidor (me gusta y lo visto); si aún no hay, lo parecido a lo último que vio.
+            if (recs.isNotEmpty()) recs.forEach { (title, list) -> posterRow(title, list.take(20), api, nav) }
+            else because?.let { (seen, like) -> posterRow("Porque viste ${seen.name}", like, api, nav) }
             posterRow("Nuevo en TicoVibes", newest, api, nav, tags = true)
             if (which == null) {
                 val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }
@@ -219,18 +223,21 @@ private fun LazyListScope.phoneTop10(list: List<Title>, title: String, api: Api,
 /** Portada: en el celular el póster vertical, en la tablet la imagen ancha; encima, título y los botones. */
 @Composable
 private fun PhoneHero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit) {
+    val openTrailer = rememberTrailerOpener(api)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(6.dp)) {
         val wide = maxWidth > 600.dp
         Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 6f else 4f / 5f).clip(RoundedCornerShape(14.dp))
             .tvFocusable(RoundedCornerShape(14.dp), grow = 1.01f) { t.open(nav) }) {
             Poster(t.name, if (wide) t.image(api) else t.poster(api), api, Modifier.fillMaxSize())
+            HeroTrailer(t, api, Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.88f))))
             Column(Modifier.align(if (wide) Alignment.BottomStart else Alignment.BottomCenter).padding(16.dp),
                 horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally) {
                 Text(if (t.isShow) "SERIE" else "PELÍCULA", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f), letterSpacing = 1.5.sp)
                 Text(t.name, fontSize = 26.sp, lineHeight = 28.sp, fontWeight = FontWeight.Black, color = Color.White, maxLines = 2,
                     overflow = TextOverflow.Ellipsis, textAlign = if (wide) TextAlign.Start else TextAlign.Center)
-                if (t.genres.isNotEmpty()) Text(t.genres.take(3).joinToString(" · "), fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f))
+                val info = (listOfNotNull(ageLabel(t.age)) + t.genres.take(3)).joinToString(" · ")
+                if (info.isNotEmpty()) Text(info, fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f))
                 Spacer(Modifier.height(12.dp))
                 val (q, i) = playTarget(t, prefs)
                 val ep = q[i]
@@ -243,7 +250,9 @@ private fun PhoneHero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolea
                 Row(if (wide) Modifier else Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HeroButton(label, Icons.Filled.PlayArrow, true, if (wide) Modifier else Modifier.weight(1f)) { nav.play(q, i, true) }
                     HeroButton("Mi lista", if (inList) Icons.Filled.Check else Icons.Filled.Add, false, if (wide) Modifier else Modifier.weight(1f), onList)
+                    TrailerRef.of(t)?.let { tr -> HeroButton("Tráiler", TrailerIcon, false, if (wide) Modifier else Modifier.weight(1f)) { openTrailer(tr) } }
                 }
+                RateButtons(t.id, api, compact = true, tint = Color.White)
             }
         }
     }
