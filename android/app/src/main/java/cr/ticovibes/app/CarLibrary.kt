@@ -1,0 +1,213 @@
+package cr.ticovibes.app
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService.LibraryParams
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
+import androidx.media3.session.MediaSession
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import cr.ticovibes.app.data.Api
+import cr.ticovibes.app.data.Library
+import cr.ticovibes.app.data.Prefs
+import cr.ticovibes.app.ui.albumTitle
+import cr.ticovibes.app.ui.artistName
+import cr.ticovibes.app.ui.radioMediaItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+/**
+ * Lo que se ve en Android Auto (la pantalla del carro): Para ti, Playlists, Álbumes, Radio y Lo último.
+ * Funciona aunque la app esté cerrada: si la biblioteca no está cargada, el servicio la pide al servidor.
+ * Al tocar una canción suena toda la lista (playlist, álbum o mezcla) desde ahí.
+ */
+@OptIn(UnstableApi::class)
+class CarLibrary(private val app: Context) : MediaLibrarySession.Callback {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var lib: Library? = null
+    private var mixes: List<Api.Mix> = emptyList()
+
+    private val api get() = Prefs(app).api()
+
+    private suspend fun library(): Library {
+        RemoteControl.library?.let { lib = it; return it }
+        lib?.let { return it }
+        return api.library().also { lib = it; if (RemoteControl.library == null) RemoteControl.library = it }
+    }
+
+    private fun <T> future(block: suspend () -> T): ListenableFuture<T> {
+        val f = SettableFuture.create<T>()
+        scope.launch { runCatching { block() }.onSuccess { f.set(it) }.onFailure { f.setException(it) } }
+        return f
+    }
+
+    private fun folder(id: String, title: String, sub: String? = null, art: String? = null, type: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED) =
+        MediaItem.Builder().setMediaId(id).setMediaMetadata(
+            MediaMetadata.Builder().setTitle(title).setSubtitle(sub).setIsBrowsable(true).setIsPlayable(false).setMediaType(type)
+                .apply { art?.let { setArtworkUri(Uri.parse(api.withToken(it))) } }.build(),
+        ).build()
+
+    /** Canción dentro de una lista: el id lleva la lista para que al tocarla suene la lista entera. */
+    private fun song(parent: String, s: cr.ticovibes.app.data.MediaItem): MediaItem {
+        val m = PlayerActivity.musicItem(app, s)
+        return m.buildUpon().setMediaId("$parent|${s.id}").setMediaMetadata(
+            m.mediaMetadata.buildUpon().setTitle(s.title).setArtist(s.artistName()).setAlbumTitle(s.album)
+                .setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .apply { api.posterUrl(s)?.let { setArtworkUri(Uri.parse(api.withToken(it))) } }.build(),
+        ).build()
+    }
+
+    override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?) =
+        Futures.immediateFuture(LibraryResult.ofItem(folder(ROOT, "TicoVibes"), params))
+
+    override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String) =
+        future { LibraryResult.ofItem(children(mediaId.substringBefore('|')).firstOrNull { it.mediaId == mediaId } ?: folder(mediaId, mediaId), null) }
+
+    override fun onGetChildren(
+        session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, page: Int, pageSize: Int, params: LibraryParams?,
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
+        val all = children(parentId)
+        val from = (page * pageSize).coerceAtMost(all.size)
+        LibraryResult.ofItemList(all.subList(from, (from + pageSize).coerceAtMost(all.size)), params)
+    }
+
+    private suspend fun songsOf(parent: String): List<cr.ticovibes.app.data.MediaItem> {
+        val l = library()
+        return when {
+            parent.startsWith("mix:") -> mixes.firstOrNull { it.id == parent.removePrefix("mix:") }?.songs.orEmpty().mapNotNull { l.byId(it) }
+            parent.startsWith("pl:") -> {
+                if (MyMusic.playlists.isEmpty() && MyMusic.shared.isEmpty()) MyMusic.reload(api)
+                MyMusic.find(parent.removePrefix("pl:"))?.songs.orEmpty().mapNotNull { l.byId(it) }
+            }
+            parent.startsWith("album:") -> l.albums[parent.removePrefix("album:")].orEmpty()
+            parent == RECENT -> l.music.sortedByDescending { it.mtime }.take(100)
+            parent.startsWith(SEARCH) -> searchSongs(parent.removePrefix(SEARCH))
+            else -> emptyList()
+        }.filter { it.isAudio }
+    }
+
+    private suspend fun children(parentId: String): List<MediaItem> {
+        val l = library()
+        return when {
+            parentId == ROOT -> listOf(
+                folder(MIXES, "Para ti", type = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
+                folder(PLAYLISTS, "Playlists", type = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
+                folder(ALBUMS, "Álbumes", type = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
+                folder(RADIO, "Radio", type = MediaMetadata.MEDIA_TYPE_FOLDER_RADIO_STATIONS),
+            )
+            parentId == MIXES -> {
+                mixes = runCatching { api.mixes() }.getOrDefault(mixes)
+                listOf(folder(RECENT, "Agregado recientemente")) +
+                    mixes.map { m -> folder("mix:" + m.id, m.name, m.subtitle, m.cover.firstOrNull()?.let { l.byId(it) }?.let { api.posterUrl(it) }, MediaMetadata.MEDIA_TYPE_PLAYLIST) }
+            }
+            parentId == PLAYLISTS -> {
+                MyMusic.reload(api)
+                (MyMusic.playlists + MyMusic.shared).map { p ->
+                    val first = p.songs.firstNotNullOfOrNull { l.byId(it) }
+                    folder("pl:" + p.id, p.name, p.ownerName?.let { "De $it" }, first?.let { api.posterUrl(it) }, MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                }
+            }
+            parentId == ALBUMS -> {
+                // Primero los de Mi biblioteca; si no tiene, todos.
+                val mine = MyMusic.songs.ifEmpty { runCatching { api.myMusic() }.getOrDefault(emptySet()).also { MyMusic.songs = it } }
+                l.albums.filter { (_, t) -> mine.isEmpty() || t.any { it.id in mine } }.entries
+                    .sortedBy { albumTitle(it.key, it.value).lowercase() }
+                    .map { (f, t) -> folder("album:$f", albumTitle(f, t), t.first().artistName(), api.posterUrl(t.first()), MediaMetadata.MEDIA_TYPE_ALBUM) }
+            }
+            parentId == RADIO -> {
+                val mine = runCatching { api.myRadio() }.getOrNull()
+                val list = (mine?.favorites.orEmpty() + mine?.recent.orEmpty()).distinctBy { it.id }
+                    .ifEmpty { runCatching { api.radio() }.getOrDefault(emptyList()) }
+                list.map { radioMediaItem(api, it) }
+            }
+            else -> songsOf(parentId).map { song(parentId, it) }
+        }
+    }
+
+    // Play en los audífonos (o en el carro) sin nada en la fila: vuelve la última música donde iba.
+    override fun onPlaybackResumption(
+        mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        MusicService.refreshAuth(app)
+        val last = LastQueue.load(app) ?: return Futures.immediateFailedFuture(IllegalStateException("Sin música guardada"))
+        return Futures.immediateFuture(last)
+    }
+
+    /** Al tocar una canción en el carro suena su lista entera desde ahí (o la emisora). */
+    override fun onSetMediaItems(
+        mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = future {
+        val one = mediaItems.singleOrNull()
+        val id = one?.mediaId.orEmpty()
+        if (one != null && '|' in id) {
+            val parent = id.substringBefore('|')
+            val songs = songsOf(parent)
+            val i = songs.indexOfFirst { it.id == id.substringAfter('|') }.coerceAtLeast(0)
+            MusicService.endlessPool = null
+            MediaSession.MediaItemsWithStartPosition(songs.map { PlayerActivity.musicItem(app, it) }, i, 0L)
+        } else if (one != null && id.startsWith("radio:")) {
+            val stations = children(RADIO)
+            val i = stations.indexOfFirst { it.mediaId == id }.coerceAtLeast(0)
+            MediaSession.MediaItemsWithStartPosition(stations, i, 0L)
+        } else {
+            MediaSession.MediaItemsWithStartPosition(resolve(mediaItems), startIndex, startPositionMs)
+        }
+    }
+
+    override fun onAddMediaItems(mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>) =
+        future { resolve(mediaItems) }
+
+    /** Los que llegan sin dirección (solo el id) se arman con la biblioteca. */
+    private suspend fun resolve(items: List<MediaItem>): List<MediaItem> {
+        val l = library()
+        return items.map { m ->
+            if (m.localConfiguration != null) m
+            else l.byId(m.mediaId.substringAfter('|'))?.let { PlayerActivity.musicItem(app, it) } ?: m
+        }
+    }
+
+    // Búsqueda por voz en el carro ("Ok Google, pon Shakira en TicoVibes").
+    override fun onSearch(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: LibraryParams?) =
+        future {
+            session.notifySearchResultChanged(browser, query, search(query).size, params)
+            LibraryResult.ofVoid()
+        }
+
+    override fun onGetSearchResult(
+        session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, page: Int, pageSize: Int, params: LibraryParams?,
+    ) = future {
+        val all = search(query)
+        val from = (page * pageSize).coerceAtMost(all.size)
+        LibraryResult.ofItemList(all.subList(from, (from + pageSize).coerceAtMost(all.size)), params)
+    }
+
+    private suspend fun searchSongs(q: String): List<cr.ticovibes.app.data.MediaItem> {
+        val words = q.lowercase().split(' ').filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        return library().music.filter { s ->
+            val text = "${s.title} ${s.artistName()} ${s.album ?: ""}".lowercase()
+            words.all { it in text }
+        }.take(50)
+    }
+
+    private suspend fun search(q: String): List<MediaItem> = searchSongs(q).map { song(SEARCH + q, it) }
+
+    companion object {
+        const val ROOT = "root"
+        const val MIXES = "mixes"
+        const val PLAYLISTS = "playlists"
+        const val ALBUMS = "albums"
+        const val RADIO = "radio"
+        const val RECENT = "recent"
+        const val SEARCH = "search:"
+    }
+}

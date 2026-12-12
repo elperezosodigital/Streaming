@@ -10,6 +10,7 @@ struct TicoVibesApp: App {
         AudioPlayer.configureSession()
         _ = AudioPlayer.shared // registra los controles de la pantalla de bloqueo
         _ = DownloadManager.shared // retoma las descargas pendientes
+        WatchLink.shared.start() // Apple Watch: control de la música
         #if DEBUG
         ScreenshotMode.prepare()
         #endif

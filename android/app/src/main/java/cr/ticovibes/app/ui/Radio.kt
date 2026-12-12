@@ -204,22 +204,24 @@ fun StationLogo(name: String, logo: String?, api: Api, modifier: Modifier = Modi
     }
 }
 
+/** Una emisora lista para el reproductor (también la usa Android Auto). */
+fun radioMediaItem(api: Api, s: Station): MediaItem = MediaItem.Builder()
+    .setMediaId("radio:" + s.id)
+    .setUri(Uri.parse(s.stream))
+    .setMediaMetadata(
+        MediaMetadata.Builder().setTitle(s.name).setStation(s.name).setArtist(s.tagline)
+            .setIsBrowsable(false).setIsPlayable(true)
+            .setExtras(Bundle().apply { putBoolean("radio", true); putString("logo", s.logo) })
+            .apply { s.logo?.let { setArtworkUri(Uri.parse(api.withToken(it))) } }
+            .build(),
+    )
+    .build()
+
 /** Pone la lista de emisoras en el reproductor de música y abre "Reproduciendo". */
 fun playRadio(ctx: Context, api: Api, stations: List<Station>, index: Int) {
     val p = MusicService.player(ctx)
     MusicService.refreshAuth(ctx)
-    val items = stations.map { s ->
-        MediaItem.Builder()
-            .setMediaId("radio:" + s.id)
-            .setUri(Uri.parse(s.stream))
-            .setMediaMetadata(
-                MediaMetadata.Builder().setTitle(s.name).setStation(s.name).setArtist(s.tagline)
-                    .setExtras(Bundle().apply { putBoolean("radio", true); putString("logo", s.logo) })
-                    .apply { s.logo?.let { setArtworkUri(Uri.parse(api.withToken(it))) } }
-                    .build(),
-            )
-            .build()
-    }
+    val items = stations.map { radioMediaItem(api, it) }
     MusicService.endlessPool = null
     p.shuffleModeEnabled = false
     p.repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL // "siguiente" en la última vuelve a la primera
