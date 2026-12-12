@@ -18,8 +18,9 @@ const { JsonStore } = require('./store');
 const VERSION = 1;
 const FILES = ['instrumental', 'voz'];
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'karaoke', 'separar.py');
-// Cuánto tarda, en segundos por segundo de canción, antes de tener una medida propia (lo medido en 4 núcleos).
-const DEFAULT_RATIO = 0.4;
+// Cuánto tarda, en segundos por segundo de canción, antes de tener una medida propia
+// (medido en server-ticovibes, i5-8500 con 5 hilos: canción de 3:49 en 3:02).
+const DEFAULT_RATIO = 0.8;
 const NIGHT_FROM = 1; const NIGHT_TO = 6; // horas del server
 
 class Karaoke {
