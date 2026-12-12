@@ -206,11 +206,22 @@ internal fun JSONObject.optIntOrNull(key: String): Int? =
     if (has(key) && !isNull(key)) optInt(key) else null
 
 /** Playlist de un usuario: nombre y canciones en orden (ids). Cada persona tiene las suyas. */
-data class Playlist(val id: String, val name: String, val songs: List<String>) {
+/**
+ * Playlist de un usuario. shared = la comparte con la casa (todos pueden agregar). En las de otra persona
+ * vienen owner/ownerName. addedByName: quién agregó cada canción (id de la canción -> nombre).
+ */
+data class Playlist(
+    val id: String, val name: String, val songs: List<String>,
+    val shared: Boolean = false, val owner: String? = null, val ownerName: String? = null,
+    val addedByName: Map<String, String> = emptyMap(),
+) {
     companion object {
         fun fromJson(o: JSONObject): Playlist {
             val a = o.optJSONArray("songs")
-            return Playlist(o.optString("id"), o.optString("name"), if (a == null) emptyList() else (0 until a.length()).map { a.optString(it) })
+            val by = o.optJSONObject("addedByName")
+            return Playlist(o.optString("id"), o.optString("name"), if (a == null) emptyList() else (0 until a.length()).map { a.optString(it) },
+                o.optBoolean("shared"), o.optString("owner").ifEmpty { null }, o.optString("ownerName").ifEmpty { null },
+                by?.keys()?.asSequence()?.associateWith { by.optString(it) } ?: emptyMap())
         }
     }
 }

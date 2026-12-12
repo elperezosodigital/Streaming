@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Google Cast pide un Android más nuevo que el Fire TV de 1.ª gen.: solo se usa si el aparato lo tiene (Cast.kt). -->
+    <uses-sdk tools:overrideLibrary="com.google.android.gms.cast.framework, com.google.android.gms.cast, androidx.mediarouter, com.google.android.gms.common, com.google.android.gms.base, com.google.android.gms.tasks, com.google.android.gms.basement, com.google.android.gms.flags" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Identificar por audio (canciones con Shazam y diálogos). El Fire TV no tiene micrófono: no es obligatorio. -->
@@ -29,6 +33,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.TicoVibes"
         android:usesCleartextTraffic="true">
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="cr.ticovibes.app.CastOptionsProvider" />
 
         <activity
             android:name=".MainActivity"

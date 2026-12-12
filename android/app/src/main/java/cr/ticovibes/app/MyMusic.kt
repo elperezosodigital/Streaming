@@ -14,6 +14,13 @@ object MyMusic {
 
     /** Playlists de este usuario (la que se tocó de último va primero). */
     var playlists by mutableStateOf<List<Playlist>>(emptyList())
+    /** Playlists que otras personas comparten con la casa: cualquiera puede agregar canciones. */
+    var shared by mutableStateOf<List<Playlist>>(emptyList())
+
+    fun find(id: String): Playlist? = playlists.firstOrNull { it.id == id } ?: shared.firstOrNull { it.id == id }
+    fun isMine(id: String) = playlists.any { it.id == id }
+
+    suspend fun reload(api: Api) { runCatching { api.allPlaylists() }.onSuccess { (mine, other) -> playlists = mine; shared = other } }
     /** Canciones esperando que se elija a qué playlist van (abre "Agregar a una playlist"). */
     var pick by mutableStateOf<List<String>?>(null)
 
@@ -26,21 +33,24 @@ object MyMusic {
     }
 
     suspend fun changePlaylist(api: Api, id: String, name: String? = null, add: List<String> = emptyList(),
-                               remove: List<String> = emptyList(), order: List<String>? = null): Boolean {
+                               remove: List<String> = emptyList(), order: List<String>? = null, share: Boolean? = null): Boolean {
+        val mine = isMine(id)
         // Se ve al instante; si el servidor no contesta, se vuelve a lo que tiene él.
-        playlists = playlists.map { p ->
+        val edit = { list: List<Playlist> -> list.map { p ->
             if (p.id != id) p
             else {
-                val list = (order ?: p.songs).filter { it !in remove }.toMutableList()
-                add.forEach { if (it !in list) list.add(it) }
-                p.copy(name = name ?: p.name, songs = list)
+                val l = (order ?: p.songs).filter { it !in remove }.toMutableList()
+                add.forEach { if (it !in l) l.add(it) }
+                p.copy(name = name ?: p.name, songs = l, shared = share ?: p.shared)
             }
-        }
-        val r = runCatching { api.changePlaylist(id, name, add, remove, order) }
+        } }
+        if (mine) playlists = edit(playlists) else shared = edit(shared)
+        val r = runCatching { api.changePlaylist(id, if (mine) name else null, add, remove, order, if (mine) share else null) }
         r.onSuccess { p ->
-            playlists = listOf(p) + playlists.filter { it.id != p.id }
+            if (mine) playlists = listOf(p) + playlists.filter { it.id != p.id }
+            else shared = shared.map { if (it.id == p.id) p else it }
             if (add.isNotEmpty()) runCatching { songs = api.myMusic() }
-        }.onFailure { runCatching { playlists = api.playlists() } }
+        }.onFailure { reload(api) }
         return r.isSuccess
     }
 

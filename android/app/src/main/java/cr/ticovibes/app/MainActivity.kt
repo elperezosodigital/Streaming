@@ -226,7 +226,8 @@ class MainActivity : ComponentActivity() {
                 val api = prefs.api()
                 library = api.library()
                 runCatching { mySongs = api.myMusic(); MyMusic.loaded = true }
-                runCatching { MyMusic.playlists = api.playlists() }
+                MyMusic.reload(api)
+                Jam.resume(this@MainActivity)
                 offline = false
                 if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
                 launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
@@ -310,7 +311,7 @@ class MainActivity : ComponentActivity() {
     private fun loggedIn(login: Login) {
         prefs.saveLogin(login)
         Themes.current = Themes.byId(prefs.theme)
-        library = null; tab = Tab.Musica; mySongs = emptySet(); MyMusic.loaded = false; MyMusic.playlists = emptyList()
+        library = null; tab = Tab.Musica; mySongs = emptySet(); MyMusic.loaded = false; MyMusic.playlists = emptyList(); MyMusic.shared = emptyList(); Jam.leaveLocal()
         stack.clear(); stack.add(Screen.Home)
         reload()
     }

@@ -296,7 +296,7 @@ class Autoplay(private val app: Context, private val p: ExoPlayer) : Player.List
 
     private fun maybeFetch(playNow: Boolean = false) {
         val cur = p.currentMediaItem ?: return
-        if (isRadio(cur) || !SoundPrefs.autoplay(app) || MusicService.endlessPool != null) return
+        if (isRadio(cur) || !SoundPrefs.autoplay(app) || MusicService.endlessPool != null || Jam.isGuest) return
         if (p.repeatMode != Player.REPEAT_MODE_OFF || p.hasNextMediaItem()) return
         if (!playNow && askedFor == cur.mediaId) return
         askedFor = cur.mediaId

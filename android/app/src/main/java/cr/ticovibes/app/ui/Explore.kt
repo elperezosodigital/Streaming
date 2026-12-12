@@ -35,6 +35,14 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
     var failed by remember { mutableStateOf(false) }
     // Top 100 abierto (Apple Music o Spotify): se muestra en lugar de Explorar; Atrás vuelve.
     var openChart by remember { mutableStateOf<Api.ChartSummary?>(null) }
+    // Mezcla «Para ti» abierta: igual, se muestra en lugar de Explorar.
+    var openMix by remember { mutableStateOf<Api.Mix?>(null) }
+    var mixes by remember { mutableStateOf<List<Api.Mix>>(emptyList()) }
+    openMix?.let { m ->
+        androidx.activity.compose.BackHandler { openMix = null }
+        MixScreen(m, library, api, nav) { openMix = null }
+        return
+    }
     openChart?.let { c ->
         androidx.activity.compose.BackHandler { openChart = null }
         ChartScreen(c, library, api, nav) { openChart = null }
@@ -43,6 +51,7 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
     LaunchedEffect(api.baseUrl, api.authHeader) {
         runCatching { api.explore() }.onSuccess { data = it; failed = false }.onFailure { failed = true }
     }
+    LaunchedEffect(api.baseUrl, api.authHeader, "mixes") { runCatching { api.mixes() }.onSuccess { mixes = it } }
     val folderOf = remember(library) { library.music.associate { it.id to it.folder } }
     fun albumsOf(ids: List<String>): List<String> = ids.mapNotNull { folderOf[it] }.distinct().filter { library.albums.containsKey(it) }
     // Sorpréndeme: la mezcla la arma el servidor (no está en su biblioteca, parecida a lo que escucha, varios artistas).
@@ -80,6 +89,7 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
                 }
             }
         }
+        if (mixes.isNotEmpty()) item { MixesRow(mixes, library, api) { openMix = it } }
         val d = data
         if (d == null) {
             item {

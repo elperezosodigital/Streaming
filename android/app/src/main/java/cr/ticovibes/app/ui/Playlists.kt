@@ -99,6 +99,7 @@ fun PlaylistsList(library: Library, api: Api, nav: Nav) {
                     color = CR.Texto2, textAlign = TextAlign.Center)
             }
         }
+        if (lists.isNotEmpty() && MyMusic.shared.isNotEmpty()) item { SectionTitle("Mis playlists") }
         items(lists, key = { it.id }) { p ->
             Row(
                 Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { nav.openPlaylist(p.id) }
@@ -115,6 +116,24 @@ fun PlaylistsList(library: Library, api: Api, nav: Nav) {
             }
             HorizontalDivider(Modifier.padding(start = 82.dp), color = CR.AzulPanel)
         }
+        // Las que otras personas comparten con la casa (como las colaborativas de Spotify): todos pueden agregar.
+        if (MyMusic.shared.isNotEmpty()) item { SectionTitle("Compartidas en la casa") }
+        items(MyMusic.shared, key = { "s" + it.id }) { p ->
+            Row(
+                Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { nav.openPlaylist(p.id) }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PlaylistCover(p, library, api, 60.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("De ${p.ownerName ?: "otra persona"} · ${songCount(library.songsOf(p).size)}", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                }
+                Icon(Icons.Filled.Group, null, tint = CR.Texto2)
+            }
+            HorizontalDivider(Modifier.padding(start = 82.dp), color = CR.AzulPanel)
+        }
     }
     if (askName) PlaylistNameDialog("Nueva playlist", "", "Crear", onDone = { name ->
         askName = false
@@ -126,7 +145,9 @@ fun PlaylistsList(library: Library, api: Api, nav: Nav) {
 @Composable
 fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val p = MyMusic.playlists.firstOrNull { it.id == id }
+    val p = MyMusic.find(id)
+    val own = MyMusic.isMine(id)
+    val myName = cr.ticovibes.app.data.Prefs(androidx.compose.ui.platform.LocalContext.current).userName
     if (p == null) {
         Text("Esta playlist ya no existe.", color = CR.Texto2, modifier = Modifier.padding(24.dp))
         return
@@ -150,6 +171,8 @@ fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: ()
                 Text(p.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Text(listOfNotNull(songCount(songs.size), totalMin.takeIf { it > 0 }?.let { if (it >= 60) "${it / 60} h ${it % 60} min" else "$it min" })
                     .joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                if (!own) Text("Playlist de ${p.ownerName ?: "otra persona"} · todos pueden agregar", color = CR.Rojo, style = MaterialTheme.typography.bodySmall)
+                else if (p.shared) Text("Compartida con la casa", color = CR.Rojo, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(16.dp))
                 if (songs.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -167,9 +190,23 @@ fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: ()
                         color = CR.Texto2, textAlign = TextAlign.Center)
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvButton("Cambiar nombre", Icons.Filled.Edit, primary = false, modifier = Modifier.weight(1f)) { askName = true }
-                    TvButton("Borrar playlist", Icons.Filled.Delete, primary = false, modifier = Modifier.weight(1f)) { askDelete = true }
+                if (own) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvButton("Cambiar nombre", Icons.Filled.Edit, primary = false, modifier = Modifier.weight(1f)) { askName = true }
+                        TvButton("Borrar playlist", Icons.Filled.Delete, primary = false, modifier = Modifier.weight(1f)) { askDelete = true }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    // Compartir con la casa: las demás personas la ven y pueden agregar canciones (no borrarla).
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Group, null, tint = CR.Texto2)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Compartir con la casa")
+                            Text("Todos la ven y pueden agregar canciones", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                        }
+                        Switch(p.shared, { v -> scope.launch { MyMusic.changePlaylist(api, p.id, share = v) } },
+                            colors = SwitchDefaults.colors(checkedTrackColor = CR.Rojo))
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
             }
@@ -181,6 +218,10 @@ fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: ()
                 add(SongAction("Quitar de esta playlist", Icons.Filled.RemoveCircleOutline) { scope.launch { MyMusic.changePlaylist(api, p.id, remove = listOf(t.id)) } })
             }
             SongRow(t, api, leadingArt = true, number = null, nav = nav, extraMenu = actions) { nav.play(songs, i, false) }
+            // En las compartidas: quién la agregó (como en Spotify).
+            val who = p.addedByName[t.id]
+            if (p.shared && who != null && who != myName)
+                Text("Agregada por $who", style = MaterialTheme.typography.labelSmall, color = CR.Texto2, modifier = Modifier.padding(start = 66.dp, bottom = 4.dp))
         }
     }
     if (askName) PlaylistNameDialog("Cambiar nombre", p.name, "Guardar", onDone = { name ->
@@ -223,7 +264,19 @@ fun PlaylistPickerDialog(ids: List<String>, api: Api) {
         text = {
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 item { NewPlaylistRow(48.dp) { askName = true } }
-                items(MyMusic.playlists, key = { it.id }) { p ->
+                cr.ticovibes.app.Jam.code?.let { code ->
+                    item {
+                        Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) {
+                            close(); cr.ticovibes.app.Jam.add(ids)
+                            android.widget.Toast.makeText(ctx, "Agregado a Escuchar juntos", android.widget.Toast.LENGTH_SHORT).show()
+                        }.padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Groups, null, tint = CR.Rojo, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(14.dp))
+                            Text("Agregar a Escuchar juntos ($code)", color = CR.Rojo, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                items(MyMusic.playlists + MyMusic.shared, key = { it.id }) { p ->
                     val has = ids.all { it in p.songs }
                     Row(
                         Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) {
@@ -242,7 +295,7 @@ fun PlaylistPickerDialog(ids: List<String>, api: Api) {
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (has) "Ya está aquí" else songCount(p.songs.size), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                            Text(if (has) "Ya está aquí" else if (!MyMusic.isMine(p.id)) "De ${p.ownerName ?: "otra persona"} · compartida" else songCount(p.songs.size), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
                         }
                         if (has) Icon(Icons.Filled.Check, null, tint = CR.Rojo)
                     }
