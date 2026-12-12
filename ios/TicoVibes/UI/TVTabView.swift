@@ -42,6 +42,7 @@ struct TVTabView: View {
     @State private var query = ""
     @State private var identifying = false
     @State private var explore: Api.Explore?
+    @State private var verJuntos = false
 
     var body: some View {
         let app = AppModel.shared
@@ -85,6 +86,18 @@ struct TVTabView: View {
         .hidesMiniPlayerAtBottom()
         .navigationTitle("TV")
         .sheet(isPresented: $identifying) { IdentifySheet(type: "pelicula", query: query) }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { verJuntos = true } label: { Label("Ver juntos", systemImage: "person.2") }
+            }
+        }
+        .sheet(isPresented: $verJuntos) {
+            NavigationStack {
+                VerJuntosSheet()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { verJuntos = false } } }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .profileButton()
         .ticoScreen()
         .mediaDestinations()

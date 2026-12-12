@@ -168,6 +168,22 @@ object Downloads {
         ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java))
     }
 
+    /**
+     * Descargas inteligentes: se terminó de ver un episodio descargado. Se borra y se baja el siguiente de la
+     * serie en la misma calidad (si hay uno y no está ya en el aparato). Igual que en el iPhone.
+     */
+    fun episodeFinished(context: Context, id: String) {
+        init(context)
+        if (!Prefs(context).smartDownloads) return
+        val d = get(id)?.takeIf { it.isDone } ?: return
+        val lib = RemoteControl.library ?: return
+        val item = lib.byId(id)?.takeIf { it.isEpisode } ?: return
+        val eps = item.seriesKey?.let { lib.series[it] }?.episodes ?: return
+        val next = eps.getOrNull(eps.indexOfFirst { it.id == id } + 1)
+        delete(id)
+        if (next != null && get(next.id) == null) enqueue(context, next, d.quality)
+    }
+
     fun delete(id: String) {
         DownloadService.cancel(id)
         dir.listFiles { f -> f.name.startsWith("$id.") }?.forEach { it.delete() }

@@ -39,6 +39,7 @@ import androidx.media3.ui.PlayerView
 import cr.ticovibes.app.data.Prefs
 import org.json.JSONArray
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import org.json.JSONObject
 import cr.ticovibes.app.data.MediaItem as Item
 
@@ -87,7 +88,14 @@ class PlayerActivity : ComponentActivity() {
     private val io = Executors.newSingleThreadExecutor()
 
     private val saver = object : Runnable {
-        override fun run() { savePosition(); handler.postDelayed(this, 10_000) }
+        override fun run() {
+            savePosition()
+            if (::player.isInitialized && !musicMode) {
+                val dur = player.duration
+                lastNearEnd = dur != C.TIME_UNSET && dur > 0 && player.currentPosition > dur * 0.9
+            }
+            handler.postDelayed(this, 10_000)
+        }
     }
 
     // Actualización del servidor sin cortar: mientras se ve un video del servidor, se le pregunta cada 5 s si se
@@ -288,6 +296,10 @@ class PlayerActivity : ComponentActivity() {
         player.setMediaItems(queue.map { mediaItemFor(it, direct = true) }, start, startMs)
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Descargas inteligentes: el episodio anterior se vio completo (o casi): se borra y baja el siguiente.
+                lastItemId?.let { prev -> if (prev != mediaItem?.mediaId && lastNearEnd) Downloads.episodeFinished(this@PlayerActivity, prev) }
+                lastItemId = mediaItem?.mediaId
+                lastNearEnd = false
                 // Al pasar al siguiente episodio, retomar donde quedó si lo había empezado.
                 val id = mediaItem?.mediaId ?: return
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
@@ -297,7 +309,11 @@ class PlayerActivity : ComponentActivity() {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) { savePosition(); finish() }
+                if (state == Player.STATE_ENDED) {
+                    savePosition()
+                    player.currentMediaItem?.mediaId?.let { Downloads.episodeFinished(this@PlayerActivity, it) }
+                    finish()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) = handleError(error)
@@ -307,6 +323,100 @@ class PlayerActivity : ComponentActivity() {
         RemoteControl.playerActivity = this
         player.prepare()
         player.playWhenReady = true
+        lastItemId = player.currentMediaItem?.mediaId
+        // ¿Se está viendo con otras personas? Se pone igual que ellas.
+        VerJuntos.attach(this)
+    }
+
+    // ---------- Descargas inteligentes ----------
+    private var lastItemId: String? = null
+    /** El episodio que suena ya pasó del 90 % (al cambiar al siguiente cuenta como visto). */
+    private var lastNearEnd = false
+
+    // ---------- Ver juntos (VerJuntos.kt) ----------
+    private var jamSwitching = false
+    fun jamItemId(): String? = if (::player.isInitialized && !musicMode) player.currentMediaItem?.mediaId else null
+    /** Segundo real de la película (en la versión convertida al vuelo se suma donde empezó). */
+    fun jamPosition(): Double {
+        if (!::player.isInitialized) return 0.0
+        val id = player.currentMediaItem?.mediaId
+        return player.currentPosition / 1000.0 + if (id != null && id in fellBack) fallbackStart.toDouble() else 0.0
+    }
+    fun jamPlaying(): Boolean = ::player.isInitialized && player.playWhenReady
+    fun jamBuffering(): Boolean = !::player.isInitialized || updating || player.playbackState == Player.STATE_BUFFERING
+
+    /** Lo que manda Ver juntos. Devuelve false si ese video no está en la fila (hay que abrirlo de nuevo). */
+    fun follow(id: String, seconds: Double, playing: Boolean): Boolean {
+        if (!::player.isInitialized || musicMode || updating) return false
+        val idx = queue.indexOfFirst { it.id == id }
+        if (idx < 0) return false
+        if (player.currentMediaItemIndex != idx) player.seekTo(idx, (seconds * 1000).toLong())
+        else if (abs(jamPosition() - seconds) > 2) seekAbsolute(seconds)
+        player.playWhenReady = playing
+        return true
+    }
+
+    private fun seekAbsolute(seconds: Double) {
+        val idx = player.currentMediaItemIndex
+        val e = queue.getOrNull(idx) ?: return
+        if (e.id in fellBack) {
+            val sec = seconds.toLong()
+            fallbackStart = sec
+            player.replaceMediaItem(idx, mediaItemFor(e, direct = false, startSeconds = sec))
+            player.seekTo(idx, C.TIME_UNSET)
+            player.prepare()
+        } else player.seekTo((seconds * 1000).toLong())
+    }
+
+    /** Ver juntos cambió a otra película: se cierra esta pantalla sin salir de la sesión. */
+    fun finishForJam() { jamSwitching = true; savePosition(); finish() }
+
+    private fun showVerJuntos() {
+        val s = VerJuntos.state
+        val b = android.app.AlertDialog.Builder(this).setTitle("Ver juntos")
+        if (s == null) {
+            b.setMessage("Vean la misma película o serie al mismo tiempo, cada quien en su pantalla. Las demás personas abren TV → Ver juntos y escriben el código que va a salir.")
+                .setPositiveButton("Empezar") { _, _ ->
+                    VerJuntos.start(this)
+                    handler.postDelayed({ if (!isFinishing && VerJuntos.state != null) showVerJuntos() }, 1500)
+                }
+                .setNegativeButton("Cerrar", null)
+        } else {
+            b.setMessage("Código: ${s.code}\n\nViendo: ${s.members.joinToString(", ") { it.name }}\n\nCualquiera puede pausar o adelantar; a los demás les pasa igual.")
+                .setPositiveButton("Listo", null)
+                .setNegativeButton(if (VerJuntos.isHost) "Terminar para todos" else "Salir") { _, _ -> VerJuntos.leave() }
+        }
+        b.show()
+    }
+
+    // ---------- Ver en la tele (Chromecast) ----------
+    private fun showCastDialog() {
+        val e = queue.getOrNull(player.currentMediaItemIndex) ?: return
+        Cast.startDiscovery(this)
+        val adapter = android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, mutableListOf("Buscando Chromecast y Google TV…"))
+        var routes = emptyList<androidx.mediarouter.media.MediaRouter.RouteInfo>()
+        val refresh = object : Runnable {
+            override fun run() {
+                if (Cast.routes != routes) {
+                    routes = Cast.routes
+                    adapter.clear()
+                    adapter.addAll(if (routes.isEmpty()) listOf("Buscando Chromecast y Google TV…") else routes.map { it.name })
+                }
+                handler.postDelayed(this, 1000)
+            }
+        }
+        handler.post(refresh)
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Ver en la tele")
+            .setAdapter(adapter) { _, which ->
+                val r = routes.getOrNull(which) ?: return@setAdapter
+                Cast.castVideo(this, Cast.VideoToCast(e.id, e.title, e.subtitle, (jamPosition() * 1000).toLong()), r)
+                player.pause()
+                Toast.makeText(this, "Mandando a ${r.name}…", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cerrar", null)
+            .setOnDismissListener { handler.removeCallbacks(refresh); Cast.stopDiscovery(this) }
+            .show()
     }
 
     private var musicMode = false
@@ -408,7 +518,9 @@ class PlayerActivity : ComponentActivity() {
             actions += "Audio: $cur" to { showAudioDialog(e) }
         }
         if (canPip()) actions += "Imagen en imagen (ver en una ventanita)" to { enterPip() }
-        if (actions.size == 1) { showQualityDialog(); return }
+        actions += (if (VerJuntos.code != null) "Ver juntos (código ${VerJuntos.code})" else "Ver juntos") to { showVerJuntos() }
+        Cast.init(this)
+        if (Cast.available && !local) actions += "Ver en la tele (Chromecast)" to { showCastDialog() }
         android.app.AlertDialog.Builder(this)
             .setTitle("Opciones")
             .setItems(actions.map { it.first }.toTypedArray()) { d, which -> d.dismiss(); actions[which].second() }
@@ -537,6 +649,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        VerJuntos.detach(this, leaving = !jamSwitching && !isChangingConfigurations)
         if (RemoteControl.playerActivity === this) { RemoteControl.player = null; RemoteControl.playerActivity = null }
         session?.release()
         extras?.release()

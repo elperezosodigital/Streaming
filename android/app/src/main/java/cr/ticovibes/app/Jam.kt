@@ -54,13 +54,14 @@ object Jam {
         if (state != null) return
         scope.launch {
             val mine = runCatching { withContext(Dispatchers.IO) { api().jams().first } }.getOrNull() ?: return@launch
-            if (!mine.ended) follow(mine)
+            if (mine.ended) return@launch
+            if (mine.isVideo) VerJuntos.joined(app, mine) else follow(mine)
         }
     }
 
     suspend fun openSessions(context: Context): List<Api.JamState> {
         app = context.applicationContext
-        return runCatching { withContext(Dispatchers.IO) { api().jams().second } }.getOrDefault(emptyList())
+        return runCatching { withContext(Dispatchers.IO) { api().jams().second } }.getOrDefault(emptyList()).filter { !it.isVideo }
     }
 
     fun start(context: Context) {
@@ -78,7 +79,8 @@ object Jam {
         app = context.applicationContext
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { api().jamJoin(code) } }
-                .onSuccess { follow(it) }
+                // El código era de Ver juntos (una película): lo sigue el reproductor de video.
+                .onSuccess { if (it.isVideo) VerJuntos.joined(app, it) else follow(it) }
                 .onFailure { error = if (it is NotFoundException) "Esa sesión ya terminó." else "No se pudo unir: ${it.message}" }
         }
     }

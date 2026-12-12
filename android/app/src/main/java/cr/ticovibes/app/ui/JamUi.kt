@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cr.ticovibes.app.Jam
+import cr.ticovibes.app.VerJuntos
 import cr.ticovibes.app.data.Api
 
 /** Botón de Escuchar juntos en Reproduciendo (arriba, junto al temporizador), igual que en el iPhone. */
@@ -83,6 +84,54 @@ fun JamDialog(onClose: () -> Unit) {
                     }
                 }
                 Jam.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = { TextButton(onClose) { Text("Listo") } },
+    )
+}
+
+/** Ver juntos: unirse a una película que otra persona está viendo (se empieza desde el reproductor, ☰ Opciones). */
+@Composable
+fun VerJuntosDialog(onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    var sessions by remember { mutableStateOf<List<Api.JamState>>(emptyList()) }
+    var codeText by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { VerJuntos.error = null; sessions = VerJuntos.openSessions(ctx) }
+    val s = VerJuntos.state
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = CR.AzulPanel,
+        shape = RoundedCornerShape(8.dp),
+        title = { Text("Ver juntos") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (s != null) {
+                    Text("Código", color = CR.Texto2, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                    Text(s.code, fontSize = 44.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, letterSpacing = 8.sp,
+                        color = CR.Rojo, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                    Text("Viendo: " + s.members.joinToString(", ") { it.name })
+                    TvButton(if (VerJuntos.isHost) "Terminar Ver juntos para todos" else "Salir de Ver juntos", Icons.Filled.Close, primary = false,
+                        modifier = Modifier.fillMaxWidth()) { VerJuntos.leave() }
+                } else {
+                    Text("Vean la misma película o serie al mismo tiempo, cada quien en su pantalla (como Teleparty). Para empezar, ponga una película y toque Opciones → Ver juntos.",
+                        color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
+                    if (sessions.isNotEmpty()) {
+                        Text("Viendo ahora en la casa", fontWeight = FontWeight.SemiBold)
+                        sessions.forEach { o ->
+                            TvButton("Unirse a ${o.hostName ?: "otra persona"} (${o.code})", Icons.Filled.Groups, primary = false,
+                                modifier = Modifier.fillMaxWidth()) { VerJuntos.join(ctx, o.code, onClose) }
+                        }
+                    }
+                    Text("Unirse con el código", fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(codeText, { v -> codeText = v.filter { it.isDigit() }.take(4) }, singleLine = true,
+                            label = { Text("4 números") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardActions = closeKeyboard(), modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        TextButton({ VerJuntos.join(ctx, codeText, onClose) }, enabled = codeText.length == 4) { Text("Unirse") }
+                    }
+                }
+                VerJuntos.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = { TextButton(onClose) { Text("Listo") } },

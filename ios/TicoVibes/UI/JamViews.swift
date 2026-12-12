@@ -93,3 +93,81 @@ struct JamSheet: View {
         }
     }
 }
+
+/// Ver juntos: ver la misma película o el mismo episodio con otras personas, cada una en su pantalla.
+/// Se abre desde el reproductor de video (empezar con lo que se ve) o desde TV (unirse con el código).
+struct VerJuntosSheet: View {
+    var model: VideoModel? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var openSessions: [Api.JamState] = []
+    @State private var codeText = ""
+    @State private var busy = false
+
+    var body: some View {
+        let vj = VerJuntos.shared
+        let pal = AppModel.shared.palette
+        Form {
+            if let code = vj.code {
+                Section {
+                    VStack(spacing: 6) {
+                        Text("Código").font(.caption).foregroundStyle(pal.muted)
+                        Text(code).font(.system(size: 44, weight: .bold, design: .rounded).monospacedDigit()).tracking(8).foregroundStyle(pal.accent)
+                        Text("Las demás personas abren TV → Ver juntos y escriben este código (también desde otra casa con Tailscale). Todos ven lo mismo al mismo tiempo; cualquiera puede pausar o adelantar.")
+                            .font(.footnote).foregroundStyle(pal.muted).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                Section("Viendo") {
+                    ForEach(vj.members, id: \.userId) { m in
+                        Label(m.name + (m.userId == vj.state?.hostId ? " · la empezó" : ""), systemImage: "person.fill")
+                    }
+                }
+                Section {
+                    Button(role: .destructive) { Task { await vj.leave() } } label: {
+                        Text(vj.isHost ? "Terminar Ver juntos para todos" : "Salir de Ver juntos")
+                    }
+                }
+            } else {
+                Section {
+                    Text("Vean la misma película o serie al mismo tiempo, cada quien en su pantalla (como Teleparty o SharePlay).")
+                        .font(.footnote).foregroundStyle(pal.muted)
+                    if let model {
+                        Button {
+                            busy = true
+                            Task { await vj.start(model); busy = false }
+                        } label: { Label("Empezar con lo que estoy viendo", systemImage: "play.circle") }
+                            .disabled(busy)
+                    }
+                }
+                if !openSessions.isEmpty {
+                    Section("Viendo ahora en la casa") {
+                        ForEach(openSessions, id: \.code) { s in
+                            Button {
+                                Task { await vj.join(s.code); if vj.code != nil && model == nil { dismiss() } }
+                            } label: {
+                                let title = s.current.flatMap { AppModel.shared.library.item($0) }.map { $0.showName ?? $0.title } ?? "algo"
+                                Label("Unirse a \(s.hostName ?? "otra persona"): \(title) (\(s.code))", systemImage: "person.2.wave.2")
+                            }
+                        }
+                    }
+                }
+                Section("Unirse con el código") {
+                    HStack {
+                        TextField("4 números", text: $codeText).keyboardType(.numberPad)
+                        Button("Unirse") { Task { await vj.join(codeText); if vj.code != nil && model == nil { dismiss() } } }
+                            .disabled(codeText.count != 4)
+                    }
+                }
+            }
+            if let e = vj.error {
+                Section { Text(e).foregroundStyle(.red).font(.footnote) }
+            }
+        }
+        .navigationTitle("Ver juntos")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            vj.error = nil
+            openSessions = await vj.openSessions()
+        }
+    }
+}

@@ -200,6 +200,11 @@ class Prefs(context: Context) {
         get() = sp.getString("theme_$userId", "") ?: ""
         set(v) = sp.edit().putString("theme_$userId", v).apply()
 
+    /** Descargas inteligentes (como Netflix): al terminar un episodio descargado se borra y baja el siguiente. */
+    var smartDownloads: Boolean
+        get() = sp.getBoolean("smartDownloads", true)
+        set(v) = sp.edit().putBoolean("smartDownloads", v).apply()
+
     /** Última calidad elegida para descargar videos. */
     var downloadQuality: String
         get() = sp.getString("downloadQuality", "720") ?: "720"
