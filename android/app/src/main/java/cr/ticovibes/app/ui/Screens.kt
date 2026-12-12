@@ -295,6 +295,10 @@ internal fun SettingsTab(
         Spacer(Modifier.height(18.dp))
         // Las bibliotecas se agregan desde la web; el administrador las escanea aquí arriba, una por una.
         TvButton("Cambiar servidor", Icons.Filled.Dns, primary = false, onClick = onChangeServer)
+        if (prefs.isLoggedIn) {
+            SectionTitle("Películas y series")
+            Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { VideoSettings(api, prefs) }
+        }
         SectionTitle("Sonido")
         Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { SoundSettings() }
         SectionTitle("Siri y Alexa")

@@ -66,6 +66,16 @@ final class AppModel {
     var errorMessage: String?
     /// id -> (segundos, duración, terminado, cuándo)
     private(set) var progress: [String: ServerProgress] = [:]
+    /// Cómo le gusta ver a la persona (idiomas, subtítulos, siguiente episodio); viene de su perfil del servidor.
+    var videoPrefs = VideoPrefs()
+
+    func saveVideoPrefs(_ p: VideoPrefs) {
+        videoPrefs = p
+        ud.set(try? JSONEncoder().encode(p), forKey: "videoPrefs")
+        let a = api
+        Task { try? await a.saveVideoPrefs(p) }
+    }
+
     var preferredQuality: VideoQuality {
         didSet { ud.set(preferredQuality.rawValue, forKey: "quality") }
     }
@@ -168,6 +178,7 @@ final class AppModel {
             palette = Themes.byId(ud.string(forKey: "theme_\(u.id)") ?? u.theme)
         }
         loadPersistedProgress()
+        if let data = ud.data(forKey: "videoPrefs"), let p = try? JSONDecoder().decode(VideoPrefs.self, from: data) { videoPrefs = p }
         if let data = try? Data(contentsOf: Self.libraryCache),
            let r = try? JSONDecoder().decode(LibraryResponse.self, from: data) {
             library = Library(response: r)
@@ -249,6 +260,10 @@ final class AppModel {
         do {
             let (resp, data) = try await api.library()
             library = Library(response: resp)
+            if let p = resp.me?.video, p != videoPrefs {
+                videoPrefs = p
+                ud.set(try? JSONEncoder().encode(p), forKey: "videoPrefs")
+            }
             if let mine = try? await api.myMusic() { mySongs = mine }
             if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
             await JamClient.shared.resume()

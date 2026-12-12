@@ -50,6 +50,20 @@ const RESET_MINUTES = 30;
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const sha256 = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 
+// Cómo le gusta ver a cada persona (igual en todas sus apps): idioma del audio y de los subtítulos,
+// estilo de los subtítulos, y si la intro se salta sola y el siguiente episodio empieza solo.
+const VIDEO_DEFAULTS = { audioLang: '', subLang: 'auto', subSize: 'm', subColor: 'white', subBg: 'shadow',
+  autoNext: true, autoSkipIntro: false };
+const VIDEO_CHOICES = { audioLang: ['', 'es', 'en', 'pt', 'fr', 'it', 'de', 'ja', 'ko'], subLang: ['auto', 'off', 'es', 'en', 'pt', 'fr'],
+  subSize: ['s', 'm', 'l', 'xl'], subColor: ['white', 'yellow', 'cyan', 'green'], subBg: ['none', 'shadow', 'box'] };
+function videoPrefs(v) {
+  const out = { ...VIDEO_DEFAULTS };
+  if (!v || typeof v !== 'object') return out;
+  for (const [k, list] of Object.entries(VIDEO_CHOICES)) if (list.includes(v[k])) out[k] = v[k];
+  for (const k of ['autoNext', 'autoSkipIntro']) if (typeof v[k] === 'boolean') out[k] = v[k];
+  return out;
+}
+
 class Users {
   constructor({ dataDir }) {
     this.store = new JsonStore(path.join(dataDir, 'users.json'));
@@ -79,7 +93,7 @@ class Users {
   }
 
   // Lo que ve la misma persona (o el administrador): además, su correo para recuperar la contraseña.
-  private(u) { return { ...this.public(u), email: u.email || null }; }
+  private(u) { return { ...this.public(u), email: u.email || null, video: videoPrefs(u.video) }; }
 
   // ---------- Correo y recuperar la contraseña ----------
   validateEmail(email) {
@@ -213,6 +227,7 @@ class Users {
       next.theme = changes.theme;
     }
     if (changes.admin != null) next.admin = !!changes.admin;
+    if (changes.video != null) next.video = videoPrefs({ ...(user.video || {}), ...changes.video });
     if (changes.email !== undefined) {
       const v = this.validateEmail(changes.email);
       if (v.error) throw Object.assign(new Error(v.error), { status: 400 });
@@ -287,4 +302,4 @@ class Users {
   }
 }
 
-module.exports = { Users, THEMES, PIN_MIN, ADMIN_PIN_MIN, RESET_MINUTES };
+module.exports = { videoPrefs, Users, THEMES, PIN_MIN, ADMIN_PIN_MIN, RESET_MINUTES };

@@ -36,6 +36,9 @@ const { musicStats, DiskHistory, spaceReport } = require('./musicstats');
 const { AndroidApp } = require('./androidapp');
 const { Lyrics } = require('./lyrics');
 const { Karaoke } = require('./karaoke');
+const { Marcas } = require('./marcas');
+const { Trickplay } = require('./trickplay');
+const { EmbeddedSubs } = require('./subtitulos');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -108,6 +111,9 @@ const jams = new Jams();
 const lyrics = new Lyrics({ dataDir: config.dataDir });
 const karaoke = new Karaoke({ dataDir: config.dataDir });
 const escuchas = new Escuchas(config.dataDir);
+const marcas = new Marcas({ dataDir: config.dataDir });
+const trickplay = new Trickplay({ dataDir: config.dataDir });
+const embeddedSubs = new EmbeddedSubs({ dataDir: config.dataDir, meta });
 const acoustid = new AcoustId(config);
 const audioAnalysis = new AudioAnalysis({ dataDir: config.dataDir, acoustid });
 const diskHistory = new DiskHistory(config);
@@ -127,14 +133,20 @@ const arrived = (lib) => { try { markArrived({ requests, library: lib, listas })
 library.onScanned = (lib) => {
   meta.enrich(lib)
     .catch((err) => console.error('[etiquetas]', err))
-    .then(() => { audioAnalysis.applyAll(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
+    .then(() => { audioAnalysis.applyAll(lib); marcas.apply(lib); embeddedSubs.apply(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
     .catch((err) => console.error('[internet]', err))
-    .finally(() => { arrived(lib); optimizer.next(); audioAnalysis.start(lib); });
+    .finally(() => {
+      arrived(lib); optimizer.next(); audioAnalysis.start(lib);
+      // Series: dónde está la intro y los créditos. Videos: subtítulos internos y miniaturas al adelantar.
+      marcas.start(lib); embeddedSubs.start(lib); trickplay.start(lib);
+    });
 };
 // El análisis espera mientras se convierte video (ver, preparar versiones livianas o descargas).
 audioAnalysis.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0 || !!karaoke.current;
 // El karaoke (separar la voz con Demucs) también espera mientras se convierte video: los dos usan mucho procesador.
 karaoke.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0;
+// Lo de las series y videos (marcas, miniaturas, subtítulos internos) también espera.
+marcas.blocked = trickplay.blocked = embeddedSubs.blocked = () => !!optimizer.current || !!downloads.current || hls.jobs.size > 0 || activity.transcoding > 0 || !!karaoke.current;
 const PUBLIC = path.join(__dirname, '..', 'public');
 let ffmpegAvailable = false;
 
@@ -431,7 +443,7 @@ async function handlePublic(req, res, url, publicMode = false) {
     return streamFile({ file: path.join(ANDROID_DIR, 'TicoVibes.apk'), size: info.size, mime: 'application/vnd.android.package-archive' }, req, res), true;
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/karaoke/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/')) {
     serveStatic(p, res);
     return true;
   }
@@ -759,7 +771,7 @@ function publicAllowed(req, p) {
     return !!item && item.kind === 'audio' && (kar[1] ? (m === 'GET' || m === 'POST') : (m === 'GET' || m === 'HEAD'));
   }
   if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/') || p.startsWith('/radio/') || p.startsWith('/karaoke/')) return false;
-  if (p.startsWith('/download/') || p.startsWith('/app/')) return false; // descargas de películas: solo en casa/Tailscale
+  if (p.startsWith('/download/') || p.startsWith('/app/') || p.startsWith('/trickplay/')) return false; // video: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos
 }
 
@@ -803,6 +815,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     const body = await readBody(req);
     const changes = {};
     if (body.theme != null) changes.theme = body.theme;
+    if (body.video && typeof body.video === 'object') changes.video = body.video;
     // El correo sirve para recuperar la contraseña: cambiarlo pide lo mismo que cambiar el PIN.
     const emailChanged = body.email !== undefined &&
       (users.validateEmail(body.email).email ?? String(body.email)) !== (user.email || '');
@@ -873,7 +886,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (p === '/api/library' && req.method === 'GET') {
     return sendJSON(res, 200, { ...library.toJSON(), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
-      tagStatus: meta.status, libraryCount: library.libraries.length, me: users.public(user),
+      tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), video: users.private(user).video },
       requestsPending: user.admin ? requests.pendingCount() : undefined });
   }
   if (p === '/api/rescan' && req.method === 'POST') {
@@ -1092,6 +1105,24 @@ async function handle(req, res, { publicMode = false } = {}) {
     }
     if (!file) return sendJSON(res, 404, { error: 'Sin imagen' });
     return serveFile(file, req, res, { 'Cache-Control': 'private, max-age=86400' });
+  }
+
+  // Miniaturas al adelantar: /api/trickplay/:id dice cómo recortarlas (o las pide si no están),
+  // /trickplay/:id/:n.jpg es cada hoja de 10 x 10 fotos.
+  m = /^\/api\/trickplay\/([a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'GET') {
+    const item = library.items.get(m[1]);
+    if (!item || item.kind !== 'video') return sendJSON(res, 404, { error: 'No existe' });
+    const info = trickplay.info(item);
+    if (!info) trickplay.request(item);
+    return sendJSON(res, 200, info ? { ready: true, ...info } : { ready: false });
+  }
+  m = /^\/trickplay\/([a-f0-9]{16})\/(\d+)\.jpg$/.exec(p);
+  if (m) {
+    const item = library.items.get(m[1]);
+    const file = item && trickplay.sheet(item, m[2]);
+    if (!file) return sendJSON(res, 404, { error: 'No existe' });
+    return serveFile(file, req, res, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=604800' });
   }
 
   m = /^\/api\/subs\/([a-f0-9]{16})\/(\d+)$/.exec(p);
@@ -1438,16 +1469,21 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (!item) return sendJSON(res, 404, { error: 'No existe' });
     if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
     const quality = QUALITIES[m[2]] ? m[2] : '1080';
+    const audioTrack = Math.max(0, Math.floor(Number(url.searchParams.get('a')) || 0)); // idioma del audio
     if (m[3] === 'index.m3u8') {
       const duration = await hls.duration(item);
       if (!duration) return sendJSON(res, 500, { error: 'No se pudo leer la duración' });
       // El token viaja en cada trozo porque el reproductor no siempre manda la cabecera.
       const token = url.searchParams.get('token');
-      const query = token ? `?token=${encodeURIComponent(token)}` : '';
+      const qs = new URLSearchParams();
+      if (token) qs.set('token', token);
+      if (audioTrack > 0) qs.set('a', String(audioTrack));
+      const query = qs.toString() ? `?${qs}` : '';
+      if (item.kind === 'video') { trickplay.request(item); embeddedSubs.request(item); }
       res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
       return res.end(playlist(duration, query));
     }
-    const file = await hls.segment(item, quality, Number(m[4]));
+    const file = await hls.segment(item, quality, Number(m[4]), audioTrack);
     if (!file) return sendJSON(res, 503, { error: 'No se pudo convertir este trozo' });
     return serveFile(file, req, res, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' });
   }
@@ -1501,11 +1537,14 @@ async function streamItem(item, req, res, url) {
   }
   const q = url.searchParams.get('q');
   const quality = item.kind === 'video' && QUALITIES[q] ? q : 'original';
-  if (item.needsTranscode || quality !== 'original') {
+  // ?a=N: otra pista de audio (otro idioma). El archivo trae la primera, así que hay que armar el video.
+  const audioTrack = item.kind === 'video' ? Math.max(0, Math.floor(Number(url.searchParams.get('a')) || 0)) : 0;
+  if (item.kind === 'video' && !url.searchParams.get('t')) { trickplay.request(item); embeddedSubs.request(item); }
+  if (item.needsTranscode || quality !== 'original' || audioTrack > 0) {
     if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
     const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
     if (item.kind === 'video') { activity.transcoding++; res.on('close', () => { activity.transcoding--; }); }
-    return streamTranscoded(item, t, req, res, quality);
+    return streamTranscoded(item, t, req, res, quality, audioTrack);
   }
   return streamFile(item, req, res);
 }
@@ -1570,6 +1609,7 @@ async function main() {
     console.log('ffmpeg no encontrado: solo se reproducirán formatos nativos (mp4, webm, mp3...) y sin elegir calidad.');
   }
   audioAnalysis.enabled = ffmpegAvailable;
+  marcas.enabled = trickplay.enabled = embeddedSubs.enabled = ffmpegAvailable;
   if (ffmpegAvailable) {
     const tool = await acoustid.detect();
     console.log(`Huellas de AcoustID: ${tool ? `con ${tool.kind === 'fpcalc' ? tool.path : 'ffmpeg (chromaprint)'}` : 'no hay fpcalc (se puede poner en data\\bin)'}.`);
@@ -1624,6 +1664,9 @@ function shutdown() {
   audioAnalysis.store.saveNow();
   karaoke.stop();
   karaoke.store.saveNow();
+  marcas.store.saveNow();
+  trickplay.store.saveNow();
+  embeddedSubs.store.saveNow();
   process.exit(0);
 }
 process.on('SIGINT', shutdown);

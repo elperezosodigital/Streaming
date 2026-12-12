@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { probe, caps, QUALITIES } = require('./transcode');
+const { probe, caps, QUALITIES, audioIndex } = require('./transcode');
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const SEG = 6; // segundos por trozo
@@ -42,8 +42,9 @@ function useQsv(item, info, soft) {
   return !info.hdr || caps.qsvTonemap;
 }
 
-function buildHlsArgs(item, info, quality, start, dir, soft = false) {
+function buildHlsArgs(item, info, quality, start, dir, soft = false, audioTrack = 0) {
   const audioOnly = item.kind === 'audio';
+  const am = `0:a:${audioIndex(info, audioTrack)}?`; // pista de audio elegida (idioma)
   const qsv = useQsv(item, info, soft);
   const args = ['-hide_banner', '-loglevel', 'error'];
   if (qsv) args.push('-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv');
@@ -53,7 +54,7 @@ function buildHlsArgs(item, info, quality, start, dir, soft = false) {
   if (qsv) {
     const q = QUALITIES[quality] || QUALITIES['1080'];
     const w = info.width && info.width < q.width ? info.width : q.width;
-    args.push('-map', '0:v:0', '-map', '0:a:0?', '-vf', `vpp_qsv=w=${w}:format=nv12${info.hdr ? ':tonemap=1' : ''}`,
+    args.push('-map', '0:v:0', '-map', am, '-vf', `vpp_qsv=w=${w}:format=nv12${info.hdr ? ':tonemap=1' : ''}`,
       ...encoderArgs(q.bitrate), '-force_key_frames', `expr:gte(t,n_forced*${SEG})`,
       '-c:a', 'aac', '-b:a', '192k', '-ac', '2');
   } else if (audioOnly) {
@@ -69,7 +70,7 @@ function buildHlsArgs(item, info, quality, start, dir, soft = false) {
         'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv');
     }
     filters.push(caps.encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
-    args.push('-map', '0:v:0', '-map', '0:a:0?', '-vf', filters.join(','), ...encoderArgs(q.bitrate),
+    args.push('-map', '0:v:0', '-map', am, '-vf', filters.join(','), ...encoderArgs(q.bitrate),
       // Un cuadro clave exacto cada 6 s: así cada trozo dura lo que dice la lista.
       '-force_key_frames', `expr:gte(t,n_forced*${SEG})`, '-sc_threshold', '0',
       '-c:a', 'aac', '-b:a', '192k', '-ac', '2');
@@ -104,7 +105,10 @@ class Hls {
     this.timer.unref();
   }
 
-  key(item, quality) { return `${item.id}-${item.kind === 'audio' ? 'audio' : quality}`; }
+  key(item, quality, audioTrack = 0) {
+    const a = Math.floor(Number(audioTrack) || 0);
+    return `${item.id}-${item.kind === 'audio' ? 'audio' : quality}${a > 0 && item.kind !== 'audio' ? `-a${a}` : ''}`;
+  }
 
   async duration(item) {
     if (item.duration) return item.duration;
@@ -113,8 +117,8 @@ class Hls {
   }
 
   // Devuelve la ruta del trozo cuando esté listo, o null si no se pudo.
-  async segment(item, quality, n) {
-    const key = this.key(item, quality);
+  async segment(item, quality, n, audioTrack = 0) {
+    const key = this.key(item, quality, audioTrack);
     const dir = path.join(this.root, key);
     const file = path.join(dir, `seg-${n}.ts`);
     let job = this.jobs.get(key);
@@ -123,7 +127,7 @@ class Hls {
 
     const doing = job && job.alive ? this.produced(job) : -1;
     if (!job || !job.alive || n < job.start || n > doing + AHEAD) {
-      job = await this.start(item, quality, n, key, dir);
+      job = await this.start(item, quality, n, key, dir, audioTrack);
     }
     return this.waitFor(file, job);
   }
@@ -135,7 +139,7 @@ class Hls {
     return n;
   }
 
-  async start(item, quality, n, key, dir) {
+  async start(item, quality, n, key, dir, audioTrack = 0) {
     this.stop(key);
     while (this.jobs.size >= MAX_JOBS) {
       const oldest = [...this.jobs.entries()].sort((a, b) => a[1].lastUse - b[1].lastUse)[0];
@@ -143,11 +147,11 @@ class Hls {
     }
     fs.mkdirSync(dir, { recursive: true });
     const info = (await probe(item.file)) || {};
-    return this.launch(item, info, quality, n, key, dir, this.softItems.has(item.id));
+    return this.launch(item, info, quality, n, key, dir, this.softItems.has(item.id), audioTrack);
   }
 
-  launch(item, info, quality, n, key, dir, soft) {
-    const proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, n, dir, soft), { stdio: ['ignore', 'ignore', 'pipe'] });
+  launch(item, info, quality, n, key, dir, soft, audioTrack = 0) {
+    const proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, n, dir, soft, audioTrack), { stdio: ['ignore', 'ignore', 'pipe'] });
     const job = { proc, start: n, dir, lastUse: Date.now(), alive: true, next: null };
     proc.stderr.on('data', (d) => console.warn(`[hls] ${String(d).trim()}`));
     proc.on('close', (code) => {
@@ -156,7 +160,7 @@ class Hls {
       if (code && !job.killed && !soft && useQsv(item, info, false) && this.produced(job) < job.start) {
         console.warn(`[hls] Quick Sync no pudo con "${item.title}"; sigo con el método normal`);
         this.softItems.add(item.id);
-        job.next = this.launch(item, info, quality, n, key, dir, true);
+        job.next = this.launch(item, info, quality, n, key, dir, true, audioTrack);
       }
     });
     proc.on('error', () => { job.alive = false; });

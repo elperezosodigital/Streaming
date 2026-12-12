@@ -225,6 +225,7 @@ class MainActivity : ComponentActivity() {
                 prefs.pickRoute()
                 val api = prefs.api()
                 library = api.library()
+                library?.meVideo?.let { prefs.videoPrefs = cr.ticovibes.app.data.VideoPrefs.fromJson(it) }
                 runCatching { mySongs = api.myMusic(); MyMusic.loaded = true }
                 MyMusic.reload(api)
                 Jam.resume(this@MainActivity)

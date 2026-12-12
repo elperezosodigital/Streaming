@@ -109,6 +109,14 @@ struct Api {
         try await send("/api/setup", method: "POST", body: ["name": name, "pin": pin, "device": "iPhone"], auth: false)
     }
 
+    func saveVideoPrefs(_ p: VideoPrefs) async throws {
+        let _: UserProfile = try await send("/api/me", method: "PUT", body: ["video": p.dict])
+    }
+
+    /// Miniaturas al adelantar de una película o episodio (si la PC ya las hizo).
+    func trickplay(_ id: String) async -> TrickplayInfo? { try? await get("/api/trickplay/\(id)") }
+    func trickplaySheet(_ id: String, _ n: Int) -> URL { url("/trickplay/\(id)/\(n).jpg") }
+
     func saveTheme(_ theme: String) async throws {
         let _: UserProfile = try await send("/api/me", method: "PUT", body: ["theme": theme])
     }
@@ -532,8 +540,13 @@ struct Api {
     /// 1. el archivo descargado; 2. mp4/mov original tal cual; 3. el "original" ya preparado en la PC
     /// (MP4 con el video intacto, HEVC/HDR, de /api/download); 4. la versión liviana 1080p ya preparada;
     /// 5. si nada de eso existe, HLS convertido al vuelo.
-    func playbackURL(_ item: MediaItem, quality: VideoQuality, livianaReady: Bool) async -> (URL, String?) {
+    /// audio: pista de audio elegida (otro idioma). Si no es la primera, siempre va por HLS con ?a=.
+    func playbackURL(_ item: MediaItem, quality: VideoQuality, livianaReady: Bool, audio: Int = 0) async -> (URL, String?) {
         if let local = LocalFiles.shared.file(for: item.id) { return (local, nil) }
+        if audio > 0 {
+            let q = quality == .original ? "1080" : quality.rawValue
+            return (url("/hls/\(item.id)/\(q)/index.m3u8", [URLQueryItem(name: "a", value: String(audio))]), nil)
+        }
         if quality == .original && item.playsDirectly { return (url("/stream/\(item.id)"), nil) }
         if quality == .original, let s = try? await downloadStatus(item.id, quality: "original"), s.ready {
             return (url("/download/\(item.id)", [URLQueryItem(name: "q", value: "original")]), nil)

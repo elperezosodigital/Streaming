@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { JsonStore } = require('./store');
 const { probe, extractImage } = require('./transcode');
+const { lang2, trackLabel } = require('./idiomas');
 
 class Meta {
   constructor({ dataDir }) {
@@ -28,6 +29,16 @@ class Meta {
     item.audioCodec = info.audio || null;
     item.channels = info.channels || null;
     item.atmos = !!info.atmos;
+    if (item.kind === 'video') {
+      // Idiomas del audio para elegir mientras se ve (solo si hay más de uno).
+      const tracks = info.audioTracks || [];
+      // Idioma del audio principal (para decidir si hacen falta subtítulos).
+      item.audioLang = tracks[0] ? lang2(tracks[0].lang) || undefined : undefined;
+      item.audioTracks = tracks.length > 1
+        ? tracks.map((t) => ({ n: t.n, lang: lang2(t.lang) || t.lang || null, label: trackLabel({ ...t, kind: 'audio' }),
+          default: !!t.default }))
+        : undefined;
+    }
     if (item.kind !== 'audio' || !info.tags) return;
     const t = info.tags;
     if (t.title) item.title = t.title;
@@ -51,7 +62,9 @@ class Meta {
     for (const item of items) {
       const cached = this.tags.get(item.id);
       // v5: también guarda el género de la música; lo leído con versiones anteriores se vuelve a leer.
-      if (cached && cached.v === 5 && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
+      // v6 (solo videos): además las pistas de audio y subtítulos con su idioma.
+      const want = item.kind === 'video' ? 6 : 5;
+      if (cached && cached.v >= want && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
       else pending.push(item);
     }
     if (!this.ffmpeg || !pending.length) return;
@@ -61,9 +74,9 @@ class Meta {
       const info = await probe(item.file);
       this.status.done++;
       if (!info) return;
-      const { duration, hasEmbeddedArt, tags, width, height, hdr, video, audio, audioProfile, channels, atmos } = info;
-      this.tags.set(item.id, { v: 5, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video,
-        audio, audioProfile, channels, atmos });
+      const { duration, hasEmbeddedArt, tags, width, height, hdr, video, audio, audioProfile, channels, atmos, audioTracks, subStreams } = info;
+      this.tags.set(item.id, { v: 6, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video,
+        audio, audioProfile, channels, atmos, audioTracks, subStreams });
       this.apply(item, info);
     }));
     this.status.running = false;

@@ -34,11 +34,16 @@ struct MediaItem: Codable, Identifiable, Hashable {
     let channels: Int?
     let atmos: Bool?
     let size: Double?
+    /// Series: dónde está la intro [inicio, fin] y en qué segundo empiezan los créditos (los marca el servidor).
+    let intro: [Double]?
+    let credits: Double?
+    /// Idiomas del audio que trae el archivo (solo si hay más de uno).
+    let audioTracks: [AudioTrackInfo]?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
              season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
-             audioCodec, channels, atmos, size
+             audioCodec, channels, atmos, size, intro, credits, audioTracks
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -76,6 +81,15 @@ struct MediaItem: Codable, Identifiable, Hashable {
         channels = c.int(.channels)
         atmos = c.lenient(.atmos)
         size = c.number(.size)
+        intro = c.lenient(.intro)
+        credits = c.number(.credits)
+        audioTracks = c.lenient(.audioTracks)
+    }
+
+    /// La intro, si el servidor sabe dónde está.
+    var introRange: ClosedRange<Double>? {
+        guard let i = intro, i.count == 2, i[1] > i[0] else { return nil }
+        return i[0]...i[1]
     }
 
     var isVideo: Bool { kind == "video" }
@@ -121,6 +135,62 @@ struct MediaItem: Codable, Identifiable, Hashable {
 struct SubtitleInfo: Codable, Hashable {
     let lang: String?
     let label: String?
+    /// Venía dentro del video (el servidor lo sacó a texto).
+    var embedded: Bool? = nil
+    /// Solo las partes en otro idioma (carteles, diálogos en otra lengua).
+    var forced: Bool? = nil
+}
+
+/// Una pista de audio del video: «n» es el número que se le pide al servidor (?a=n).
+struct AudioTrackInfo: Codable, Hashable {
+    let n: Int
+    let lang: String?
+    let label: String
+    let `default`: Bool?
+}
+
+/// Cómo le gusta ver a cada persona; se guarda en su perfil del servidor (igual en web, Android y Fire TV).
+struct VideoPrefs: Codable, Equatable {
+    var audioLang: String = ""        // "" = el original de cada película
+    var subLang: String = "auto"      // auto | off | es | en | pt | fr
+    var subSize: String = "m"         // s | m | l | xl
+    var subColor: String = "white"    // white | yellow | cyan | green
+    var subBg: String = "shadow"      // none | shadow | box
+    var autoNext: Bool = true
+    var autoSkipIntro: Bool = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = VideoPrefs()
+        audioLang = (try? c.decodeIfPresent(String.self, forKey: .audioLang)) ?? d.audioLang
+        subLang = (try? c.decodeIfPresent(String.self, forKey: .subLang)) ?? d.subLang
+        subSize = (try? c.decodeIfPresent(String.self, forKey: .subSize)) ?? d.subSize
+        subColor = (try? c.decodeIfPresent(String.self, forKey: .subColor)) ?? d.subColor
+        subBg = (try? c.decodeIfPresent(String.self, forKey: .subBg)) ?? d.subBg
+        autoNext = (try? c.decodeIfPresent(Bool.self, forKey: .autoNext)) ?? d.autoNext
+        autoSkipIntro = (try? c.decodeIfPresent(Bool.self, forKey: .autoSkipIntro)) ?? d.autoSkipIntro
+    }
+
+    var dict: [String: Any] {
+        ["audioLang": audioLang, "subLang": subLang, "subSize": subSize, "subColor": subColor, "subBg": subBg,
+         "autoNext": autoNext, "autoSkipIntro": autoSkipIntro]
+    }
+}
+
+/// Lo de la persona que viene con la biblioteca.
+struct MeInfo: Codable { let video: VideoPrefs? }
+
+/// Miniaturas al adelantar: hojas de cols x rows fotos, una cada «interval» segundos.
+struct TrickplayInfo: Codable {
+    let ready: Bool
+    let interval: Double?
+    let width: Double?
+    let height: Double?
+    let cols: Int?
+    let rows: Int?
+    let count: Int?
+    let sheets: Int?
 }
 
 struct ShowInfo: Codable, Identifiable, Hashable {
@@ -171,6 +241,7 @@ struct LibraryResponse: Codable {
     let requestsPending: Int?
     /// Versiones livianas (1080p MP4) preparadas en la PC: id -> estado.
     let optimized: [String: OptimizedJob]?
+    let me: MeInfo?
 }
 
 struct OptimizedJob: Codable { let status: String? }
@@ -196,7 +267,7 @@ extension MediaItem {
         needsTranscode = nil; mtime = nil; year = nil; plot = nil; duration = nil; showId = nil; showName = nil
         season = nil; episode = nil; artist = s.tagline; albumArtist = nil; album = "Radio en vivo"; track = nil; disc = nil
         subtitles = nil; genres = s.tags; rating = nil; backdrop = s.logo; width = nil; height = nil; hdr = nil
-        audioCodec = nil; channels = nil; atmos = nil; size = nil
+        audioCodec = nil; channels = nil; atmos = nil; size = nil; intro = nil; credits = nil; audioTracks = nil
     }
     var isRadio: Bool { kind == "radio" }
     var stationId: String { id.hasPrefix("radio:") ? String(id.dropFirst(6)) : id }
@@ -303,7 +374,7 @@ struct Library {
     private let byId: [String: MediaItem]
     private let source: LibraryResponse
 
-    static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil))
+    static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil, me: nil))
 
     init(response r: LibraryResponse) {
         source = r
@@ -343,12 +414,12 @@ struct Library {
     /// La misma biblioteca con solo algunos elementos (p. ej. la música de "Mi biblioteca").
     func filtered(_ keep: (MediaItem) -> Bool) -> Library {
         Library(response: LibraryResponse(scannedAt: source.scannedAt, items: items.filter(keep), shows: source.shows,
-                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized))
+                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized, me: source.me))
     }
     /// Una biblioteca armada con otros elementos (p. ej. lo descargado en el aparato).
     func with(items more: [MediaItem]) -> Library {
         Library(response: LibraryResponse(scannedAt: source.scannedAt, items: more, shows: source.shows,
-                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized))
+                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized, me: source.me))
     }
     func show(_ id: String) -> Show? { shows.first { $0.id == id } }
     func album(_ id: String) -> Album? { albums.first { $0.id == id } }

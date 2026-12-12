@@ -33,6 +33,26 @@ final class VideoModel {
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var resumeAt: Double = 0
 
+    // MARK: Funciones tipo Netflix
+    /// Pista de audio elegida (otro idioma); 0 = la que trae el archivo de primera.
+    private(set) var audioPick = 0
+    /// Cuenta regresiva al siguiente episodio (segundos que faltan) mientras salen los créditos.
+    private(set) var nextUpLeft: Int?
+    private(set) var nextUpShown = false
+    private(set) var stillWatching = false
+    /// Miniaturas al adelantar.
+    private(set) var trick: TrickplayInfo?
+    @ObservationIgnored private var sheets: [Int: UIImage] = [:]
+    @ObservationIgnored private var loadingSheets: Set<Int> = []
+    private(set) var sheetsVersion = 0
+    @ObservationIgnored private var nextUpTask: Task<Void, Never>?
+    @ObservationIgnored private var nextUpDismissedFor: String?
+    @ObservationIgnored private var skippedIntroFor: String?
+    @ObservationIgnored private var autoNexts = 0
+    @ObservationIgnored private var lastTouch = Date()
+    @ObservationIgnored weak var pip: AVPictureInPictureController?
+    var prefs: VideoPrefs { AppModel.shared.videoPrefs }
+
     var nextEpisode: MediaItem? {
         guard let sid = item.showId, let show = AppModel.shared.library.show(sid),
               let i = show.episodes.firstIndex(of: item), i + 1 < show.episodes.count else { return nil }
@@ -61,15 +81,172 @@ final class VideoModel {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         let resume = AppModel.shared.position(of: item.id)
+        prepareExtras()
         load(at: resume > 15 ? resume : 0)
-        if let subs = item.subtitles, !subs.isEmpty {
-            // Si hay subtítulos en español, se encienden solos.
-            if let es = subs.firstIndex(where: { ($0.lang ?? "").hasPrefix("es") || ($0.label ?? "").lowercased().contains("espa") }) {
-                selectSubtitle(es)
-            }
-        }
         scheduleHide()
         watchServer()
+    }
+
+    /// Lo de cada video al empezar: idioma del audio y subtítulos según el perfil, y miniaturas.
+    private func prepareExtras() {
+        audioPick = 0
+        if !prefs.audioLang.isEmpty, LocalFiles.shared.file(for: item.id) == nil,
+           let t = item.audioTracks?.first(where: { $0.lang == prefs.audioLang }) { audioPick = t.n }
+        selectSubtitle(defaultSubtitle())
+        nextUpLeft = nil; nextUpShown = false; nextUpTask?.cancel()
+        trick = nil; sheets = [:]; loadingSheets = []
+        let id = item.id
+        if LocalFiles.shared.file(for: id) == nil {
+            Task {
+                // Si la PC aún las está haciendo, se pregunta otra vez en un minuto (hasta 3 veces).
+                for _ in 0..<3 {
+                    guard self.item.id == id, !self.closed else { return }
+                    if let t = await AppModel.shared.api.trickplay(id), t.ready { if self.item.id == id { self.trick = t }; return }
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
+        }
+    }
+
+    /// Idioma del audio que suena (para decidir los subtítulos).
+    private var audioLanguage: String? {
+        if let t = item.audioTracks?.first(where: { $0.n == audioPick }) { return t.lang }
+        return item.audioTracks?.first?.lang
+    }
+
+    /// «auto»: en español si el audio no es español (si lo es, solo los forzados, que traducen carteles y otros idiomas).
+    private func defaultSubtitle() -> Int? {
+        guard let subs = item.subtitles, !subs.isEmpty, prefs.subLang != "off" else { return nil }
+        var want = prefs.subLang
+        if want == "auto" {
+            if audioLanguage == "es" { return subs.firstIndex { $0.forced == true && ($0.lang ?? "").hasPrefix("es") } }
+            want = "es"
+        }
+        return subs.firstIndex { $0.forced != true && (($0.lang ?? "").hasPrefix(want) || (want == "es" && ($0.label ?? "").lowercased().contains("espa"))) }
+    }
+
+    func touched() { lastTouch = Date(); autoNexts = 0 }
+
+    // MARK: Intro y créditos
+
+    var inIntro: Bool {
+        guard let r = item.introRange else { return false }
+        return position >= r.lowerBound && position < r.upperBound - 1
+    }
+
+    func skipIntro() {
+        guard let r = item.introRange else { return }
+        touched()
+        seek(to: r.upperBound)
+    }
+
+    /// Desde dónde se ofrece el siguiente episodio: los créditos, o los últimos 25 s si no se sabe.
+    private var creditsAt: Double {
+        if let c = item.credits, c < duration { return c }
+        return duration > 60 ? duration - 25 : .infinity
+    }
+
+    private func checkMarkers(_ t: Double) {
+        if let r = item.introRange, prefs.autoSkipIntro, skippedIntroFor != item.id, t >= r.lowerBound, t < r.upperBound - 1 {
+            skippedIntroFor = item.id
+            seek(to: r.upperBound)
+            return
+        }
+        guard nextEpisode != nil, isPlaying else { return }
+        if t >= creditsAt, !nextUpShown, nextUpDismissedFor != item.id {
+            if autoNexts >= 3 && Date().timeIntervalSince(lastTouch) > 90 * 60 { askStillWatching(); return }
+            showNextUp()
+        } else if t < creditsAt - 2, nextUpShown {
+            cancelNextUp()
+        }
+    }
+
+    private func showNextUp() {
+        nextUpShown = true
+        nextUpTask?.cancel()
+        guard prefs.autoNext else { nextUpLeft = nil; return }
+        nextUpLeft = 10
+        nextUpTask = Task { [weak self] in
+            while let self, !Task.isCancelled, let left = self.nextUpLeft {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+                if !self.isPlaying { continue }
+                if left <= 1 { self.autoNexts += 1; self.playNextEpisode(); return }
+                self.nextUpLeft = left - 1
+            }
+        }
+    }
+
+    func cancelNextUp() {
+        nextUpTask?.cancel()
+        nextUpShown = false
+        nextUpLeft = nil
+    }
+
+    /// «Ver créditos»: se queda en este episodio.
+    func watchCredits() {
+        touched()
+        nextUpDismissedFor = item.id
+        cancelNextUp()
+    }
+
+    private func askStillWatching() {
+        stillWatching = true
+        showControls = false
+        player.pause()
+    }
+
+    func keepWatching() {
+        stillWatching = false
+        touched()
+        if nextEpisode != nil, position >= creditsAt { playNextEpisode() } else { player.play() }
+    }
+
+    // MARK: Idioma del audio
+
+    func selectAudio(_ n: Int) {
+        guard n != audioPick else { return }
+        touched()
+        audioPick = n
+        if updating { return }
+        load(at: position)
+    }
+
+    // MARK: Miniaturas al adelantar
+
+    /// La foto del segundo pedido, si ya está bajada (si no, la pide y avisa cuando llegue).
+    func thumbnail(at seconds: Double) -> UIImage? {
+        guard let t = trick, let iv = t.interval, let w = t.width, let h = t.height, let cols = t.cols, let rows = t.rows,
+              let count = t.count, count > 0 else { return nil }
+        let n = min(count - 1, max(0, Int(seconds / iv)))
+        let per = cols * rows
+        let sheet = n / per, k = n % per
+        guard let img = sheets[sheet] else { loadSheet(sheet); return nil }
+        let rect = CGRect(x: Double(k % cols) * w, y: Double(k / cols) * h, width: w, height: h)
+        guard let cg = img.cgImage?.cropping(to: rect) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    private func loadSheet(_ n: Int) {
+        guard !loadingSheets.contains(n) else { return }
+        loadingSheets.insert(n)
+        let url = AppModel.shared.api.trickplaySheet(item.id, n)
+        let id = item.id
+        Task {
+            guard let data = try? await URLSession.shared.data(from: url).0, let img = UIImage(data: data), self.item.id == id else {
+                self.loadingSheets.remove(n); return
+            }
+            self.sheets[n] = img
+            self.sheetsVersion += 1
+        }
+    }
+
+    // MARK: Imagen en imagen
+
+    var canPip: Bool { pip != nil }
+    func togglePip() {
+        guard let pip else { return }
+        if pip.isPictureInPictureActive { pip.stopPictureInPicture() } else { pip.startPictureInPicture() }
     }
 
     // MARK: Actualización del servidor sin cortar
@@ -122,8 +299,9 @@ final class VideoModel {
         let api = AppModel.shared.api
         let liviana = AppModel.shared.library.livianaReady.contains(item.id)
         Task {
-            let (url, note) = await api.playbackURL(item, quality: quality, livianaReady: liviana)
-            guard self.item.id == item.id, self.quality == quality else { return }
+            let audio = self.audioPick
+            let (url, note) = await api.playbackURL(item, quality: quality, livianaReady: liviana, audio: audio)
+            guard self.item.id == item.id, self.quality == quality, self.audioPick == audio else { return }
             self.sourceNote = note
             self.play(url, at: seconds)
         }
@@ -153,6 +331,11 @@ final class VideoModel {
                 self.finished = true
                 self.showControls = true
                 self.save(force: true)
+                // Series: al terminar pasa solo al siguiente (si la persona lo tiene así y no pidió ver los créditos).
+                if self.prefs.autoNext, self.nextEpisode != nil, !self.stillWatching {
+                    self.autoNexts += 1
+                    self.playNextEpisode()
+                }
             }
         }
         player.replaceCurrentItem(with: pi)
@@ -166,6 +349,7 @@ final class VideoModel {
         position = t
         subtitleText = cues.isEmpty ? nil : WebVTT.cue(at: t, in: cues)
         if abs(t - lastSaved) >= 10 { save() }
+        checkMarkers(t)
     }
 
     func save(force: Bool = false) {
@@ -176,6 +360,7 @@ final class VideoModel {
 
     func togglePlay() {
         if updating { return }
+        touched()
         if isPlaying { player.pause() } else {
             if finished { seek(to: 0) }
             player.play()
@@ -190,7 +375,7 @@ final class VideoModel {
         player.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
-    func skip(_ delta: Double) { seek(to: position + delta); scheduleHide() }
+    func skip(_ delta: Double) { touched(); seek(to: position + delta); scheduleHide() }
 
     func change(quality q: VideoQuality) {
         guard q != quality else { return }
@@ -228,10 +413,14 @@ final class VideoModel {
     func playNextEpisode() {
         guard let next = nextEpisode, !updating else { return }
         save(force: true)
+        cancelNextUp()
+        stillWatching = false
         item = next
         duration = next.seconds
-        selectSubtitle(nil)
-        load(at: AppModel.shared.position(of: next.id))
+        prepareExtras()
+        let p = AppModel.shared.position(of: next.id)
+        load(at: p > 15 ? p : 0)
+        scheduleHide()
     }
 
     func scheduleHide() {
@@ -252,6 +441,7 @@ final class VideoModel {
         player.replaceCurrentItem(with: nil)
         hideTask?.cancel()
         watchTask?.cancel()
+        nextUpTask?.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObs { NotificationCenter.default.removeObserver(endObs) }
         timeObserver = nil
@@ -276,6 +466,7 @@ enum NetworkQuality {
 /// Capa de video con Imagen en imagen.
 struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
+    var onPip: (AVPictureInPictureController?) -> Void = { _ in }
 
     final class LayerView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -292,6 +483,8 @@ struct PlayerLayerView: UIViewRepresentable {
             v.pip = AVPictureInPictureController(playerLayer: v.playerLayer)
             v.pip?.canStartPictureInPictureAutomaticallyFromInline = true
         }
+        let pip = v.pip
+        DispatchQueue.main.async { onPip(pip) }
         return v
     }
 
@@ -324,26 +517,66 @@ struct VideoPlayerView: View {
         let pal = AppModel.shared.palette
         ZStack {
             Color.black.ignoresSafeArea()
-            PlayerLayerView(player: model.player).ignoresSafeArea()
+            PlayerLayerView(player: model.player) { model.pip = $0 }.ignoresSafeArea()
                 .onTapGesture {
+                    model.touched()
                     withAnimation(.easeInOut(duration: 0.2)) { model.showControls.toggle() }
                     if model.showControls { model.scheduleHide() }
                 }
 
             if let text = model.subtitleText {
+                let st = SubtitleStyle(model.prefs)
                 VStack {
                     Spacer()
                     Text(text)
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.system(size: st.size, weight: .semibold))
                         .multilineTextAlignment(.center)
-                        .foregroundStyle(.white)
-                        .shadow(color: .black, radius: 2)
+                        .foregroundStyle(st.color)
+                        .shadow(color: st.shadow ? .black : .clear, radius: 2)
                         .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+                        .background(Color.black.opacity(st.box ? 0.75 : 0), in: RoundedRectangle(cornerRadius: 6))
                         .padding(.bottom, model.showControls ? 110 : 30)
                 }
                 .padding(.horizontal, 30)
                 .allowsHitTesting(false)
+            }
+
+            // Omitir intro y siguiente episodio, abajo a la derecha (como Netflix).
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    if model.nextUpShown, let next = model.nextEpisode {
+                        nextUpCard(next, pal)
+                    } else if model.inIntro && !model.updating {
+                        Button { model.skipIntro() } label: {
+                            Text("Omitir intro").font(.headline)
+                                .padding(.horizontal, 18).padding(.vertical, 11)
+                                .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white.opacity(0.8), lineWidth: 1))
+                        }
+                        .foregroundStyle(.white)
+                        .transition(.opacity)
+                    }
+                }
+                .padding(.trailing, 24)
+                .padding(.bottom, model.showControls ? 96 : 28)
+            }
+            .animation(.easeInOut(duration: 0.2), value: model.inIntro)
+            .animation(.easeInOut(duration: 0.2), value: model.nextUpShown)
+
+            if model.stillWatching {
+                VStack(spacing: 16) {
+                    Text("¿Sigues viendo?").font(.title2.weight(.bold))
+                    HStack(spacing: 12) {
+                        Button("Seguir viendo") { model.keepWatching() }.buttonStyle(TicoButtonStyle(palette: pal))
+                        Button("Ya no") { closePlayer() }.buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                    }
+                    .frame(maxWidth: 360)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black.opacity(0.8))
             }
 
             if model.updating {
@@ -414,6 +647,10 @@ struct VideoPlayerView: View {
                         }
                     }
                     Spacer()
+                    if model.canPip {
+                        Button { model.togglePip() } label: { Image(systemName: "pip.enter").font(.title3) }
+                            .accessibilityLabel("Imagen en imagen")
+                    }
                     AirPlayButton().frame(width: 30, height: 30)
                     menuButton
                 }
@@ -432,7 +669,7 @@ struct VideoPlayerView: View {
 
                 Spacer()
 
-                if model.finished, let next = model.nextEpisode {
+                if model.finished, !model.nextUpShown, let next = model.nextEpisode {
                     Button { model.playNextEpisode() } label: {
                         Label("Siguiente: \(next.episodeLabel)", systemImage: "forward.end.fill")
                     }
@@ -442,11 +679,12 @@ struct VideoPlayerView: View {
 
                 VStack(spacing: 4) {
                     Slider(value: Binding(get: { scrubbing ?? model.position },
-                                          set: { scrubbing = $0 }),
+                                          set: { scrubbing = $0; model.touched() }),
                            in: 0...max(1, model.duration)) { editing in
                         if !editing, let s = scrubbing { model.seek(to: s); scrubbing = nil; model.scheduleHide() }
                     }
                     .tint(pal.accent)
+                    .overlay(alignment: .bottomLeading) { scrubThumbnail }
                     HStack {
                         Text(formatTime(scrubbing ?? model.position))
                         Spacer()
@@ -476,6 +714,15 @@ struct VideoPlayerView: View {
                 }
             }
             }
+            if let tracks = model.item.audioTracks, tracks.count > 1, LocalFiles.shared.file(for: model.item.id) == nil {
+                Section("Audio") {
+                    ForEach(tracks, id: \.n) { t in
+                        Button { model.selectAudio(t.n) } label: {
+                            if model.audioPick == t.n { Label(t.label, systemImage: "checkmark") } else { Text(t.label) }
+                        }
+                    }
+                }
+            }
             if !model.item.playsDirectly && LocalFiles.shared.file(for: model.item.id) == nil {
                 Section("Para que no se trabe") {
                     Button { model.prepareOriginal() } label: {
@@ -501,12 +748,70 @@ struct VideoPlayerView: View {
         }
     }
 
+    /// Foto del minuto al que se mueve la barra.
+    @ViewBuilder private var scrubThumbnail: some View {
+        if let s = scrubbing {
+            GeometryReader { geo in
+                let _ = model.sheetsVersion
+                if let img = model.thumbnail(at: s) {
+                    let w: CGFloat = 176, h = w * img.size.height / max(1, img.size.width)
+                    let x = min(max(0, geo.size.width * s / max(1, model.duration) - w / 2), max(0, geo.size.width - w))
+                    VStack(spacing: 2) {
+                        Image(uiImage: img).resizable().frame(width: w, height: h)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.7), lineWidth: 1))
+                        Text(formatTime(s)).font(.caption.monospacedDigit().weight(.semibold))
+                    }
+                    .offset(x: x, y: -h - 26)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func nextUpCard(_ next: MediaItem, _ pal: TicoPalette) -> some View {
+        HStack(spacing: 12) {
+            ServerImage(url: AppModel.shared.api.artURL(next.id), title: next.title)
+                .frame(width: 120, height: 68).clipShape(RoundedRectangle(cornerRadius: 4))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("SIGUIENTE EPISODIO").font(.caption2.weight(.semibold)).opacity(0.75)
+                Text("\(next.episodeLabel) · \(next.title)").font(.subheadline.weight(.semibold)).lineLimit(2)
+                if let left = model.nextUpLeft { Text("Empieza en \(left) s").font(.caption).opacity(0.85) }
+            }
+            .frame(maxWidth: 200, alignment: .leading)
+            VStack(spacing: 6) {
+                Button { model.touched(); model.playNextEpisode() } label: {
+                    Label("Ver ahora", systemImage: "play.fill").font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 6)).foregroundStyle(.black)
+                }
+                Button { model.watchCredits() } label: { Text("Ver créditos").font(.caption) }
+                    .foregroundStyle(.white)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(12)
+        .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
+    }
+
     private func qualityLabel(_ q: VideoQuality) -> String {
         if q == .original {
             let res = model.item.resolutionLabel.map { " (\($0))" } ?? ""
             return model.item.playsDirectly ? "Original\(res)" : "Máxima: 1080p"
         }
         return q.label
+    }
+}
+
+/// Cómo se ven los subtítulos según el perfil (tamaño, color, fondo).
+struct SubtitleStyle {
+    let size: CGFloat, color: Color, shadow: Bool, box: Bool
+    init(_ p: VideoPrefs) {
+        size = ["s": 16, "l": 26, "xl": 32][p.subSize] ?? 20
+        color = ["yellow": Color(red: 1, green: 0.88, blue: 0.3), "cyan": Color(red: 0.4, green: 1, blue: 1),
+                 "green": Color(red: 0.5, green: 1, blue: 0.5)][p.subColor] ?? .white
+        shadow = p.subBg != "none"
+        box = p.subBg == "box"
     }
 }
 

@@ -40,12 +40,22 @@ function isAtmos(stream) {
   return !!(stream && /atmos/i.test(stream.profile || '') && ['eac3', 'truehd'].includes(stream.codec_name));
 }
 
+// Lo que importa de una pista de audio o subtítulos para elegir idioma.
+function trackInfo(s, n) {
+  const t = s.tags || {};
+  const tag = (k) => t[k] || t[k.toUpperCase()] || null;
+  const d = s.disposition || {};
+  return { n, lang: tag('language') && tag('language') !== 'und' ? tag('language') : null, title: tag('title'),
+    codec: s.codec_name || null, channels: s.channels || null, default: !!d.default, forced: !!d.forced,
+    atmos: s.codec_type === 'audio' ? isAtmos(s) : undefined };
+}
+
 function probe(file) {
   if (probeCache.has(file)) return Promise.resolve(probeCache.get(file));
   return limit(() => new Promise((resolve) => {
     execFile(FFPROBE, [
       '-v', 'error',
-      '-show_entries', 'format=duration:format_tags:stream=codec_type,codec_name,profile,channels,width,height,color_transfer,pix_fmt:stream_tags',
+      '-show_entries', 'format=duration:format_tags:stream=codec_type,codec_name,profile,channels,width,height,color_transfer,pix_fmt:stream_tags:stream_disposition=default,forced',
       '-of', 'json', file,
     ], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       if (err) return resolve(null);
@@ -74,6 +84,9 @@ function probe(file) {
           // "Dolby Digital Plus + Dolby Atmos" (E-AC-3 JOC, m4a/mp4) o "Dolby TrueHD + Dolby Atmos" (mkv).
           atmos: isAtmos(audio),
           hasEmbeddedArt: streams.some((s) => s.codec_type === 'video' && ['mjpeg', 'png'].includes(s.codec_name)),
+          // Pistas de audio y de subtítulos de los videos (idiomas): «0:a:N» y «0:s:N» en ffmpeg.
+          audioTracks: video ? streams.filter((s) => s.codec_type === 'audio').map((s, n) => trackInfo(s, n)) : [],
+          subStreams: video ? streams.filter((s) => s.codec_type === 'subtitle').map((s, n) => trackInfo(s, n)) : [],
           tags: {
             title: tags.title || null,
             artist: tags.artist || tags.album_artist || null,
@@ -189,17 +202,20 @@ function encoderArgs(kbps) {
 }
 
 // Arma los argumentos de ffmpeg. quality: "original" o una clave de QUALITIES.
-function buildArgs(file, info, startSeconds, quality) {
+// audioTrack: qué pista de audio (0 = la primera); sirve para elegir el idioma.
+function buildArgs(file, info, startSeconds, quality, audioTrack = 0) {
   const q = QUALITIES[quality] || null;
   const needsScale = q && info.width && info.width > q.width;
   const copyVideo = info.video === 'h264' && !needsScale && !(q && info.hdr);
-  const copyAudio = info.audio === 'aac' || info.audio === 'mp3';
+  const a = audioIndex(info, audioTrack);
+  const codec = a ? info.audioTracks[a].codec : info.audio;
+  const copyAudio = codec === 'aac' || codec === 'mp3';
 
   const args = ['-hide_banner', '-loglevel', 'error'];
   // Decodificar en la GPU alivia mucho el 4K HEVC; si falla, ffmpeg sigue con el procesador.
   if (!copyVideo && caps.decoder) args.push('-hwaccel', caps.decoder);
   if (startSeconds > 0) args.push('-ss', String(startSeconds));
-  args.push('-i', file, '-map', '0:v:0', '-map', '0:a:0?');
+  args.push('-i', file, '-map', '0:v:0', '-map', `0:a:${a}?`);
 
   if (copyVideo) {
     args.push('-c:v', 'copy');
@@ -224,9 +240,15 @@ function buildArgs(file, info, startSeconds, quality) {
 
 // Envía el video como MP4 fragmentado. Si el video ya es H.264 y no hay que reducirlo,
 // solo se reempaqueta (rápido, casi sin CPU). startSeconds permite "saltar".
-async function streamTranscoded(item, startSeconds, req, res, quality = 'original') {
+// Número de pista de audio válido para este archivo (si no existe, la primera).
+function audioIndex(info, n) {
+  const i = Math.floor(Number(n) || 0);
+  return info && Array.isArray(info.audioTracks) && i > 0 && i < info.audioTracks.length ? i : 0;
+}
+
+async function streamTranscoded(item, startSeconds, req, res, quality = 'original', audioTrack = 0) {
   const info = (await probe(item.file)) || {};
-  const args = buildArgs(item.file, info, startSeconds, quality);
+  const args = buildArgs(item.file, info, startSeconds, quality, audioTrack);
   const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
   ff.stdout.pipe(res);
@@ -270,4 +292,4 @@ function streamLiveMp3(file, req, res) {
   req.on('close', () => { try { ff.kill('SIGKILL'); } catch {} });
 }
 
-module.exports = { hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, buildArgs, caps, QUALITIES };
+module.exports = { audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, buildArgs, caps, QUALITIES };
