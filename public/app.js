@@ -1497,7 +1497,8 @@ function renderAlbum(body, al) {
           have ? '✓ En mi biblioteca (tocar para quitar)' : '+ Agregar a mi biblioteca');
       })(),
       el('button', { class: 'link-btn', onclick: () => openAddToPlaylist(al.songs.map((x) => x.id)) }, '☰ Agregar a una playlist'),
-      state.me && state.me.isAdmin && !state.publicMode ? refreshAlbumButton(al) : null));
+      state.me && state.me.isAdmin && !state.publicMode ? refreshAlbumButton(al) : null,
+      state.me && state.me.isAdmin && !state.publicMode ? karaokeNightButton(al) : null));
   body.append(head, songTable(al.songs, { numbered: true }));
 }
 
@@ -1536,6 +1537,29 @@ function refreshAlbumButton(al) {
   const note = state.albumNote;
   if (note && al.songs.some((x) => note.ids.has(x.id))) { msg.textContent = note.text; state.albumNote = null; }
   return el('div', { class: 'refresh-album' }, btn, msg);
+}
+
+// Solo el administrador: deja el álbum en la fila del karaoke para separar la voz de noche (1 a 6 a. m.).
+// Así, al cantar, ya está listo y nadie espera. Si el karaoke no está instalado, el botón no aparece.
+function karaokeNightButton(al) {
+  const wrap = el('div', { class: 'refresh-album' });
+  const ids = al.songs.map((x) => x.id);
+  fetch('/api/admin/karaoke').then((r) => r.json()).then((sum) => {
+    if (!sum.available) return;
+    const msg = el('div', { class: 'card-sub refresh-msg', 'aria-live': 'polite' });
+    const btn = el('button', { class: 'link-btn', onclick: async () => {
+      btn.disabled = true;
+      const r = await fetch('/api/admin/karaoke/night', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }) }).then(async (x) => ({ ok: x.ok, ...(await x.json().catch(() => ({}))) }))
+        .catch(() => ({ ok: false, error: 'No hay conexión con el servidor' }));
+      btn.disabled = false;
+      msg.textContent = !r.ok ? (r.error || 'No se pudo')
+        : r.added ? `🎤 ${r.added} ${r.added === 1 ? 'canción queda' : 'canciones quedan'} para el karaoke de esta noche (${r.nightHours}).`
+          : '🎤 Este álbum ya tiene karaoke o ya estaba en la fila.';
+    } }, '🎤 Preparar karaoke esta noche');
+    wrap.append(btn, msg);
+  }).catch(() => {});
+  return wrap;
 }
 
 function renderArtist(body, name, albums) {
