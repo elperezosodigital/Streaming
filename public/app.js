@@ -556,13 +556,17 @@ function renderFeatured(main, list, open) {
   const it = pool[Math.floor(Date.now() / 86400000) % pool.length];
   if (!it) return;
   main.append(el('h2', { class: 'row-title' }, 'Destacado'));
-  main.append(activate(el('div', { class: 'featured' },
+  const box = activate(el('div', { class: 'featured' },
     el('img', { src: `/art/${it.id}?type=backdrop`, alt: '', onerror: (e) => { if (e.target.dataset.fb) { e.target.style.visibility = 'hidden'; return; } e.target.dataset.fb = '1'; e.target.src = `/art/${it.id}`; } }),
     el('div', { class: 'featured-info' },
       el('div', { class: 'featured-title' }, it.title),
-      el('div', { class: 'card-sub' }, [it.year, (it.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · ')),
-      it.plot ? el('p', {}, it.plot.length > 220 ? it.plot.slice(0, 217) + '…' : it.plot) : null)),
-  () => open(it)));
+      el('div', { class: 'card-sub' }, [it.year, it.age != null ? (it.age ? `${it.age}+` : 'Todo público') : '', (it.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · ')),
+      it.plot ? el('p', {}, it.plot.length > 220 ? it.plot.slice(0, 217) + '…' : it.plot) : null,
+      el('div', { class: 'featured-actions' }, el('button', { class: 'primary', onclick: (e) => { e.stopPropagation(); open(it); } }, '▶ Ver'),
+        trailerButton(it), rateButtons(it.id)))),
+  () => open(it));
+  main.append(box);
+  heroTrailer(box, it);
 }
 
 // Agregado recientemente: fila horizontal.
@@ -714,6 +718,7 @@ function renderMovies(main, q) {
   if (!q && movies.length) {
     renderFeatured(main, movies, (it) => playItem(it, movies));
     renderContinue(main, (i) => i.category === 'movie');
+    const recs = el('div'); main.append(recs); renderRecsRows(recs, 'movie');
     renderRecent(main, [...movies].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, 20).map((it) => ({
       id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, movies) })));
   }
@@ -739,6 +744,7 @@ function renderShows(main, q) {
   if (!q && shows.length) {
     renderFeatured(main, shows.map((s) => ({ ...s, title: s.name })), (s) => { location.hash = `#/series/${s.id}`; });
     renderContinue(main, (i) => i.category === 'show');
+    const recs = el('div'); main.append(recs); renderRecsRows(recs, 'show');
     const newest = new Map();
     for (const i of state.items) if (i.showId) newest.set(i.showId, Math.max(newest.get(i.showId) || 0, i.mtime || 0));
     renderRecent(main, [...shows].sort((a, b) => (newest.get(b.id) || 0) - (newest.get(a.id) || 0)).slice(0, 20).map((s) => ({
@@ -778,8 +784,11 @@ function renderShow(main, showId) {
       el('div', { class: 'card-sub' }, [show.year, `${seasons.length} temporadas`, `${eps.length} episodios`,
         show.rating ? `★ ${show.rating}` : '', (show.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')),
       show.plot ? el('p', {}, show.plot) : null,
-      nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
-        `${state.progress[nextUp.id] && !state.progress[nextUp.id].finished ? 'Continuar' : 'Ver'} ${epCode(nextUp)}`) : null));
+      el('div', { class: 'featured-actions' },
+        nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
+          `${state.progress[nextUp.id] && !state.progress[nextUp.id].finished ? 'Continuar' : 'Ver'} ${epCode(nextUp)}`) : null,
+        trailerButton({ ...show, title: show.name }), rateButtons(show.id)),
+      show.cast && show.cast.length ? el('div', { class: 'card-sub' }, `Con ${show.cast.slice(0, 4).join(', ')}`) : null));
   main.append(head);
 
   const tabs = el('div', { class: 'seasons' });
@@ -2021,7 +2030,8 @@ async function renderUsersAdmin(main) {
   for (const u of list) {
     section.append(el('div', { class: 'urow' }, avatar(u),
       el('div', { class: 'uname' }, el('strong', {}, u.name),
-        el('div', { class: 'card-sub' }, [u.isAdmin ? 'Administrador' : 'Usuario', u.hasPin ? 'con PIN' : 'sin PIN', themeName(u.theme), u.email || 'sin correo'].join(' · '))),
+        el('div', { class: 'card-sub' }, [u.isAdmin ? 'Administrador' : u.kids ? KIDS_LABEL[u.kids] : 'Usuario', u.hasPin ? 'con PIN' : 'sin PIN', themeName(u.theme), u.email || 'sin correo'].join(' · '))),
+      kidsSelect(u, (k) => call('PUT', `/api/admin/users/${u.id}`, { kids: k })),
       el('button', { onclick: () => pickPhoto(async (f) => { try { await uploadAvatar(f, `/api/admin/users/${u.id}/avatar`); } catch (e) { alert(e.message); } load(); }) }, 'Foto'),
       el('button', { onclick: () => { const v = prompt(`PIN nuevo para ${u.name}${u.isAdmin ? '' : ' (vacío = sin PIN)'}:`); if (v !== null) call('PUT', `/api/admin/users/${u.id}`, { pin: v }); } }, 'PIN'),
       el('button', { onclick: () => { const v = prompt(`Correo de ${u.name} para recuperar la contraseña (vacío = sin correo):`, u.email || ''); if (v !== null) call('PUT', `/api/admin/users/${u.id}`, { email: v.trim() }); } }, 'Correo'),
@@ -2031,16 +2041,18 @@ async function renderUsersAdmin(main) {
   const name = el('input', { type: 'text', placeholder: 'Nombre' });
   const pin = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN (opcional, mínimo 4 números; 6 si es administrador)' });
   const isAdmin = el('input', { type: 'checkbox' });
+  const kids = kidsSelect({ kids: 0 }, () => { if (Number(kids.value)) isAdmin.checked = false; });
   const email = el('input', { type: 'email', placeholder: 'Correo (opcional, para recuperar la contraseña)' });
   email.style.width = '100%';
   const form = el('form', { class: 'form' }, el('h3', {}, 'Agregar usuario'),
     el('label', {}, 'Nombre'), name, el('label', {}, 'PIN'), pin, el('label', {}, 'Correo'), email,
     el('label', { class: 'check' }, isAdmin, ' Administrador'),
+    el('label', {}, 'Perfil infantil (solo ve películas y series para esa edad)'), kids,
     el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Agregar')));
   pin.style.width = '100%';
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    call('POST', '/api/admin/users', { name: name.value, pin: pin.value, isAdmin: isAdmin.checked, email: email.value.trim() });
+    call('POST', '/api/admin/users', { name: name.value, pin: pin.value, isAdmin: isAdmin.checked && !Number(kids.value), email: email.value.trim(), kids: Number(kids.value) });
   });
   section.append(form);
   main.append(section);

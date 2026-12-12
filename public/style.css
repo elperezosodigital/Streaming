@@ -611,3 +611,20 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 .video-prefs select { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .sub-sample { margin: 10px 0; padding: 18px; text-align: center; border-radius: 6px; background: linear-gradient(135deg, #335, #533); }
 .sub-sample span { font-size: calc(18px * var(--cue-scale, 1)); color: var(--cue-color); background: var(--cue-bg); text-shadow: var(--cue-shadow); padding: 2px 6px; }
+
+/* ---------- Netflix 2/3: calificar, tráileres ---------- */
+.featured-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.featured .hero-trailer { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border: 0; z-index: 0; pointer-events: none; }
+.featured.with-trailer > img { visibility: hidden; }
+.featured .featured-info { z-index: 1; }
+.hero-mute { position: absolute; right: 14px; top: 14px; z-index: 2; width: 38px; height: 38px; border-radius: 50%; border: 1px solid rgba(255,255,255,.5); background: rgba(0,0,0,.45); color: #fff; padding: 0; }
+.rate { display: inline-flex; gap: 2px; background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.18); border-radius: 8px; padding: 2px; }
+.rate-btn { background: transparent; border: 0; color: inherit; padding: 6px 10px; border-radius: 6px; display: inline-flex; align-items: center; gap: 6px; }
+.rate-btn .rate-label { font-size: 13px; }
+.rate-btn.on { background: rgba(255,255,255,.18); font-weight: 700; }
+.rate-btn:hover { background: rgba(255,255,255,.12); }
+@media (max-width: 700px) { .rate-btn .rate-label { display: none; } }
+.trailer-dlg { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.8); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.trailer-box { position: relative; width: min(1100px, 100%); aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden; }
+.trailer-box video, .trailer-box iframe { width: 100%; height: 100%; border: 0; display: block; }
+.trailer-close { position: absolute; right: 10px; top: 10px; z-index: 2; width: 36px; height: 36px; border-radius: 50%; padding: 0; background: rgba(0,0,0,.6); color: #fff; border: 1px solid rgba(255,255,255,.4); }
