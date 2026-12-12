@@ -94,7 +94,20 @@ private fun SyncedLyrics(player: Player, l: Api.Lyrics) {
     val lines = l.synced
     // Cada 50 ms: así el relleno de las palabras se ve suave.
     var position by remember { mutableLongStateOf(player.currentPosition) }
-    LaunchedEffect(player) { while (true) { position = player.currentPosition; delay(50) } }
+    // El reproductor (MediaController) no siempre avanza su posición entre avisos: si se queda quieta mientras
+    // suena, se calcula con el reloj. Sin esto la letra se llena de golpe, renglón por renglón, y no palabra por palabra.
+    LaunchedEffect(player) {
+        var lastRaw = -1L
+        var lastAt = 0L
+        while (true) {
+            val raw = player.currentPosition
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (raw != lastRaw) { lastRaw = raw; lastAt = now; position = raw }
+            else if (player.isPlaying) position = raw + ((now - lastAt) * player.playbackParameters.speed).toLong().coerceAtMost(2000)
+            else position = raw
+            delay(50)
+        }
+    }
     val started = (lines.firstOrNull()?.t ?: 0L) <= position
     val cur = (lines.indexOfLast { it.t <= position }).coerceAtLeast(0)
     val intro = (lines.firstOrNull()?.t ?: 0L) > 4000L
