@@ -5,7 +5,7 @@ import SwiftUI
 // mini reproductor abajo y pantalla grande de "Reproduciendo".
 
 enum MusicList: String, Hashable, CaseIterable {
-    case playlists = "Playlists", artists = "Artistas", albums = "Álbumes", songs = "Canciones", atmos = "Dolby Atmos"
+    case playlists = "Playlists", artists = "Artistas", albums = "Álbumes", songs = "Canciones", atmos = "Dolby Atmos", downloaded = "Descargadas"
     var icon: String {
         switch self {
         case .playlists: return "music.note.list"
@@ -13,6 +13,7 @@ enum MusicList: String, Hashable, CaseIterable {
         case .albums: return "square.stack"
         case .songs: return "music.note"
         case .atmos: return "dot.radiowaves.left.and.right"
+        case .downloaded: return "arrow.down.circle"
         }
     }
 }
@@ -66,20 +67,9 @@ struct MusicHomeView: View {
 
                     requestsLink(pal, lib)
 
-                    if mine.music.isEmpty {
-                        EmptyMyLibrary().padding()
-                    } else {
-                        HStack(spacing: 12) {
-                            Button { AudioPlayer.shared.play(mine.music, shuffle: true, endless: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
-                                .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
-                            DownloadAllButton(items: mine.music)
-                        }
-                        .padding()
-                    }
-
-                    Text("Agregado recientemente").font(.title2.weight(.bold)).foregroundStyle(pal.fg)
-                        .padding(.horizontal).padding(.top, 8)
-                    AlbumGrid(albums: lib.recentAlbums).padding(.top, 10)
+                    // Debajo de la lista va todo lo que era Explorar (pedido de Hernan, 2026-12-12).
+                    // Aleatorio y Descargar todo están dentro de cada sección.
+                    ExploreSections(musicOnly: true).padding(.top, 18)
                 }
             }
         }
@@ -256,7 +246,7 @@ struct AlbumsView: View {
             else if mine && shown.isEmpty { EmptyMyLibrary().padding().frame(maxWidth: .infinity) }
             else {
                 VStack(alignment: .leading) {
-                    if mine && !searchAll { DownloadAllButton(items: shown.flatMap(\.tracks)).padding(.horizontal) }
+                    if mine && !searchAll { SectionButtons(items: shown.flatMap(\.tracks)).padding(.horizontal) }
                     AlbumGrid(albums: shown)
                 }
                 .padding(.vertical)
@@ -283,16 +273,19 @@ struct ArtistsView: View {
         // "TicoVibes" busca en todo el servidor; "Mi biblioteca", solo en lo que el usuario agregó.
         let lib = !q.isEmpty && scope == .all ? app.library : mine
         let artists = q.isEmpty ? lib.artists : lib.artists.filter { $0.localizedStandardContains(q) }
-        List(artists, id: \.self) { name in
-            NavigationLink(value: ArtistRef(name: name)) {
-                HStack(spacing: 12) {
-                    let first = lib.albums(by: name).first
-                    ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
-                        .frame(width: 48, height: 48).clipShape(Circle())
-                    Text(name).foregroundStyle(pal.fg)
+        List {
+            if q.isEmpty && !mine.music.isEmpty { SectionButtons(items: mine.music).listRowBackground(pal.bg) }
+            ForEach(artists, id: \.self) { name in
+                NavigationLink(value: ArtistRef(name: name)) {
+                    HStack(spacing: 12) {
+                        let first = lib.albums(by: name).first
+                        ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
+                            .frame(width: 48, height: 48).clipShape(Circle())
+                        Text(name).foregroundStyle(pal.fg)
+                    }
                 }
+                .listRowBackground(pal.bg)
             }
-            .listRowBackground(pal.bg)
         }
         .listStyle(.plain)
         .overlay {
@@ -343,7 +336,7 @@ struct SongsView: View {
         let base = searchAll ? app.library.songs : app.myLibrary.songs
         let songs = q.isEmpty ? base : base.filter { $0.title.localizedStandardContains(q) || $0.songArtist.localizedStandardContains(q) || $0.albumName.localizedStandardContains(q) }
         List {
-            if !songs.isEmpty && !searchAll { DownloadAllButton(items: songs).listRowBackground(pal.bg) }
+            if !songs.isEmpty && !searchAll { SectionButtons(items: songs).listRowBackground(pal.bg) }
             ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
                 Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
                     .listRowBackground(pal.bg)

@@ -27,6 +27,17 @@ extension View {
 
 struct ArtistRef: Hashable { let name: String }
 
+/// «Mi lista» en el detalle de una película o serie (se ve en TV → Mi lista). Igual que Android.
+struct MyListButton: View {
+    let key: String
+    var body: some View {
+        let app = AppModel.shared
+        let on = app.myList.contains(key)
+        Button { app.toggleMyList(key) } label: { Label(on ? "En Mi lista" : "Mi lista", systemImage: on ? "checkmark" : "plus") }
+            .buttonStyle(TicoButtonStyle(palette: app.palette, filled: false))
+    }
+}
+
 struct MovieDetailView: View {
     let item: MediaItem
     var body: some View {
@@ -61,6 +72,7 @@ struct MovieDetailView: View {
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     }
                     DownloadButton(item: item)
+                    MyListButton(key: "m:" + item.id)
                     if let plot = item.plot { Text(plot).foregroundStyle(pal.fg.opacity(0.9)) }
                 }
                 .padding(.horizontal)
@@ -101,6 +113,7 @@ struct ShowDetailView: View {
                     }
                     .buttonStyle(TicoButtonStyle(palette: pal))
                 }
+                MyListButton(key: "s:" + show.id)
                 if let plot = show.plot { Text(plot).foregroundStyle(pal.fg.opacity(0.9)).font(.callout) }
 
                 if show.seasons.count > 1 {

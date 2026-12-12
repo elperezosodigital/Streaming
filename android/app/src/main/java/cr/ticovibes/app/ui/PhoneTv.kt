@@ -1,0 +1,249 @@
+package cr.ticovibes.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import cr.ticovibes.app.data.Api
+import cr.ticovibes.app.data.Library
+import cr.ticovibes.app.data.Prefs
+
+/**
+ * Pestaña TV del celular y la tablet (pedido de Hernan, 2026-12-12): películas y series juntas y a la vez
+ * separadas, estilo Netflix. Arriba Inicio · Series · Películas · Mi lista; portada grande con Reproducir y
+ * Mi lista; filas de Continuar viendo, Top 10, Porque vio…, Nuevo en TicoVibes y géneros.
+ * Igual que el iPhone (TVTabView.swift). La tele tiene su propio diseño en TvHome.kt.
+ */
+private enum class PhoneTvView(val label: String) { Inicio("Inicio"), Series("Series"), Peliculas("Películas"), MiLista("Mi lista") }
+
+@Composable
+fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav) {
+    var view by rememberSaveable { mutableStateOf(PhoneTvView.Inicio) }
+    var q by rememberSaveable { mutableStateOf("") }
+    var myList by remember(prefs.userId) { mutableStateOf(prefs.myList) }
+    val toggle: (Title) -> Unit = { t ->
+        myList = if (t.key in myList) myList - t.key else listOf(t.key) + myList
+        prefs.myList = myList
+    }
+    var explore by remember { mutableStateOf<Api.Explore?>(null) }
+    LaunchedEffect(api.baseUrl, api.authHeader) { explore = runCatching { api.explore() }.getOrNull() }
+    val all = remember(lib) { titlesOf(lib, null) }
+
+    Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar películas y series") }, singleLine = true,
+            keyboardActions = closeKeyboard(),
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
+            shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
+        val n = q.trim().lowercase()
+        if (n.isNotEmpty()) {
+            val found = all.filter { it.name.lowercase().contains(n) || (it.show?.episodes?.any { e -> e.title.lowercase().contains(n) } == true) }
+                .sortedBy { it.name.lowercase() }
+            if (found.isEmpty()) Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
+            else TitleGrid(found, api, nav)
+            return@Column
+        }
+        Row(Modifier.padding(start = 2.dp, bottom = 4.dp).horizontalScroll(rememberScrollState())) {
+            PhoneTvView.entries.forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
+        }
+        if (all.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) {
+                Text(if (cr.ticovibes.app.data.Route.away) "Fuera de casa solo se ven las películas y series que descargó en este aparato."
+                     else "Todavía no hay películas ni series.", color = CR.Texto2, textAlign = TextAlign.Center)
+            }
+            return@Column
+        }
+        when (view) {
+            PhoneTvView.MiLista -> {
+                val byKey = remember(all) { all.associateBy { it.key } }
+                val mine = myList.mapNotNull { byKey[it] }
+                if (mine.isEmpty()) Text("Toque “Mi lista” en una película o serie para guardarla aquí.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
+                else TitleGrid(mine, api, nav)
+            }
+            else -> PhoneBrowse(lib, if (view == PhoneTvView.Series) true else if (view == PhoneTvView.Peliculas) false else null,
+                api, prefs, refreshTick, nav, explore, myList, toggle)
+        }
+    }
+}
+
+@Composable
+private fun TitleGrid(list: List<Title>, api: Api, nav: Nav) {
+    LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+        items(list.size) { i -> val t = list[i]; MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 140.dp) { t.open(nav) } }
+    }
+}
+
+@Composable
+private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, explore: Api.Explore?,
+                        myList: List<String>, toggle: (Title) -> Unit) {
+    val all = remember(lib, which) { titlesOf(lib, which) }
+    var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
+    val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
+    val byKey = remember(all) { all.associateBy { it.key } }
+    fun titleOfItem(id: String): Title? {
+        val it = lib.byId(id) ?: return null
+        return if (it.isEpisode) byKey["s:" + it.seriesKey] else byKey["m:" + it.id]
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (which != null && genres.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp)) {
+            (listOf<String?>(null) + genres).forEach { g -> UnderlineTab(g ?: "Todos", g == genre) { genre = g } }
+        }
+        val g = genre
+        if (g != null) { TitleGrid(all.filter { g in it.genres }.sortedBy { it.name.lowercase() }, api, nav); return@Column }
+        if (all.isEmpty()) {
+            Text(if (which == true) "No hay series aquí." else "No hay películas aquí.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
+            return@Column
+        }
+        val day = (System.currentTimeMillis() / 86_400_000L).toInt()
+        val hero = remember(all, day) { all.filter { it.backdropPath != null }.ifEmpty { all }.let { it[day % it.size] } }
+        val continuing = remember(lib, refreshTick, which) {
+            prefs.continueWatching().mapNotNull { lib.byId(it) }.filter { which == null || it.isEpisode == which }.distinctBy { it.seriesKey ?: it.id }.take(20)
+        }
+        val mine = myList.mapNotNull { byKey[it] }
+        val topIds = explore?.topVideo.orEmpty().mapNotNull { titleOfItem(it) }.distinctBy { it.key }
+        val newest = remember(all) { all.sortedByDescending { it.added }.take(20) }
+        val because = remember(continuing, all) {
+            val seen = continuing.firstNotNullOfOrNull { titleOfItem(it.id) } ?: return@remember null
+            val like = all.filter { it.key != seen.key && it.genres.any { x -> x in seen.genres } }.take(15)
+            if (like.isEmpty()) null else seen to like
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+            item { PhoneHero(hero, api, prefs, nav, hero.key in myList) { toggle(hero) } }
+            if (continuing.isNotEmpty()) item {
+                SectionTitle("Continuar viendo")
+                LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    items(continuing, key = { "c" + it.id }) { item ->
+                        MediaCard(item.series ?: item.title, item.episodeLabel() ?: "Seguir viendo", api.posterUrl(item), api,
+                            progress = prefs.progress(item.id)) { val q = queueFor(lib, item); nav.play(q, q.indexOf(item).coerceAtLeast(0), true) }
+                    }
+                }
+            }
+            posterRow("Mi lista", mine, api, nav)
+            if (which != false) phoneTop10(topIds.filter { it.isShow }, "Top 10 series en la casa hoy", api, nav)
+            if (which != true) phoneTop10(topIds.filter { !it.isShow }, "Top 10 películas en la casa hoy", api, nav)
+            because?.let { (seen, like) -> posterRow("Porque vio ${seen.name}", like, api, nav) }
+            posterRow("Nuevo en TicoVibes", newest, api, nav, tags = true)
+            if (which == null) {
+                val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }
+                if (watching.isNotEmpty()) item {
+                    SectionTitle("Lo que están viendo los demás")
+                    LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        items(watching, key = { (n, t) -> "w$n${t.key}" }) { (n, t) ->
+                            MediaCard(t.name, "Lo está viendo $n", t.poster(api), api) { t.open(nav) }
+                        }
+                    }
+                }
+            }
+            genres.take(6).forEach { gn ->
+                val list = all.filter { gn in it.genres }
+                if (list.size >= 2) posterRow(gn, list, api, nav)
+            }
+        }
+    }
+}
+
+private fun LazyListScope.posterRow(title: String, list: List<Title>, api: Api, nav: Nav, tags: Boolean = false) {
+    if (list.isEmpty()) return
+    item(key = "r:$title") {
+        SectionTitle(title)
+        LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
+            items(list, key = { "p$title" + it.key }) { t ->
+                Box {
+                    MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 124.dp) { t.open(nav) }
+                    if (tags) Text(newTag(t), fontSize = 9.sp, fontWeight = FontWeight.Black, color = CR.OnAcento, maxLines = 1,
+                        modifier = Modifier.padding(start = 6.dp, top = 6.dp).width(112.dp).background(CR.Rojo).padding(vertical = 2.dp),
+                        textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.phoneTop10(list: List<Title>, title: String, api: Api, nav: Nav) {
+    if (list.isEmpty()) return
+    item(key = "top:$title") {
+        SectionTitle(title)
+        LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
+            itemsIndexed(list.take(10), key = { _, t -> "top" + t.key }) { i, t ->
+                Row(Modifier.padding(end = 6.dp), verticalAlignment = Alignment.Bottom) {
+                    Text("${i + 1}", fontSize = 76.sp, fontWeight = FontWeight.Black, lineHeight = 70.sp,
+                        style = TextStyle(drawStyle = Stroke(width = 4f)), color = CR.Texto2, modifier = Modifier.offset(x = 10.dp))
+                    Box(Modifier.width(104.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).tvFocusable(RoundedCornerShape(8.dp)) { t.open(nav) }) {
+                        Poster(t.name, t.poster(api), api, Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Portada: en el celular el póster vertical, en la tablet la imagen ancha; encima, título y los botones. */
+@Composable
+private fun PhoneHero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(6.dp)) {
+        val wide = maxWidth > 600.dp
+        Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 6f else 4f / 5f).clip(RoundedCornerShape(14.dp))
+            .tvFocusable(RoundedCornerShape(14.dp), grow = 1.01f) { t.open(nav) }) {
+            Poster(t.name, if (wide) t.image(api) else t.poster(api), api, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.88f))))
+            Column(Modifier.align(if (wide) Alignment.BottomStart else Alignment.BottomCenter).padding(16.dp),
+                horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally) {
+                Text(if (t.isShow) "SERIE" else "PELÍCULA", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f), letterSpacing = 1.5.sp)
+                Text(t.name, fontSize = 26.sp, lineHeight = 28.sp, fontWeight = FontWeight.Black, color = Color.White, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, textAlign = if (wide) TextAlign.Start else TextAlign.Center)
+                if (t.genres.isNotEmpty()) Text(t.genres.take(3).joinToString(" · "), fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f))
+                Spacer(Modifier.height(12.dp))
+                val (q, i) = playTarget(t, prefs)
+                val ep = q[i]
+                val resume = prefs.position(ep.id) > 0
+                val label = when {
+                    t.isShow -> ((if (resume) "Continuar " else "Ver ") + (ep.episodeLabel() ?: "")).trim()
+                    resume -> "Seguir viendo"
+                    else -> "Reproducir"
+                }
+                Row(if (wide) Modifier else Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HeroButton(label, Icons.Filled.PlayArrow, true, if (wide) Modifier else Modifier.weight(1f)) { nav.play(q, i, true) }
+                    HeroButton("Mi lista", if (inList) Icons.Filled.Check else Icons.Filled.Add, false, if (wide) Modifier else Modifier.weight(1f), onList)
+                }
+            }
+        }
+    }
+}
+
+/** Botones de la portada: rectángulos con esquinas suaves (sin forma de pastilla). */
+@Composable
+private fun HeroButton(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, primary: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Row(modifier.clip(RoundedCornerShape(6.dp)).background(if (primary) Color.White else Color.White.copy(alpha = 0.22f))
+        .tvFocusable(RoundedCornerShape(6.dp), onClick = onClick).padding(horizontal = 18.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        val c = if (primary) Color.Black else Color.White
+        Icon(icon, null, tint = c, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = c, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}

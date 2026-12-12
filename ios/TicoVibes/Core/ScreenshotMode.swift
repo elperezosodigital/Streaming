@@ -29,25 +29,20 @@ enum ScreenshotMode {
     }
 
     /// Abre la pantalla pedida cuando ya cargó la biblioteca.
-    static func route(tab: Binding<Int>, path: Binding<NavigationPath>) async {
+    static func route(tab: Binding<Int>, path: Binding<NavigationPath>, tvPath: Binding<NavigationPath>) async {
         guard let screen else { return }
         let app = AppModel.shared
         for _ in 0..<60 where app.library.items.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
         let lib = app.library
         let vlib = app.videoLibrary
-        tab.wrappedValue = screen == "explore" ? 1 : 2
+        // TV (3): películas y series. Música (2): la lista, Explorar y los álbumes.
+        tab.wrappedValue = ["movies", "movie", "shows", "show", "tv"].contains(screen) ? 3 : 2
         switch screen {
-        case "movies": path.wrappedValue.append(LibrarySection.movies)
         case "movie":
-            path.wrappedValue.append(LibrarySection.movies)
-            if let m = vlib.movies.first(where: { $0.title.contains("Sintel") }) ?? vlib.movies.first { path.wrappedValue.append(m) }
-        case "shows": path.wrappedValue.append(LibrarySection.shows)
+            if let m = vlib.movies.first(where: { $0.title.contains("Sintel") }) ?? vlib.movies.first { tvPath.wrappedValue.append(m) }
         case "show":
-            path.wrappedValue.append(LibrarySection.shows)
-            if let s = vlib.shows.first { path.wrappedValue.append(s) }
-        case "music": path.wrappedValue.append(LibrarySection.music)
+            if let s = vlib.shows.first { tvPath.wrappedValue.append(s) }
         case "album":
-            path.wrappedValue.append(LibrarySection.music)
             if let a = lib.albums.first(where: { $0.title.contains("Peer") }) ?? lib.albums.first { path.wrappedValue.append(a) }
         case "nowplaying":
             if let a = lib.albums.first(where: { $0.title.contains("Peer") }) ?? lib.albums.first {

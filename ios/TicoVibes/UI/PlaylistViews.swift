@@ -61,6 +61,9 @@ struct PlaylistsView: View {
         let list = q.isEmpty ? app.playlists : app.playlists.filter { $0.name.localizedStandardContains(q) }
         List {
             if q.isEmpty {
+                // Aleatorio y Descargar todo con las canciones de todas sus playlists.
+                let all = app.playlists.flatMap { app.songs(of: $0) }.reduce(into: [MediaItem]()) { r, s in if !r.contains(where: { $0.id == s.id }) { r.append(s) } }
+                if !all.isEmpty { SectionButtons(items: all).listRowBackground(pal.bg) }
                 Button { newName = ""; askName = true } label: {
                     HStack(spacing: 14) {
                         ZStack {

@@ -180,6 +180,68 @@ struct DownloadAllButton: View {
     }
 }
 
+/// Aleatorio (sin fin) y Descargar todo, arriba de cada sección de Música (Playlists, Artistas, Álbumes,
+/// Canciones, Dolby Atmos, Descargadas). El segundo dice «Descargando N %» mientras baja y «Descargado» al terminar.
+/// Igual que Android (SectionButtons en Music.kt).
+struct SectionButtons: View {
+    let items: [MediaItem]
+    var canDownload = true
+
+    var body: some View {
+        let dm = DownloadManager.shared
+        let pal = AppModel.shared.palette
+        let done = items.filter { dm.isDownloaded($0.id) }.count
+        let busy = items.contains { dm.isActive($0.id) }
+        HStack(spacing: 12) {
+            Button { AudioPlayer.shared.play(items, shuffle: true, endless: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+                .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+            if canDownload {
+                if done == items.count {
+                    NavigationLink { DownloadsView() } label: { Label("Descargado", systemImage: "arrow.down.circle.fill") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                } else if busy {
+                    Button { dm.stop(items) } label: { Label("Descargando \(done * 100 / max(1, items.count)) %", systemImage: "stop.circle") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                        .accessibilityHint("Toque para detener")
+                } else {
+                    Button { dm.download(items.filter { !dm.isDownloaded($0.id) }, quality: .original) } label: { Label("Descargar todo", systemImage: "arrow.down.circle") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                }
+            }
+        }
+    }
+}
+
+/// Música → Descargadas: las canciones que están en este aparato (se oyen sin internet).
+struct DownloadedSongsView: View {
+    var body: some View {
+        let pal = AppModel.shared.palette
+        let songs = DownloadManager.shared.done.map(\.item).filter { $0.isAudio }
+        List {
+            if !songs.isEmpty { SectionButtons(items: songs, canDownload: false).listRowBackground(pal.bg) }
+            ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+                Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
+                    .listRowBackground(pal.bg)
+                    .contextMenu { queueMenu(s) }
+            }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if songs.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle").font(.largeTitle).foregroundStyle(pal.muted)
+                    Text("Nada descargado todavía").font(.headline).foregroundStyle(pal.fg)
+                    Text("Toque Descargar en un álbum, una playlist o una canción para escucharla sin internet.")
+                        .font(.subheadline).foregroundStyle(pal.muted).multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 30)
+            }
+        }
+        .navigationTitle("Descargadas")
+        .ticoScreen()
+    }
+}
+
 /// Pantalla "Descargas": lo guardado, lo que va en camino, espacio y ajustes.
 struct DownloadsView: View {
     @State private var confirmAll = false

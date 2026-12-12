@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
     private var error by mutableStateOf<String?>(null)
     private var refreshTick by mutableIntStateOf(0)
     private val stack = mutableStateListOf<Screen>()
-    private var tab by mutableStateOf(Tab.Explorar)
+    private var tab by mutableStateOf(Tab.Musica)
     // Las canciones de "Mi biblioteca" viven en MyMusic para que "Reproduciendo" (otra pantalla) también las vea.
     private var mySongs: Set<String>
         get() = MyMusic.songs
@@ -121,7 +121,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = CR.AzulNoche) {
                     val api = remember(prefs.server, prefs.password, prefs.token, Route.active, stack.size, stack.lastOrNull()) { prefs.api() }
                     BackHandler(enabled = stack.size > 1) { stack.removeAt(stack.lastIndex) }
-                    BackHandler(enabled = stack.size == 1 && stack.last() == Screen.Home && tab != Tab.Explorar) { tab = Tab.Explorar }
+                    BackHandler(enabled = stack.size == 1 && stack.last() == Screen.Home && tab != Tab.Musica) { tab = Tab.Musica }
 
                     LaunchedEffect(stack.size, stack.lastOrNull()) { BottomUi.atBottom = false } // otra página: vuelven
                     // Al cambiar de pantalla, cerrar el teclado: en Fire TV se quedaba abierto sobre «¿Quién está viendo?».
@@ -248,7 +248,7 @@ class MainActivity : ComponentActivity() {
                 if (Downloads.list.any { it.isDone }) {
                     library = Downloads.offlineLibrary(prefs.userId)
                     offline = true
-                    tab = Tab.Biblioteca
+                    tab = Tab.Musica
                 }
             } finally {
                 loading = false
@@ -310,7 +310,7 @@ class MainActivity : ComponentActivity() {
     private fun loggedIn(login: Login) {
         prefs.saveLogin(login)
         Themes.current = Themes.byId(prefs.theme)
-        library = null; tab = Tab.Explorar; mySongs = emptySet(); MyMusic.loaded = false; MyMusic.playlists = emptyList()
+        library = null; tab = Tab.Musica; mySongs = emptySet(); MyMusic.loaded = false; MyMusic.playlists = emptyList()
         stack.clear(); stack.add(Screen.Home)
         reload()
     }
