@@ -168,3 +168,23 @@ test('pregunta 1 (A): por internet se inicia sesión con usuario y contraseña, 
   const ok = await raw(PUB, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '192.0.2.12' }, body: { name: 'hijo', pin: '1357' } });
   assert.strictEqual(ok.status, 200);
 });
+
+test('foto de perfil: por el puerto público cada quien cambia y quita la suya; la de otros no', async () => {
+  // Jessi no podía cambiar su foto fuera de casa: el puerto público respondía 404 («No existe.»).
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const auth = { Authorization: `Bearer ${adminToken}` };
+  const pub = `http://127.0.0.1:${PUB}`;
+  const put = await fetch(`${pub}/api/me/avatar`, { method: 'PUT', headers: { ...auth, 'Content-Type': 'image/png' }, body: png });
+  assert.strictEqual(put.status, 200);
+  const me = await put.json();
+  assert.match(me.avatar, /^\/api\/users\/[a-f0-9]{12}\/avatar\?v=\d+$/);
+  assert.strictEqual((await fetch(pub + me.avatar, { headers: auth })).status, 200);
+  assert.strictEqual((await fetch(pub + me.avatar)).status, 404, 'sin sesión la foto no sale a internet');
+  const del = await fetch(`${pub}/api/me/avatar`, { method: 'DELETE', headers: auth });
+  assert.strictEqual(del.status, 200);
+  assert.strictEqual((await del.json()).avatar, null);
+  // Sin sesión no entra, y la foto de otro usuario sigue siendo solo desde casa.
+  assert.strictEqual((await fetch(`${pub}/api/me/avatar`, { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: png })).status, 401);
+  const other = await fetch(`${pub}/api/admin/users/${conPin.id}/avatar`, { method: 'PUT', headers: { ...auth, 'Content-Type': 'image/png' }, body: png });
+  assert.strictEqual(other.status, 404);
+});
