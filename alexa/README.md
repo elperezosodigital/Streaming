@@ -60,6 +60,20 @@ Opcional y más seguro: copia el **Skill ID** (amzn1.ask.skill…) y ponlo en `s
 - Alexa no entiende un título raro: mira **Perfil → Alexa → Lo que oyó Alexa** (solo administrador) para ver
   qué escribió Alexa y qué hizo TicoVibes. Casi siempre se arregla bajando el modelo con tu biblioteca (abajo).
 
+## Skill alojada en tu propio servidor (desde diciembre de 2026)
+
+Amazon apagó las skills **Alexa-hosted** (hay que migrarlas antes de marzo de 2027). Ahora la skill corre dentro
+de TicoVibes: `POST https://ticovibes.hernanshic.com/alexa`. Al actualizar TicoVibes se actualiza la skill;
+ya no hay que pegar `index.js` en la consola.
+
+- Consola de Alexa → **Build → Endpoint** → **HTTPS** → Default Region:
+  `https://ticovibes.hernanshic.com/alexa` y en el tipo de certificado
+  **"My development endpoint has a certificate from a trusted certificate authority"** → **Save Endpoints**.
+- Amazon firma cada pedido y TicoVibes revisa la firma, la hora y el id de la skill (`alexaSkillId` en
+  `config.json`; por defecto, la skill "Tico Vibes").
+- Para volver atrás (si algo falla): Endpoint → **AWS Lambda ARN** con el ARN que traía.
+- El modelo (frases) se sigue pegando en **Build → Interaction Model → JSON Editor** cuando cambie.
+
 ## Que Alexa entienda mejor tu música
 
 1. Entra a TicoVibes en casa como administrador → **Perfil → Alexa** → elige el idioma de tus Echo y toca

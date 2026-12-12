@@ -13,6 +13,8 @@ const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES,
 const { Meta } = require('./meta');
 const { createVoice } = require('./voice');
 const { alexaModel } = require('./alexa-modelo');
+const { createAlexaEndpoint } = require('./alexa-endpoint');
+const { createHandler: createAlexaSkill } = require('../alexa/lambda/index.js');
 const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
 const { Users } = require('./users');
@@ -69,6 +71,9 @@ function loadConfig() {
     lanUrl: process.env.LAN_URL || cfg.lanUrl || '',
     // Perfil cuyo "Continuar viendo" usa la voz cuando el reproductor no dice quién es (por defecto, el administrador).
     voiceUser: process.env.VOICE_USER || cfg.voiceUser || '',
+    // Skill de Alexa que puede usar POST /alexa (ids amzn1.ask.skill…, separados por coma).
+    alexaSkillIds: list(process.env.ALEXA_SKILL_IDS) || (cfg.alexaSkillId ? [].concat(cfg.alexaSkillId) : null) ||
+      ['amzn1.ask.skill.3414e1f4-23b8-4b67-9f0d-6859b784f990'], // la skill "Tico Vibes" de Hernan
     // Tarjeta gráfica para convertir: "auto", "none", "h264_nvenc", "h264_qsv" o "h264_amf".
     hwaccel: process.env.HWACCEL || cfg.hwaccel || 'auto',
     // Aquí se guardan miniaturas, etiquetas leídas y el minuto donde quedaste.
@@ -734,6 +739,7 @@ function streamFile(item, req, res) {
 function publicAllowed(req, p) {
   const m = req.method;
   if (p.startsWith('/api/voice/') || p.startsWith('/s/')) return true; // traen su propio secreto
+  if (p === '/alexa') return m === 'POST'; // la skill de Alexa (Amazon firma cada pedido)
   // Página para bajar la app (teléfono y Fire TV): pública, para instalarla desde cualquier lado.
   if (p === '/api/ping') return m === 'GET' || m === 'HEAD'; // ¿el servidor se está actualizando?
   if (p === '/apps' || p === '/apps/' || p === '/tv' || p === '/app/android.apk' || p === '/api/app/android') return m === 'GET' || m === 'HEAD';
@@ -785,6 +791,8 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (!config.radio && (p.startsWith('/api/radio') || p.startsWith('/radio/') || p.startsWith('/api/me/radio'))) {
     return sendJSON(res, 404, { error: 'La radio está apagada en este servidor' });
   }
+  // La skill de Alexa vive aquí (antes en Alexa-hosted). Amazon firma cada pedido.
+  if (p === '/alexa' && req.method === 'POST') return alexaEndpoint(req, res);
   // La voz usa su propio token y los enlaces firmados no llevan contraseña.
   if (await voice.route(req, res, url, { publicMode })) return;
   trackActivity(p, res);
@@ -1678,6 +1686,17 @@ const voice = createVoice({
   },
 });
 
+
+// La skill le habla a este mismo servidor por dentro (127.0.0.1), con el token de voz.
+const alexaEndpoint = createAlexaEndpoint({
+  handler: createAlexaSkill({
+    serverUrl: `http://${['0.0.0.0', '::', ''].includes(config.host) ? '127.0.0.1' : config.host}:${config.port}`,
+    token: config.voiceToken,
+    skillId: '',
+  }),
+  skillIds: config.alexaSkillIds,
+  log: logVoice,
+});
 
 async function main() {
   ffmpegAvailable = await hasFfmpeg();
