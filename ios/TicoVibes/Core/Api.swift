@@ -5,7 +5,7 @@ enum ApiError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .badURL: return "La dirección del servidor no es válida."
-        case .unauthorized: return "PIN incorrecto o sesión vencida."
+        case .unauthorized: return "Correo o PIN incorrectos, o la sesión venció."
         case .notFound: return "No existe."
         case let .server(code, msg): return msg ?? "El servidor respondió \(code)."
         case let .offline(msg): return "No se pudo conectar con el servidor. \(msg)"
@@ -16,7 +16,7 @@ enum ApiError: LocalizedError {
 enum ServerKind {
     case profiles([UserProfile])
     case needsSetup
-    /// Fuera de casa (por internet): se entra escribiendo usuario y contraseña, sin lista de perfiles.
+    /// Se entra escribiendo el correo (o el usuario) y el PIN, sin lista de perfiles (ya ni en la casa).
     case loginForm
 }
 
@@ -88,10 +88,10 @@ struct Api {
     // MARK: Cuentas
 
     func serverKind() async throws -> ServerKind {
-        struct Setup: Codable { let needsSetup: Bool; var loginForm: Bool? = nil }
+        struct Setup: Codable { let needsSetup: Bool; var loginForm: Bool? = nil; var loginEmail: Bool? = nil }
         let setup: Setup = try await get("/api/setup", auth: false)
         if setup.needsSetup { return .needsSetup }
-        if setup.loginForm == true { return .loginForm }
+        if setup.loginForm == true || setup.loginEmail == true { return .loginForm }
         let users: [UserProfile] = try await get("/api/users", auth: false)
         return .profiles(users)
     }
@@ -100,9 +100,35 @@ struct Api {
         try await send("/api/login", method: "POST", body: ["userId": userId, "pin": pin, "device": "iPhone"], auth: false)
     }
 
-    /// Iniciar sesión por nombre (fuera de casa, donde no se ve la lista de perfiles).
+    /// Iniciar sesión con el correo (o el nombre de usuario, si la persona todavía no tiene correo) y el PIN.
     func login(name: String, password: String) async throws -> LoginResponse {
-        try await send("/api/login", method: "POST", body: ["name": name, "pin": password, "device": "iPhone"], auth: false)
+        try await send("/api/login", method: "POST", body: ["email": name, "pin": password, "device": "iPhone"], auth: false)
+    }
+
+    /// Completar la cuenta al entrar: el correo que falta y, si no tiene, un PIN.
+    func completeAccount(email: String, pin: String) async throws -> UserProfile {
+        try await send("/api/me/completar", method: "POST", body: ["email": email, "pin": pin])
+    }
+
+    // MARK: Amigos (solo ellos ven lo tuyo)
+    struct FriendRequest: Codable, Identifiable, Hashable { let id: String; let user: UserProfile?; let email: String? }
+    struct Friends: Codable {
+        var friends: [UserProfile] = []
+        var incoming: [FriendRequest] = []
+        var outgoing: [FriendRequest] = []
+        var message: String? = nil
+    }
+    func friends() async throws -> Friends { try await get("/api/me/friends") }
+    func addFriend(email: String) async throws -> Friends { try await send("/api/me/friends", method: "POST", body: ["email": email]) }
+    func acceptFriend(_ requestId: String) async throws -> Friends {
+        try await send("/api/me/friends/requests/\(requestId)/accept", method: "POST", body: [:])
+    }
+    /// Rechazar una solicitud que llegó o cancelar una que mandé.
+    func dropFriendRequest(_ requestId: String) async throws -> Friends {
+        try await send("/api/me/friends/requests/\(requestId)", method: "DELETE", body: [:])
+    }
+    func removeFriend(_ userId: String) async throws -> Friends {
+        try await send("/api/me/friends/\(userId)", method: "DELETE", body: [:])
     }
 
     func setup(name: String, pin: String) async throws -> LoginResponse {
@@ -239,7 +265,7 @@ struct Api {
     // MARK: Playlists de cada usuario
     private struct Playlists: Codable { let playlists: [Playlist]; let shared: [Playlist]? }
     func playlists() async throws -> [Playlist] { try await allPlaylists().mine }
-    /// Las suyas y las que otras personas de la casa compartieron.
+    /// Las suyas y las que sus amigos compartieron.
     func allPlaylists() async throws -> (mine: [Playlist], shared: [Playlist]) {
         let r: Playlists = try await get("/api/me/playlists")
         return (r.playlists, r.shared ?? [])

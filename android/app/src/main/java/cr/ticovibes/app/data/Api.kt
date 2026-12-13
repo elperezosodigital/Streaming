@@ -19,12 +19,29 @@ data class UserProfile(
     val id: String, val name: String, val color: String?, val theme: String?, val isAdmin: Boolean, val hasPin: Boolean,
     val avatar: String? = null, // ruta relativa /api/users/<id>/avatar?v=…, pública
     val kids: Int = 0, // perfil infantil: edad máxima (7, 12 o 16); 0 = adulto
+    // Al entrar: le falta el correo o el PIN (sale la ventana para ponerlos). Solo viene en el usuario propio.
+    val needsEmail: Boolean = false,
+    val needsPin: Boolean = false,
 ) {
     companion object {
         fun fromJson(o: JSONObject) = UserProfile(
             o.getString("id"), o.optString("name"), o.optStringOrNull("color"), o.optStringOrNull("theme"),
             o.optBoolean("isAdmin"), o.optBoolean("hasPin"), o.optStringOrNull("avatar"), o.optInt("kids", 0),
+            o.optBoolean("needsEmail"), o.optBoolean("needsPin"),
         )
+    }
+}
+
+/** Amigos: solo ellos ven lo tuyo. Solicitudes que llegaron (con quién la manda) y que mandé (con el correo). */
+data class FriendRequest(val id: String, val user: UserProfile?, val email: String?)
+data class Friends(val friends: List<UserProfile>, val incoming: List<FriendRequest>, val outgoing: List<FriendRequest>, val message: String? = null) {
+    companion object {
+        fun fromJson(o: JSONObject): Friends {
+            fun reqs(k: String) = o.optJSONArray(k)?.let { a -> (0 until a.length()).map { i -> a.getJSONObject(i) } }.orEmpty()
+                .map { r -> FriendRequest(r.getString("id"), r.optJSONObject("user")?.let { UserProfile.fromJson(it) }, r.optStringOrNull("email")) }
+            val fr = o.optJSONArray("friends")?.let { a -> (0 until a.length()).map { UserProfile.fromJson(a.getJSONObject(it)) } }.orEmpty()
+            return Friends(fr, reqs("incoming"), reqs("outgoing"), o.optStringOrNull("message"))
+        }
     }
 }
 
@@ -42,7 +59,7 @@ sealed interface ServerKind {
     data class Profiles(val users: List<UserProfile>) : ServerKind
     data object NeedsSetup : ServerKind
     data object Legacy : ServerKind
-    /** Fuera de casa (por internet): usuario y contraseña, sin lista de perfiles. */
+    /** Correo (o usuario) y PIN, sin lista de perfiles (ya ni en la casa). */
     data object LoginForm : ServerKind
 }
 
@@ -63,7 +80,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun serverKind(): ServerKind {
         val setup = runCatching { JSONObject(request("/api/setup", "GET", auth = false)) }.getOrNull()
         if (setup?.optBoolean("needsSetup") == true) return ServerKind.NeedsSetup
-        if (setup?.optBoolean("loginForm") == true) return ServerKind.LoginForm
+        if (setup?.optBoolean("loginForm") == true || setup?.optBoolean("loginEmail") == true) return ServerKind.LoginForm
         return try {
             val arr = org.json.JSONArray(request("/api/users", "GET", auth = false))
             ServerKind.Profiles((0 until arr.length()).map { UserProfile.fromJson(arr.getJSONObject(it)) })
@@ -80,12 +97,27 @@ class Api(serverUrl: String, private val password: String, private val token: St
         return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
     }
 
-    /** Iniciar sesión por nombre (fuera de casa, donde no se ve la lista de perfiles). */
+    /** Iniciar sesión con el correo (o el nombre de usuario, si todavía no tiene correo) y el PIN. */
     suspend fun loginByName(name: String, password: String): Login {
-        val body = JSONObject().put("name", name).put("pin", password).put("device", "App Android")
+        val body = JSONObject().put("email", name).put("pin", password).put("device", "App Android")
         val o = JSONObject(request("/api/login", "POST", body, auth = false))
         return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
     }
+
+    /** El usuario propio, con needsEmail / needsPin. */
+    suspend fun me(): UserProfile = UserProfile.fromJson(getJson("/api/me"))
+
+    /** Completar la cuenta al entrar: el correo que falta y, si no tiene, un PIN. */
+    suspend fun completeAccount(email: String, pin: String): UserProfile =
+        UserProfile.fromJson(JSONObject(request("/api/me/completar", "POST", JSONObject().put("email", email).put("pin", pin))))
+
+    // ----- Amigos -----
+    suspend fun friends(): Friends = Friends.fromJson(getJson("/api/me/friends"))
+    suspend fun addFriend(email: String): Friends = Friends.fromJson(JSONObject(request("/api/me/friends", "POST", JSONObject().put("email", email))))
+    suspend fun acceptFriend(requestId: String): Friends = Friends.fromJson(JSONObject(request("/api/me/friends/requests/$requestId/accept", "POST", JSONObject())))
+    /** Rechazar una solicitud que llegó o cancelar una que mandé. */
+    suspend fun dropFriendRequest(requestId: String): Friends = Friends.fromJson(JSONObject(request("/api/me/friends/requests/$requestId", "DELETE")))
+    suspend fun removeFriend(userId: String): Friends = Friends.fromJson(JSONObject(request("/api/me/friends/$userId", "DELETE")))
 
     /** Foto de perfil. Por internet solo sale con sesión, así que va el token en la dirección. */
     fun avatarUrl(path: String): String {

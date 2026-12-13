@@ -382,9 +382,9 @@ struct ExploreSections: View {
                         if !list.isEmpty { Row(title: "Lo que escucha \(f.name)") { ForEach(list.prefix(20)) { albumCard($0) } } }
                     }
                     let top = albums(d.topMusic)
-                    if !top.isEmpty { Row(title: "Lo más escuchado en la casa") { ForEach(top) { albumCard($0) } } }
+                    if !top.isEmpty { Row(title: "Lo más escuchado por ti y tus amigos") { ForEach(top) { albumCard($0) } } }
                     let topV = musicOnly ? [] : uniqueVideos(d.topVideo.compactMap { vlib.item($0) })
-                    if !topV.isEmpty { Row(title: "Lo más visto en la casa") { ForEach(topV) { videoCard($0, sub: nil) } } }
+                    if !topV.isEmpty { Row(title: "Lo más visto por ti y tus amigos") { ForEach(topV) { videoCard($0, sub: nil) } } }
                     let watching: [(Api.Explore.Watching, MediaItem)] = musicOnly ? [] : d.watching.compactMap { w in vlib.item(w.id).map { (w, $0) } }
                     if !watching.isEmpty {
                         Row(title: "Lo que están viendo los demás") {

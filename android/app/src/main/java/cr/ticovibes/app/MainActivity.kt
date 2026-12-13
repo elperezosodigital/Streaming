@@ -60,6 +60,8 @@ class MainActivity : ComponentActivity() {
         get() = MyMusic.songs
         set(v) { MyMusic.songs = v }
     private var musicPlayer by mutableStateOf<androidx.media3.common.Player?>(null)
+    // Le falta el correo (o el PIN): sale la ventana para ponerlos, que no se puede cerrar.
+    private var completeFor by mutableStateOf<cr.ticovibes.app.data.UserProfile?>(null)
     private var offline by mutableStateOf(false)
     private var askQuality by mutableStateOf<List<MediaItem>?>(null)
     private var update by mutableStateOf<Updater.Update?>(null)
@@ -179,6 +181,7 @@ class MainActivity : ComponentActivity() {
                             UpdateDialog(u.versionName, updateProgress, updateError, onInstall = ::installUpdate, onLater = { update = null })
                         }
                         MyMusic.pick?.let { ids -> PlaylistPickerDialog(ids, api) }
+                        completeFor?.let { me -> if (stack.last() == Screen.Home) CompleteAccountDialog(me, api) { completeFor = null } }
                         askQuality?.let { items ->
                             QualityDialog(items.size, prefs.downloadQuality, onPick = { q ->
                                 prefs.downloadQuality = q
@@ -254,6 +257,8 @@ class MainActivity : ComponentActivity() {
                 library = api.library()
                 library?.meVideo?.let { prefs.videoPrefs = cr.ticovibes.app.data.VideoPrefs.fromJson(it) }
                 runCatching { mySongs = api.myMusic(); MyMusic.loaded = true }
+                // Quien entró antes de que se pidiera el correo también ve la ventana para ponerlo.
+                if (prefs.isLoggedIn) runCatching { api.me() }.onSuccess { me -> completeFor = me.takeIf { it.needsEmail || it.needsPin } }
                 MyMusic.reload(api)
                 Jam.resume(this@MainActivity)
                 offline = false
@@ -339,6 +344,7 @@ class MainActivity : ComponentActivity() {
 
     private fun loggedIn(login: Login) {
         prefs.saveLogin(login)
+        completeFor = login.user.takeIf { it.needsEmail || it.needsPin }
         Themes.current = Themes.byId(prefs.theme)
         library = null; tab = Tab.Musica; mySongs = emptySet(); MyMusic.loaded = false; MyMusic.playlists = emptyList(); MyMusic.shared = emptyList(); Jam.leaveLocal()
         stack.clear(); stack.add(Screen.Home)

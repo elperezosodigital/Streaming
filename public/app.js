@@ -162,7 +162,8 @@ async function showLogin() {
     setTimeout(() => name.focus(), 0);
     return;
   }
-  if (setup.loginForm) return showLoginForm(box, brand);
+  // Ya no hay "¿Quién está viendo?": cada quien entra con su correo y su PIN (nadie ve a los demás usuarios).
+  if (setup.loginForm || setup.loginEmail) return showLoginForm(box, brand);
   const list = await fetch('/api/users').then((r) => r.json());
   const profiles = el('div', { class: 'profiles' });
   const pinArea = el('div');
@@ -175,15 +176,16 @@ async function showLogin() {
   if (first) first.focus();
 }
 
-// Fuera de casa (por internet): iniciar sesión con usuario y contraseña, sin mostrar la lista de perfiles ni las fotos.
+// Iniciar sesión con el correo y el PIN, sin mostrar la lista de perfiles ni las fotos.
+// Quien todavía no tiene correo puesto entra con su nombre de usuario y al entrar se le pide el correo.
 function showLoginForm(box, brand) {
-  const name = el('input', { type: 'text', placeholder: 'Usuario', autocomplete: 'username', autocapitalize: 'off', style: 'letter-spacing:0' });
-  const pass = el('input', { type: 'password', placeholder: 'Contraseña (tu PIN)', autocomplete: 'current-password', style: 'letter-spacing:0' });
+  const name = el('input', { type: 'text', placeholder: 'Correo electrónico', autocomplete: 'username', autocapitalize: 'off', inputmode: 'email', style: 'letter-spacing:0' });
+  const pass = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN', autocomplete: 'current-password', style: 'letter-spacing:0' });
   const err = el('p', { class: 'error', role: 'alert' });
   const btn = el('button', { class: 'primary', type: 'submit' }, 'Entrar');
   const form = el('form', { class: 'login-box' },
     el('strong', {}, 'Iniciar sesión'),
-    el('span', { class: 'card-sub' }, 'Estás fuera de casa: escribe tu usuario y tu contraseña de TicoVibes.'),
+    el('span', { class: 'card-sub' }, 'Escribe tu correo y tu PIN de TicoVibes. ¿Todavía no tienes correo en TicoVibes? Escribe tu nombre de usuario.'),
     name, pass, err, btn,
     el('button', { type: 'button', class: 'link-button', onclick: () => { box.replaceChildren(); showForgotForm(box, brand); } }, '¿Olvidaste tu contraseña?'));
   form.addEventListener('submit', async (e) => {
@@ -192,7 +194,7 @@ function showLoginForm(box, brand) {
     btn.disabled = true;
     try {
       const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.value.trim(), pin: pass.value, device: navigator.userAgent.slice(0, 60) }) });
+        body: JSON.stringify({ email: name.value.trim(), pin: pass.value, device: navigator.userAgent.slice(0, 60) }) });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) { err.textContent = body.error || 'No se pudo entrar'; pass.value = ''; pass.focus(); return; }
       if (body.user && body.user.theme) applyTheme(body.user.theme);
@@ -365,6 +367,8 @@ async function load() {
   state.me = lib.me;
   applyTheme(lib.me.theme);
   showUserChip();
+  // Quien no tiene correo (o PIN) tiene que ponerlo antes de seguir.
+  if (lib.me.needsEmail || lib.me.needsPin) openCompleteAccount(lib.me);
   state.items = lib.items;
   state.byId = new Map(lib.items.map((i) => [i.id, i]));
   state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
@@ -658,9 +662,9 @@ async function renderExplore(main) {
   }, []).slice(0, 20), 'Lo nuevo en TicoVibes');
   renderChartRows(main, data.charts || []); // los Top 100 van justo después de lo nuevo (pedido de Hernan)
   for (const f of data.family) renderRecent(main, albumsFrom(f.songs).slice(0, 20).map(albumItem), `Lo que escucha ${f.name}`);
-  renderRecent(main, albumsFrom(data.topMusic).map(albumItem), 'Lo más escuchado en la casa');
+  renderRecent(main, albumsFrom(data.topMusic).map(albumItem), 'Lo más escuchado por ti y tus amigos');
   if (!state.publicMode) {
-    renderRecent(main, videos(data.topVideo), 'Lo más visto en la casa');
+    renderRecent(main, videos(data.topVideo), 'Lo más visto por ti y tus amigos');
     const w = data.watching.map((x) => ({ x, it: state.byId.get(x.id) })).filter((y) => y.it);
     renderRecent(main, w.map(({ x, it }) => ({ ...videoItem(it), sub: `Lo está viendo ${x.name}` })), 'Lo que están viendo los demás');
   }
@@ -1771,7 +1775,7 @@ function renderPlaylists(body, q) {
       () => { location.hash = `#/musica/playlist/${pl.id}`; }));
     }
     if (list.length) body.append(el('h3', { class: 'row-title' }, 'Mis playlists'));
-    queueMicrotask(() => body.append(el('h3', { class: 'row-title' }, 'Compartidas en la casa'), g));
+    queueMicrotask(() => body.append(el('h3', { class: 'row-title' }, 'Compartidas por tus amigos'), g));
   }
   if (!list.length) {
     body.append(q ? el('p', { class: 'card-sub' }, `Nada coincide con “${state.query.trim()}”.`)
@@ -1802,14 +1806,14 @@ function renderPlaylist(body, id) {
     el('div', { class: 'album-hero-art' }, playlistCover(pl, byId)),
     el('div', { class: 'album-hero-info' },
       el('h2', {}, pl.name),
-      el('div', { class: 'card-sub' }, [own ? (pl.shared ? '👥 Compartida con la casa' : '') : `👥 Playlist de ${pl.ownerName || 'otra persona'} · todos pueden agregar`,
+      el('div', { class: 'card-sub' }, [own ? (pl.shared ? '👥 Compartida con tus amigos' : '') : `👥 Playlist de ${pl.ownerName || 'otra persona'} · sus amigos pueden agregar`,
         plural(songs.length, 'canción', 'canciones'), total ? fmtDuration(total) : ''].filter(Boolean).join(' · ')),
       el('div', { class: 'music-actions' },
         el('button', { class: 'primary', disabled: !songs.length, onclick: () => playItem(songs[0], songs) }, '▶ Reproducir'),
         el('button', { class: 'secondary', disabled: !songs.length, onclick: () => shufflePlay(songs) }, '⤮ Aleatorio')),
       !own ? null : el('div', { class: 'playlist-tools' },
-        el('button', { class: 'link-btn', title: 'Como las colaborativas de Spotify: toda la casa la ve y le agrega canciones',
-          onclick: () => save({ shared: !pl.shared }) }, pl.shared ? '👥 Dejar de compartir' : '👥 Compartir con la casa'),
+        el('button', { class: 'link-btn', title: 'Como las colaborativas de Spotify: tus amigos la ven y le agregan canciones',
+          onclick: () => save({ shared: !pl.shared }) }, pl.shared ? '👥 Dejar de compartir' : '👥 Compartir con mis amigos'),
         el('button', { class: 'link-btn', onclick: () => {
           const name = prompt('Nombre de la playlist:', pl.name);
           if (name !== null && name.trim() && name.trim() !== pl.name) save({ name: name.trim() });
@@ -1959,7 +1963,7 @@ async function renderResumen(main, arg) {
     el('div', { class: 'rs-num' }, fmtNum(r.minutes)), el('h2', {}, 'minutos de música'),
     el('p', {}, `${fmtNum(r.plays)} reproducciones de ${fmtNum(r.songs)} canciones, ${fmtNum(r.artists)} artistas y ${fmtNum(r.albums)} álbumes.`
       + (days >= 1 ? ` Eso es como ${days >= 2 ? `${Math.floor(days)} días` : 'un día entero'} sin parar.` : '')),
-    r.house && r.house.people > 1 && r.house.listenedMoreThan ? el('p', { class: 'rs-note' }, `Escuchaste más que ${r.house.listenedMoreThan} de las otras ${r.house.people - 1} personas de la casa.`) : null);
+    r.house && r.house.people > 1 && r.house.listenedMoreThan ? el('p', { class: 'rs-note' }, `Escuchaste más que ${r.house.listenedMoreThan} de tus ${r.house.people - 1} amigos.`) : null);
 
   // 3. Primera canción del año
   if (r.firstSong) sec('rs-first', kicker('Así arrancó tu año'), art(r.firstSong.id),
@@ -1969,7 +1973,7 @@ async function renderResumen(main, arg) {
   const a0 = r.topArtists[0];
   if (a0) sec('rs-artist', kicker('Tu artista del año'), a0.cover ? art(a0.cover) : null, el('h2', { class: 'rs-huge' }, a0.name),
     el('p', {}, `${fmtNum(a0.minutes)} minutos · ${fmtNum(a0.plays)} reproducciones · ${a0.songs} ${a0.songs === 1 ? 'canción' : 'canciones'}`),
-    r.house && r.house.topFan ? el('p', { class: 'rs-note' }, `Nadie en la casa escuchó a ${a0.name} tanto como tú.`) : null);
+    r.house && r.house.topFan ? el('p', { class: 'rs-note' }, `Ninguno de tus amigos escuchó a ${a0.name} tanto como tú.`) : null);
   const list = (rows) => el('ol', { class: 'rs-list' }, ...rows.map((x, i) => el('li', {}, el('span', { class: 'rs-pos' }, String(i + 1)),
     x.cover ? art(x.cover) : null, el('div', {}, el('strong', {}, x.title), el('span', { class: 'card-sub' }, x.sub)))));
   if (r.topArtists.length > 1) sec('rs-top', kicker('Tus artistas'), el('h2', {}, 'Los que más sonaron'),
@@ -2039,7 +2043,7 @@ function renderProfile(main) {
       el('div', { class: 'toolbar' },
         el('button', { onclick: () => pickPhoto((f) => savePhoto(() => uploadAvatar(f, '/api/me/avatar'))) }, me.avatar ? 'Cambiar foto' : 'Poner foto'),
         me.avatar ? el('button', { onclick: () => savePhoto(async () => (await fetch('/api/me/avatar', { method: 'DELETE' })).json()) }, 'Quitar foto') : null,
-        el('button', { onclick: logout }, 'Cambiar de usuario')),
+        el('button', { onclick: logout }, 'Cerrar sesión')),
       photoMsg)));
   main.append(resumenBanner());
   main.append(el('h2', { class: 'row-title' }, 'Elige tu tema'));
@@ -2073,6 +2077,7 @@ function renderProfile(main) {
   });
   main.append(form);
   renderEmailForm(main, me);
+  renderFriends(main);
   renderVideoPrefs(main);
   main.append(el('h2', { class: 'row-title' }, 'Música'));
   const level = el('input', { type: 'checkbox', checked: levelOn() });
@@ -2084,12 +2089,12 @@ function renderProfile(main) {
 
 // Correo para recuperar la contraseña si se le olvida.
 function renderEmailForm(main, me) {
-  main.append(el('h2', { class: 'row-title' }, 'Correo para recuperar la contraseña'));
+  main.append(el('h2', { class: 'row-title' }, 'Tu correo'));
   const email = el('input', { type: 'email', placeholder: 'tu@correo.com', value: me.email || '', autocomplete: 'email' });
   const cur = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'Tu PIN actual (para cambiar el correo)' });
   const msg = el('p', { class: 'card-sub' });
   const form = el('form', { class: 'form' },
-    el('p', { class: 'card-sub' }, 'Si se te olvida la contraseña, te mandamos aquí un link para poner una nueva. Nadie más lo ve.'),
+    el('p', { class: 'card-sub' }, 'Con este correo y tu PIN entras a TicoVibes. Si se te olvida el PIN, te mandamos aquí un link para poner uno nuevo. Solo lo ven tus amigos cuando te agregan.'),
     email, me.hasPin ? cur : null, msg,
     el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Guardar correo')));
   form.querySelectorAll('input').forEach((i) => { i.style.width = '100%'; i.style.margin = '4px 0'; });
@@ -2102,6 +2107,100 @@ function renderEmailForm(main, me) {
     if (r.ok) { state.me = body; cur.value = ''; }
   });
   main.append(form);
+}
+
+// Ventana al entrar para quien no tiene correo (o PIN): no se puede cerrar hasta guardarlos.
+function openCompleteAccount(me) {
+  if (document.querySelector('dialog.complete-dialog')) return;
+  const dlg = el('dialog', { class: 'radio-dialog complete-dialog' });
+  const email = el('input', { type: 'email', placeholder: 'tu@correo.com', autocomplete: 'email', autocapitalize: 'off' });
+  const min = me.isAdmin ? 6 : 4;
+  const pin = el('input', { type: 'password', inputmode: 'numeric', autocomplete: 'new-password', placeholder: `PIN nuevo (${min} números o más)` });
+  const pin2 = el('input', { type: 'password', inputmode: 'numeric', autocomplete: 'new-password', placeholder: 'Repite el PIN' });
+  const err = el('p', { class: 'error', role: 'alert' });
+  const btn = el('button', { class: 'primary', type: 'submit' }, 'Guardar');
+  const form = el('form', { class: 'complete-form' },
+    el('h3', {}, me.needsEmail ? 'Pon tu correo electrónico' : 'Ponle un PIN a tu cuenta'),
+    el('p', { class: 'card-sub' }, me.needsEmail
+      ? 'Desde ahora se entra a TicoVibes con el correo y el PIN. Escríbelo una vez y queda guardado; también sirve para recuperar el PIN si se te olvida.'
+      : 'Desde ahora se entra a TicoVibes con el correo y el PIN.'),
+    me.needsEmail ? email : null, me.needsPin ? pin : null, me.needsPin ? pin2 : null, err,
+    el('div', { class: 'dialog-actions' }, btn));
+  form.querySelectorAll('input').forEach((i) => { i.style.width = '100%'; i.style.margin = '4px 0'; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    err.textContent = '';
+    if (me.needsPin) {
+      if (!/^\d+$/.test(pin.value) || pin.value.length < min) { err.textContent = `El PIN debe tener ${min} números o más`; return; }
+      if (pin.value !== pin2.value) { err.textContent = 'Los PIN no coinciden'; return; }
+    }
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/me/completar', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.value.trim(), pin: pin.value }) });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) { err.textContent = body.error || 'No se pudo guardar'; return; }
+      state.me = { ...state.me, email: body.email, hasPin: body.hasPin, needsEmail: false, needsPin: false };
+      dlg.close(); dlg.remove();
+    } finally { btn.disabled = false; }
+  });
+  dlg.addEventListener('cancel', (e) => e.preventDefault()); // Escape no la cierra
+  dlg.append(form);
+  document.body.append(dlg);
+  dlg.showModal();
+  setTimeout(() => (me.needsEmail ? email : pin).focus(), 0);
+}
+
+// Amigos: solo ellos ven tus playlists compartidas, lo que escuchas y lo que ves. Se agregan por correo.
+async function renderFriends(main) {
+  const box = el('section', { class: 'friends' });
+  main.append(box);
+  const email = el('input', { type: 'email', placeholder: 'Correo de tu amigo', autocomplete: 'off', autocapitalize: 'off' });
+  email.style.width = '100%';
+  const msg = el('p', { class: 'card-sub', role: 'status' });
+  const list = el('div');
+  const api = async (method, url, body) => {
+    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'No se pudo');
+    return data;
+  };
+  const row = (who, sub, ...buttons) => el('div', { class: 'friend-row' }, who ? avatar(who) : el('span', { class: 'avatar' }, '✉'),
+    el('div', { class: 'friend-text' }, el('strong', {}, who ? who.name : sub), who && sub ? el('div', { class: 'card-sub' }, sub) : null),
+    el('div', { class: 'toolbar' }, ...buttons));
+  const draw = (d) => {
+    list.replaceChildren();
+    const act = (label, fn, cls = '') => el('button', { class: cls, onclick: async () => {
+      try { draw(await fn()); msg.textContent = ''; } catch (e) { msg.textContent = e.message; }
+    } }, label);
+    if (d.incoming.length) {
+      list.append(el('h3', { class: 'row-title' }, 'Te quieren agregar'));
+      for (const r of d.incoming) list.append(row(r.user, 'Quiere ser tu amigo',
+        act('Aceptar', () => api('POST', `/api/me/friends/requests/${r.id}/accept`), 'primary'),
+        act('Rechazar', () => api('DELETE', `/api/me/friends/requests/${r.id}`))));
+    }
+    list.append(el('h3', { class: 'row-title' }, d.friends.length ? `Tus amigos (${d.friends.length})` : 'Tus amigos'));
+    if (!d.friends.length) list.append(el('p', { class: 'card-sub' }, 'Todavía no tienes amigos en TicoVibes.'));
+    for (const f of d.friends) list.append(row(f, '', act('Quitar', async () => {
+      if (!confirm(`¿Quitar a ${f.name} de tus amigos? Ya no verán lo del otro.`)) return d;
+      return api('DELETE', `/api/me/friends/${f.id}`);
+    })));
+    if (d.outgoing.length) {
+      list.append(el('h3', { class: 'row-title' }, 'Esperando respuesta'));
+      for (const r of d.outgoing) list.append(row(null, r.email, act('Cancelar', () => api('DELETE', `/api/me/friends/requests/${r.id}`))));
+    }
+  };
+  const form = el('form', { class: 'form' }, email, el('div', { class: 'toolbar' }, el('button', { class: 'primary', type: 'submit' }, 'Mandar solicitud')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!email.value.trim()) return;
+    try { const d = await api('POST', '/api/me/friends', { email: email.value.trim() }); draw(d); msg.textContent = d.message; email.value = ''; }
+    catch (err) { msg.textContent = err.message; }
+  });
+  box.append(el('h2', { class: 'row-title' }, 'Amigos'),
+    el('p', { class: 'card-sub' }, 'Nadie ve lo tuyo (playlists compartidas, lo que escuchas y lo que ves) a menos que sea tu amigo. Agrega a alguien con su correo: cuando acepte, se ven los dos.'),
+    form, msg, list);
+  try { draw(await api('GET', '/api/me/friends')); } catch (e) { msg.textContent = e.message; }
 }
 
 // Alexa: cada persona une su Echo a su perfil diciéndole un código de 4 números.

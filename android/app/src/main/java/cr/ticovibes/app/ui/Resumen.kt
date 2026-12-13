@@ -78,7 +78,7 @@ fun ResumenScreen(api: Api, library: Library?, nav: Nav) {
                 Text("${num(plays)} reproducciones de ${r.optInt("songs")} canciones, ${r.optInt("artists")} artistas y ${r.optInt("albums")} álbumes.",
                     color = CR.Texto2, textAlign = TextAlign.Center)
                 if (house != null && house.optInt("people") > 1 && house.optInt("listenedMoreThan") > 0)
-                    Note("Escuchaste más que ${house.optInt("listenedMoreThan")} de las otras ${house.optInt("people") - 1} personas de la casa.")
+                    Note("Escuchaste más que ${house.optInt("listenedMoreThan")} de tus ${house.optInt("people") - 1} amigos.")
             }
         }
         r.optJSONObject("firstSong")?.let { f ->
@@ -98,7 +98,7 @@ fun ResumenScreen(api: Api, library: Library?, nav: Nav) {
                     a.str("cover")?.let { Art(it, a.optString("name"), api, 190) }
                     Text(a.optString("name"), fontSize = 32.sp, fontWeight = FontWeight.Black, color = CR.Rojo, textAlign = TextAlign.Center)
                     Text("${num(a.optInt("minutes"))} minutos · ${a.optInt("plays")} reproducciones", color = CR.Texto2)
-                    if (house?.optBoolean("topFan") == true) Note("Nadie en la casa escuchó a ${a.optString("name")} tanto como tú.")
+                    if (house?.optBoolean("topFan") == true) Note("Ninguno de tus amigos escuchó a ${a.optString("name")} tanto como tú.")
                 }
             }
         }

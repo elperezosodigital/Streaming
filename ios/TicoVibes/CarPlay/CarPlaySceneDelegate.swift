@@ -72,7 +72,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
         var out = [CPListSection(items: app.playlists.map(row), header: "Mis playlists", sectionIndexTitle: nil)]
         if !app.sharedPlaylists.isEmpty {
-            out.append(CPListSection(items: app.sharedPlaylists.map(row), header: "Compartidas en la casa", sectionIndexTitle: nil))
+            out.append(CPListSection(items: app.sharedPlaylists.map(row), header: "Compartidas por tus amigos", sectionIndexTitle: nil))
         }
         return out
     }

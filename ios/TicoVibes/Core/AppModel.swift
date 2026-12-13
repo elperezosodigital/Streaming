@@ -49,6 +49,8 @@ final class AppModel {
     var playlistPick: PlaylistPick?
     /// Perfil (se abre con la foto arriba a la derecha).
     var showProfile = false
+    /// Le falta el correo (o el PIN): sale la ventana «Completa tu cuenta», que no se puede cerrar.
+    var needsCompletion = false
     /// Nombre de este aparato (Sala, Cuarto…), como en Android.
     var deviceName: String = UserDefaults.standard.string(forKey: "deviceName") ?? "iPhone" {
         didSet { UserDefaults.standard.set(deviceName, forKey: "deviceName") }
@@ -223,6 +225,7 @@ final class AppModel {
     func signedIn(_ r: LoginResponse) {
         token = r.token
         setUser(r.user)
+        needsCompletion = r.user.needsEmail == true || r.user.needsPin == true
         Task { await refresh(); await AvisosManager.shared.start() }
     }
 
@@ -282,6 +285,8 @@ final class AppModel {
         do {
             let (resp, data) = try await api.library()
             library = Library(response: resp)
+            // Quien entró antes de que se pidiera el correo también ve la ventana.
+            if let me = resp.me, me.needsEmail == true || me.needsPin == true { needsCompletion = true }
             if let p = resp.me?.video, p != videoPrefs {
                 videoPrefs = p
                 ud.set(try? JSONEncoder().encode(p), forKey: "videoPrefs")

@@ -248,8 +248,8 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
             }
         }
         if (mine.isNotEmpty()) row("Mi lista") { items(mine, key = { "l" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
-        if (which != false) top10(topIds.filter { it.isShow }, "Top 10 series en la casa hoy", api, nav)
-        if (which != true) top10(topIds.filter { !it.isShow }, "Top 10 películas en la casa hoy", api, nav)
+        if (which != false) top10(topIds.filter { it.isShow }, "Top 10 series entre tus amigos", api, nav)
+        if (which != true) top10(topIds.filter { !it.isShow }, "Top 10 películas entre tus amigos", api, nav)
         if (recs.isNotEmpty()) recs.forEach { (title, list) ->
             row(title) { items(list.take(20), key = { "r$title" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
         } else because?.let { (seen, like) ->

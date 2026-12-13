@@ -99,6 +99,17 @@ test('Explorar: lo más escuchado, lo que tiene la familia, lo que ven los demá
   await post(admin, `${base}/api/played/${ids.Tres}`, {});
   await post(hijo, `${base}/api/played/${ids.Uno}`, {});
   await post(admin, `${base}/api/progress/${ids.Matrix}`, { t: 60, duration: 6000 });
+  // Sin ser amigos, nada de lo de Hernan le aparece al hijo.
+  const solo = await (await call(hijo, `${base}/api/explore`)).json();
+  assert.deepStrictEqual(solo.topMusic, [ids.Uno]);
+  assert.deepStrictEqual(solo.topVideo, []);
+  assert.deepStrictEqual(solo.watching, []);
+  // Se hacen amigos: el hijo manda la solicitud por correo y Hernan la acepta.
+  await call(admin, `${base}/api/me`, { method: 'PUT', body: JSON.stringify({ email: 'hernan@example.com', currentPin: '123456' }) });
+  assert.strictEqual((await post(hijo, `${base}/api/me/completar`, { email: 'hijo@example.com', pin: '4321' })).status, 200);
+  await post(hijo, `${base}/api/me/friends`, { email: 'hernan@example.com' });
+  const pend = await (await call(admin, `${base}/api/me/friends`)).json();
+  assert.strictEqual((await post(admin, `${base}/api/me/friends/requests/${pend.incoming[0].id}/accept`, {})).status, 200);
   const ex = await (await call(hijo, `${base}/api/explore`)).json();
   assert.deepStrictEqual(ex.topMusic, [ids.Tres, ids.Uno]);
   assert.deepStrictEqual(ex.topVideo, [ids.Matrix]);

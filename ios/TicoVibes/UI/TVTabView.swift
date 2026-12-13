@@ -179,8 +179,8 @@ struct TVTabView: View {
             }
             posterRow("Mi lista", app.myList.compactMap { byKey[$0] })
             let top = (explore?.topVideo ?? []).compactMap(titleOf).reduce(into: [TVTitle]()) { r, t in if !r.contains(t) { r.append(t) } }
-            if which != false { top10(top.filter(\.isShow), "Top 10 series en la casa hoy") }
-            if which != true { top10(top.filter { !$0.isShow }, "Top 10 películas en la casa hoy") }
+            if which != false { top10(top.filter(\.isShow), "Top 10 series entre tus amigos") }
+            if which != true { top10(top.filter { !$0.isShow }, "Top 10 películas entre tus amigos") }
             // Recomendaciones del servidor (me gusta y lo visto); si aún no hay, lo parecido a lo último que vio.
             let recRows = app.recommendations.map { row in
                 (row.title, row.titles.compactMap { byKey[($0.type == "show" ? "s:" : "m:") + $0.id] })

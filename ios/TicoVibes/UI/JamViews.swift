@@ -37,7 +37,7 @@ struct JamSheet: View {
                     VStack(spacing: 6) {
                         Text("Código").font(.caption).foregroundStyle(pal.muted)
                         Text(code).font(.system(size: 44, weight: .bold, design: .rounded).monospacedDigit()).tracking(8).foregroundStyle(pal.accent)
-                        Text("Las demás personas de la casa abren Escuchar juntos y tocan esta sesión o escriben el código. Todos oyen lo mismo; cualquiera puede pausar, saltar o agregar canciones.")
+                        Text("Tus amigos abren Escuchar juntos y tocan esta sesión o escriben el código. Todos oyen lo mismo; cualquiera puede pausar, saltar o agregar canciones.")
                             .font(.footnote).foregroundStyle(pal.muted).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
@@ -63,7 +63,7 @@ struct JamSheet: View {
                         .disabled(busy || AudioPlayer.shared.current?.isAudio != true || AudioPlayer.shared.isRadio)
                 }
                 if !openSessions.isEmpty {
-                    Section("Sesiones abiertas en la casa") {
+                    Section("Sesiones abiertas por tus amigos") {
                         ForEach(openSessions, id: \.code) { s in
                             Button {
                                 Task { await jam.join(s.code) }
@@ -140,7 +140,7 @@ struct VerJuntosSheet: View {
                     }
                 }
                 if !openSessions.isEmpty {
-                    Section("Viendo ahora en la casa") {
+                    Section("Viendo ahora con tus amigos") {
                         ForEach(openSessions, id: \.code) { s in
                             Button {
                                 Task { await vj.join(s.code); if vj.code != nil && model == nil { dismiss() } }

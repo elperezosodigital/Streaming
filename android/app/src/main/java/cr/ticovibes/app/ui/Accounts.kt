@@ -245,7 +245,7 @@ fun SetupScreen(api: Api, onLoggedIn: (Login) -> Unit) {
     }
 }
 
-/** Fuera de casa: usuario y contraseña (no se muestra la lista de perfiles ni las fotos). */
+/** Correo (o usuario, si todavía no tiene correo) y PIN. Ya no se muestra la lista de perfiles ni las fotos. */
 @Composable
 fun LoginFormScreen(api: Api, onLoggedIn: (Login) -> Unit, onChangeServer: () -> Unit) {
     var name by remember { mutableStateOf("") }
@@ -256,23 +256,23 @@ fun LoginFormScreen(api: Api, onLoggedIn: (Login) -> Unit, onChangeServer: () ->
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(24.dp))
         Text("Iniciar sesión", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("Estás fuera de casa: escribe tu usuario y tu contraseña de TicoVibes.", color = CR.Texto2)
+        Text("Escribe tu correo y tu PIN de TicoVibes. ¿Todavía no tienes correo en TicoVibes? Escribe tu nombre de usuario.", color = CR.Texto2)
         Spacer(Modifier.height(20.dp))
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()) {
-            OutlinedTextField(name, { name = it.take(30) }, label = { Text("Usuario") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(name, { name = it.take(120) }, label = { Text("Correo electrónico") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(10.dp))
-            OutlinedTextField(password, { password = it.take(64) }, label = { Text("Contraseña (tu PIN)") }, singleLine = true,
+            OutlinedTextField(password, { password = it.take(64) }, label = { Text("PIN") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(18.dp))
             if (busy) CircularProgressIndicator(color = CR.Rojo)
             else TvButton("Entrar", Icons.Filled.ArrowForward, modifier = Modifier.fillMaxWidth()) {
-                if (name.isBlank() || password.isEmpty()) { error = "Escribe tu usuario y tu contraseña"; return@TvButton }
+                if (name.isBlank() || password.isEmpty()) { error = "Escribe tu correo y tu PIN"; return@TvButton }
                 busy = true; error = null
                 scope.launch {
                     try { onLoggedIn(api.loginByName(name.trim(), password)) }
-                    catch (e: AuthException) { error = "Usuario o contraseña incorrectos"; password = "" }
+                    catch (e: AuthException) { error = "Correo o PIN incorrectos"; password = "" }
                     catch (e: Exception) { error = e.message ?: "No se pudo entrar" }
                     finally { busy = false }
                 }

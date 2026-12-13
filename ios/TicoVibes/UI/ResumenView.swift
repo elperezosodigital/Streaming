@@ -62,7 +62,7 @@ struct ResumenView: View {
                 Text("\(r.plays.formatted()) reproducciones de \(r.songs) canciones, \(r.artists) artistas y \(r.albums) álbumes.")
                     .multilineTextAlignment(.center).foregroundStyle(pal.muted)
                 if let h = r.house, h.people > 1, h.listenedMoreThan > 0 {
-                    note("Escuchaste más que \(h.listenedMoreThan) de las otras \(h.people - 1) personas de la casa.", pal)
+                    note("Escuchaste más que \(h.listenedMoreThan) de tus \(h.people - 1) amigos.", pal)
                 }
             }
             if let f = r.firstSong {
@@ -79,7 +79,7 @@ struct ResumenView: View {
                     if let c = a.cover { art(c, size: 200) }
                     Text(a.name).font(.largeTitle.bold()).foregroundStyle(pal.accent).multilineTextAlignment(.center)
                     Text("\(a.minutes.formatted()) minutos · \(a.plays) reproducciones").foregroundStyle(pal.muted)
-                    if r.house?.topFan == true { note("Nadie en la casa escuchó a \(a.name) tanto como tú.", pal) }
+                    if r.house?.topFan == true { note("Ninguno de tus amigos escuchó a \(a.name) tanto como tú.", pal) }
                 }
             }
             if r.topArtists.count > 1 {

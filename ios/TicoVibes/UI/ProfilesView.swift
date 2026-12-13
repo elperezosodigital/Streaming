@@ -307,13 +307,13 @@ struct LoginForm: View {
     var body: some View {
         let pal = AppModel.shared.palette
         VStack(spacing: 14) {
-            Text("Estás fuera de casa: escribe tu usuario y tu contraseña de TicoVibes.")
+            Text("Escribe tu correo y tu PIN de TicoVibes. ¿Todavía no tienes correo en TicoVibes? Escribe tu nombre de usuario.")
                 .foregroundStyle(pal.muted).multilineTextAlignment(.center)
-            TextField("Usuario", text: $name)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
+            TextField("Correo electrónico", text: $name)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username).keyboardType(.emailAddress)
                 .padding(12).background(pal.panel, in: RoundedRectangle(cornerRadius: 8)).foregroundStyle(pal.fg)
-            SecureField("Contraseña (tu PIN)", text: $password)
-                .textContentType(.password)
+            SecureField("PIN", text: $password)
+                .textContentType(.password).keyboardType(.numberPad)
                 .padding(12).background(pal.panel, in: RoundedRectangle(cornerRadius: 8)).foregroundStyle(pal.fg)
             if let error { Text(error).foregroundStyle(.red).font(.callout).multilineTextAlignment(.center) }
             Button("Entrar") {
@@ -323,7 +323,7 @@ struct LoginForm: View {
                     do {
                         AppModel.shared.signedIn(try await AppModel.shared.api.login(name: name.trimmingCharacters(in: .whitespaces), password: password))
                     } catch ApiError.unauthorized {
-                        error = "Usuario o contraseña incorrectos"; password = ""
+                        error = "Correo o PIN incorrectos"; password = ""
                     } catch {
                         self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
                     }

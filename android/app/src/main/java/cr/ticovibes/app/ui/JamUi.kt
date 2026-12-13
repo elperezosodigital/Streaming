@@ -51,7 +51,7 @@ fun JamDialog(onClose: () -> Unit) {
                     Text("Código", color = CR.Texto2, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                     Text(s.code, fontSize = 44.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, letterSpacing = 8.sp,
                         color = CR.Rojo, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-                    Text("Las demás personas de la casa abren Escuchar juntos y tocan esta sesión o escriben el código. Todos oyen lo mismo; cualquiera puede pausar, saltar o agregar canciones.",
+                    Text("Tus amigos abren Escuchar juntos y tocan esta sesión o escriben el código. Todos oyen lo mismo; cualquiera puede pausar, saltar o agregar canciones.",
                         color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
                     Text("Escuchando", fontWeight = FontWeight.SemiBold)
                     s.members.forEach { m ->
@@ -68,7 +68,7 @@ fun JamDialog(onClose: () -> Unit) {
                         color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
                     TvButton("Empezar con lo que estoy oyendo", Icons.Filled.PlayCircle, modifier = Modifier.fillMaxWidth()) { Jam.start(ctx) }
                     if (sessions.isNotEmpty()) {
-                        Text("Sesiones abiertas en la casa", fontWeight = FontWeight.SemiBold)
+                        Text("Sesiones abiertas por tus amigos", fontWeight = FontWeight.SemiBold)
                         sessions.forEach { o ->
                             TvButton("Unirse a ${o.hostName ?: "otra persona"} (${o.code})", Icons.Filled.Groups, primary = false,
                                 modifier = Modifier.fillMaxWidth()) { Jam.join(ctx, o.code) }
@@ -116,7 +116,7 @@ fun VerJuntosDialog(onClose: () -> Unit) {
                     Text("Vean la misma película o serie al mismo tiempo, cada quien en su pantalla (como Teleparty). Para empezar, ponga una película y toque Opciones → Ver juntos.",
                         color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
                     if (sessions.isNotEmpty()) {
-                        Text("Viendo ahora en la casa", fontWeight = FontWeight.SemiBold)
+                        Text("Viendo ahora con tus amigos", fontWeight = FontWeight.SemiBold)
                         sessions.forEach { o ->
                             TvButton("Unirse a ${o.hostName ?: "otra persona"} (${o.code})", Icons.Filled.Groups, primary = false,
                                 modifier = Modifier.fillMaxWidth()) { VerJuntos.join(ctx, o.code, onClose) }
