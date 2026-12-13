@@ -222,6 +222,20 @@ final class AudioPlayer {
         queue.append(item)
     }
 
+    /// Varias canciones (un álbum, una playlist) justo después de la que suena, en su orden.
+    func playNext(_ items: [MediaItem]) {
+        guard !items.isEmpty else { return }
+        if queue.isEmpty { play(items); return }
+        for item in items.reversed() { playNext(item) }
+    }
+
+    /// Varias canciones al final de la fila («Reproducir al final» de Apple Music).
+    func addToQueue(_ items: [MediaItem]) {
+        guard !items.isEmpty else { return }
+        if queue.isEmpty { play(items); return }
+        for item in items { addToQueue(item) }
+    }
+
     /// Escuchar juntos: la fila cambió en la sesión (alguien agregó canciones) y la que suena sigue igual.
     func replaceQueue(_ items: [MediaItem], currentIndex: Int) {
         guard items.indices.contains(currentIndex), items[currentIndex].id == current?.id,
