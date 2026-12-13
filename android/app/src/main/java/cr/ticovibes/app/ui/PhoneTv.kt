@@ -150,8 +150,8 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                 }
             }
             posterRow("Mi lista", mine, api, nav)
-            if (which != false) phoneTop10(topIds.filter { it.isShow }, "Top 10 series en la casa hoy", api, nav)
-            if (which != true) phoneTop10(topIds.filter { !it.isShow }, "Top 10 películas en la casa hoy", api, nav)
+            if (which != false) phoneTop10(topIds.filter { it.isShow }, "Top 10 series entre tus amigos", api, nav)
+            if (which != true) phoneTop10(topIds.filter { !it.isShow }, "Top 10 películas entre tus amigos", api, nav)
             // Recomendaciones del servidor (me gusta y lo visto); si aún no hay, lo parecido a lo último que vio.
             if (recs.isNotEmpty()) recs.forEach { (title, list) -> posterRow(title, list.take(20), api, nav) }
             else because?.let { (seen, like) -> posterRow("Porque viste ${seen.name}", like, api, nav) }

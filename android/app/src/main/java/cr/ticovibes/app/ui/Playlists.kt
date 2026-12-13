@@ -117,7 +117,7 @@ fun PlaylistsList(library: Library, api: Api, nav: Nav) {
             HorizontalDivider(Modifier.padding(start = 82.dp), color = CR.AzulPanel)
         }
         // Las que otras personas comparten con la casa (como las colaborativas de Spotify): todos pueden agregar.
-        if (MyMusic.shared.isNotEmpty()) item { SectionTitle("Compartidas en la casa") }
+        if (MyMusic.shared.isNotEmpty()) item { SectionTitle("Compartidas por tus amigos") }
         items(MyMusic.shared, key = { "s" + it.id }) { p ->
             Row(
                 Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { nav.openPlaylist(p.id) }
@@ -172,7 +172,7 @@ fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: ()
                 Text(listOfNotNull(songCount(songs.size), totalMin.takeIf { it > 0 }?.let { if (it >= 60) "${it / 60} h ${it % 60} min" else "$it min" })
                     .joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
                 if (!own) Text("Playlist de ${p.ownerName ?: "otra persona"} · todos pueden agregar", color = CR.Rojo, style = MaterialTheme.typography.bodySmall)
-                else if (p.shared) Text("Compartida con la casa", color = CR.Rojo, style = MaterialTheme.typography.bodySmall)
+                else if (p.shared) Text("Compartida con tus amigos", color = CR.Rojo, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(16.dp))
                 if (songs.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -201,7 +201,7 @@ fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: ()
                         Icon(Icons.Filled.Group, null, tint = CR.Texto2)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Compartir con la casa")
+                            Text("Compartir con mis amigos")
                             Text("Todos la ven y pueden agregar canciones", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
                         }
                         Switch(p.shared, { v -> scope.launch { MyMusic.changePlaylist(api, p.id, share = v) } },

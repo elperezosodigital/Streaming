@@ -266,7 +266,7 @@ internal fun SettingsTab(
                 Avatar(me, api, 56.dp)
                 Spacer(Modifier.width(14.dp))
                 Text(prefs.userName + if (prefs.isAdmin) "  (administrador)" else "", Modifier.padding(end = 16.dp))
-                TvButton("Cambiar de usuario", Icons.Filled.People, primary = false, onClick = onSwitchUser)
+                TvButton("Cerrar sesión", Icons.Filled.People, primary = false, onClick = onSwitchUser)
             }
             Spacer(Modifier.height(10.dp))
             Row {
@@ -280,6 +280,8 @@ internal fun SettingsTab(
             }
             photoMsg?.let { Text(it, color = CR.Texto2) }
             if (prefs.isAdmin) LibrariesAdmin(api, onReload)
+            SectionTitle("Amigos")
+            FriendsSection(api)
         }
         SectionTitle("Tema")
         Text("Cada usuario elige el suyo.", color = CR.Texto2)

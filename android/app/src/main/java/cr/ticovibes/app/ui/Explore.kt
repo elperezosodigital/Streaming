@@ -131,12 +131,12 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
         }
         val top = albumsOf(d.topMusic)
         if (top.isNotEmpty()) item {
-            SectionTitle("Lo más escuchado en la casa")
+            SectionTitle("Lo más escuchado por ti y tus amigos")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(top, key = { "t$it" }) { a -> AlbumCard(a, library, api, nav) } }
         }
         val topVideo = if (musicOnly) emptyList() else d.topVideo.mapNotNull { videoLib.byId(it) }.distinctBy { it.seriesKey ?: it.id }
         if (topVideo.isNotEmpty()) item {
-            SectionTitle("Lo más visto en la casa")
+            SectionTitle("Lo más visto por ti y tus amigos")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(topVideo, key = { "tv" + it.id }) { v -> VideoCard(v, null, api, nav) } }
         }
         val watching = if (musicOnly) emptyList() else d.watching.mapNotNull { w -> videoLib.byId(w.id)?.let { w to it } }

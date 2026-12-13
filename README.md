@@ -18,9 +18,12 @@ en la bandera, el escudo y los símbolos nacionales de Costa Rica.
   MusicBrainz + Cover Art Archive (sin clave). Se descargan una vez a `data/online/`. Lo que ya está
   en tus carpetas (`poster.jpg`, `.nfo`, `cover.jpg`) tiene prioridad.
 - **Usuarios** (pensado para unas 10 personas): la primera vez se crea el administrador. Al abrir
-  TicoVibes aparece *¿Quién está viendo?* y cada quien entra con su perfil (el PIN es opcional,
-  menos para administradores). Solo los administradores ven ⚙ *Bibliotecas*, donde también se
-  agregan, quitan y hacen administradores a los usuarios.
+  cada quien entra con su **correo y su PIN** (ya no hay lista de perfiles: nadie ve qué otros usuarios
+  existen). Quien todavía no tiene correo entra con su nombre de usuario y le sale una ventana para
+  ponerlo (y un PIN si no tenía). En *Perfil → Amigos* se agrega a alguien con su correo: solo los amigos
+  ven tus playlists compartidas, lo que escuchas y lo que ves, y se unen a tu *Escuchar juntos*.
+  Solo los administradores ven ⚙ *Bibliotecas*, donde también se agregan, quitan y hacen
+  administradores a los usuarios.
 - **Pedidos de música**: en *Música → Pedidos* cualquiera pide un álbum, canción o artista (con una
   nota). El administrador ve todos los pedidos y los marca como agregados o rechazados; cada usuario ve
   el estado de los suyos.
