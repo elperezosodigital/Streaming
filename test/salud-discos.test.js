@@ -150,3 +150,13 @@ test('servidor: Recursos trae la salud y «Revisar ahora» la actualiza (solo ad
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('disco sin letra: se adivina la unidad por el tamaño solo si hay una que calce', () => {
+  const { guessLetter } = require('../src/discos');
+  const mac = { letters: [], size: 4000787030016 }; // 860 EVO 4TB
+  const vols = [{ label: 'C:', total: 255 * GB }, { label: 'D:', total: 931 * GB }, { label: 'T:', total: 3726 * GB }];
+  assert.equal(guessLetter(mac, vols, new Set(['C:', 'D:'])), 'T:');
+  assert.equal(guessLetter(mac, vols, new Set(['C:', 'D:', 'T:'])), null, 'T: ya es de otro disco');
+  assert.equal(guessLetter({ letters: [], size: 2000 * GB }, vols, new Set(['C:', 'D:'])), null, 'ninguna calza');
+  assert.equal(guessLetter({ letters: ['D:'], size: 931 * GB }, vols, new Set()), null);
+});

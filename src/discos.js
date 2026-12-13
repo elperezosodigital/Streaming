@@ -194,6 +194,16 @@ function spaceProblems(volumes) {
   return out;
 }
 
+// Un disco sin letra en Windows (p. ej. el SSD Mac que monta Hashido) se empareja con una unidad que TicoVibes usa
+// y que ningún disco tiene como suya, si el tamaño coincide (la unidad mide entre el 97 % y el 100 % del disco).
+// Es una suposición: la pantalla dice «probablemente».
+function guessLetter(d, volumes, lettered) {
+  if ((d.letters || []).length || !d.size) return null;
+  const fits = volumes.filter((v) => /^[A-Z]:$/i.test(v.label) && !lettered.has(String(v.label).toUpperCase())
+    && v.total <= d.size && v.total >= d.size * 0.97);
+  return fits.length === 1 ? String(fits[0].label).toUpperCase() : null;
+}
+
 // ---------- El vigilante ----------
 class SaludDiscos {
   constructor({ dataDir, mail, users, publicUrl, smartctl, reader } = {}) {
@@ -226,12 +236,15 @@ class SaludDiscos {
   async _check(volumes) {
     let health;
     try { health = await this.reader(); } catch (err) { health = { disks: [], error: err.message }; }
+    const vols = volumes || [];
+    const lettered = new Set((health.disks || []).flatMap((d) => d.letters || []));
     const disks = (health.disks || []).map((d) => {
       const problems = problemsOf(d);
-      return { ...d, problems, known: hasData(d) || problems.length > 0 };
+      return { ...d, guess: guessLetter(d, vols, lettered), problems, known: hasData(d) || problems.length > 0 };
     });
     const space = spaceProblems(volumes || []);
-    const problems = [...space, ...disks.flatMap((d) => d.problems.map((p) => ({ ...p, disk: `${d.name}${d.letters.length ? ` (${d.letters.join(' ')})` : ''}` })))];
+    const where = (d) => (d.letters.length ? ` (${d.letters.join(' ')})` : d.guess ? ` (probablemente ${d.guess})` : '');
+    const problems = [...space, ...disks.flatMap((d) => d.problems.map((p) => ({ ...p, disk: `${d.name}${where(d)}` })))];
     this.last = {
       at: Date.now(), disks, space, problems,
       smartctl: !!health.smartctl, unsupported: !!health.unsupported, error: health.error || null,
@@ -314,4 +327,4 @@ class SaludDiscos {
   }
 }
 
-module.exports = { SaludDiscos, parseWindows, parseSmartctl, problemsOf, spaceProblems, PS_SCRIPT };
+module.exports = { SaludDiscos, guessLetter, parseWindows, parseSmartctl, problemsOf, spaceProblems, PS_SCRIPT };
