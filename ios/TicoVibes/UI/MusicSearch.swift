@@ -53,32 +53,47 @@ struct MusicSearchMatches {
             if let s = Self.score(main, q) { return s }
             return others.contains { Self.score($0, q) != nil } ? -1 : nil
         }
-        let ar = lib.artists.compactMap { n in Self.score(n, q).map { (n, $0) } }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
-        let al = lib.albums.compactMap { a in best(a.title, [a.artist]).map { (a, $0) } }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : ($0.0.year ?? 0) > ($1.0.year ?? 0) }
-        let so = lib.music.compactMap { s in best(s.title, [s.songArtist, s.albumName]).map { (s, $0) } }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.title.localizedCaseInsensitiveCompare($1.0.title) == .orderedAscending }
+        // Tipos escritos a mano: con closures cortas el compilador no alcanzaba a deducirlos a tiempo.
+        var ar: [(String, Int)] = []
+        for n in lib.artists { if let sc = Self.score(n, q) { ar.append((n, sc)) } }
+        ar.sort { (x: (String, Int), y: (String, Int)) -> Bool in
+            if x.1 != y.1 { return x.1 > y.1 }
+            return x.0.localizedCaseInsensitiveCompare(y.0) == .orderedAscending
+        }
+        var al: [(Album, Int)] = []
+        for a in lib.albums { if let sc = best(a.title, [a.artist]) { al.append((a, sc)) } }
+        al.sort { (x: (Album, Int), y: (Album, Int)) -> Bool in
+            if x.1 != y.1 { return x.1 > y.1 }
+            return (x.0.year ?? 0) > (y.0.year ?? 0)
+        }
+        var so: [(MediaItem, Int)] = []
+        for s in lib.music { if let sc = best(s.title, [s.songArtist, s.albumName]) { so.append((s, sc)) } }
+        so.sort { (x: (MediaItem, Int), y: (MediaItem, Int)) -> Bool in
+            if x.1 != y.1 { return x.1 > y.1 }
+            return x.0.title.localizedCaseInsensitiveCompare(y.0.title) == .orderedAscending
+        }
         var seen = Set<String>()
-        let pl = pls.filter { seen.insert($0.id).inserted }.compactMap { p in Self.score(p.name, q).map { (p, $0) } }
-            .sorted { $0.1 > $1.1 }
-        artists = ar.prefix(50).map(\.0)
-        albums = al.prefix(80).map(\.0)
-        songs = so.prefix(200).map(\.0)
-        playlists = pl.map(\.0)
+        var pl: [(Playlist, Int)] = []
+        for p in pls where seen.insert(p.id).inserted { if let sc = Self.score(p.name, q) { pl.append((p, sc)) } }
+        pl.sort { (x: (Playlist, Int), y: (Playlist, Int)) -> Bool in x.1 > y.1 }
+        artists = ar.prefix(50).map { (x: (String, Int)) -> String in x.0 }
+        albums = al.prefix(80).map { (x: (Album, Int)) -> Album in x.0 }
+        songs = so.prefix(200).map { (x: (MediaItem, Int)) -> MediaItem in x.0 }
+        playlists = pl.map { (x: (Playlist, Int)) -> Playlist in x.0 }
 
         // Mejores resultados: lo que más se parece primero; a igual parecido, artista, álbum, canción, playlist.
         var mix: [(SearchHit, Int, Int)] = []
-        mix += ar.prefix(3).map { (SearchHit.artist($0.0), $0.1, 0) }
-        mix += al.prefix(4).map { (SearchHit.album($0.0), $0.1, 1) }
-        mix += so.prefix(8).map { (SearchHit.song($0.0), $0.1, 2) }
-        mix += pl.prefix(3).map { (SearchHit.playlist($0.0), $0.1, 3) }
-        top = mix.enumerated().sorted { a, b in
-            let (x, y) = (a.element, b.element)
-            if x.1 != y.1 { return x.1 > y.1 }
-            if x.2 != y.2 { return x.2 < y.2 }
-            return a.offset < b.offset
-        }.prefix(16).map(\.element.0)
+        for x in ar.prefix(3) { mix.append((SearchHit.artist(x.0), x.1, 0)) }
+        for x in al.prefix(4) { mix.append((SearchHit.album(x.0), x.1, 1)) }
+        for x in so.prefix(8) { mix.append((SearchHit.song(x.0), x.1, 2)) }
+        for x in pl.prefix(3) { mix.append((SearchHit.playlist(x.0), x.1, 3)) }
+        // sort estable: a igual parecido y tipo, queda el orden de arriba.
+        let order: [Int] = Array(mix.indices).sorted { (i: Int, j: Int) -> Bool in
+            if mix[i].1 != mix[j].1 { return mix[i].1 > mix[j].1 }
+            if mix[i].2 != mix[j].2 { return mix[i].2 < mix[j].2 }
+            return i < j
+        }
+        top = order.prefix(16).map { (i: Int) -> SearchHit in mix[i].0 }
     }
 }
 
