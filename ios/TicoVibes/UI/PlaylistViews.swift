@@ -112,7 +112,7 @@ struct PlaylistsView: View {
                         .listRowBackground(pal.bg)
                     }
                 } header: {
-                    Label("Compartidas en la casa", systemImage: "person.2.fill").foregroundStyle(pal.muted)
+                    Label("Compartidas por tus amigos", systemImage: "person.2.fill").foregroundStyle(pal.muted)
                 }
             }
         }
@@ -170,7 +170,7 @@ struct PlaylistView: View {
                         Label("Playlist de \(p.ownerName ?? "otra persona") · todos pueden agregar", systemImage: "person.2.fill")
                             .font(.caption).foregroundStyle(pal.accent)
                     } else if p.shared == true {
-                        Label("Compartida con la casa", systemImage: "person.2.fill").font(.caption).foregroundStyle(pal.accent)
+                        Label("Compartida con tus amigos", systemImage: "person.2.fill").font(.caption).foregroundStyle(pal.accent)
                     }
                     Text([songCount(songs.count), durationText(total)].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(pal.muted)
@@ -226,7 +226,7 @@ struct PlaylistView: View {
                     Menu {
                         Button { Task { await app.changePlaylist(p.id, shared: !(p.shared ?? false)) } } label: {
                             p.shared == true ? Label("Dejar de compartir", systemImage: "person.2.slash")
-                                : Label("Compartir con la casa", systemImage: "person.2")
+                                : Label("Compartir con mis amigos", systemImage: "person.2")
                         }
                         Button { newName = p.name; askName = true } label: { Label("Cambiar nombre", systemImage: "pencil") }
                         Button(role: .destructive) { askDelete = true } label: { Label("Borrar playlist", systemImage: "trash") }

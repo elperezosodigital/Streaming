@@ -190,7 +190,7 @@ struct VideoPrefs: Codable, Equatable {
 }
 
 /// Lo de la persona que viene con la biblioteca.
-struct MeInfo: Codable { let video: VideoPrefs?; let kids: Int? }
+struct MeInfo: Codable { let video: VideoPrefs?; let kids: Int?; var needsEmail: Bool? = nil; var needsPin: Bool? = nil }
 
 /// Filas de recomendaciones del servidor: «Recomendado para ti» y «Porque viste…».
 struct RecRow: Codable, Hashable {
@@ -488,6 +488,10 @@ struct UserProfile: Codable, Identifiable, Hashable {
     var kids: Int? = nil
     /// Foto de perfil: ruta relativa (/api/users/<id>/avatar?v=…) o nil.
     let avatar: String?
+    /// Al entrar: le falta el correo o el PIN (sale la ventana para ponerlos).
+    var email: String? = nil
+    var needsEmail: Bool? = nil
+    var needsPin: Bool? = nil
 }
 
 struct LoginResponse: Codable {

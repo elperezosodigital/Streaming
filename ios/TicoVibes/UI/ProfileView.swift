@@ -15,6 +15,15 @@ struct ProfileView: View {
             }
 
             Section {
+                NavigationLink { FriendsView() } label: {
+                    Label("Amigos", systemImage: "person.2.fill").foregroundStyle(pal.fg)
+                }
+            } footer: {
+                Text("Solo tus amigos ven tus playlists compartidas, lo que escuchas y lo que ves.")
+            }
+            .listRowBackground(pal.panel)
+
+            Section {
                 NavigationLink { ResumenView() } label: {
                     Label("Tu \(String(Calendar.current.component(.year, from: Date()))) en TicoVibes", systemImage: "sparkles")
                         .foregroundStyle(pal.fg)
@@ -98,7 +107,7 @@ struct ProfileView: View {
             AlexaSection().listRowBackground(pal.panel)
 
             Section {
-                Button("Cambiar de usuario") { app.signOut() }
+                Button("Cerrar sesión") { app.signOut() }
                 Button("Cambiar de servidor") { app.changeServer() }
             }
             .listRowBackground(pal.panel)
