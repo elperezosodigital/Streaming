@@ -95,14 +95,34 @@ class Users {
   }
 
   // Lo que ve la misma persona (o el administrador): además, su correo para recuperar la contraseña.
-  private(u) { return { ...this.public(u), email: u.email || null, video: videoPrefs(u.video) }; }
+  // needsEmail / needsPin: la app le pide a la persona que complete su cuenta (correo y PIN) al entrar.
+  // Los perfiles infantiles no necesitan correo: entran con su nombre y el adulto les pone el PIN.
+  private(u) {
+    return { ...this.public(u), email: u.email || null, video: videoPrefs(u.video),
+      needsEmail: !u.email && !u.kids, needsPin: !u.hash };
+  }
 
   // ---------- Correo y recuperar la contraseña ----------
-  validateEmail(email) {
+  validateEmail(email, exceptId = null) {
     const e = String(email || '').trim().toLowerCase();
     if (!e) return { email: '' };
     if (e.length > 120 || !EMAIL_RE.test(e)) return { error: 'Ese correo no parece válido' };
+    // El correo ahora sirve para entrar: no puede repetirse entre dos usuarios.
+    if (this.list().some((u) => u.id !== exceptId && u.email === e)) return { error: 'Ese correo ya lo usa otra cuenta' };
     return { email: e };
+  }
+
+  findByEmail(email) {
+    const e = String(email || '').trim().toLowerCase();
+    return (e && this.list().find((u) => u.email === e)) || null;
+  }
+
+  // Para entrar: con el correo, o con el nombre de usuario si todavía no tiene correo puesto.
+  findByLogin(who) {
+    const w = String(who || '').trim();
+    if (!w) return null;
+    if (w.includes('@')) return this.findByEmail(w);
+    return this.findByName(w);
   }
 
   // Por nombre de usuario o por correo.
@@ -238,7 +258,7 @@ class Users {
     if (next.admin && next.kids) throw Object.assign(new Error('Un perfil infantil no puede ser administrador'), { status: 400 });
     if (changes.video != null) next.video = videoPrefs({ ...(user.video || {}), ...changes.video });
     if (changes.email !== undefined) {
-      const v = this.validateEmail(changes.email);
+      const v = this.validateEmail(changes.email, id);
       if (v.error) throw Object.assign(new Error(v.error), { status: 400 });
       if (v.email) next.email = v.email; else delete next.email;
     }

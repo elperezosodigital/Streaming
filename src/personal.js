@@ -178,18 +178,19 @@ class Personal {
 
 // Explorar: lo que invita a salir de la rutina. Solo devuelve ids; cada app los busca en su biblioteca
 // (por internet no llega el video, así que esos ids simplemente no aparecen).
-function explore({ userId, items, personal, progressOf, userList, limit = 20 }) {
+// only: ids de quienes cuentan (la persona y sus amigos); sin él, toda la casa.
+function explore({ userId, items, personal, progressOf, userList, limit = 20, only = null }) {
   const audio = items.filter((i) => i.kind === 'audio');
   const video = items.filter((i) => i.kind === 'video');
   const byId = new Map(items.map((i) => [i.id, i]));
   const others = userList.filter((u) => u.id !== userId);
-  const all = personal.everyone();
+  const all = personal.everyone().filter((u) => !only || only.has(u.userId));
   const mine = personal.of(userId);
 
   // Lo nuevo: canciones y videos más recientes (por fecha del archivo).
   const newest = [...items].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, limit * 3).map((i) => i.id);
 
-  // Lo más escuchado en la casa (todas las personas juntas).
+  // Lo más escuchado por la persona y sus amigos (todos juntos).
   const plays = new Map();
   for (const u of all) for (const [id, p] of Object.entries(u.plays || {})) if (byId.has(id)) plays.set(id, (plays.get(id) || 0) + (p.n || 0));
   const topMusic = [...plays].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => id);

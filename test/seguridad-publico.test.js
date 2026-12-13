@@ -146,9 +146,10 @@ test('en el puerto de la casa CF-Connecting-IP no cuenta: no se salta el bloqueo
 
 test('pregunta 1 (A): por internet se inicia sesión con usuario y contraseña, sin lista ni fotos', async () => {
   assert.strictEqual((await raw(PUB, 'GET', '/api/setup')).json.loginForm, true);
-  assert.strictEqual((await raw(PORT, 'GET', '/api/setup')).json.loginForm, undefined, 'en la casa sigue la lista');
+  // Desde 2026-12-13 tampoco hay lista en la casa: todos entran con correo (o usuario) y PIN.
+  assert.strictEqual((await raw(PORT, 'GET', '/api/setup')).json.loginForm, true);
   assert.strictEqual((await raw(PUB, 'GET', '/api/users')).status, 404);
-  assert.strictEqual((await raw(PORT, 'GET', '/api/users')).status, 200);
+  assert.strictEqual((await raw(PORT, 'GET', '/api/users')).status, 404);
   // Foto de perfil: por internet solo con sesión.
   const auth = { Authorization: `Bearer ${adminToken}` };
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
@@ -158,7 +159,8 @@ test('pregunta 1 (A): por internet se inicia sesión con usuario y contraseña, 
   const avatar = `/api/users/${conPin.id}/avatar`;
   assert.strictEqual((await raw(PUB, 'GET', avatar)).status, 404);
   assert.strictEqual((await raw(PUB, 'GET', avatar, { headers: auth })).status, 200);
-  assert.strictEqual((await raw(PORT, 'GET', avatar)).status, 200);
+  assert.strictEqual((await raw(PORT, 'GET', avatar)).status, 404, 'sin sesión tampoco en la casa');
+  assert.strictEqual((await raw(PORT, 'GET', avatar, { headers: auth })).status, 200);
   // Usuario que no existe o contraseña mala: el mismo mensaje, para no revelar quién existe.
   const noExiste = await raw(PUB, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '192.0.2.10' }, body: { name: 'Nadie', pin: '1234' } });
   const mala = await raw(PUB, 'POST', '/api/login', { headers: { 'CF-Connecting-IP': '192.0.2.11' }, body: { name: 'Hijo', pin: '9999' } });

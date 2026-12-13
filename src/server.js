@@ -34,6 +34,7 @@ const { Escuchas, summary } = require('./resumen');
 const { Radio } = require('./radio');
 const { Tv } = require('./tv');
 const { Mail } = require('./mail');
+const { Amigos } = require('./amigos');
 const { Avisos } = require('./avisos');
 const { AudioAnalysis } = require('./audio');
 const { AcoustId } = require('./acoustid');
@@ -128,6 +129,8 @@ const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const tv = new Tv({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
+// Amigos: sin amistad nadie ve el nombre, la foto ni lo que escucha o ve otra persona.
+const amigos = new Amigos(config.dataDir);
 const jams = new Jams();
 const lyrics = new Lyrics({ dataDir: config.dataDir });
 const karaoke = new Karaoke({ dataDir: config.dataDir });
@@ -285,6 +288,23 @@ function currentUser(req, url, publicMode = false) {
   return null;
 }
 
+// Lo que una persona ve de sus amigos y de las solicitudes. De quien no es su amigo no sale ni el nombre,
+// salvo de quien le mandó una solicitud (para que sepa a quién acepta).
+function friendCard(u) {
+  const pub = users.public(u);
+  return { id: pub.id, name: pub.name, color: pub.color, avatar: pub.avatar };
+}
+function friendsOf(user) {
+  const card = (id) => { const u = users.get(id); return u ? friendCard(u) : null; };
+  return {
+    friends: amigos.of(user.id).map(card).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, 'es')),
+    incoming: amigos.incoming(user.id).map((r) => ({ id: r.id, at: r.at, user: card(r.from) })).filter((r) => r.user),
+    outgoing: amigos.outgoing(user.id).filter((r) => users.get(r.to)).map((r) => ({ id: r.id, at: r.at, email: r.email })),
+  };
+}
+// Quién está dentro del círculo de una persona (ella y sus amigos): lo único de la casa que puede ver.
+const circleOf = (userId) => amigos.circle(userId);
+
 function sessionCookie(token, req) {
   const maxAge = token ? 180 * 86400 : 0;
   return `${COOKIE}=${token || ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
@@ -370,8 +390,10 @@ async function handlePublic(req, res, url, publicMode = false) {
   if (p === '/api/setup' && req.method === 'GET') {
     // Las apps guardan estas direcciones y se cambian solas: casa -> Tailscale (todo) -> internet (solo música).
     const info = { needsSetup: users.needsSetup };
-    // Desde internet no se muestra "¿Quién está viendo?": se entra escribiendo usuario y contraseña.
-    if (publicMode) info.loginForm = true;
+    // Ya no hay "¿Quién está viendo?" (ni en casa): cada quien entra con su correo y su PIN,
+    // así nadie ve qué otros usuarios existen. loginEmail: las apps nuevas piden "Correo" en vez de "Usuario".
+    info.loginForm = true;
+    info.loginEmail = true;
     if (!config.radio) info.radio = false;
     if (!config.tv) info.tv = false;
     if (config.publicUrl) info.publicUrl = config.publicUrl;
@@ -391,14 +413,17 @@ async function handlePublic(req, res, url, publicMode = false) {
       return sendJSON(res, err.status || 500, { error: err.message }), true;
     }
   }
+  // La lista de usuarios ya no se le muestra a nadie (el administrador usa /api/admin/users).
   if (p === '/api/users' && req.method === 'GET') {
-    return sendJSON(res, 200, users.list().map((u) => users.public(u))), true;
+    return sendJSON(res, 404, { error: 'Entra con tu correo y tu PIN', loginForm: true }), true;
   }
-  // La foto de perfil se ve sin entrar en la casa (sale en "¿Quién está viendo?").
-  // Desde internet solo con una sesión abierta: las fotos de la familia no quedan a la vista de cualquiera.
+  // La foto de perfil: la propia, la de los amigos, o cualquiera si es el administrador. Siempre con sesión.
   const av = /^\/api\/users\/([a-f0-9]{12})\/avatar$/.exec(p);
   if (av && req.method === 'GET') {
-    if (publicMode && !users.fromToken(tokenOf(req, url))) return sendJSON(res, 404, { error: 'Sin foto' }), true;
+    const viewer = users.fromToken(tokenOf(req, url));
+    if (!viewer || !(viewer.id === av[1] || viewer.admin || amigos.areFriends(viewer.id, av[1]))) {
+      return sendJSON(res, 404, { error: 'Sin foto' }), true;
+    }
     const found = users.avatarFile(av[1]);
     if (!found) return sendJSON(res, 404, { error: 'Sin foto' }), true;
     const data = fs.readFileSync(found.file);
@@ -409,7 +434,9 @@ async function handlePublic(req, res, url, publicMode = false) {
     const who = clientKey(req, publicMode);
     if (isLocked(who)) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
     const body = await readBody(req);
-    const user = body.userId ? users.get(body.userId) : users.findByName(body.name);
+    // Se entra con el correo (o el nombre de usuario, mientras la persona no tenga correo puesto).
+    // userId queda solo para apps viejas que todavía muestran la lista de perfiles.
+    const user = body.userId ? users.get(body.userId) : users.findByLogin(body.email ?? body.name);
     if (user && isLocked(profileKey(user.id))) {
       return sendJSON(res, 429, { error: 'Este perfil tuvo demasiados intentos. Espera unos minutos.' }), true;
     }
@@ -424,7 +451,8 @@ async function handlePublic(req, res, url, publicMode = false) {
       if (user) noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
       await new Promise((r) => setTimeout(r, 400)); // frena intentos repetidos
       // Desde internet no se dice si el usuario existe: el mismo mensaje para nombre o contraseña.
-      return sendJSON(res, 401, { error: publicMode ? 'Usuario o contraseña incorrectos' : 'PIN incorrecto' }), true;
+      // Nunca se dice si el correo existe: el mismo mensaje para correo o PIN.
+      return sendJSON(res, 401, { error: 'Correo o PIN incorrectos' }), true;
     }
     loginFails.delete(who);
     loginFails.delete(profileKey(user.id));
@@ -837,6 +865,8 @@ function publicAllowed(req, p) {
   // Su propia foto de perfil (cambiarla o quitarla); la de otros, solo el admin y desde casa.
   if (p === '/api/me/avatar') return m === 'PUT' || m === 'POST' || m === 'DELETE';
   if (p === '/api/me/playlists' || /^\/api\/me\/playlists\/[a-f0-9]{12}$/.test(p)) return true; // sus playlists
+  if (p === '/api/me/completar') return m === 'POST'; // poner el correo que falta
+  if (p === '/api/me/friends' || /^\/api\/me\/friends\/(requests\/[a-f0-9]{12}(\/accept)?|[a-f0-9]{12})$/.test(p)) return true; // amigos
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
   if (/^\/api\/charts\/[\w-]{1,40}$/.test(p)) return m === 'GET'; // Top 100 (solo nombres y carátulas de internet)
   if (p === '/api/me/avisos' || p === '/api/me/avisos/device' || p === '/api/me/avisos/prueba') return true; // avisos al celular
@@ -850,7 +880,7 @@ function publicAllowed(req, p) {
     const item = library.items.get(id[1]);
     return !!item && item.kind === 'audio';
   }
-  if (/^\/api\/users\/[a-f0-9]{12}\/avatar$/.test(p)) return m === 'GET'; // foto en "¿Quién está viendo?"
+  if (/^\/api\/users\/[a-f0-9]{12}\/avatar$/.test(p)) return m === 'GET'; // foto propia o de un amigo (con sesión)
   // Karaoke de una canción: ver si está, pedir que se separe y tocar la música y la voz por separado.
   const kar = /^\/(?:api\/karaoke\/([a-f0-9]{16})|karaoke\/([a-f0-9]{16})\/(?:instrumental|voz)\.m4a)$/.exec(p);
   if (kar) {
@@ -879,13 +909,13 @@ async function handle(req, res, { publicMode = false } = {}) {
   trackActivity(p, res);
   if (await handlePublic(req, res, url, publicMode)) return;
   const user = currentUser(req, url, publicMode);
-  if (!user) return sendJSON(res, 401, { error: 'Elige tu usuario para entrar', needsLogin: true, needsSetup: users.needsSetup });
+  if (!user) return sendJSON(res, 401, { error: 'Entra con tu correo y tu PIN', needsLogin: true, needsSetup: users.needsSetup });
   if (publicMode && p === '/api/library') {
     // Desde internet solo se ve la música.
     const all = library.toJSON();
     return sendBigJSON(req, res, { ...all, items: all.items.filter((i) => i.kind === 'audio'), shows: [],
       ffmpeg: ffmpegAvailable, publicMode: true, onlineStatus: online.status, tagStatus: meta.status,
-      libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false } });
+      libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } });
   }
   if (publicMode && p === '/api/progress' && req.method === 'GET') {
     const mine = meta.progressFor(user.id);
@@ -916,6 +946,29 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (req.method === 'DELETE') { for (const k of alexaLinksOf(user.id)) alexaLinks.delete(k); return sendJSON(res, 200, { linked: 0 }); }
     if (req.method === 'GET') return sendJSON(res, 200, { linked: alexaLinksOf(user.id).length, enabled: !!config.voiceToken });
   }
+  // Completar la cuenta (la ventana que sale al entrar): poner el correo que falta y, si no tiene, un PIN.
+  // Solo sirve mientras falte algo: para cambiar un correo o un PIN que ya existen se usa PUT /api/me.
+  if (p === '/api/me/completar' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const info = users.private(user);
+    if (!info.needsEmail && !info.needsPin) return sendJSON(res, 200, info);
+    const changes = {};
+    if (info.needsEmail) {
+      const v = users.validateEmail(body.email, user.id);
+      if (v.error || !v.email) return sendJSON(res, 400, { error: v.error || 'Escribe tu correo electrónico' });
+      changes.email = v.email;
+    }
+    if (info.needsPin) {
+      // Por internet no se entra sin PIN, así que esto solo pasa en casa o por Tailscale.
+      if (publicMode) return sendJSON(res, 403, { error: 'Para ponerle PIN a tu perfil, entra desde la casa o por Tailscale' });
+      const pin = String(body.pin ?? '');
+      if (!/^\d+$/.test(pin)) return sendJSON(res, 400, { error: 'Escribe un PIN (solo números)' });
+      changes.password = pin;
+      changes.keepToken = tokenOf(req, url);
+    }
+    try { return sendJSON(res, 200, users.private(users.update(user.id, changes))); }
+    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
   if (p === '/api/me' && req.method === 'PUT') {
     const body = await readBody(req);
     const changes = {};
@@ -923,7 +976,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (body.video && typeof body.video === 'object') changes.video = body.video;
     // El correo sirve para recuperar la contraseña: cambiarlo pide lo mismo que cambiar el PIN.
     const emailChanged = body.email !== undefined &&
-      (users.validateEmail(body.email).email ?? String(body.email)) !== (user.email || '');
+      (users.validateEmail(body.email, user.id).email ?? String(body.email)) !== (user.email || '');
     if (emailChanged) {
       if (publicMode && !user.hash) {
         return sendJSON(res, 403, { error: 'Para poner tu correo, entra desde la casa o por Tailscale' });
@@ -948,6 +1001,45 @@ async function handle(req, res, { publicMode = false } = {}) {
     }
     try { return sendJSON(res, 200, users.private(users.update(user.id, changes))); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+
+  // ----- Amigos -----
+  // Cada quien solo ve lo de sus amigos. Se agrega por correo; la otra persona acepta o rechaza.
+  if (p === '/api/me/friends' && req.method === 'GET') return sendJSON(res, 200, friendsOf(user));
+  if (p === '/api/me/friends' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const v = users.validateEmail(body.email, user.id);
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!email || (v.error && !users.findByEmail(email))) return sendJSON(res, 400, { error: v.error || 'Escribe el correo de tu amigo' });
+    if (email === user.email) return sendJSON(res, 400, { error: 'Ese es tu propio correo' });
+    if (!noteForgot(`amigo:${user.id}`, 20, 3600000)) return sendJSON(res, 429, { error: 'Demasiadas solicitudes. Espera un rato.' });
+    const other = users.findByEmail(email);
+    let result = 'enviada';
+    // Si el correo no es de nadie se responde igual: así no se puede averiguar quién usa TicoVibes.
+    if (other && other.id !== user.id) {
+      try { result = amigos.request(user.id, other.id, email); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+      if (result === 'enviada' && mail.configured) {
+        mail.send({
+          to: other.email,
+          subject: `${user.name} quiere ser tu amigo en TicoVibes`,
+          text: `Hola, ${other.name}:\n\n${user.name} te mandó una solicitud de amistad en TicoVibes. Si la aceptas, cada uno podrá ver ` +
+            'las playlists compartidas, lo que escucha y lo que ve el otro.\n\nPara responder, abre TicoVibes y ve a Perfil → Amigos.\n\nTicoVibes',
+        }).catch((err) => console.error('[correo]', err.message));
+      }
+    }
+    return sendJSON(res, 200, { ...friendsOf(user), result: result === 'amigos' ? 'amigos' : 'enviada',
+      message: result === 'amigos' ? 'Ya son amigos.' : 'Si ese correo es de alguien en TicoVibes, le llegó tu solicitud.' });
+  }
+  let fm = /^\/api\/me\/friends\/requests\/([a-f0-9]{12})(\/accept)?$/.exec(p);
+  if (fm && req.method === 'POST' && fm[2]) {
+    try { amigos.accept(user.id, fm[1]); return sendJSON(res, 200, friendsOf(user)); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  if (fm && req.method === 'DELETE' && !fm[2]) {
+    try { amigos.dropRequest(user.id, fm[1]); return sendJSON(res, 200, friendsOf(user)); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  fm = /^\/api\/me\/friends\/([a-f0-9]{12})$/.exec(p);
+  if (fm && req.method === 'DELETE') {
+    try { amigos.unfriend(user.id, fm[1]); return sendJSON(res, 200, friendsOf(user)); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
 
   // ----- Administración de usuarios -----
@@ -993,7 +1085,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   if (mu && req.method === 'DELETE') {
     if (mu[1] === user.id) return sendJSON(res, 400, { error: 'No puedes borrar tu propio usuario' });
-    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); return sendJSON(res, 200, { ok: true }); }
+    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); amigos.forgetUser(mu[1]); return sendJSON(res, 200, { ok: true }); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
 
@@ -1005,7 +1097,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     const seen = kidAge ? ninos.filterLibrary(all, kidAge) : all;
     return sendBigJSON(req, res, { ...all, ...seen, ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
-      tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), video: users.private(user).video },
+      tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
       requestsPending: user.admin ? requests.pendingCount() : undefined });
   }
   if (p === '/api/rescan' && req.method === 'POST') {
@@ -1391,11 +1483,15 @@ async function handle(req, res, { publicMode = false } = {}) {
   // Playlists de cada usuario. Lo que se agrega a una playlist también entra a su biblioteca (como Apple Music).
   const audioIds = (list) => [].concat(list || []).filter((id) => { const it = library.items.get(id); return it && it.kind === 'audio'; });
   // Las suyas y las que otras personas de la casa compartieron (cualquiera les agrega canciones).
-  const nameOf = (id) => { const u = users.get(id); return u ? u.name : ''; };
+  // Nombres solo de la persona y sus amigos: en una playlist de un amigo, quien no es su amigo sale como «otra persona».
+  const myCircle = circleOf(user.id);
+  const nameOf = (id) => { const u = users.get(id); return u && myCircle.has(u.id) ? u.name : (u ? 'otra persona' : ''); };
   const names = (pl) => (pl.addedBy ? { ...pl, addedByName: Object.fromEntries(Object.entries(pl.addedBy).map(([k, v]) => [k, nameOf(v)])) } : pl);
   const withOwner = (pl) => names({ ...pl, ownerName: nameOf(pl.owner) });
   if (p === '/api/me/playlists' && req.method === 'GET') {
-    return sendJSON(res, 200, { playlists: personal.playlists(user.id).map(names), shared: personal.sharedPlaylists(user.id).map(withOwner) });
+    const circle = circleOf(user.id);
+    return sendJSON(res, 200, { playlists: personal.playlists(user.id).map(names),
+      shared: personal.sharedPlaylists(user.id).filter((pl) => circle.has(pl.owner)).map(withOwner) });
   }
   if (p === '/api/me/playlists' && req.method === 'POST') {
     const body = await readBody(req).catch(() => ({}));
@@ -1408,7 +1504,8 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   m = /^\/api\/me\/playlists\/([a-f0-9]{12})$/.exec(p);
   const sharedOther = m && !personal.playlists(user.id).some((x) => x.id === m[1]) ? personal.findPlaylist(m[1]) : null;
-  if (sharedOther && sharedOther.pl.shared && sharedOther.ownerId !== user.id) {
+  // Una playlist compartida solo la ven (y le agregan) los amigos de quien la creó.
+  if (sharedOther && sharedOther.pl.shared && sharedOther.ownerId !== user.id && amigos.areFriends(user.id, sharedOther.ownerId)) {
     if (req.method === 'GET') return sendJSON(res, 200, withOwner({ ...sharedOther.pl, owner: sharedOther.ownerId }));
     if (req.method === 'PUT' || req.method === 'POST') {
       const body = await readBody(req).catch(() => ({}));
@@ -1547,14 +1644,16 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (!years.includes(now)) years.unshift(now);
     const year = Number(url.searchParams.get('year')) || now;
     if (year < 2000 || year > now) return sendJSON(res, 400, { error: 'Año no válido' });
-    const out = summary({ escuchas, userId: user.id, year, items: library.items, radio,
+    const out = summary({ escuchas, userId: user.id, year, items: library.items, radio, circle: circleOf(user.id),
       progress: publicMode ? null : meta.progressFor(user.id) });
     return sendJSON(res, 200, { ...out, years });
   }
   // ----- Escuchar juntos (Jam) -----
   if (p === '/api/jam' && req.method === 'GET') {
     const mine = jams.of(user.id);
-    return sendJSON(res, 200, { mine: mine ? jams.view(mine) : null, open: jams.list().filter((j) => !mine || j.code !== mine.code) });
+    // Solo se ven las sesiones abiertas por amigos.
+    return sendJSON(res, 200, { mine: mine ? jams.view(mine) : null,
+      open: jams.list().filter((j) => (!mine || j.code !== mine.code) && amigos.areFriends(user.id, j.hostId)) });
   }
   if (p === '/api/jam' && req.method === 'POST') {
     const body = await readBody(req).catch(() => ({}));
@@ -1562,6 +1661,13 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   m = /^\/api\/jam\/(\d{4})(?:\/(join|leave|state|add))?$/.exec(p);
   if (m) {
+    // Una sesión ajena solo la ve o la une un amigo de quien la abrió (el código solo no basta).
+    const js = jams.sessions.get(m[1]);
+    if (js && js.hostId !== user.id && !js.members.some((x) => x.userId === user.id) && !amigos.areFriends(user.id, js.hostId)) {
+      return sendJSON(res, m[2] === 'join' ? 403 : 404, m[2] === 'join'
+        ? { error: 'Solo los amigos de quien abrió la sesión pueden unirse. Pídele que te agregue en Perfil → Amigos.' }
+        : { code: m[1], ended: true });
+    }
     try {
       if (!m[2] && req.method === 'GET') {
         const v = url.searchParams.get('v');
@@ -1612,7 +1718,9 @@ async function handle(req, res, { publicMode = false } = {}) {
   // Mezclas «Para ti» (diarias, Descubrimiento semanal, En repetición, Favoritas olvidadas, Nuevo para ti).
   if (p === '/api/me/mixes' && req.method === 'GET') {
     const audio = [...library.items.values()].filter((i) => i.kind === 'audio');
-    return sendJSON(res, 200, { mixes: mixes.forYou({ userId: user.id, audio, mine: personal.of(user.id), all: personal.everyone() }) });
+    const circle = circleOf(user.id);
+    return sendJSON(res, 200, { mixes: mixes.forYou({ userId: user.id, audio, mine: personal.of(user.id),
+      all: personal.everyone().filter((u) => circle.has(u.userId)) }) });
   }
   // Autoplay: canciones parecidas a las últimas que sonaron, para seguir cuando se acaba la fila.
   if (p === '/api/me/autoplay' && req.method === 'GET') {
@@ -1625,8 +1733,11 @@ async function handle(req, res, { publicMode = false } = {}) {
     let items = [...library.items.values()];
     if (publicMode) items = items.filter((i) => i.kind === 'audio');
     if (kidAge) items = items.filter((i) => ninos.allowedItem(i, (id) => library.shows.get(id), kidAge));
-    const list = users.list().map((u) => ({ id: u.id, name: u.name }));
-    const out = explore({ userId: user.id, items, personal, progressOf: (id) => meta.progressFor(id), userList: list });
+    // Explorar solo mezcla lo de la persona y sus amigos (lo más escuchado, lo que ven, sus bibliotecas).
+    const circle = circleOf(user.id);
+    const list = users.list().filter((u) => circle.has(u.id)).map((u) => ({ id: u.id, name: u.name }));
+    const out = explore({ userId: user.id, items, personal, progressOf: (id) => meta.progressFor(id), userList: list,
+      only: circle });
     if (publicMode) { out.topVideo = []; out.watching = []; }
     out.charts = charts.summary();
     return sendJSON(res, 200, out);

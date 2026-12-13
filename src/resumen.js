@@ -91,7 +91,7 @@ const albumOf = (it) => it.album || (it.folder || '').split(' / ').slice(1).join
 const firstArtist = (it) => String(it.artist || artistOf(it)).split(/\s*(?:;|,|\/| feat\.? | ft\.? | & )\s*/i)[0].trim() || artistOf(it);
 
 // El resumen de un año. items: Map id -> item. progress: progreso de videos del usuario (o null por internet).
-function summary({ escuchas, userId, year, items, radio = null, progress = null, now = Date.now() }) {
+function summary({ escuchas, userId, year, items, radio = null, progress = null, now = Date.now(), circle = null }) {
   const y = escuchas.year(userId, year);
   const songs = [];
   for (const [id, [n, secs]] of Object.entries(y.s)) {
@@ -141,9 +141,10 @@ function summary({ escuchas, userId, year, items, radio = null, progress = null,
   const topPart = byPart.sort((a, b) => b.n - a.n)[0];
   const peakHour = y.h.indexOf(Math.max(...y.h));
 
-  // En la casa (sin decir nombres de nadie): si es quien más escuchó a su artista n.º 1, y cuántos escucharon menos.
+  // Entre sus amigos (sin decir nombres de nadie): si es quien más escuchó a su artista n.º 1, y cuántos escucharon menos.
+  // circle: la persona y sus amigos; sin amigos no hay comparación.
   let house = null;
-  const everyone = escuchas.house(year).filter((u) => u.userId !== userId);
+  const everyone = escuchas.house(year).filter((u) => u.userId !== userId && (!circle || circle.has(u.userId)));
   if (everyone.length) {
     const minsOf = (s) => Object.entries(s).reduce((a, [id, v]) => (items.has(id) ? a + v[1] : a), 0);
     const below = everyone.filter((u) => minsOf(u.s) < totalSecs).length;
