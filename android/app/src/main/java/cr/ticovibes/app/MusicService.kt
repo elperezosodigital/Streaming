@@ -140,6 +140,24 @@ class MusicService : MediaLibraryService() {
         /** "Agregar a la cola": la canción va al final de la fila. */
         fun addToQueue(context: Context, item: cr.ticovibes.app.data.MediaItem) = enqueue(context, item, next = false)
 
+        /** Varias canciones (álbum, playlist) justo después de la que suena, en su orden. */
+        fun playNext(context: Context, items: List<cr.ticovibes.app.data.MediaItem>) = enqueueAll(context, items, next = true)
+
+        /** "Reproducir al final": varias canciones al final de la fila. */
+        fun addToQueue(context: Context, items: List<cr.ticovibes.app.data.MediaItem>) = enqueueAll(context, items, next = false)
+
+        private fun enqueueAll(context: Context, items: List<cr.ticovibes.app.data.MediaItem>, next: Boolean) {
+            if (items.isEmpty()) return
+            val p = instance
+            val radio = p?.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true
+            if (p == null || p.mediaItemCount == 0 || radio) {
+                context.startActivity(PlayerActivity.intent(context, items, 0, false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            }
+            val list = items.map { PlayerActivity.musicItem(context, it) }
+            if (next) p.addMediaItems(p.currentMediaItemIndex + 1, list) else p.addMediaItems(list)
+        }
+
         private fun enqueue(context: Context, item: cr.ticovibes.app.data.MediaItem, next: Boolean) {
             val p = instance
             val radio = p?.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true

@@ -20,6 +20,10 @@ object MyMusic {
     fun find(id: String): Playlist? = playlists.firstOrNull { it.id == id } ?: shared.firstOrNull { it.id == id }
     fun isMine(id: String) = playlists.any { it.id == id }
 
+    /** Agregar o quitar canciones de "Mi biblioteca" (desde los menús ⋮). Devuelve false si el servidor no contestó. */
+    suspend fun change(api: Api, add: List<String> = emptyList(), remove: List<String> = emptyList()): Boolean =
+        runCatching { api.changeMyMusic(add, remove) }.onSuccess { songs = it }.isSuccess
+
     suspend fun reload(api: Api) { runCatching { api.allPlaylists() }.onSuccess { (mine, other) -> playlists = mine; shared = other } }
     /** Canciones esperando que se elija a qué playlist van (abre "Agregar a una playlist"). */
     var pick by mutableStateOf<List<String>?>(null)

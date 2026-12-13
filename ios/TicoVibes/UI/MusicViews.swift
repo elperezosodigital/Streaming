@@ -24,68 +24,48 @@ enum MusicScope: String, Hashable, CaseIterable { case all = "TicoVibes", mine =
 /// (se agrega con "Agregar a mi biblioteca" en cada álbum). El buscador busca en todo TicoVibes
 /// o en "Mi biblioteca", como en Apple Music.
 struct MusicHomeView: View {
-    @State private var query = ""
-    @State private var scope: MusicScope = .all
-    // Lo que se abre desde el buscador. Va en el estado de esta pantalla (no en enlaces dentro de los
-    // resultados): al tocar un resultado iOS cierra el buscador, los resultados desaparecen y el enlace se perdía.
-    @State private var openArtist: ArtistRef?
-    @State private var openAlbum: Album?
-    @State private var keepQuery: String?
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         let lib = app.library
         let mine = app.myLibrary
-        let q = query.trimmingCharacters(in: .whitespaces)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if q.isEmpty { ConnectionBanner().padding(.bottom, 8) }
-                if !q.isEmpty {
-                    MusicSearchResults(query: q, library: scope == .mine ? mine : lib,
-                                       onArtist: { keepQuery = query; openArtist = ArtistRef(name: $0) },
-                                       onAlbum: { keepQuery = query; openAlbum = $0 },
-                                       onSong: { keepQuery = query })
-                } else if lib.music.isEmpty {
-                    Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
-                        .foregroundStyle(pal.muted).padding()
-                    requestsLink(pal, lib)
-                } else {
-                    ForEach(MusicList.allCases.filter { $0 != .atmos || !mine.atmosAlbums.isEmpty }, id: \.self) { list in
-                        NavigationLink(value: list) {
-                            HStack(spacing: 14) {
-                                Image(systemName: list.icon).font(.title3).foregroundStyle(pal.accent).frame(width: 30)
-                                Text(list.rawValue).font(.title3).foregroundStyle(pal.fg)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+        // El buscador (y sus resultados) es el mismo en Música y en cada sección: MusicSearch.swift.
+        MusicSearchHost(prompt: "Artistas, álbumes o canciones", scope: .all) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ConnectionBanner().padding(.bottom, 8)
+                    if lib.music.isEmpty {
+                        Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
+                            .foregroundStyle(pal.muted).padding()
+                        requestsLink(pal, lib)
+                    } else {
+                        ForEach(MusicList.allCases.filter { $0 != .atmos || !mine.atmosAlbums.isEmpty }, id: \.self) { list in
+                            NavigationLink(value: list) {
+                                HStack(spacing: 14) {
+                                    Image(systemName: list.icon).font(.title3).foregroundStyle(pal.accent).frame(width: 30)
+                                    Text(list.rawValue).font(.title3).foregroundStyle(pal.fg)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+                                }
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            Divider().overlay(pal.panel).padding(.leading, 44)
                         }
-                        .buttonStyle(.plain)
-                        Divider().overlay(pal.panel).padding(.leading, 44)
+                        .padding(.horizontal)
+
+                        requestsLink(pal, lib)
+
+                        // Debajo de la lista va todo lo que era Explorar (pedido de Hernan, 2026-12-12).
+                        // Aleatorio y Descargar todo están dentro de cada sección.
+                        ExploreSections(musicOnly: true).padding(.top, 18)
                     }
-                    .padding(.horizontal)
-
-                    requestsLink(pal, lib)
-
-                    // Debajo de la lista va todo lo que era Explorar (pedido de Hernan, 2026-12-12).
-                    // Aleatorio y Descargar todo están dentro de cada sección.
-                    ExploreSections(musicOnly: true).padding(.top, 18)
                 }
             }
+            // Bajar para actualizar (lo tenían Explorar y Biblioteca; se perdió en el rediseño).
+            .refreshable { await app.refresh() }
         }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Artistas, álbumes o canciones")
-        .searchScopes($scope, activation: .onSearchPresentation) {
-            ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }
-        // Al volver de un resultado, el buscador sigue con lo que se había escrito (como en Apple Music).
-        .onChange(of: query) { _, new in
-            if new.isEmpty, let k = keepQuery { keepQuery = nil; query = k }
-        }
-        .navigationDestination(item: $openArtist) { ArtistView(name: $0.name) }
-        .navigationDestination(item: $openAlbum) { AlbumView(album: $0) }
-        // Bajar para actualizar (lo tenían Explorar y Biblioteca; se perdió en el rediseño).
-        .refreshable { await app.refresh() }
         .hidesMiniPlayerAtBottom()
         .navigationTitle("Música")
         .profileButton()
@@ -128,75 +108,6 @@ struct EmptyMyLibrary: View {
     }
 }
 
-/// Resultados del buscador de Música, como en Apple Music: Artistas, Álbumes y Canciones.
-/// No distingue mayúsculas ni tildes ("cancion" encuentra "Canción").
-struct MusicSearchResults: View {
-    let query: String
-    let library: Library
-    var onArtist: (String) -> Void = { _ in }
-    var onAlbum: (Album) -> Void = { _ in }
-    var onSong: () -> Void = {}
-    var body: some View {
-        let app = AppModel.shared
-        let pal = app.palette
-        let lib = library
-        let hit: (String) -> Bool = { $0.localizedStandardContains(query) }
-        let artists = Array(lib.artists.filter(hit).prefix(8))
-        let albums = Array(lib.albums.filter { hit($0.title) || hit($0.artist) }
-            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }.prefix(12))
-        let songs = Array(lib.songs.filter { hit($0.title) || hit($0.songArtist) || hit($0.albumName) }.prefix(60))
-        VStack(alignment: .leading, spacing: 0) {
-            if artists.isEmpty && albums.isEmpty && songs.isEmpty {
-                Text("Nada coincide con “\(query)”.").foregroundStyle(pal.muted).padding()
-            }
-            if !artists.isEmpty {
-                sectionTitle("Artistas", pal)
-                ForEach(artists, id: \.self) { name in
-                    Button { onArtist(name) } label: {
-                        HStack(spacing: 12) {
-                            let first = lib.albums(by: name).first
-                            ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
-                                .frame(width: 48, height: 48).clipShape(Circle())
-                            Text(name).foregroundStyle(pal.fg).lineLimit(1)
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
-                        }
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal)
-                    Divider().overlay(pal.panel).padding(.leading, 76)
-                }
-            }
-            if !albums.isEmpty {
-                sectionTitle("Álbumes", pal)
-                AlbumGrid(albums: albums, onTap: onAlbum)
-            }
-            if !songs.isEmpty {
-                sectionTitle("Canciones", pal)
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
-                        Button { onSong(); AudioPlayer.shared.play(songs, startAt: i) } label: {
-                            SongRow(song: s, showArt: true).padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu { queueMenu(s) }
-                        Divider().overlay(pal.panel).padding(.leading, 58)
-                    }
-                }
-                .padding(.horizontal)
-            }
-        }
-        .padding(.bottom, 20)
-    }
-
-    private func sectionTitle(_ text: String, _ pal: TicoPalette) -> some View {
-        Text(text).font(.title2.weight(.bold)).foregroundStyle(pal.fg)
-            .padding(.horizontal).padding(.top, 16).padding(.bottom, 8)
-    }
-}
-
 struct AlbumGrid: View {
     let albums: [Album]
     /// Si se da, el álbum se abre con esto en vez de un enlace (lo usa el buscador).
@@ -217,11 +128,14 @@ struct AlbumGrid: View {
                         Text(a.artist).font(.subheadline).foregroundStyle(pal.muted).lineLimit(1)
                     }
                 }
-                if let onTap {
-                    Button { onTap(a) } label: { label }.buttonStyle(.plain)
-                } else {
-                    NavigationLink(value: a) { label }.buttonStyle(.plain)
+                Group {
+                    if let onTap {
+                        Button { onTap(a) } label: { label }.buttonStyle(.plain)
+                    } else {
+                        NavigationLink(value: a) { label }.buttonStyle(.plain)
+                    }
                 }
+                .contextMenu { albumMenu(a) }
             }
         }
         .padding(.horizontal)
@@ -231,34 +145,23 @@ struct AlbumGrid: View {
 struct AlbumsView: View {
     let title: String
     let albums: [Album]
-    /// Todo TicoVibes, para el selector "TicoVibes | Mi biblioteca" del buscador.
+    /// Ya no se usa: el buscador es el mismo de Música (MusicSearchHost) y busca en todo TicoVibes o en Mi biblioteca.
     var allAlbums: [Album] = []
     var root = true
     var mine = false
-    @State private var query = ""
-    @State private var scope: MusicScope = .mine
     var body: some View {
-        let pal = AppModel.shared.palette
-        let q = query.trimmingCharacters(in: .whitespaces)
-        let searchAll = !q.isEmpty && scope == .all && !allAlbums.isEmpty
-        let base = searchAll ? allAlbums : albums
-        // No distingue mayúsculas ni tildes, igual que el buscador de Música.
-        let shown = q.isEmpty ? base : base.filter { $0.title.localizedStandardContains(q) || $0.artist.localizedStandardContains(q) }
-        let v = ScrollView {
-            if !q.isEmpty && shown.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding().frame(maxWidth: .infinity) }
-            else if mine && shown.isEmpty { EmptyMyLibrary().padding().frame(maxWidth: .infinity) }
-            else {
-                VStack(alignment: .leading) {
-                    if mine && !searchAll { SectionButtons(items: shown.flatMap(\.tracks)).padding(.horizontal) }
-                    AlbumGrid(albums: shown)
+        let v = MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
+            ScrollView {
+                if mine && albums.isEmpty { EmptyMyLibrary().padding().frame(maxWidth: .infinity) }
+                else {
+                    VStack(alignment: .leading) {
+                        if mine { SectionButtons(items: albums.flatMap(\.tracks)).padding(.horizontal) }
+                        AlbumGrid(albums: albums)
+                    }
+                    .padding(.vertical)
                 }
-                .padding(.vertical)
             }
         }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar álbumes")
-            .searchScopes($scope, activation: .onSearchPresentation) {
-                ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
             .navigationTitle(title)
             .ticoScreen()
         if root { v.mediaDestinations() } else { v }
@@ -266,38 +169,28 @@ struct AlbumsView: View {
 }
 
 struct ArtistsView: View {
-    @State private var query = ""
-    @State private var scope: MusicScope = .mine
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         let mine = app.myLibrary
-        let q = query.trimmingCharacters(in: .whitespaces)
-        // "TicoVibes" busca en todo el servidor; "Mi biblioteca", solo en lo que el usuario agregó.
-        let lib = !q.isEmpty && scope == .all ? app.library : mine
-        let artists = q.isEmpty ? lib.artists : lib.artists.filter { $0.localizedStandardContains(q) }
-        List {
-            if q.isEmpty && !mine.music.isEmpty { SectionButtons(items: mine.music).listRowBackground(pal.bg) }
-            ForEach(artists, id: \.self) { name in
-                NavigationLink(value: ArtistRef(name: name)) {
-                    HStack(spacing: 12) {
-                        let first = lib.albums(by: name).first
-                        ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
-                            .frame(width: 48, height: 48).clipShape(Circle())
-                        Text(name).foregroundStyle(pal.fg)
+        MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
+            List {
+                if !mine.music.isEmpty { SectionButtons(items: mine.music).listRowBackground(pal.bg) }
+                ForEach(mine.artists, id: \.self) { name in
+                    NavigationLink(value: ArtistRef(name: name)) {
+                        HStack(spacing: 12) {
+                            let first = mine.albums(by: name).first
+                            ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
+                                .frame(width: 48, height: 48).clipShape(Circle())
+                            Text(name).foregroundStyle(pal.fg)
+                        }
                     }
+                    .contextMenu { artistMenu(name) }
+                    .listRowBackground(pal.bg)
                 }
-                .listRowBackground(pal.bg)
             }
-        }
-        .listStyle(.plain)
-        .overlay {
-            if !q.isEmpty && artists.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
-            else if artists.isEmpty { EmptyMyLibrary().padding() }
-        }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar artistas")
-        .searchScopes($scope, activation: .onSearchPresentation) {
-            ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            .listStyle(.plain)
+            .overlay { if mine.artists.isEmpty { EmptyMyLibrary().padding() } }
         }
         .navigationTitle("Artistas")
         .ticoScreen()
@@ -329,43 +222,31 @@ struct ArtistView: View {
 }
 
 struct SongsView: View {
-    @State private var query = ""
-    @State private var scope: MusicScope = .mine
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let q = query.trimmingCharacters(in: .whitespaces)
-        let searchAll = !q.isEmpty && scope == .all
-        let base = searchAll ? app.library.songs : app.myLibrary.songs
-        let songs = q.isEmpty ? base : base.filter { $0.title.localizedStandardContains(q) || $0.songArtist.localizedStandardContains(q) || $0.albumName.localizedStandardContains(q) }
-        List {
-            if !songs.isEmpty && !searchAll { SectionButtons(items: songs).listRowBackground(pal.bg) }
-            ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
-                Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
-                    .listRowBackground(pal.bg)
-                    .contextMenu { queueMenu(s) }
+        let songs = app.myLibrary.songs
+        MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
+            List {
+                if !songs.isEmpty { SectionButtons(items: songs).listRowBackground(pal.bg) }
+                ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+                    Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
+                        .listRowBackground(pal.bg)
+                        .contextMenu { queueMenu(s) }
+                }
             }
-        }
-        .listStyle(.plain)
-        .overlay {
-            if !q.isEmpty && songs.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
-            else if songs.isEmpty { EmptyMyLibrary().padding() }
-        }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar canciones")
-        .searchScopes($scope, activation: .onSearchPresentation) {
-            ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            .listStyle(.plain)
+            .overlay { if songs.isEmpty { EmptyMyLibrary().padding() } }
         }
         .navigationTitle("Canciones")
         .ticoScreen()
     }
 }
 
+/// Menú de una canción (mantener presionado): el mismo de Apple Music, ver songMenu en MusicSearch.swift.
 @MainActor @ViewBuilder
 func queueMenu(_ s: MediaItem) -> some View {
-    Button { AudioPlayer.shared.playNext(s) } label: { Label("Reproducir después", systemImage: "text.insert") }
-    Button { AudioPlayer.shared.addToQueue(s) } label: { Label("Agregar a la cola", systemImage: "text.append") }
-    Button { AppModel.shared.playlistPick = PlaylistPick(songs: [s.id]) } label: { Label("Agregar a una playlist…", systemImage: "text.badge.plus") }
-    downloadMenu(s)
+    songMenu(s)
 }
 
 struct SongRow: View {

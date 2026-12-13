@@ -62,25 +62,19 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
     // En Artistas, Álbumes y Canciones la barra busca solo dentro de esa sección (como en el iPhone),
     // en "Mi biblioteca" o en todo TicoVibes.
     var sectionQ by rememberSaveable { mutableStateOf("") }
-    var sectionMine by rememberSaveable { mutableStateOf(true) }
-    var mine by rememberSaveable { mutableStateOf(false) }
     val myLib = remember(library, mySongs) { library.copy(items = library.items.filter { it.isAudio && mySongs.contains(it.id) }) }
     Column(Modifier.fillMaxSize()) {
         val inSection = q.isBlank() && (view == MusicView.Artistas || view == MusicView.Albumes || view == MusicView.Canciones)
         val text = if (inSection) sectionQ else q
         val setText: (String) -> Unit = { if (inSection) sectionQ = it else q = it }
         OutlinedTextField(text, setText,
-            placeholder = { Text(when { !inSection -> "Artistas, álbumes, canciones…"; view == MusicView.Artistas -> "Buscar artistas"; view == MusicView.Albumes -> "Buscar álbumes"; else -> "Buscar canciones" }) },
+            placeholder = { Text("Artistas, álbumes, canciones…") },
             singleLine = true, keyboardActions = closeKeyboard(),
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             trailingIcon = { if (text.isNotEmpty()) IconButton({ setText("") }) { Icon(Icons.Filled.Close, "Borrar") } },
             shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
         if (q.isNotBlank()) {
-            Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
-                UnderlineTab("TicoVibes", !mine) { mine = false }
-                UnderlineTab("Mi biblioteca", mine) { mine = true }
-            }
-            MusicSearch(if (mine) myLib else library, api, nav, q)
+            MusicSearchArea(library, myLib, api, nav, q, startMine = false)
             return@Column
         }
         Row(Modifier.padding(start = 4.dp, bottom = 6.dp).horizontalScroll(rememberScrollState())) {
@@ -91,14 +85,12 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
         }
         val needsMine = view == MusicView.Artistas || view == MusicView.Albumes || view == MusicView.Canciones
         val searching = needsMine && sectionQ.isNotBlank()
-        // Lo que se muestra o se busca en la sección: Mi biblioteca, o todo TicoVibes al buscar ahí.
-        val src = if (searching && !sectionMine) library else myLib
+        // Al buscar dentro de una sección salen los mismos resultados que en Música (MusicSearch.kt).
         if (searching) {
-            Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
-                UnderlineTab("TicoVibes", !sectionMine) { sectionMine = false }
-                UnderlineTab("Mi biblioteca", sectionMine) { sectionMine = true }
-            }
+            MusicSearchArea(library, myLib, api, nav, sectionQ, startMine = true)
+            return@Column
         }
+        val src = myLib
         if (needsMine && !searching && myLib.music.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Su biblioteca está vacía", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -167,55 +159,7 @@ private fun NoMatch(q: String) {
 }
 
 /** Para buscar sin importar mayúsculas ni tildes ("cancion" encuentra "Canción"). */
-private fun plain(s: String?): String =
-    java.text.Normalizer.normalize(s ?: "", java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
-
-/** Buscador de Música, como en Apple Music: resultados en Artistas, Álbumes y Canciones. */
-@Composable
-private fun MusicSearch(library: Library, api: Api, nav: Nav, q: String) {
-    val n = plain(q.trim())
-    val artists = remember(n, library) {
-        if (n.isEmpty()) emptyList()
-        else library.music.map { it.artistName() }.distinct().filter { plain(it).contains(n) }
-            .sortedWith(String.CASE_INSENSITIVE_ORDER).take(8)
-    }
-    val albums = remember(n, library) {
-        if (n.isEmpty()) emptyList()
-        else library.albums.entries.filter { (folder, t) -> plain(albumTitle(folder, t)).contains(n) || plain(t.first().artistName()).contains(n) }
-            .sortedBy { (folder, t) -> albumTitle(folder, t).lowercase() }.take(12)
-    }
-    val songs = remember(n, library) {
-        if (n.isEmpty()) emptyList()
-        else library.music.filter { plain(it.title).contains(n) || plain(it.artistName()).contains(n) || plain(it.album).contains(n) }
-            .sortedBy { it.title.lowercase() }.take(60)
-    }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-        if (n.isNotEmpty() && artists.isEmpty() && albums.isEmpty() && songs.isEmpty()) {
-            item { Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp)) }
-        }
-        if (artists.isNotEmpty()) {
-            item { SectionTitle("Artistas") }
-            itemsIndexed(artists, key = { _, it -> "a:$it" }) { _, name -> ArtistRow(name, nav) }
-        }
-        if (albums.isNotEmpty()) {
-            item { SectionTitle("Álbumes") }
-            item {
-                LazyRow {
-                    itemsIndexed(albums, key = { _, it -> it.key }) { _, (folder, tracks) ->
-                        MediaCard(albumTitle(folder, tracks), tracks.first().artistName(), api.posterUrl(tracks.first()), api,
-                            width = 160.dp, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }
-                    }
-                }
-            }
-        }
-        if (songs.isNotEmpty()) {
-            item { SectionTitle("Canciones") }
-            itemsIndexed(songs, key = { _, it -> "s:${it.id}" }) { i, t ->
-                SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(songs, i, false) }
-            }
-        }
-    }
-}
+private fun plain(s: String?): String = plainText(s)
 
 @Composable
 private fun ArtistRow(name: String, nav: Nav) {
@@ -350,7 +294,7 @@ fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, nav: Nav?
             }
             if (t.durationSec > 0) Text(formatTime(t.durationSec * 1000), color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             if (nav != null) DownloadIcon(t, nav)
-            QueueMenuButton(t, extraMenu)
+            QueueMenuButton(t, extraMenu, nav)
         }
         HorizontalDivider(Modifier.padding(start = if (leadingArt) 62.dp else 38.dp), color = CR.AzulPanel)
     }
@@ -359,37 +303,13 @@ fun SongRow(t: MediaItem, api: Api, leadingArt: Boolean, number: Int?, nav: Nav?
 /** Opción extra del menú ⋮ de una canción (p. ej. "Quitar de esta playlist"). */
 data class SongAction(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val run: () -> Unit)
 
-/** Botón ⋮ de cada canción: "Reproducir después", "Agregar a la cola" y "Agregar a una playlist…"
- *  (como el menú de la canción en el iPhone). */
+/** Botón ⋮ de cada canción, con las opciones de Apple Music (ver songActions en MusicSearch.kt),
+ *  más las propias de la pantalla (p. ej. "Quitar de esta playlist"). */
 @Composable
-fun QueueMenuButton(t: MediaItem, extra: List<SongAction> = emptyList()) {
+fun QueueMenuButton(t: MediaItem, extra: List<SongAction> = emptyList(), nav: Nav? = null) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { open = true }.padding(8.dp)) {
-            Icon(Icons.Filled.MoreVert, "Más opciones", tint = CR.Texto2, modifier = Modifier.size(22.dp))
-        }
-        DropdownMenu(open, { open = false }, Modifier.background(CR.AzulPanel)) {
-            DropdownMenuItem(
-                text = { Text("Reproducir después") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
-                onClick = { open = false; cr.ticovibes.app.MusicService.playNext(ctx, t) },
-            )
-            DropdownMenuItem(
-                text = { Text("Agregar a la cola") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
-                onClick = { open = false; cr.ticovibes.app.MusicService.addToQueue(ctx, t) },
-            )
-            DropdownMenuItem(
-                text = { Text("Agregar a una playlist…") },
-                leadingIcon = { Icon(Icons.Filled.LibraryAdd, null) },
-                onClick = { open = false; cr.ticovibes.app.MyMusic.pick = listOf(t.id) },
-            )
-            extra.forEach { a ->
-                DropdownMenuItem(text = { Text(a.label) }, leadingIcon = { Icon(a.icon, null) }, onClick = { open = false; a.run() })
-            }
-        }
-    }
+    val scope = rememberCoroutineScope()
+    MoreMenuButton(songActions(ctx, t, nav, scope) + (if (extra.isEmpty()) emptyList() else listOf(null) + extra))
 }
 
 /** Texto tocable sin decoración (el artista en rojo, como enlace). */
@@ -719,18 +639,13 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
     val myLib = remember(library, mySongs) { library.copy(items = library.items.filter { it.isAudio && mySongs.contains(it.id) }) }
     if (section == null) {
         var q by rememberSaveable { mutableStateOf("") }
-        var mine by rememberSaveable { mutableStateOf(false) }
         Column(Modifier.fillMaxSize()) {
             OutlinedTextField(q, { q = it }, placeholder = { Text("Artistas, álbumes, canciones…") }, singleLine = true,
                 keyboardActions = closeKeyboard(), leadingIcon = { Icon(Icons.Filled.Search, null) },
                 trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
                 shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
             if (q.isNotBlank()) {
-                Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
-                    UnderlineTab("TicoVibes", !mine) { mine = false }
-                    UnderlineTab("Mi biblioteca", mine) { mine = true }
-                }
-                MusicSearch(if (mine) myLib else library, api, nav, q)
+                MusicSearchArea(library, myLib, api, nav, q, startMine = false)
                 return@Column
             }
             val hasAtmos = remember(library) { library.music.any { it.atmos } }
@@ -757,10 +672,9 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
 
     // Una sección abierta: buscador (Artistas, Álbumes, Canciones), Aleatorio + Descargar todo, y la lista.
     var sectionQ by rememberSaveable(section) { mutableStateOf("") }
-    var sectionMine by rememberSaveable { mutableStateOf(true) }
-    val searchable = section == "artistas" || section == "albumes" || section == "canciones"
+    val searchable = section == "playlists" || section == "artistas" || section == "albumes" || section == "canciones"
     val searching = searchable && sectionQ.isNotBlank()
-    val src = if (searching && !sectionMine) library else myLib
+    val src = myLib
     val downloaded = remember(cr.ticovibes.app.Downloads.list.size, prefs.userId) {
         cr.ticovibes.app.Downloads.offlineLibrary(prefs.userId).music.map { d -> library.byId(d.id) ?: d }
     }
@@ -774,14 +688,15 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
     Column(Modifier.fillMaxSize()) {
         if (searchable) {
             OutlinedTextField(sectionQ, { sectionQ = it },
-                placeholder = { Text(when (section) { "artistas" -> "Buscar artistas"; "albumes" -> "Buscar álbumes"; else -> "Buscar canciones" }) },
+                placeholder = { Text("Artistas, álbumes, canciones…") },
                 singleLine = true, keyboardActions = closeKeyboard(), leadingIcon = { Icon(Icons.Filled.Search, null) },
                 trailingIcon = { if (sectionQ.isNotEmpty()) IconButton({ sectionQ = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
                 shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
         }
-        if (searching) Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
-            UnderlineTab("TicoVibes", !sectionMine) { sectionMine = false }
-            UnderlineTab("Mi biblioteca", sectionMine) { sectionMine = true }
+        // Al buscar dentro de una sección salen los mismos resultados que en Música (MusicSearch.kt).
+        if (searching) {
+            MusicSearchArea(library, myLib, api, nav, sectionQ, startMine = true)
+            return@Column
         }
         if (!searching && songs.isNotEmpty()) SectionButtons(songs, nav, canDownload = section != "descargadas")
         when (section) {

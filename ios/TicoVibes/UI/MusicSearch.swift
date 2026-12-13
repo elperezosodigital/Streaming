@@ -1,0 +1,426 @@
+import SwiftUI
+
+// Buscador de Música igual en todas partes (Música, Playlists, Artistas, Álbumes, Canciones, Dolby Atmos),
+// como el de Apple Music: selector «TicoVibes | Mi biblioteca», filtros «Mejores resultados · Artistas ·
+// Álbumes · Canciones · Playlists», filas con carátula y el botón «…» con las mismas opciones que Apple Music
+// (también al mantener presionado). Pedido de Hernan, 2026-12-13. Android hace lo mismo en ui/MusicSearch.kt.
+
+/// Filtros de los resultados, como los de Apple Music.
+enum SearchKind: String, CaseIterable, Hashable {
+    case top = "Mejores resultados", artists = "Artistas", albums = "Álbumes", songs = "Canciones", playlists = "Playlists"
+}
+
+/// Un resultado del buscador.
+enum SearchHit: Identifiable {
+    case artist(String), album(Album), song(MediaItem), playlist(Playlist)
+    var id: String {
+        switch self {
+        case .artist(let n): return "ar:" + n
+        case .album(let a): return "al:" + a.id
+        case .song(let s): return "so:" + s.id
+        case .playlist(let p): return "pl:" + p.id
+        }
+    }
+}
+
+/// Abre una playlist desde el buscador (tipo propio para no chocar con otros destinos de PlaylistRef).
+struct SearchPlaylistRef: Hashable { let id: String }
+
+/// Qué coincide con lo escrito. No distingue mayúsculas ni tildes ("beele" encuentra "Beéle").
+/// Lo que empieza igual va antes que lo que solo lo contiene, como en Apple Music.
+struct MusicSearchMatches {
+    let artists: [String]
+    let albums: [Album]
+    let songs: [MediaItem]
+    let playlists: [Playlist]
+    let top: [SearchHit]
+    var isEmpty: Bool { artists.isEmpty && albums.isEmpty && songs.isEmpty && playlists.isEmpty }
+
+    static func fold(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+
+    /// 3 = igual, 2 = empieza igual, 1 = una palabra empieza igual, 0 = lo contiene, nil = no coincide.
+    static func score(_ text: String, _ q: String) -> Int? {
+        let t = fold(text)
+        if t == q { return 3 }
+        if t.hasPrefix(q) { return 2 }
+        if t.contains(" " + q) || t.contains("(" + q) { return 1 }
+        return t.contains(q) ? 0 : nil
+    }
+
+    init(query: String, library lib: Library, playlists pls: [Playlist]) {
+        let q = Self.fold(query.trimmingCharacters(in: .whitespaces))
+        func best(_ main: String, _ others: [String]) -> Int? {
+            if let s = Self.score(main, q) { return s }
+            return others.contains { Self.score($0, q) != nil } ? -1 : nil
+        }
+        let ar = lib.artists.compactMap { n in Self.score(n, q).map { (n, $0) } }
+            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
+        let al = lib.albums.compactMap { a in best(a.title, [a.artist]).map { (a, $0) } }
+            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : ($0.0.year ?? 0) > ($1.0.year ?? 0) }
+        let so = lib.music.compactMap { s in best(s.title, [s.songArtist, s.albumName]).map { (s, $0) } }
+            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.title.localizedCaseInsensitiveCompare($1.0.title) == .orderedAscending }
+        var seen = Set<String>()
+        let pl = pls.filter { seen.insert($0.id).inserted }.compactMap { p in Self.score(p.name, q).map { (p, $0) } }
+            .sorted { $0.1 > $1.1 }
+        artists = ar.prefix(50).map(\.0)
+        albums = al.prefix(80).map(\.0)
+        songs = so.prefix(200).map(\.0)
+        playlists = pl.map(\.0)
+
+        // Mejores resultados: lo que más se parece primero; a igual parecido, artista, álbum, canción, playlist.
+        var mix: [(SearchHit, Int, Int)] = []
+        mix += ar.prefix(3).map { (SearchHit.artist($0.0), $0.1, 0) }
+        mix += al.prefix(4).map { (SearchHit.album($0.0), $0.1, 1) }
+        mix += so.prefix(8).map { (SearchHit.song($0.0), $0.1, 2) }
+        mix += pl.prefix(3).map { (SearchHit.playlist($0.0), $0.1, 3) }
+        top = mix.enumerated().sorted { a, b in
+            let (x, y) = (a.element, b.element)
+            if x.1 != y.1 { return x.1 > y.1 }
+            if x.2 != y.2 { return x.2 < y.2 }
+            return a.offset < b.offset
+        }.prefix(16).map(\.element.0)
+    }
+}
+
+/// Resultados del buscador de Música.
+struct MusicSearchResults: View {
+    let query: String
+    let library: Library
+    var playlists: [Playlist] = []
+    var onArtist: (String) -> Void = { _ in }
+    var onAlbum: (Album) -> Void = { _ in }
+    var onPlaylist: (Playlist) -> Void = { _ in }
+    var onSong: () -> Void = {}
+    @State private var kind: SearchKind = .top
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        let m = MusicSearchMatches(query: query, library: library, playlists: playlists)
+        let kinds = SearchKind.allCases.filter { k in
+            switch k {
+            case .top: return true
+            case .artists: return !m.artists.isEmpty
+            case .albums: return !m.albums.isEmpty
+            case .songs: return !m.songs.isEmpty
+            case .playlists: return !m.playlists.isEmpty
+            }
+        }
+        let shown = kinds.contains(kind) ? kind : .top
+        VStack(alignment: .leading, spacing: 0) {
+            if m.isEmpty {
+                Text("Nada coincide con “\(query)”.").foregroundStyle(pal.muted).padding()
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(kinds, id: \.self) { k in
+                            Button { kind = k } label: {
+                                Text(k.rawValue).font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(k == shown ? pal.onAccent : pal.fg)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(k == shown ? pal.accent : pal.panel, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+                .padding(.vertical, 10)
+
+                let hits: [SearchHit] = {
+                    switch shown {
+                    case .top: return m.top
+                    case .artists: return m.artists.map { .artist($0) }
+                    case .albums: return m.albums.map { .album($0) }
+                    case .songs: return m.songs.map { .song($0) }
+                    case .playlists: return m.playlists.map { .playlist($0) }
+                    }
+                }()
+                LazyVStack(spacing: 0) {
+                    ForEach(hits) { hit in
+                        SearchHitRow(hit: hit, showKind: shown == .top, songs: m.songs,
+                                     onArtist: onArtist, onAlbum: onAlbum, onPlaylist: onPlaylist, onSong: onSong)
+                        Divider().overlay(pal.panel).padding(.leading, 84)
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 20)
+    }
+}
+
+/// Una fila de resultado: carátula (redonda si es artista), nombre, qué es y el botón «…».
+struct SearchHitRow: View {
+    let hit: SearchHit
+    var showKind = false
+    /// Las canciones encontradas: al tocar una suena desde ahí, como en Apple Music.
+    var songs: [MediaItem] = []
+    var onArtist: (String) -> Void = { _ in }
+    var onAlbum: (Album) -> Void = { _ in }
+    var onPlaylist: (Playlist) -> Void = { _ in }
+    var onSong: () -> Void = {}
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        HStack(spacing: 12) {
+            Button(action: open) {
+                HStack(spacing: 12) {
+                    art(app).frame(width: 56, height: 56)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).foregroundStyle(isCurrent ? pal.accent : pal.fg).lineLimit(1)
+                        HStack(spacing: 5) {
+                            if isAtmos { AtmosBadge(compact: true) }
+                            Text(subtitle(app)).font(.subheadline).foregroundStyle(pal.muted).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if case .song(let s) = hit { DownloadIcon(item: s) }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if case .artist = hit {
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+            } else {
+                Menu { menu } label: {
+                    Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(pal.fg)
+                        .frame(width: 34, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Más opciones")
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+        .contextMenu { menu }
+    }
+
+    @ViewBuilder private var menu: some View {
+        switch hit {
+        case .artist(let n): artistMenu(n)
+        case .album(let a): albumMenu(a, onArtist: onArtist)
+        case .song(let s): songMenu(s, onAlbum: onAlbum, onArtist: onArtist)
+        case .playlist(let p): playlistMenu(p)
+        }
+    }
+
+    private func open() {
+        switch hit {
+        case .artist(let n): onArtist(n)
+        case .album(let a): onAlbum(a)
+        case .playlist(let p): onPlaylist(p)
+        case .song(let s):
+            onSong()
+            let list = songs.contains(where: { $0.id == s.id }) ? songs : [s]
+            AudioPlayer.shared.play(list, startAt: list.firstIndex { $0.id == s.id } ?? 0)
+        }
+    }
+
+    private var title: String {
+        switch hit {
+        case .artist(let n): return n
+        case .album(let a): return a.title
+        case .song(let s): return s.title
+        case .playlist(let p): return p.name
+        }
+    }
+
+    private var isCurrent: Bool {
+        if case .song(let s) = hit { return AudioPlayer.shared.current?.id == s.id }
+        return false
+    }
+
+    private var isAtmos: Bool {
+        switch hit {
+        case .album(let a): return a.isAtmos
+        case .song(let s): return s.isAtmos
+        default: return false
+        }
+    }
+
+    private func subtitle(_ app: AppModel) -> String {
+        let parts: [String?]
+        switch hit {
+        case .artist: parts = ["Artista"]
+        case .album(let a): parts = [showKind ? "Álbum" : nil, a.artist, showKind ? nil : a.year.map(String.init)]
+        case .song(let s): parts = [showKind ? "Canción" : nil, s.songArtist]
+        case .playlist(let p):
+            parts = [showKind ? "Playlist" : nil, p.ownerName.map { "De \($0)" }, songCount(app.songs(of: p).count)]
+        }
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+
+    @ViewBuilder private func art(_ app: AppModel) -> some View {
+        switch hit {
+        case .artist(let n):
+            ServerImage(url: app.library.albums(by: n).first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
+                .clipShape(Circle())
+        case .album(let a):
+            ServerImage(url: app.api.artURL(a.cover.id), title: a.title, icon: "music.note")
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        case .song(let s):
+            ServerImage(url: app.api.artURL(s.id), icon: "music.note")
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        case .playlist(let p):
+            PlaylistCover(playlist: p)
+        }
+    }
+}
+
+// MARK: Menús «…» (los mismos de Apple Music)
+
+/// Texto para compartir (TicoVibes es privado: se comparte el nombre, no un enlace).
+private func shareText(_ parts: String...) -> String { parts.joined(separator: " — ") + " · en TicoVibes" }
+
+/// Menú de una canción. «Ir al álbum» e «Ir al artista» salen solo donde se puede abrir otra pantalla.
+@MainActor @ViewBuilder
+func songMenu(_ s: MediaItem, onAlbum: ((Album) -> Void)? = nil, onArtist: ((String) -> Void)? = nil) -> some View {
+    let app = AppModel.shared
+    let inMine = app.mySongs.contains(s.id)
+    Button {
+        Task { if inMine { await app.changeMyMusic(remove: [s.id]) } else { await app.changeMyMusic(add: [s.id]) } }
+    } label: {
+        Label(inMine ? "Quitar de mi biblioteca" : "Agregar a mi biblioteca", systemImage: inMine ? "minus.circle" : "plus")
+    }
+    downloadMenu(s)
+    Button { app.playlistPick = PlaylistPick(songs: [s.id]) } label: { Label("Agregar a una playlist…", systemImage: "text.badge.plus") }
+    Divider()
+    Button { AudioPlayer.shared.playNext(s) } label: { Label("Reproducir después", systemImage: "text.line.first.and.arrowtriangle.forward") }
+    Button { AudioPlayer.shared.addToQueue(s) } label: { Label("Reproducir al final", systemImage: "text.line.last.and.arrowtriangle.forward") }
+    Divider()
+    if let onAlbum, let a = app.library.album(s.albumKey) {
+        Button { onAlbum(a) } label: { Label("Ir al álbum", systemImage: "square.stack") }
+    }
+    if let onArtist {
+        Button { onArtist(s.artistName) } label: { Label("Ir al artista", systemImage: "music.mic") }
+    }
+    Button { app.startStation(from: s) } label: { Label("Crear estación", systemImage: "dot.radiowaves.left.and.right") }
+    ShareLink(item: shareText(s.title, s.songArtist)) { Label("Compartir canción", systemImage: "square.and.arrow.up") }
+}
+
+/// Menú de un álbum.
+@MainActor @ViewBuilder
+func albumMenu(_ a: Album, onArtist: ((String) -> Void)? = nil) -> some View {
+    let app = AppModel.shared
+    let ids = a.tracks.map(\.id)
+    let inMine = !ids.isEmpty && ids.allSatisfy { app.mySongs.contains($0) }
+    Button { AudioPlayer.shared.play(a.tracks) } label: { Label("Reproducir", systemImage: "play.fill") }
+    Button { AudioPlayer.shared.play(a.tracks, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+    Divider()
+    Button {
+        Task { if inMine { await app.changeMyMusic(remove: ids) } else { await app.changeMyMusic(add: ids) } }
+    } label: {
+        Label(inMine ? "Quitar de mi biblioteca" : "Agregar a mi biblioteca", systemImage: inMine ? "minus.circle" : "plus")
+    }
+    collectionDownload(a.tracks, label: "Descargar álbum")
+    Button { app.playlistPick = PlaylistPick(songs: ids) } label: { Label("Agregar a una playlist…", systemImage: "text.badge.plus") }
+    Divider()
+    Button { AudioPlayer.shared.playNext(a.tracks) } label: { Label("Reproducir después", systemImage: "text.line.first.and.arrowtriangle.forward") }
+    Button { AudioPlayer.shared.addToQueue(a.tracks) } label: { Label("Reproducir al final", systemImage: "text.line.last.and.arrowtriangle.forward") }
+    Divider()
+    if let onArtist {
+        Button { onArtist(a.artist) } label: { Label("Ir al artista", systemImage: "music.mic") }
+    }
+    ShareLink(item: shareText(a.title, a.artist)) { Label("Compartir álbum", systemImage: "square.and.arrow.up") }
+}
+
+/// Menú de un artista (al mantener presionado).
+@MainActor @ViewBuilder
+func artistMenu(_ name: String) -> some View {
+    let tracks = AppModel.shared.library.albums(by: name).flatMap(\.tracks)
+    Button { AudioPlayer.shared.play(tracks) } label: { Label("Reproducir", systemImage: "play.fill") }
+    Button { AudioPlayer.shared.play(tracks, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+    ShareLink(item: shareText(name)) { Label("Compartir artista", systemImage: "square.and.arrow.up") }
+}
+
+/// Menú de una playlist.
+@MainActor @ViewBuilder
+func playlistMenu(_ p: Playlist) -> some View {
+    let app = AppModel.shared
+    let songs = app.songs(of: p)
+    Button { AudioPlayer.shared.play(songs) } label: { Label("Reproducir", systemImage: "play.fill") }
+    Button { AudioPlayer.shared.play(songs, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+    Divider()
+    collectionDownload(songs, label: "Descargar")
+    Button { AudioPlayer.shared.playNext(songs) } label: { Label("Reproducir después", systemImage: "text.line.first.and.arrowtriangle.forward") }
+    Button { AudioPlayer.shared.addToQueue(songs) } label: { Label("Reproducir al final", systemImage: "text.line.last.and.arrowtriangle.forward") }
+}
+
+/// «Descargar» de un álbum o playlist: baja lo que falta; si ya está todo, no sale.
+@MainActor @ViewBuilder
+private func collectionDownload(_ tracks: [MediaItem], label: String) -> some View {
+    let dm = DownloadManager.shared
+    let missing = tracks.filter { t in
+        switch dm.state(t.id) {
+        case nil, .failed?: return true
+        default: return false
+        }
+    }
+    if !missing.isEmpty {
+        Button { for t in missing { dm.download(t, quality: .original) } } label: { Label(label, systemImage: "arrow.down.circle") }
+    }
+}
+
+extension AppModel {
+    /// «Crear estación»: suena la canción y detrás canciones parecidas de TicoVibes (las mismas del autoplay).
+    func startStation(from s: MediaItem) {
+        AudioPlayer.shared.play([s])
+        Task {
+            let ids = (try? await api.autoplay(seeds: [s.id], exclude: [s.id])) ?? []
+            let more = ids.compactMap { library.item($0) }
+            guard !more.isEmpty, AudioPlayer.shared.current?.id == s.id else { return }
+            AudioPlayer.shared.addToQueue(more)
+        }
+    }
+}
+
+/// Pone el buscador de Música en una pantalla: con algo escrito, la pantalla muestra los resultados
+/// (siempre los mismos, estén en Música o en una sección); sin nada escrito, muestra [content].
+struct MusicSearchHost<Content: View>: View {
+    let prompt: String
+    @ViewBuilder let content: () -> Content
+    @State private var query = ""
+    @State private var scope: MusicScope
+    // Lo que se abre desde el buscador va en el estado de la pantalla (no en enlaces dentro de los resultados):
+    // al tocar un resultado iOS cierra el buscador, los resultados desaparecen y el enlace se perdía.
+    @State private var openArtist: ArtistRef?
+    @State private var openAlbum: Album?
+    @State private var openPlaylist: SearchPlaylistRef?
+    @State private var keepQuery: String?
+
+    init(prompt: String, scope: MusicScope = .mine, @ViewBuilder content: @escaping () -> Content) {
+        self.prompt = prompt
+        self.content = content
+        _scope = State(initialValue: scope)
+    }
+
+    var body: some View {
+        let app = AppModel.shared
+        let q = query.trimmingCharacters(in: .whitespaces)
+        Group {
+            if q.isEmpty {
+                content()
+            } else {
+                ScrollView {
+                    MusicSearchResults(query: q, library: scope == .mine ? app.myLibrary : app.library,
+                                       playlists: app.playlists + app.sharedPlaylists,
+                                       onArtist: { keepQuery = query; openArtist = ArtistRef(name: $0) },
+                                       onAlbum: { keepQuery = query; openAlbum = $0 },
+                                       onPlaylist: { keepQuery = query; openPlaylist = SearchPlaylistRef(id: $0.id) },
+                                       onSong: { keepQuery = query })
+                }
+                .scrollDismissesKeyboard(.immediately)
+            }
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+        .searchScopes($scope, activation: .onSearchPresentation) {
+            ForEach(MusicScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        // Al volver de un resultado, el buscador sigue con lo que se había escrito (como en Apple Music).
+        .onChange(of: query) { _, new in
+            if new.isEmpty, let k = keepQuery { keepQuery = nil; query = k }
+        }
+        .navigationDestination(item: $openArtist) { ArtistView(name: $0.name) }
+        .navigationDestination(item: $openAlbum) { AlbumView(album: $0) }
+        .navigationDestination(item: $openPlaylist) { PlaylistView(id: $0.id) }
+    }
+}

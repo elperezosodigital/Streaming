@@ -49,7 +49,6 @@ struct PlaylistCover: View {
 }
 
 struct PlaylistsView: View {
-    @State private var query = ""
     @State private var askName = false
     @State private var newName = ""
     @State private var open: PlaylistRef?
@@ -57,10 +56,11 @@ struct PlaylistsView: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let q = query.trimmingCharacters(in: .whitespaces)
-        let list = q.isEmpty ? app.playlists : app.playlists.filter { $0.name.localizedStandardContains(q) }
+        let list = app.playlists
+        // El buscador es el mismo de Música (MusicSearch.swift): con algo escrito muestra sus resultados.
+        MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
         List {
-            if q.isEmpty {
+            Group {
                 // Aleatorio y Descargar todo con las canciones de todas sus playlists.
                 let all = app.playlists.flatMap { app.songs(of: $0) }.reduce(into: [MediaItem]()) { r, s in if !r.contains(where: { $0.id == s.id }) { r.append(s) } }
                 if !all.isEmpty { SectionButtons(items: all).listRowBackground(pal.bg) }
@@ -89,6 +89,7 @@ struct PlaylistsView: View {
                         }
                     }
                 }
+                .contextMenu { playlistMenu(p) }
                 .listRowBackground(pal.bg)
             }
             .onDelete { idx in
@@ -96,7 +97,7 @@ struct PlaylistsView: View {
                 Task { for id in ids { await app.deletePlaylist(id) } }
             }
             // Las que otras personas de la casa compartieron: cualquiera les agrega canciones.
-            let shared = q.isEmpty ? app.sharedPlaylists : app.sharedPlaylists.filter { $0.name.localizedStandardContains(q) }
+            let shared = app.sharedPlaylists
             if !shared.isEmpty {
                 Section {
                     ForEach(shared) { p in
@@ -109,6 +110,7 @@ struct PlaylistsView: View {
                                 }
                             }
                         }
+                        .contextMenu { playlistMenu(p) }
                         .listRowBackground(pal.bg)
                     }
                 } header: {
@@ -118,8 +120,7 @@ struct PlaylistsView: View {
         }
         .listStyle(.plain)
         .overlay {
-            if !q.isEmpty && list.isEmpty { Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
-            else if app.playlists.isEmpty && app.sharedPlaylists.isEmpty {
+            if app.playlists.isEmpty && app.sharedPlaylists.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "music.note.list").font(.largeTitle).foregroundStyle(pal.muted)
                     Text("Todavía no tiene playlists").font(.headline).foregroundStyle(pal.fg)
@@ -129,7 +130,7 @@ struct PlaylistsView: View {
                 .padding(.horizontal, 30)
             }
         }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar playlists")
+        }
         .alert("Nueva playlist", isPresented: $askName) {
             TextField("Nombre", text: $newName)
             Button("Cancelar", role: .cancel) {}
