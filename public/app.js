@@ -2416,7 +2416,7 @@ function saludBody(s) {
   box.append(el('div', { class: 'res-grid' }, ...s.disks.map((k) => {
     const sm = k.smart || {};
     const bad = k.problems.some((p) => p.level === 'falla');
-    const where = k.letters.length ? k.letters.join(' ') : 'Sin letra en Windows (así salen los discos que lee Hashido, como el SSD Mac)';
+    const where = k.letters.length ? k.letters.join(' ') : k.guess ? `Probablemente ${k.guess} (por el tamaño; Windows no le da letra, así salen los discos que lee Hashido)` : 'Sin letra en Windows (así salen los discos que lee Hashido, como el SSD Mac)';
     const facts = [];
     if (k.windows.health) facts.push(`Windows: ${({ Healthy: 'sin problemas reportados', Warning: 'advertencia', Unhealthy: 'dañado' })[k.windows.health] || k.windows.health}`);
     if (sm.passed === true) facts.push('SMART: el disco no reporta fallas');
