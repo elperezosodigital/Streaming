@@ -154,6 +154,15 @@ struct VerJuntosSheet: View {
                 Section("Unirse con el código") {
                     HStack {
                         TextField("4 números", text: $codeText).keyboardType(.numberPad)
+                            .onChange(of: codeText) { _, v in
+                                // Igual que en Android: con los 4 números se une sola.
+                                let d = String(v.filter(\.isNumber).prefix(4))
+                                if d != v { codeText = d }
+                                if d.count == 4, !busy {
+                                    busy = true
+                                    Task { await vj.join(d); busy = false; if vj.code != nil && model == nil { dismiss() } }
+                                }
+                            }
                         Button("Unirse") { Task { await vj.join(codeText); if vj.code != nil && model == nil { dismiss() } } }
                             .disabled(codeText.count != 4)
                     }

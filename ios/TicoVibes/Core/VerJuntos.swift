@@ -44,6 +44,12 @@ final class VerJuntos {
         do {
             let s = try await api.jamJoin(code)
             if !s.isVideo { await JamClient.shared.join(code); return } // era de música
+            // Si la película no está en la biblioteca de esta persona (p. ej. perfil infantil), se dice en vez de no hacer nada.
+            if let cur = s.current, AppModel.shared.library.item(cur) == nil {
+                self.error = "Esa película o serie no está en su biblioteca de TicoVibes, así que no se puede abrir aquí."
+                await api.jamLeave(s.code)
+                return
+            }
             joined(s)
         } catch ApiError.notFound { self.error = "Esa sesión ya terminó." }
         catch { self.error = "No se pudo unir: \(error.localizedDescription)" }

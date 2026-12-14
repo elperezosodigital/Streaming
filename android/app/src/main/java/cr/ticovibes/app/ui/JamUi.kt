@@ -90,13 +90,28 @@ fun JamDialog(onClose: () -> Unit) {
     )
 }
 
-/** Ver juntos: unirse a una película que otra persona está viendo (se empieza desde el reproductor, ☰ Opciones). */
+/** Ver juntos: unirse a una película que otra persona está viendo (se empieza desde el reproductor, botón 👥 del menú de pausa). */
 @Composable
 fun VerJuntosDialog(onClose: () -> Unit) {
     val ctx = LocalContext.current
     var sessions by remember { mutableStateOf<List<Api.JamState>>(emptyList()) }
     var codeText by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { VerJuntos.error = null; sessions = VerJuntos.openSessions(ctx) }
+    var joining by remember { mutableStateOf(false) }
+    // Las sesiones de los amigos se vuelven a pedir cada 3 s: si la otra persona empieza con este cuadro abierto, aparece sola.
+    LaunchedEffect(Unit) {
+        VerJuntos.error = null
+        while (true) { sessions = VerJuntos.openSessions(ctx); kotlinx.coroutines.delay(3000) }
+    }
+    LaunchedEffect(VerJuntos.error) { if (VerJuntos.error != null) joining = false }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    fun join(code: String) {
+        if (joining) return
+        joining = true
+        keyboard?.hide(); hideIme(view)
+        VerJuntos.error = null
+        VerJuntos.join(ctx, code) { joining = false; onClose() }
+    }
     val s = VerJuntos.state
     AlertDialog(
         onDismissRequest = onClose,
@@ -113,23 +128,26 @@ fun VerJuntosDialog(onClose: () -> Unit) {
                     TvButton(if (VerJuntos.isHost) "Terminar Ver juntos para todos" else "Salir de Ver juntos", Icons.Filled.Close, primary = false,
                         modifier = Modifier.fillMaxWidth()) { VerJuntos.leave() }
                 } else {
-                    Text("Vean la misma película o serie al mismo tiempo, cada quien en su pantalla (como Teleparty). Para empezar, ponga una película y toque Opciones → Ver juntos.",
+                    Text("Vean la misma película o serie al mismo tiempo, cada quien en su pantalla (como Teleparty). Para empezar, ponga una película, pause y toque 👥 Ver juntos.",
                         color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
                     if (sessions.isNotEmpty()) {
                         Text("Viendo ahora con tus amigos", fontWeight = FontWeight.SemiBold)
                         sessions.forEach { o ->
                             TvButton("Unirse a ${o.hostName ?: "otra persona"} (${o.code})", Icons.Filled.Groups, primary = false,
-                                modifier = Modifier.fillMaxWidth()) { VerJuntos.join(ctx, o.code, onClose) }
+                                modifier = Modifier.fillMaxWidth()) { join(o.code) }
                         }
                     }
                     Text("Unirse con el código", fontWeight = FontWeight.SemiBold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(codeText, { v -> codeText = v.filter { it.isDigit() }.take(4) }, singleLine = true,
-                            label = { Text("4 números") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            keyboardActions = closeKeyboard(), modifier = Modifier.weight(1f))
-                        Spacer(Modifier.width(8.dp))
-                        TextButton({ VerJuntos.join(ctx, codeText, onClose) }, enabled = codeText.length == 4) { Text("Unirse") }
-                    }
+                    // En el Fire TV el botón de al lado no se alcanzaba con el control: al tener los 4 números se une sola
+                    // (y también con Siguiente/Listo del teclado). El botón queda abajo, a lo ancho, para el celular.
+                    OutlinedTextField(codeText, { v ->
+                        codeText = v.filter { it.isDigit() }.take(4)
+                        if (codeText.length == 4) join(codeText)
+                    }, singleLine = true,
+                        label = { Text("4 números") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardActions = closeKeyboard { if (codeText.length == 4) join(codeText) }, modifier = Modifier.fillMaxWidth())
+                    if (joining) Text("Uniéndose…", color = CR.Texto2)
+                    else if (codeText.length == 4) TvButton("Unirse", Icons.Filled.Groups, modifier = Modifier.fillMaxWidth()) { join(codeText) }
                 }
                 VerJuntos.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
