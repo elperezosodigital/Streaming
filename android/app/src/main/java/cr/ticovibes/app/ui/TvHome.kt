@@ -150,6 +150,7 @@ fun TvHome(
     val first = remember { FocusRequester() }
     val entry = remember { TvEntry() }
     val tabFocus = remember { FocusRequester() } // la pestaña elegida, para volver a subir a ella
+    var barTick by remember { mutableIntStateOf(0) } // sube cada vez que el foco entra a la barra de arriba
     // Flecha abajo desde la barra: al primer botón de la pantalla (si lo marcó) o lo normal.
     val toContent = Modifier.focusProperties { down = if (entry.count > 0) entry.requester else FocusRequester.Default }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
@@ -174,13 +175,15 @@ fun TvHome(
                 tab == TvTab.MiLista -> MyListGrid(lib, myList, api, prefs, nav, toggleList)
                 tab == TvTab.Buscar -> TvSearch(library, lib, api, prefs, nav, myList, toggleList, tabFocus)
                 else -> Browse(lib, if (tab == TvTab.Series) true else if (tab == TvTab.Peliculas) false else null,
-                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry, tabFocus)
+                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry, tabFocus, barTick)
             }
         }
         // Barra de arriba (encima de la portada), como en Netflix.
         Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to CR.AzulNoche, 0.6f to CR.AzulNoche.copy(alpha = 0.8f), 1f to Color.Transparent))) {
             offlineBar()
-            Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Al subir a la barra, la portada vuelve sola a su lugar (arriba del todo).
+            Row(Modifier.fillMaxWidth().onFocusChanged { if (it.hasFocus) barTick++ }
+                .padding(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                 FlagStripe(Modifier.width(34.dp), height = 5.dp)
                 Spacer(Modifier.width(22.dp))
                 TvTab.entries.filter { it != TvTab.Perfil }.forEach { t ->
@@ -221,7 +224,7 @@ fun TvHome(
 @Composable
 private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, explore: Api.Explore?,
                    myList: List<String>, toggleList: (Title) -> Unit, entry: TvEntry? = null,
-                   tabFocus: FocusRequester? = null) {
+                   tabFocus: FocusRequester? = null, barTick: Int = 0) {
     val all = remember(lib, which) { titlesOf(lib, which) }
     var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
     val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
@@ -290,8 +293,10 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         if (listState.firstVisibleItemIndex > 0) 0f else (1f - listState.firstVisibleItemScrollOffset / heroPx).coerceIn(0f, 1f)
     } }
     HeroBackground(hero, api, Modifier.fillMaxSize().graphicsLayer { alpha = bgAlpha })
+    // Foco en la barra de arriba: la lista vuelve al principio (antes Reproducir quedaba a media pantalla).
+    LaunchedEffect(barTick) { if (barTick > 0) listState.animateScrollToItem(0, 0) }
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
-        item { Hero({ scope.launch { listState.animateScrollToItem(0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null) }
+        item { Hero({ scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null) }
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
             items(continuing, key = { "c" + it.id }) { item ->
                 val t = titleOfItem(item.id) ?: return@items
