@@ -25,6 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.composed
 import androidx.compose.ui.focus.onFocusChanged
@@ -57,6 +62,11 @@ import cr.ticovibes.app.data.Show
 class TvEntry {
     val requester = FocusRequester()
     var count by mutableIntStateOf(0)
+}
+
+/** Flecha arriba: va directo a [to] (si hay) en vez de buscar hacia arriba. */
+fun Modifier.upTo(to: FocusRequester?, enabled: Boolean = true): Modifier = if (to == null || !enabled) this else onKeyEvent { e ->
+    if (e.key == Key.DirectionUp && e.type == KeyEventType.KeyDown) runCatching { to.requestFocus() }.isSuccess else false
 }
 
 fun Modifier.tvEntry(e: TvEntry?): Modifier = if (e == null) this else this.then(composed {
@@ -159,7 +169,7 @@ fun TvHome(
                 tab == TvTab.MiLista -> MyListGrid(lib, myList, api, prefs, nav, toggleList)
                 tab == TvTab.Buscar -> TvSearch(library, lib, api, prefs, nav, myList, toggleList, tabFocus)
                 else -> Browse(lib, if (tab == TvTab.Series) true else if (tab == TvTab.Peliculas) false else null,
-                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry)
+                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry, tabFocus)
             }
         }
         // Barra de arriba (encima de la portada), como en Netflix.
@@ -205,7 +215,8 @@ fun TvHome(
 
 @Composable
 private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, explore: Api.Explore?,
-                   myList: List<String>, toggleList: (Title) -> Unit, entry: TvEntry? = null) {
+                   myList: List<String>, toggleList: (Title) -> Unit, entry: TvEntry? = null,
+                   tabFocus: FocusRequester? = null) {
     val all = remember(lib, which) { titlesOf(lib, which) }
     var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
     val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
@@ -221,10 +232,12 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         return if (it.isEpisode) byKey["s:" + it.seriesKey] else byKey["m:" + it.id]
     }
     // mark: en la cuadrícula de un género, el género elegido es adonde baja la barra de arriba.
+    val hasGenres = which != null && genres.isNotEmpty()
+    val genreFocus = remember { FocusRequester() }
     val genreBar: @Composable (Boolean) -> Unit = { mark ->
-        if (which != null && genres.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
+        if (hasGenres) Row(Modifier.horizontalScroll(rememberScrollState())) {
             (listOf<String?>(null) + genres).forEach { g ->
-                UnderlineTab(g ?: "Todos", g == genre, modifier = if (mark && g == genre) Modifier.tvEntry(entry) else Modifier) { genre = g }
+                UnderlineTab(g ?: "Todos", g == genre, modifier = if (g != genre) Modifier else if (mark) Modifier.tvEntry(entry) else Modifier.focusRequester(genreFocus)) { genre = g }
             }
         }
     }
@@ -264,7 +277,7 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     // Columnas de la cuadrícula A-Z: tarjetas de unos 300 dp, como en Mi lista.
     val azCols = ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 48) / 300).coerceIn(2, 6)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
-        item { Hero(hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry) }
+        item { Hero(hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null) }
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
             items(continuing, key = { "c" + it.id }) { item ->
                 val t = titleOfItem(item.id) ?: return@items
@@ -338,10 +351,13 @@ private fun LazyListScope.top10(list: List<Title>, title: String, api: Api, nav:
 
 /** Portada grande: imagen de fondo, tipo, título, datos y los botones Reproducir, Más información y Mi lista. */
 @Composable
-private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?) {
+private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?,
+                 tabFocus: FocusRequester? = null, genreFocus: FocusRequester? = null) {
     val openTrailer = rememberTrailerOpener(api)
     val trailer = TrailerRef.of(t)
-    Box(Modifier.fillMaxWidth().height(430.dp)) {
+    // Flecha arriba en la portada: de los botones al género elegido (Series/Películas) o directo a la pestaña
+    // de la barra; antes se perdía detrás de la barra y había que darle la vuelta por la derecha.
+    Box(Modifier.fillMaxWidth().height(430.dp).upTo(tabFocus)) {
         Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
         // En la tele el botón del sonido va abajo a la derecha: arriba quedaba escondido detrás de la barra y se robaba el foco.
         HeroTrailer(t, api, Modifier.fillMaxSize(), muteAlign = Alignment.BottomEnd)
@@ -354,7 +370,7 @@ private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, on
             Text(t.meta(), color = CR.Texto2, fontSize = 15.sp)
             t.overview?.let { Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp)) }
             Spacer(Modifier.height(14.dp))
-            Row {
+            Row(Modifier.upTo(genreFocus)) {
                 val (q, i) = playTarget(t, prefs)
                 val ep = q[i]
                 val resume = prefs.position(ep.id) > 0
