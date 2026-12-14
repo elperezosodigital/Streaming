@@ -220,7 +220,7 @@ class PlayerActivity : ComponentActivity() {
             isFocusable = true
             isClickable = true
             setOnClickListener { showOptions() }
-            setOnFocusChangeListener { v, f -> v.scaleX = if (f) 1.1f else 1f; v.scaleY = v.scaleX }
+            setOnFocusChangeListener { v, f -> markTopButton(v as android.widget.TextView, f) }
         }
         updateQualityButton()
         togetherButton = android.widget.TextView(this).apply {
@@ -235,7 +235,7 @@ class PlayerActivity : ComponentActivity() {
             isFocusable = true
             isClickable = true
             setOnClickListener { showVerJuntos() }
-            setOnFocusChangeListener { v, f -> v.scaleX = if (f) 1.1f else 1f; v.scaleY = v.scaleX }
+            setOnFocusChangeListener { v, f -> markTopButton(v as android.widget.TextView, f) }
         }
         updateTogetherButton()
         // Botón X para salir del video y volver a los menús (en celular y tablet).
@@ -398,6 +398,16 @@ class PlayerActivity : ComponentActivity() {
 
     /** Ver juntos cambió a otra película: se cierra esta pantalla sin salir de la sesión. */
     fun finishForJam() { jamSwitching = true; savePosition(); finish() }
+
+    /** Botones de arriba (Ver juntos y Calidad): el seleccionado con el control se pone blanco con letras oscuras. */
+    private fun markTopButton(b: android.widget.TextView, focused: Boolean) {
+        val d = resources.displayMetrics.density
+        (b.background as? android.graphics.drawable.GradientDrawable)?.apply {
+            setColor(if (focused) android.graphics.Color.WHITE else 0xAA000000.toInt())
+            setStroke((1 * d).toInt(), if (focused) android.graphics.Color.WHITE else 0x66FFFFFF)
+        }
+        b.setTextColor(if (focused) 0xFF111111.toInt() else android.graphics.Color.WHITE)
+    }
 
     fun updateTogetherButton() {
         val c = VerJuntos.code
