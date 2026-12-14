@@ -23,6 +23,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.Key
@@ -87,6 +89,7 @@ class Title(val movie: MediaItem?, val show: Show?) {
     val age get() = show?.age ?: movie!!.age
     val id get() = show?.id ?: movie!!.id
     val overview get() = show?.plot ?: movie!!.overview
+    val tagline get() = show?.tagline ?: movie!!.tagline
     val backdropPath get() = show?.backdrop ?: movie!!.backdrop
     val added get() = show?.episodes?.maxOf { it.mtime } ?: movie!!.mtime
     fun image(api: Api): String? = api.absolute(backdropPath) ?: if (show != null) api.showPosterUrl(show.id) else api.posterUrl(movie!!)
@@ -279,6 +282,13 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     val azCols = ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 48) / 300).coerceIn(2, 6)
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // Fondo fijo de pantalla completa (imagen + tráiler) DETRÁS de la lista, como Netflix: dentro de la lista
+    // el video de YouTube salía en una franja angosta arriba. Se desvanece al bajar.
+    val heroPx = with(androidx.compose.ui.platform.LocalDensity.current) { heroHeight().toPx() }
+    val bgAlpha by remember { derivedStateOf {
+        if (listState.firstVisibleItemIndex > 0) 0f else (1f - listState.firstVisibleItemScrollOffset / heroPx).coerceIn(0f, 1f)
+    } }
+    HeroBackground(hero, api, Modifier.fillMaxSize().graphicsLayer { alpha = bgAlpha })
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
         item { Hero({ scope.launch { listState.animateScrollToItem(0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null) }
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
@@ -352,6 +362,21 @@ private fun LazyListScope.top10(list: List<Title>, title: String, api: Api, nav:
     }
 }
 
+@Composable
+private fun heroHeight() = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp.coerceAtLeast(430.dp)
+
+/** Fondo de la portada en pantalla completa: imagen, tráiler sin sonido ni subtítulos (agrandado para quitar barras negras) y degradados. */
+@Composable
+private fun HeroBackground(t: Title, api: Api, modifier: Modifier) {
+    Box(modifier.clipToBounds()) {
+        Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
+        HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false)
+        // Degradado oscuro desde la izquierda y desde abajo para leer el título, la descripción y los botones.
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.45f to CR.AzulNoche.copy(alpha = 0.55f), 0.75f to Color.Transparent)))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 0.86f to CR.AzulNoche.copy(alpha = 0.85f), 1f to CR.AzulNoche)))
+    }
+}
+
 /** Portada grande: imagen de fondo, tipo, título, datos y los botones Reproducir, Más información y Mi lista. */
 @Composable
 private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?,
@@ -360,20 +385,20 @@ private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav
     val trailer = TrailerRef.of(t)
     // Flecha arriba en la portada: de los botones al género elegido (Series/Películas) o directo a la pestaña
     // de la barra; antes se perdía detrás de la barra y había que darle la vuelta por la derecha.
-    // Casi toda la pantalla (como Netflix): «Continuar viendo» asoma abajo y el tráiler se ve completo.
+    // Casi toda la pantalla (como Netflix): «Continuar viendo» asoma abajo. La imagen y el tráiler van en
+    // HeroBackground, detrás de la lista; aquí solo los textos y botones.
     // Al pararse en un botón de la portada, la lista vuelve arriba para que se vea entera.
-    val h = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp.coerceAtLeast(430.dp)
-    Box(Modifier.fillMaxWidth().height(h).upTo(tabFocus).onFocusChanged { if (it.hasFocus) onFocus() }) {
-        Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
-        // En la tele el botón del sonido va abajo a la derecha: arriba quedaba escondido detrás de la barra y se robaba el foco.
-        HeroTrailer(t, api, Modifier.fillMaxSize(), muteAlign = Alignment.BottomEnd)
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.6f to Color.Transparent)))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to CR.AzulNoche)))
+    Box(Modifier.fillMaxWidth().height(heroHeight()).upTo(tabFocus).onFocusChanged { if (it.hasFocus) onFocus() }) {
         Box(Modifier.padding(start = 20.dp, top = 76.dp)) { genreBar() }
         // El texto va a 620 dp de ancho, pero la fila de botones puede ser más ancha (si no, «Tráiler» se partía en dos).
         Column(Modifier.align(Alignment.BottomStart).padding(start = 40.dp, bottom = 28.dp).widthIn(max = 1100.dp)) {
             Text(if (t.isShow) "S E R I E" else "P E L Í C U L A", color = CR.Rojo, fontWeight = FontWeight.Black, fontSize = 13.sp)
             Text(t.name, fontSize = 46.sp, lineHeight = 48.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 620.dp))
+            // Lema de TMDB en español, debajo del título (si TMDB no lo tiene en español, no viene).
+            t.tagline?.takeIf { it.isNotBlank() }?.let {
+                Text(it, color = CR.Texto2, fontSize = 18.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 4.dp).widthIn(max = 620.dp))
+            }
             Text(t.meta(), color = CR.Texto2, fontSize = 15.sp, modifier = Modifier.widthIn(max = 620.dp))
             t.overview?.let { Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp).widthIn(max = 620.dp)) }
             Spacer(Modifier.height(14.dp))
