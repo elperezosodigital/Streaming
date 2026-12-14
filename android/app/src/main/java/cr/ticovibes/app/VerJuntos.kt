@@ -53,8 +53,11 @@ object VerJuntos {
         app = activity.applicationContext
         player = WeakReference(activity)
         val id = activity.jamItemId() ?: run { error = "Primero ponga a correr la película o el episodio."; return }
+        // El reproductor solo se puede leer en el hilo principal: se toman la posición y la pausa antes de ir a la red.
+        val pos = activity.jamPosition()
+        val playing = activity.jamPlaying()
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { api().jamStart(listOf(id), 0, activity.jamPosition(), activity.jamPlaying(), "video") } }
+            runCatching { withContext(Dispatchers.IO) { api().jamStart(listOf(id), 0, pos, playing, "video") } }
                 .onSuccess { follow(it) }.onFailure { error = startError(it) }
         }
     }

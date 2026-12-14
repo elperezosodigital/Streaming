@@ -69,8 +69,11 @@ object Jam {
         val p = player() ?: run { error = "Ponga primero una canción."; return }
         val (ids, idx) = localQueue(p)
         if (ids.isEmpty()) { error = "Ponga primero una canción."; return }
+        // El reproductor solo se lee en el hilo principal (en el de red falla con «wrong thread»).
+        val pos = p.currentPosition / 1000.0
+        val playing = p.isPlaying
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { api().jamStart(ids, idx, p.currentPosition / 1000.0, p.isPlaying) } }
+            runCatching { withContext(Dispatchers.IO) { api().jamStart(ids, idx, pos, playing) } }
                 .onSuccess { follow(it) }.onFailure { error = "No se pudo empezar: ${it.message}" }
         }
     }
