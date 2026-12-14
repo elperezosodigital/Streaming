@@ -154,12 +154,22 @@ fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Un
         player.addListener(l)
         onDispose { player.removeListener(l); player.release() }
     }
+    // Sin controles (portada): sin subtítulos del tráiler, que tapaban la descripción.
+    LaunchedEffect(player, controls) {
+        if (!controls) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT, true).build()
+    }
     AndroidView({ c ->
-        PlayerView(c).apply {
+        if (controls) PlayerView(c).apply {
             this.player = player
-            useController = controls
-            resizeMode = if (controls) AspectRatioFrameLayout.RESIZE_MODE_FIT else AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            isFocusable = controls
+            useController = true
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            isFocusable = true
+        } else (android.view.LayoutInflater.from(c).inflate(cr.ticovibes.app.R.layout.trailer_portada, null) as PlayerView).apply {
+            this.player = player
+            subtitleView?.visibility = android.view.View.GONE
+            isFocusable = false
+            descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
     }, modifier)
 }

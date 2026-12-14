@@ -370,11 +370,12 @@ private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.6f to Color.Transparent)))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to CR.AzulNoche)))
         Box(Modifier.padding(start = 20.dp, top = 76.dp)) { genreBar() }
-        Column(Modifier.align(Alignment.BottomStart).padding(start = 40.dp, bottom = 28.dp).widthIn(max = 620.dp)) {
+        // El texto va a 620 dp de ancho, pero la fila de botones puede ser más ancha (si no, «Tráiler» se partía en dos).
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 40.dp, bottom = 28.dp).widthIn(max = 1100.dp)) {
             Text(if (t.isShow) "S E R I E" else "P E L Í C U L A", color = CR.Rojo, fontWeight = FontWeight.Black, fontSize = 13.sp)
-            Text(t.name, fontSize = 46.sp, lineHeight = 48.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(t.meta(), color = CR.Texto2, fontSize = 15.sp)
-            t.overview?.let { Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp)) }
+            Text(t.name, fontSize = 46.sp, lineHeight = 48.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 620.dp))
+            Text(t.meta(), color = CR.Texto2, fontSize = 15.sp, modifier = Modifier.widthIn(max = 620.dp))
+            t.overview?.let { Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp).widthIn(max = 620.dp)) }
             Spacer(Modifier.height(14.dp))
             Row(Modifier.upTo(genreFocus)) {
                 val (q, i) = playTarget(t, prefs)
