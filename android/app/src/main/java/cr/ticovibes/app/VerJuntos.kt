@@ -75,7 +75,17 @@ object VerJuntos {
         app = context.applicationContext
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { api().jamJoin(code) } }
-                .onSuccess { if (it.isVideo) { joined(context, it); done() } else Jam.join(context, code) }
+                .onSuccess {
+                    if (!it.isVideo) { Jam.join(context, code); return@onSuccess }
+                    // Si la película no está en la biblioteca de esta persona (p. ej. perfil infantil), se dice en vez de no hacer nada.
+                    val cur = it.current
+                    if (cur != null && RemoteControl.library?.byId(cur) == null) {
+                        error = "Esa película o serie no está en su biblioteca de TicoVibes, así que no se puede abrir aquí."
+                        runCatching { withContext(Dispatchers.IO) { api().jamLeave(it.code) } }
+                        return@onSuccess
+                    }
+                    joined(context, it); done()
+                }
                 .onFailure { error = if (it is NotFoundException) "Esa sesión ya terminó." else "No se pudo unir: ${it.message}" }
         }
     }
