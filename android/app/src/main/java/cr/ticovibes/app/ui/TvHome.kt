@@ -310,12 +310,12 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         }
         row("Nuevo en TicoVibes") { items(newest, key = { "n" + it.key }) { NfCard(it, api, nav, tag = newTag(it)) } }
         if (which == null) {
-            val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }
+            val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }.distinctBy { (n, t) -> n + t.key }
             if (watching.isNotEmpty()) row("Lo que están viendo los demás") {
                 items(watching, key = { (n, t) -> "w$n${t.key}" }) { (n, t) -> NfCard(t, api, nav, tag = kindTag(t), sub = "Lo está viendo $n") }
             }
         }
-        genres.take(6).forEach { gn ->
+        genres.take(6).filter { gn -> recs.none { it.first == gn } }.forEach { gn ->
             val list = all.filter { gn in it.genres }
             if (list.size >= 2) row(gn) { items(list, key = { "g$gn" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
         }
@@ -368,9 +368,15 @@ private fun heroHeight() = (androidx.compose.ui.platform.LocalConfiguration.curr
 /** Fondo de la portada en pantalla completa: imagen, tráiler sin sonido ni subtítulos (agrandado para quitar barras negras) y degradados. */
 @Composable
 private fun HeroBackground(t: Title, api: Api, modifier: Modifier) {
+    // En el Fire TV el video de YouTube dentro de una WebView no se dibuja bien (salía en una franja o negro):
+    // de fondo va la imagen con un acercamiento lento, y solo los tráileres propios (archivo) se reproducen.
+    // El de YouTube se ve con el botón «Tráiler».
+    val zoomAnim = androidx.compose.animation.core.rememberInfiniteTransition(label = "fondo")
+    val s by zoomAnim.animateFloat(1f, 1.08f, androidx.compose.animation.core.infiniteRepeatable(
+        androidx.compose.animation.core.tween(20_000), androidx.compose.animation.core.RepeatMode.Reverse), label = "acercar")
     Box(modifier.clipToBounds()) {
-        Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
-        HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false)
+        Poster(t.name, t.image(api), api, Modifier.fillMaxSize().graphicsLayer { scaleX = s; scaleY = s })
+        HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false, youtube = false)
         // Degradado oscuro desde la izquierda y desde abajo para leer el título, la descripción y los botones.
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.45f to CR.AzulNoche.copy(alpha = 0.55f), 0.75f to Color.Transparent)))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 0.86f to CR.AzulNoche.copy(alpha = 0.85f), 1f to CR.AzulNoche)))

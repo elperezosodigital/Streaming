@@ -124,6 +124,16 @@ class MainActivity : ComponentActivity() {
         Device.isTv = isTv
         Downloads.init(this)
         if (!isTv) Avisos.schedule(this) // avisos al celular: pedidos que llegaron y episodios nuevos
+        // La última vez se cayó: mostrar el error para poder mandarlo (una sola vez).
+        runCatching {
+            val f = java.io.File(filesDir, "ultimo-error.txt")
+            if (f.exists()) {
+                val txt = f.readText(); f.delete()
+                android.app.AlertDialog.Builder(this).setTitle("TicoVibes se cerró la última vez")
+                    .setMessage("Tómele una foto y mándesela a Claude:\n\n" + txt.lineSequence().take(18).joinToString("\n"))
+                    .setPositiveButton("Listo", null).show()
+            }
+        }
         Themes.current = Themes.byId(prefs.theme)
         when {
             !prefs.isConfigured -> stack.add(Screen.Connect)
