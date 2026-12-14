@@ -63,6 +63,8 @@ class PlayerActivity : ComponentActivity() {
     /** Calidad del video: "original" o 1080/720/480 (convertida en el servidor por HLS, se puede adelantar). */
     private var quality = "original"
     private var qualityButton: android.widget.TextView? = null
+    /** Botón 👥 Ver juntos en el menú de pausa (al lado de Calidad); muestra el código cuando hay sesión. */
+    private var togetherButton: android.widget.TextView? = null
     /** Omitir intro, siguiente episodio, miniaturas, idiomas (VideoExtras.kt). */
     private var extras: VideoExtras? = null
     private var isTvDevice = false
@@ -221,6 +223,21 @@ class PlayerActivity : ComponentActivity() {
             setOnFocusChangeListener { v, f -> v.scaleX = if (f) 1.1f else 1f; v.scaleY = v.scaleX }
         }
         updateQualityButton()
+        togetherButton = android.widget.TextView(this).apply {
+            textSize = 16f
+            setTextColor(android.graphics.Color.WHITE)
+            setPadding((14 * density).toInt(), (8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xAA000000.toInt()); cornerRadius = 6 * density
+                setStroke((1 * density).toInt(), 0x66FFFFFF)
+            }
+            contentDescription = "Ver juntos"
+            isFocusable = true
+            isClickable = true
+            setOnClickListener { showVerJuntos() }
+            setOnFocusChangeListener { v, f -> v.scaleX = if (f) 1.1f else 1f; v.scaleY = v.scaleX }
+        }
+        updateTogetherButton()
         // Botón X para salir del video y volver a los menús (en celular y tablet).
         // En Fire TV / Android TV no hace falta: se sale con el botón Atrás del control.
         val isTv = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -236,11 +253,21 @@ class PlayerActivity : ComponentActivity() {
         view!!.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { vis ->
             val shown = if (vis == View.VISIBLE) View.VISIBLE else View.GONE
             qualityButton?.visibility = shown
+            togetherButton?.visibility = shown
             close?.visibility = shown
+            if (vis == View.VISIBLE) updateTogetherButton()
         })
         val root = FrameLayout(this).apply {
             addView(view)
-            addView(qualityButton, FrameLayout.LayoutParams(
+            // Arriba a la derecha: 👥 Ver juntos y ☰ Calidad, uno al lado del otro.
+            val topRow = android.widget.LinearLayout(this@PlayerActivity).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                addView(togetherButton, android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = (12 * density).toInt() })
+                addView(qualityButton)
+            }
+            addView(topRow, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END,
             ).apply { val m = (20 * density).toInt(); setMargins(m, m, m, m) })
             if (close != null) {
@@ -353,6 +380,7 @@ class PlayerActivity : ComponentActivity() {
         if (player.currentMediaItemIndex != idx) player.seekTo(idx, (seconds * 1000).toLong())
         else if (abs(jamPosition() - seconds) > 2) seekAbsolute(seconds)
         player.playWhenReady = playing
+        updateTogetherButton()
         return true
     }
 
@@ -371,22 +399,63 @@ class PlayerActivity : ComponentActivity() {
     /** Ver juntos cambió a otra película: se cierra esta pantalla sin salir de la sesión. */
     fun finishForJam() { jamSwitching = true; savePosition(); finish() }
 
+    fun updateTogetherButton() {
+        val c = VerJuntos.code
+        togetherButton?.text = if (c != null) "👥  Ver juntos · $c" else "👥  Ver juntos"
+    }
+
+    private var togetherDialog: android.app.AlertDialog? = null
+
+    /** 👥 Ver juntos: empezar (y mostrar el código grande), ver quién está o salir. */
     private fun showVerJuntos() {
+        if (musicMode || !::player.isInitialized) return
+        togetherDialog?.dismiss()
         val s = VerJuntos.state
         val b = android.app.AlertDialog.Builder(this).setTitle("Ver juntos")
         if (s == null) {
-            b.setMessage("Vean la misma película o serie al mismo tiempo, cada quien en su pantalla. Las demás personas abren TV → Ver juntos y escriben el código que va a salir.")
-                .setPositiveButton("Empezar") { _, _ ->
-                    VerJuntos.start(this)
-                    handler.postDelayed({ if (!isFinishing && VerJuntos.state != null) showVerJuntos() }, 1500)
-                }
+            b.setMessage("Vean la misma película o serie al mismo tiempo, cada quien en su pantalla. Al tocar Empezar sale un código de 4 números: la otra persona abre TV → Ver juntos y lo escribe.")
+                .setPositiveButton("Empezar") { _, _ -> startVerJuntos() }
                 .setNegativeButton("Cerrar", null)
         } else {
-            b.setMessage("Código: ${s.code}\n\nViendo: ${s.members.joinToString(", ") { it.name }}\n\nCualquiera puede pausar o adelantar; a los demás les pasa igual.")
+            val code = android.widget.TextView(this).apply {
+                val d = resources.displayMetrics.density
+                text = "Código\n${s.code}\n\nLa otra persona abre TV → Ver juntos y escribe este código.\n\nViendo: ${s.members.joinToString(", ") { it.name }}\n\nCualquiera puede pausar o adelantar; a los demás les pasa igual."
+                gravity = Gravity.CENTER
+                textSize = 16f
+                setPadding((24 * d).toInt(), (16 * d).toInt(), (24 * d).toInt(), 0)
+                // El código en grande para dictarlo o leerlo desde el sillón.
+                val sp = android.text.SpannableString(text)
+                val i = text.indexOf(s.code)
+                sp.setSpan(android.text.style.RelativeSizeSpan(3f), i, i + s.code.length, 0)
+                sp.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), i, i + s.code.length, 0)
+                setText(sp)
+            }
+            b.setView(code)
                 .setPositiveButton("Listo", null)
-                .setNegativeButton(if (VerJuntos.isHost) "Terminar para todos" else "Salir") { _, _ -> VerJuntos.leave() }
+                .setNegativeButton(if (VerJuntos.isHost) "Terminar para todos" else "Salir") { _, _ -> VerJuntos.leave(); updateTogetherButton() }
         }
-        b.show()
+        togetherDialog = b.show()
+    }
+
+    /** Pide la sesión al servidor y, apenas llega, muestra el código (o por qué no se pudo). */
+    private fun startVerJuntos() {
+        VerJuntos.error = null
+        val wait = android.app.AlertDialog.Builder(this).setTitle("Ver juntos")
+            .setMessage("Creando el código…").setNegativeButton("Cancelar", null).show()
+        VerJuntos.start(this)
+        val began = System.currentTimeMillis()
+        handler.post(object : Runnable {
+            override fun run() {
+                if (isFinishing || !wait.isShowing) return
+                val err = VerJuntos.error
+                when {
+                    VerJuntos.state != null -> { wait.dismiss(); updateTogetherButton(); showVerJuntos() }
+                    err != null -> wait.setMessage(err)
+                    System.currentTimeMillis() - began > 20000 -> wait.setMessage("El servidor no contestó. Revise la conexión e intente de nuevo.")
+                    else -> handler.postDelayed(this, 250)
+                }
+            }
+        })
     }
 
     // ---------- Ver en la tele (Chromecast) ----------
@@ -506,7 +575,7 @@ class PlayerActivity : ComponentActivity() {
     private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem =
         buildItem(this, prefs, e, direct, startSeconds, quality, if (e.audio) 0 else extras?.startAudio(e) ?: 0)
 
-    /** ☰ Opciones: calidad, idioma del audio e imagen en imagen. */
+    /** ☰ Opciones: calidad, idioma del audio, imagen en imagen y Chromecast (Ver juntos tiene su propio botón 👥). */
     private fun showOptions() {
         if (musicMode || !::player.isInitialized || updating) return
         val e = queue.getOrNull(player.currentMediaItemIndex) ?: return
@@ -518,7 +587,6 @@ class PlayerActivity : ComponentActivity() {
             actions += "Audio: $cur" to { showAudioDialog(e) }
         }
         if (canPip()) actions += "Imagen en imagen (ver en una ventanita)" to { enterPip() }
-        actions += (if (VerJuntos.code != null) "Ver juntos (código ${VerJuntos.code})" else "Ver juntos") to { showVerJuntos() }
         Cast.init(this)
         if (Cast.available && !local) actions += "Ver en la tele (Chromecast)" to { showCastDialog() }
         android.app.AlertDialog.Builder(this)
@@ -575,7 +643,7 @@ class PlayerActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         extras?.onPip(isInPictureInPictureMode)
         view?.useController = !isInPictureInPictureMode
-        if (isInPictureInPictureMode) { qualityButton?.visibility = View.GONE }
+        if (isInPictureInPictureMode) { qualityButton?.visibility = View.GONE; togetherButton?.visibility = View.GONE }
     }
 
     /**

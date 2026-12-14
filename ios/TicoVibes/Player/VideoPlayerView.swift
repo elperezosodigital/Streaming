@@ -687,7 +687,11 @@ struct VideoPlayerView: View {
                     }
                     AirPlayButton().frame(width: 30, height: 30)
                     Button { verJuntos = true } label: {
-                        Image(systemName: VerJuntos.shared.code == nil ? "person.2" : "person.2.fill").font(.title3)
+                        // Con sesión abierta muestra el código al lado, igual que en Android.
+                        HStack(spacing: 4) {
+                            Image(systemName: VerJuntos.shared.code == nil ? "person.2" : "person.2.fill").font(.title3)
+                            if let c = VerJuntos.shared.code { Text(c).font(.subheadline.monospacedDigit().bold()) }
+                        }
                     }
                     .accessibilityLabel("Ver juntos")
                     menuButton
