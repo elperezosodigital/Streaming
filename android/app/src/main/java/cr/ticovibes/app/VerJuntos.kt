@@ -52,7 +52,7 @@ object VerJuntos {
     fun start(activity: PlayerActivity) {
         app = activity.applicationContext
         player = WeakReference(activity)
-        val id = activity.jamItemId() ?: return
+        val id = activity.jamItemId() ?: run { error = "Primero ponga a correr la película o el episodio."; return }
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { api().jamStart(listOf(id), 0, activity.jamPosition(), activity.jamPlaying(), "video") } }
                 .onSuccess { follow(it) }.onFailure { error = "No se pudo empezar: ${it.message}" }
