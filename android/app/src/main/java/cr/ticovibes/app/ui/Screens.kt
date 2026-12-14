@@ -100,7 +100,7 @@ fun TvButton(text: String, icon: ImageVector?, primary: Boolean = true, modifier
     ) {
         val c = if (primary) CR.OnAcento else CR.Blanco
         if (icon != null) { Icon(icon, null, tint = c); Spacer(Modifier.width(8.dp)) }
-        Text(text, fontWeight = FontWeight.Bold, color = c)
+        Text(text, fontWeight = FontWeight.Bold, color = c, maxLines = 1, softWrap = false)
     }
 }
 
