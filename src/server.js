@@ -51,6 +51,7 @@ const { Fondo } = require('./fondo');
 const recursos = require('./recursos');
 const { Respaldo } = require('./respaldo');
 const { SaludDiscos } = require('./discos');
+const { Vigilante } = require('./vigilar');
 const zlib = require('zlib');
 
 // ---------- Configuración ----------
@@ -96,6 +97,10 @@ function loadConfig() {
     radio: !/^(0|false|no|off)$/i.test(String(process.env.RADIO ?? cfg.radio ?? true)),
     // TV en vivo de Costa Rica (señales oficiales de los canales). "tv": false la apaga, igual que la radio.
     tv: !/^(0|false|no|off)$/i.test(String(process.env.TV ?? cfg.tv ?? true)),
+    // Lo nuevo entra solo: vigila las carpetas de las bibliotecas y escanea la que cambió (src/vigilar.js).
+    // "vigilar": false lo apaga; "vigilarMinutos" es cada cuánto revisa los discos que no avisan (10 por defecto).
+    vigilar: !/^(0|false|no|off)$/i.test(String(process.env.VIGILAR ?? cfg.vigilar ?? true)),
+    vigilarMinutos: Math.max(1, Number(process.env.VIGILAR_MINUTOS || cfg.vigilarMinutos || 10)),
   };
 }
 
@@ -114,6 +119,7 @@ if (!libStore.get('list')) {
   libStore.saveNow();
 }
 const library = new Library({ libraries: libStore.get('list') });
+const vigilante = new Vigilante({ library, everyMs: config.vigilarMinutos * 60 * 1000 });
 const optimizer = new Optimizer(config);
 const online = new Online(config);
 const users = new Users(config);
@@ -643,6 +649,8 @@ function saveLibraries(list) {
   libStore.set('list', list);
   libStore.saveNow();
   library.setLibraries(list);
+  // Vigilar las carpetas nuevas o cambiadas de una vez (sin esperar la próxima revisión).
+  if (vigilante.running) vigilante.sync().catch((err) => console.error('[vigilar]', err));
 }
 
 // "Cambiar ruta de un disco": estado del último cambio, para mostrarlo en la pantalla de Bibliotecas.
@@ -1177,6 +1185,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   // ----- Bibliotecas (pantalla de administración) -----
   if (p === '/api/libraries' && req.method === 'GET') {
     return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status, relocation,
+      vigilar: vigilante.publicStatus(),
       metadata: { ...online.publicSettings(), status: online.status }, mail: mail.publicSettings(), types: TYPE_LABELS });
   }
   if (p === '/api/libraries' && req.method === 'POST') {
@@ -2036,6 +2045,11 @@ async function main() {
   if (listas.activo) { console.log(`Pedidos de música -> TicoVibes Listas en ${config.listasUrl} (solo agrega a las listas).`); listas.start(); }
   if (!library.libraries.length) console.log('Aún no hay bibliotecas: créalas desde la pantalla "Bibliotecas" en el navegador.');
   await library.scan();
+  if (config.vigilar) {
+    vigilante.start()
+      .then(() => console.log(`Bibliotecas: lo nuevo entra solo (revisa al momento y cada ${config.vigilarMinutos} min; escanea tras 2 min sin cambios).`))
+      .catch((err) => console.error('[vigilar]', err));
+  }
   karaoke.start(library); // separa solo lo que alguien pide con el micrófono
   console.log(`Karaoke: ${karaoke.available ? 'Demucs listo' : 'no instalado (scripts\\windows\\instalar-karaoke.ps1)'}.`);
   snapshotDisks();

@@ -428,6 +428,7 @@ class Library {
     this.scanning = null;
     this.status = { scanning: false, library: null };
     this.onScanned = null; // gancho para leer etiquetas después de escanear
+    this.onScanStart = null; // gancho con los ids que se van a escanear (lo usa src/vigilar.js)
   }
 
   setLibraries(libraries) {
@@ -448,6 +449,11 @@ class Library {
       const started = Date.now();
       const out = { items: [], shows: new Map() };
       const targets = this.libraries.filter((l) => !onlyId || l.id === onlyId);
+      if (this.onScanStart) {
+        // Se espera: así la firma de las carpetas queda tomada antes de leerlas, y lo que llegue durante
+        // el escaneo se nota en la próxima revisión.
+        try { await this.onScanStart(targets.map((l) => l.id)); } catch (err) { console.error('[biblioteca]', err); }
+      }
       this.status.scanning = true;
       for (const lib of targets) {
         this.status.library = lib.name;

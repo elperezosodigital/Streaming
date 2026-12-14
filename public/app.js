@@ -2332,6 +2332,13 @@ async function renderLibraries(main) {
     el('button', { title: 'Copia de la configuración, usuarios y progreso cada noche', onclick: () => { location.hash = '#/respaldos'; } }, 'Respaldos'),
     el('span', { class: 'scan-status' }, statusText)));
   if (data.relocation) main.append(relocationNotice(data.relocation));
+  if (data.vigilar && data.vigilar.active && data.libraries.length) {
+    const last = data.vigilar.lastAuto;
+    main.append(el('p', { class: 'card-sub' },
+      'Lo nuevo entra solo: cuando copias, borras o renombras algo en estas carpetas, TicoVibes escanea esa biblioteca ',
+      'unos minutos después (cuando termina de copiarse). El botón Escanear sigue sirviendo para hacerlo ya.',
+      last ? ` Último escaneo automático: ${last.library}, ${new Date(last.at).toLocaleString('es-CR')}.` : ''));
+  }
 
   const grid = el('div', { class: 'libs' });
   for (const lib of data.libraries) {
