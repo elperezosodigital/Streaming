@@ -24,7 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.composed
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -46,6 +48,21 @@ import cr.ticovibes.app.data.Show
  * Inicio junta películas y series (cada una con su etiqueta); Series y Películas muestran solo lo suyo
  * con un filtro de género. Música tiene Escuchar ahora y Mi biblioteca; En vivo junta la TV y la radio.
  */
+
+/**
+ * Adónde baja el control desde la barra de arriba. En Inicio, Series y Películas el contenido empieza
+ * detrás de la barra (la portada llega hasta arriba), así que Compose no lo ve "debajo" y la flecha
+ * abajo no hacía nada. La pantalla de abajo marca su primer botón con [tvEntry] y la barra baja ahí.
+ */
+class TvEntry {
+    val requester = FocusRequester()
+    var count by mutableIntStateOf(0)
+}
+
+fun Modifier.tvEntry(e: TvEntry?): Modifier = if (e == null) this else this.then(composed {
+    DisposableEffect(e) { e.count++; onDispose { e.count-- } }
+    Modifier.focusRequester(e.requester)
+})
 
 enum class TvTab(val label: String) { Buscar(""), Inicio("Inicio"), Series("Series"), Peliculas("Películas"), EnVivo("En vivo"), Musica("Música"), MiLista("Mi lista"), Perfil("") }
 
@@ -115,6 +132,9 @@ fun TvHome(
     var explore by remember { mutableStateOf<Api.Explore?>(null) }
     LaunchedEffect(api.baseUrl, api.authHeader) { explore = runCatching { api.explore() }.getOrNull() }
     val first = remember { FocusRequester() }
+    val entry = remember { TvEntry() }
+    // Flecha abajo desde la barra: al primer botón de la pantalla (si lo marcó) o lo normal.
+    val toContent = Modifier.focusProperties { down = if (entry.count > 0) entry.requester else FocusRequester.Default }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     var verJuntos by remember { mutableStateOf(false) }
     if (verJuntos) VerJuntosDialog { verJuntos = false }
@@ -137,7 +157,7 @@ fun TvHome(
                 tab == TvTab.MiLista -> MyListGrid(lib, myList, api, prefs, nav, toggleList)
                 tab == TvTab.Buscar -> TvSearch(library, lib, api, prefs, nav, myList, toggleList)
                 else -> Browse(lib, if (tab == TvTab.Series) true else if (tab == TvTab.Peliculas) false else null,
-                    api, prefs, refreshTick, nav, explore, myList, toggleList)
+                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry)
             }
         }
         // Barra de arriba (encima de la portada), como en Netflix.
@@ -150,6 +170,7 @@ fun TvHome(
                     val on = t == tab
                     Row(
                         (if (t == TvTab.Inicio) Modifier.focusRequester(first) else Modifier)
+                            .then(toContent)
                             .padding(horizontal = 2.dp)
                             .tvFocusable(RoundedCornerShape(6.dp), grow = 1.05f) { tab = t }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -165,13 +186,13 @@ fun TvHome(
                 Spacer(Modifier.weight(1f))
                 // Ver juntos: unirse con el código (o a una sesión abierta) a lo que otra persona está viendo.
                 val together = cr.ticovibes.app.VerJuntos.code != null
-                Row(Modifier.padding(end = 10.dp).tvFocusable(RoundedCornerShape(6.dp), grow = 1.05f) { verJuntos = true }
+                Row(Modifier.padding(end = 10.dp).then(toContent).tvFocusable(RoundedCornerShape(6.dp), grow = 1.05f) { verJuntos = true }
                     .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (together) Icons.Filled.Groups else Icons.Filled.Group, null, tint = if (together) CR.Rojo else CR.Texto2)
                     Spacer(Modifier.width(6.dp))
                     Text("Ver juntos", fontSize = 17.sp, color = if (together) CR.Blanco else CR.Texto2)
                 }
-                Box(Modifier.tvFocusable(RoundedCornerShape(24.dp)) { tab = TvTab.Perfil }.padding(3.dp)) { Avatar(me, api, 36.dp) }
+                Box(Modifier.then(toContent).tvFocusable(RoundedCornerShape(24.dp)) { tab = TvTab.Perfil }.padding(3.dp)) { Avatar(me, api, 36.dp) }
             }
         }
     }
@@ -181,7 +202,7 @@ fun TvHome(
 
 @Composable
 private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, explore: Api.Explore?,
-                   myList: List<String>, toggleList: (Title) -> Unit) {
+                   myList: List<String>, toggleList: (Title) -> Unit, entry: TvEntry? = null) {
     val all = remember(lib, which) { titlesOf(lib, which) }
     var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
     val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
@@ -196,9 +217,12 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         val it = lib.byId(id) ?: return null
         return if (it.isEpisode) byKey["s:" + it.seriesKey] else byKey["m:" + it.id]
     }
-    val genreBar: @Composable () -> Unit = {
+    // mark: en la cuadrícula de un género, el género elegido es adonde baja la barra de arriba.
+    val genreBar: @Composable (Boolean) -> Unit = { mark ->
         if (which != null && genres.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
-            (listOf<String?>(null) + genres).forEach { g -> UnderlineTab(g ?: "Todos", g == genre) { genre = g } }
+            (listOf<String?>(null) + genres).forEach { g ->
+                UnderlineTab(g ?: "Todos", g == genre, modifier = if (mark && g == genre) Modifier.tvEntry(entry) else Modifier) { genre = g }
+            }
         }
     }
     // Un género elegido: todos los de ese género en una cuadrícula.
@@ -209,7 +233,7 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 Column {
                     Text("${if (which == true) "Series" else "Películas"}: $g", fontSize = 30.sp, fontWeight = FontWeight.Black)
-                    genreBar()
+                    genreBar(true)
                 }
             }
             items(list.size) { i -> NfCard(list[i], api, nav, grow = false) }
@@ -237,7 +261,7 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     // Columnas de la cuadrícula A-Z: tarjetas de unos 300 dp, como en Mi lista.
     val azCols = ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 48) / 300).coerceIn(2, 6)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
-        item { Hero(hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, genreBar) }
+        item { Hero(hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry) }
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
             items(continuing, key = { "c" + it.id }) { item ->
                 val t = titleOfItem(item.id) ?: return@items
@@ -311,12 +335,13 @@ private fun LazyListScope.top10(list: List<Title>, title: String, api: Api, nav:
 
 /** Portada grande: imagen de fondo, tipo, título, datos y los botones Reproducir, Más información y Mi lista. */
 @Composable
-private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit) {
+private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?) {
     val openTrailer = rememberTrailerOpener(api)
     val trailer = TrailerRef.of(t)
     Box(Modifier.fillMaxWidth().height(430.dp)) {
         Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
-        HeroTrailer(t, api, Modifier.fillMaxSize())
+        // En la tele el botón del sonido va abajo a la derecha: arriba quedaba escondido detrás de la barra y se robaba el foco.
+        HeroTrailer(t, api, Modifier.fillMaxSize(), muteAlign = Alignment.BottomEnd)
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.6f to Color.Transparent)))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to CR.AzulNoche)))
         Box(Modifier.padding(start = 20.dp, top = 76.dp)) { genreBar() }
@@ -335,7 +360,7 @@ private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, on
                     resume -> "Seguir viendo"
                     else -> "Reproducir"
                 }
-                TvButton(label.trim(), Icons.Filled.PlayArrow) { nav.play(q, i, true) }
+                TvButton(label.trim(), Icons.Filled.PlayArrow, modifier = Modifier.tvEntry(entry)) { nav.play(q, i, true) }
                 Spacer(Modifier.width(12.dp))
                 TvButton("Más información", Icons.Filled.Info, primary = false) { t.open(nav) }
                 Spacer(Modifier.width(12.dp))
