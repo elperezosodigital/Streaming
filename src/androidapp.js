@@ -1,5 +1,5 @@
 'use strict';
-// App de Android/Fire TV: el servidor mismo revisa GitHub cada hora y, si hay una versión nueva, baja el APK a
+// App de Android/Fire TV: el servidor mismo revisa GitHub cada minuto (pedido de Hernan, 2026-12-14) y, si hay una versión nueva, baja el APK a
 // data/apps/android/. Así el botón «Buscar actualización» de la app nunca se queda con una copia vieja aunque
 // la actualización de Windows (actualizar.ps1) no llegue a correr.
 const fs = require('fs');
@@ -40,16 +40,19 @@ class AndroidApp {
       fs.writeFileSync(tmp, buf);
       fs.renameSync(tmp, path.join(this.dir, 'TicoVibes.apk'));
       fs.writeFileSync(path.join(this.dir, 'version.json'), JSON.stringify({ versionCode: code, versionName: String(nueva.versionName || '') }));
+      this.lastError = null;
       this.log(`[android] App Android actualizada a ${nueva.versionName || ''} (${code})`);
       return true;
     } catch (e) {
       try { fs.unlinkSync(tmp); } catch {}
-      this.log(`[android] No se pudo revisar la app de Android: ${e.message}`);
+      // Revisa cada minuto: el mismo error solo se anota una vez para no llenar el registro.
+      if (e.message !== this.lastError) this.log(`[android] No se pudo revisar la app de Android: ${e.message}`);
+      this.lastError = e.message;
       return false;
     } finally { this.busy = false; }
   }
 
-  start(every = 3600 * 1000) {
+  start(every = 60 * 1000) {
     setTimeout(() => this.check(), 30 * 1000).unref();
     setInterval(() => this.check(), every).unref();
   }

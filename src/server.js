@@ -525,7 +525,7 @@ async function handlePublic(req, res, url, publicMode = false) {
     res.setHeader('Cache-Control', 'no-store');
     return sendJSON(res, 200, { ok: true, boot: BOOT_ID, maintenance: maintenance.until > Date.now() }), true;
   }
-  // App de Android/Fire TV: la versión más nueva publicada en data/apps/android/ (el servidor la baja de GitHub cada hora).
+  // App de Android/Fire TV: la versión más nueva publicada en data/apps/android/ (el servidor la baja de GitHub cada minuto).
   if (p === '/api/app/android' && req.method === 'GET') {
     const info = androidApp();
     return info ? sendJSON(res, 200, info) : sendJSON(res, 404, { error: 'No hay versión publicada' }), true;
@@ -2042,7 +2042,7 @@ async function main() {
   // Discos: primera revisión al minuto de arrancar y después cada hora.
   setTimeout(revisarDiscos, 60000).unref();
   setInterval(revisarDiscos, 3600 * 1000).unref();
-  androidUpdates.start(); // App de Android: revisa GitHub cada hora y baja la versión nueva
+  androidUpdates.start(); // App de Android: revisa GitHub cada minuto y baja la versión nueva
   respaldo.start(); // respaldo de la configuración una vez al día (3 a. m. por defecto)
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
 
