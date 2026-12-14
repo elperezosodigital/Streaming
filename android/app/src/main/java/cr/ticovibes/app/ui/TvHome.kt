@@ -32,6 +32,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.composed
@@ -158,9 +159,27 @@ fun TvHome(
     if (verJuntos) VerJuntosDialog { verJuntos = false }
     val me = cr.ticovibes.app.data.UserProfile(prefs.userId, prefs.userName, null, null, prefs.isAdmin, false, prefs.avatar.ifBlank { null })
 
-    Box(Modifier.fillMaxSize()) {
+    val heroTab = tab == TvTab.Inicio || tab == TvTab.Series || tab == TvTab.Peliculas
+    // Sin tocar el control 5 segundos en la portada: se esconden letras, botones y barra para ver el tráiler.
+    // Cualquier botón lo vuelve a mostrar (ese primer botón solo despierta la pantalla, no hace nada más).
+    var lastKey by remember { mutableLongStateOf(0L) }
+    var idle by remember { mutableStateOf(false) }
+    var atTop by remember { mutableStateOf(true) }
+    LaunchedEffect(lastKey, tab) { idle = false; kotlinx.coroutines.delay(5_000); idle = true }
+    val hide = idle && heroTab && atTop && !verJuntos
+    val chromeAnim by androidx.compose.animation.core.animateFloatAsState(if (hide) 0f else 1f,
+        androidx.compose.animation.core.tween(if (hide) 900 else 200), label = "letras")
+    val chrome = { chromeAnim }
+    var swallowUp by remember { mutableStateOf(false) }
+
+    Box(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+        when (e.type) {
+            KeyEventType.KeyDown -> { val wake = hide || chromeAnim < 0.5f; lastKey = System.nanoTime(); if (wake) swallowUp = true; wake }
+            KeyEventType.KeyUp -> if (swallowUp) { swallowUp = false; true } else false
+            else -> false
+        }
+    }) {
         val lib = videoLib ?: library
-        val heroTab = tab == TvTab.Inicio || tab == TvTab.Series || tab == TvTab.Peliculas
         Box(Modifier.fillMaxSize().padding(top = if (heroTab) 0.dp else 76.dp)) {
             when {
                 tab == TvTab.Perfil -> Box(Modifier.padding(horizontal = 24.dp)) { settings() }
@@ -175,11 +194,11 @@ fun TvHome(
                 tab == TvTab.MiLista -> MyListGrid(lib, myList, api, prefs, nav, toggleList)
                 tab == TvTab.Buscar -> TvSearch(library, lib, api, prefs, nav, myList, toggleList, tabFocus)
                 else -> Browse(lib, if (tab == TvTab.Series) true else if (tab == TvTab.Peliculas) false else null,
-                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry, tabFocus, barTick)
+                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry, tabFocus, barTick, chrome) { atTop = it }
             }
         }
         // Barra de arriba (encima de la portada), como en Netflix.
-        Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to CR.AzulNoche, 0.6f to CR.AzulNoche.copy(alpha = 0.8f), 1f to Color.Transparent))) {
+        Column(Modifier.fillMaxWidth().graphicsLayer { alpha = chrome() }.background(Brush.verticalGradient(0f to CR.AzulNoche, 0.6f to CR.AzulNoche.copy(alpha = 0.8f), 1f to Color.Transparent))) {
             offlineBar()
             // Al subir a la barra, la portada vuelve sola a su lugar (arriba del todo).
             Row(Modifier.fillMaxWidth().onFocusChanged { if (it.hasFocus) barTick++ }
@@ -224,7 +243,7 @@ fun TvHome(
 @Composable
 private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, explore: Api.Explore?,
                    myList: List<String>, toggleList: (Title) -> Unit, entry: TvEntry? = null,
-                   tabFocus: FocusRequester? = null, barTick: Int = 0) {
+                   tabFocus: FocusRequester? = null, barTick: Int = 0, chrome: () -> Float = { 1f }, onTop: (Boolean) -> Unit = {}) {
     val all = remember(lib, which) { titlesOf(lib, which) }
     var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
     val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
@@ -292,11 +311,16 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     val bgAlpha by remember { derivedStateOf {
         if (listState.firstVisibleItemIndex > 0) 0f else (1f - listState.firstVisibleItemScrollOffset / heroPx).coerceIn(0f, 1f)
     } }
-    HeroBackground(hero, api, Modifier.fillMaxSize().graphicsLayer { alpha = bgAlpha })
+    HeroBackground(hero, api, Modifier.fillMaxSize().graphicsLayer { alpha = bgAlpha }, chrome)
+    // Las letras solo se esconden si la portada está a la vista (no al estar más abajo en la lista).
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 200 }.collect { onTop(it) }
+    }
+    DisposableEffect(Unit) { onDispose { onTop(true) } }
     // Foco en la barra de arriba: la lista vuelve al principio (antes Reproducir quedaba a media pantalla).
     LaunchedEffect(barTick) { if (barTick > 0) listState.animateScrollToItem(0, 0) }
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
-        item { Hero({ scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null) }
+        item { Hero({ scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null, chrome) }
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
             items(continuing, key = { "c" + it.id }) { item ->
                 val t = titleOfItem(item.id) ?: return@items
@@ -373,7 +397,7 @@ private fun heroHeight() = (androidx.compose.ui.platform.LocalConfiguration.curr
 
 /** Fondo de la portada en pantalla completa: imagen, tráiler sin sonido ni subtítulos (agrandado para quitar barras negras) y degradados. */
 @Composable
-private fun HeroBackground(t: Title, api: Api, modifier: Modifier) {
+private fun HeroBackground(t: Title, api: Api, modifier: Modifier, chrome: () -> Float = { 1f }) {
     // En el Fire TV el video de YouTube dentro de una WebView no se dibuja bien (salía en una franja o negro):
     // de fondo va la imagen con un acercamiento lento, y solo los tráileres propios (archivo) se reproducen.
     // El de YouTube se ve con el botón «Tráiler».
@@ -384,15 +408,16 @@ private fun HeroBackground(t: Title, api: Api, modifier: Modifier) {
         Poster(t.name, t.image(api), api, Modifier.fillMaxSize().graphicsLayer { scaleX = s; scaleY = s })
         HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false, youtube = false)
         // Degradado oscuro desde la izquierda y desde abajo para leer el título, la descripción y los botones.
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.45f to CR.AzulNoche.copy(alpha = 0.55f), 0.75f to Color.Transparent)))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 0.86f to CR.AzulNoche.copy(alpha = 0.85f), 1f to CR.AzulNoche)))
+        // Los degradados se van con las letras cuando no se toca el control.
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = chrome() }.background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.45f to CR.AzulNoche.copy(alpha = 0.55f), 0.75f to Color.Transparent)))
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = chrome() }.background(Brush.verticalGradient(0.35f to Color.Transparent, 0.86f to CR.AzulNoche.copy(alpha = 0.85f), 1f to CR.AzulNoche)))
     }
 }
 
 /** Portada grande: imagen de fondo, tipo, título, datos y los botones Reproducir, Más información y Mi lista. */
 @Composable
 private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?,
-                 tabFocus: FocusRequester? = null, genreFocus: FocusRequester? = null) {
+                 tabFocus: FocusRequester? = null, genreFocus: FocusRequester? = null, chrome: () -> Float = { 1f }) {
     val openTrailer = rememberTrailerOpener(api)
     val trailer = TrailerRef.of(t)
     // Flecha arriba en la portada: de los botones al género elegido (Series/Películas) o directo a la pestaña
@@ -400,7 +425,7 @@ private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav
     // Casi toda la pantalla (como Netflix): «Continuar viendo» asoma abajo. La imagen y el tráiler van en
     // HeroBackground, detrás de la lista; aquí solo los textos y botones.
     // Al pararse en un botón de la portada, la lista vuelve arriba para que se vea entera.
-    Box(Modifier.fillMaxWidth().height(heroHeight()).upTo(tabFocus).onFocusChanged { if (it.hasFocus) onFocus() }) {
+    Box(Modifier.fillMaxWidth().height(heroHeight()).upTo(tabFocus).onFocusChanged { if (it.hasFocus) onFocus() }.graphicsLayer { alpha = chrome() }) {
         Box(Modifier.padding(start = 20.dp, top = 76.dp)) { genreBar() }
         // El texto va a 620 dp de ancho, pero la fila de botones puede ser más ancha (si no, «Tráiler» se partía en dos).
         Column(Modifier.align(Alignment.BottomStart).padding(start = 40.dp, bottom = 28.dp).widthIn(max = 1100.dp)) {

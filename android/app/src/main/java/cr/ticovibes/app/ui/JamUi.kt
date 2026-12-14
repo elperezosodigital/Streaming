@@ -78,7 +78,7 @@ fun JamDialog(onClose: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(codeText, { v -> codeText = v.filter { it.isDigit() }.take(4) }, singleLine = true,
                             label = { Text("4 números") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            keyboardActions = closeKeyboard(), modifier = Modifier.weight(1f))
+                            keyboardActions = closeKeyboard(), modifier = Modifier.weight(1f).tvTypeOnClick())
                         Spacer(Modifier.width(8.dp))
                         TextButton({ Jam.join(ctx, codeText) }, enabled = codeText.length == 4) { Text("Unirse") }
                     }
@@ -145,7 +145,7 @@ fun VerJuntosDialog(onClose: () -> Unit) {
                         if (codeText.length == 4) join(codeText)
                     }, singleLine = true,
                         label = { Text("4 números") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        keyboardActions = closeKeyboard { if (codeText.length == 4) join(codeText) }, modifier = Modifier.fillMaxWidth())
+                        keyboardActions = closeKeyboard { if (codeText.length == 4) join(codeText) }, modifier = Modifier.fillMaxWidth().tvTypeOnClick())
                     if (joining) Text("Uniéndose…", color = CR.Texto2)
                     else if (codeText.length == 4) TvButton("Unirse", Icons.Filled.Groups, modifier = Modifier.fillMaxWidth()) { join(codeText) }
                 }
