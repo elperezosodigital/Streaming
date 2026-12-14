@@ -193,6 +193,8 @@ fun MediaItem.episodeLabel(): String? =
  */
 object BottomUi {
     var atBottom by mutableStateOf(false)
+    /** Fire TV: la pestaña de arriba es de música (Música, En vivo o Buscar). Solo ahí se ve el mini reproductor. */
+    var tvMusicTab by mutableStateOf(false)
 
     val scrollWatch = object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
         override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {

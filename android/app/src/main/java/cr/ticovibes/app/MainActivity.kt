@@ -195,7 +195,11 @@ class MainActivity : ComponentActivity() {
                             val lift = if (!isTv && stack.last() == Screen.Home) 78.dp else 0.dp
                             // Al llegar al fondo de la página se esconde (y la barra también), para no tapar lo último.
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = isTv || !BottomUi.atBottom,
+                                // Fire TV: el mini reproductor no tapa Inicio, Series, Películas ni Mi lista (no se podía quitar);
+                                // sale en Música, En vivo, Buscar y las pantallas de álbum, artista y playlist.
+                                visible = if (isTv) stack.last().let { s ->
+                                    s is Screen.Album || s is Screen.Artist || s is Screen.Playlist || (s == Screen.Home && BottomUi.tvMusicTab)
+                                } else !BottomUi.atBottom,
                                 enter = androidx.compose.animation.slideInVertically { it * 2 },
                                 exit = androidx.compose.animation.slideOutVertically { it * 2 },
                                 modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter),

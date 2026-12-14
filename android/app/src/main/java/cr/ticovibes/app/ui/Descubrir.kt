@@ -169,7 +169,7 @@ fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Un
  * Al terminar vuelve la imagen. Botón para el sonido arriba a la derecha.
  */
 @Composable
-fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier) {
+fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Alignment = Alignment.TopEnd) {
     val ref = remember(t.key) { TrailerRef.of(t) } ?: return
     if (Route.away) return
     var playing by remember(t.key) { mutableStateOf(false) }
@@ -183,7 +183,8 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier) {
     if (!ref.local) { YouTubeMuted(ref.youtube ?: return, modifier); return }
     Box(modifier) {
         TrailerVideo(api.trailerUrl(ref.id), muted, controls = false, onEnd = { playing = false }, modifier = Modifier.fillMaxSize())
-        Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
+        val pad = if (muteAlign == Alignment.TopEnd) Modifier.padding(12.dp) else Modifier.padding(end = 40.dp, bottom = 32.dp)
+        Box(Modifier.align(muteAlign).then(pad).size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
             .tvFocusable(CircleShape) { muted = !muted }, contentAlignment = Alignment.Center) {
             Icon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp, if (muted) "Activar sonido" else "Silenciar", tint = Color.White, modifier = Modifier.size(20.dp))
         }
