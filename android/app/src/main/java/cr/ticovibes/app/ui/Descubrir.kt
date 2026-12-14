@@ -12,6 +12,8 @@ import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -179,7 +181,8 @@ fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Un
  * Al terminar vuelve la imagen. Botón para el sonido arriba a la derecha.
  */
 @Composable
-fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Alignment = Alignment.TopEnd) {
+fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Alignment = Alignment.TopEnd,
+                zoom: Float = 1f, muteButton: Boolean = true) {
     val ref = remember(t.key) { TrailerRef.of(t) } ?: return
     if (Route.away) return
     var playing by remember(t.key) { mutableStateOf(false) }
@@ -190,9 +193,11 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
         if (!ref.local) { delay(150_000); playing = false }
     }
     if (!playing) return
-    if (!ref.local) { YouTubeMuted(ref.youtube ?: return, modifier); return }
-    Box(modifier) {
-        TrailerVideo(api.trailerUrl(ref.id), muted, controls = false, onEnd = { playing = false }, modifier = Modifier.fillMaxSize())
+    if (!ref.local) { YouTubeMuted(ref.youtube ?: return, modifier, zoom); return }
+    Box(modifier.clipToBounds()) {
+        TrailerVideo(api.trailerUrl(ref.id), muted, controls = false, onEnd = { playing = false },
+            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom })
+        if (!muteButton) return@Box
         val pad = if (muteAlign == Alignment.TopEnd) Modifier.padding(12.dp) else Modifier.padding(end = 40.dp, bottom = 32.dp)
         Box(Modifier.align(muteAlign).then(pad).size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
             .tvFocusable(CircleShape) { muted = !muted }, contentAlignment = Alignment.Center) {
@@ -206,13 +211,26 @@ private fun ytId(k: String) = k.filter { it.isLetterOrDigit() || it == '-' || it
 /** Tráiler de YouTube sin sonido ni controles en la portada, llenando el recuadro. No toma el foco del control. */
 @android.annotation.SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun YouTubeMuted(key: String, modifier: Modifier) {
-    val html = remember(key) {
+private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
+    // Tamaño calculado con JavaScript (no con vh, que en la WebView de la tele salía mal): el video cubre todo
+    // el recuadro (como object-fit: cover), agrandado [zoom] veces para cortar barras negras.
+    // Sin subtítulos (cc_load_policy=0 y se quita el módulo de subtítulos) y sin sonido.
+    val html = remember(key, zoom) {
         """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
-        iframe{border:0;position:absolute;top:50%;left:50%;width:max(100vw,177.78vh);height:max(100vh,56.25vw);transform:translate(-50%,-50%)}</style>
-        </head><body><iframe src="https://www.youtube.com/embed/${ytId(key)}?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3"
-        allow="autoplay; encrypted-media"></iframe></body></html>"""
+        <style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
+        #w{position:absolute;top:0;left:0;right:0;bottom:0;overflow:hidden}
+        iframe{border:0;position:absolute;top:50%;left:50%;pointer-events:none;transform:translate(-50%,-50%) scale($zoom)}</style>
+        </head><body><div id="w"><iframe id="f" src="https://www.youtube.com/embed/${ytId(key)}?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&hl=es&enablejsapi=1&disablekb=1&fs=0"
+        allow="autoplay; encrypted-media"></iframe></div>
+        <script>
+        var f=document.getElementById('f');
+        function fit(){var W=window.innerWidth,H=window.innerHeight,w=W,h=W*9/16;if(h<H){h=H;w=H*16/9}f.style.width=w+'px';f.style.height=h+'px'}
+        window.addEventListener('resize',fit);fit();
+        var n=0,t=setInterval(function(){fit();try{
+          f.contentWindow.postMessage(JSON.stringify({event:'command',func:'unloadModule',args:['captions']}),'*');
+          f.contentWindow.postMessage(JSON.stringify({event:'command',func:'mute',args:[]}),'*');
+        }catch(e){} if(++n>30)clearInterval(t)},1000);
+        </script></body></html>"""
     }
     AndroidView({ c ->
         android.webkit.WebView(c).apply {

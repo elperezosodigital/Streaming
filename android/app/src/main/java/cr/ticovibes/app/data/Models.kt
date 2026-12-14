@@ -45,6 +45,7 @@ data class MediaItem(
     /** Películas: edad recomendada, tráiler (archivo propio o YouTube), reparto y director. */
     val age: Int? = null,
     val trailerKey: String? = null,
+    val tagline: String? = null,
     val trailerExt: String? = null,
     val cast: List<String> = emptyList(),
     val director: String? = null,
@@ -147,6 +148,7 @@ data class MediaItem(
                 audioLang = o.optStringOrNull("audioLang"),
                 age = o.optIntOrNull("age"),
                 trailerKey = o.optStringOrNull("trailerKey"),
+                tagline = o.optStringOrNull("tagline"),
                 trailerExt = o.optStringOrNull("trailerExt"),
                 cast = o.strings("cast"),
                 director = o.optStringOrNull("director"),
@@ -169,6 +171,7 @@ data class Show(
     val backdrop: String? = null,
     val age: Int? = null,
     val trailerKey: String? = null,
+    val tagline: String? = null,
     val cast: List<String> = emptyList(),
 )
 
@@ -205,6 +208,7 @@ data class Library(
                     backdrop = info?.optStringOrNull("backdrop"),
                     age = info?.optIntOrNull("age"),
                     trailerKey = info?.optStringOrNull("trailerKey"),
+                    tagline = info?.optStringOrNull("tagline"),
                     cast = info?.strings("cast") ?: emptyList(),
                 )
             }

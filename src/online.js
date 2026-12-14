@@ -100,7 +100,8 @@ class Online {
     if (!e) return false;
     if (e.notFound) return Date.now() - e.fetchedAt < RETRY_MISSES_AFTER;
     // x: 2 = también trae edad recomendada, tráiler, reparto y recomendaciones (lo de antes se vuelve a pedir una vez).
-    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 2)) return false;
+    // x: 3 = también el lema (tagline) en el idioma de los metadatos (2026-12-14, portada de la tele).
+    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 3)) return false;
     return true;
   }
 
@@ -116,7 +117,8 @@ class Online {
     const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations',
       include_video_language: 'es,en,null' }).catch(() => hit);
     this.store.set(key, {
-      x: 2,
+      x: 3,
+      tagline: (details.tagline || '').trim() || null, // TMDB lo deja vacío si no hay traducción: entonces no se muestra
       ...extras(details, 'movie'),
       tmdbId: hit.id,
       title: details.title || hit.title,
@@ -150,7 +152,8 @@ class Online {
         };
       }
       this.store.set(key, {
-        x: 2,
+        x: 3,
+        tagline: (details.tagline || '').trim() || null,
         ...extras(details, 'tv'),
         tmdbId: hit.id,
         name: details.name || hit.name,
@@ -312,6 +315,7 @@ class Online {
         it.tmdbId = m.tmdbId;
         if (m.age != null) it.age = m.age; // edad recomendada (perfil infantil); si no, la del .nfo
         it.trailerKey = m.trailer || undefined; // tráiler en YouTube
+        it.tagline = m.tagline || undefined;
         it.cast = m.cast && m.cast.length ? m.cast : undefined;
         it.director = m.director || undefined;
         it.tmdbRecs = m.recs; // privado: para «Porque viste…»
@@ -339,6 +343,7 @@ class Online {
       sh.tmdbId = m.tmdbId;
       if (m.age != null) sh.age = m.age;
       sh.trailerKey = m.trailer || undefined;
+      sh.tagline = m.tagline || undefined;
       sh.cast = m.cast && m.cast.length ? m.cast : undefined;
       sh.tmdbRecs = m.recs;
       sh.onlineSeasonImages = Object.fromEntries(Object.entries(m.seasons || {}).filter(([, s]) => s.poster).map(([n, s]) => [n, s.poster]));
