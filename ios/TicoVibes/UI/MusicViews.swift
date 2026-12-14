@@ -199,6 +199,10 @@ struct ArtistsView: View {
 
 struct ArtistView: View {
     let name: String
+    // Los álbumes se abren con estado propio, no con NavigationLink(value:). Cuando esta página se abre desde el
+    // buscador (navigationDestination(item:)), un enlace por valor encima la mezcla con la pila: iOS sacaba el
+    // álbum recién abierto o dejaba otro arriba (video de Hernan 2026-12-14, DJ Kendo → INFINITO VOL.02).
+    @State private var openAlbum: Album?
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
@@ -212,10 +216,11 @@ struct ArtistView: View {
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                 }
                 .padding(.horizontal)
-                AlbumGrid(albums: albums)
+                AlbumGrid(albums: albums, onTap: { openAlbum = $0 })
             }
             .padding(.top)
         }
+        .navigationDestination(item: $openAlbum) { AlbumView(album: $0) }
         .navigationTitle(name)
         .ticoScreen()
     }
@@ -284,6 +289,8 @@ struct SongRow: View {
 
 struct AlbumView: View {
     let album: Album
+    // Igual que en ArtistView: el artista se abre con estado propio para no mezclar con enlaces por valor.
+    @State private var openArtist: ArtistRef?
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
@@ -296,9 +303,10 @@ struct AlbumView: View {
                     .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
                     .padding(.top, 8).padding(.bottom, 10)
                 Text(album.title).font(.title2.weight(.bold)).foregroundStyle(pal.fg).multilineTextAlignment(.center)
-                NavigationLink(value: ArtistRef(name: album.artist)) {
+                Button { openArtist = ArtistRef(name: album.artist) } label: {
                     Text(album.artist).font(.title3).foregroundStyle(pal.accent)
                 }
+                .buttonStyle(.plain)
                 Text([album.year.map(String.init), "\(album.tracks.count) canciones", durationText(album.totalSeconds)]
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(pal.muted)
@@ -341,6 +349,7 @@ struct AlbumView: View {
             .padding(.bottom, 20)
         }
         .hidesMiniPlayerAtBottom()
+        .navigationDestination(item: $openArtist) { ArtistView(name: $0.name) }
         .navigationBarTitleDisplayMode(.inline)
         .ticoScreen()
     }
