@@ -133,6 +133,7 @@ fun TvHome(
     LaunchedEffect(api.baseUrl, api.authHeader) { explore = runCatching { api.explore() }.getOrNull() }
     val first = remember { FocusRequester() }
     val entry = remember { TvEntry() }
+    val tabFocus = remember { FocusRequester() } // la pestaña elegida, para volver a subir a ella
     // Flecha abajo desde la barra: al primer botón de la pantalla (si lo marcó) o lo normal.
     val toContent = Modifier.focusProperties { down = if (entry.count > 0) entry.requester else FocusRequester.Default }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
@@ -155,7 +156,7 @@ fun TvHome(
                     TvButton("Reintentar", Icons.Filled.Refresh, onClick = onReload)
                 }
                 tab == TvTab.MiLista -> MyListGrid(lib, myList, api, prefs, nav, toggleList)
-                tab == TvTab.Buscar -> TvSearch(library, lib, api, prefs, nav, myList, toggleList)
+                tab == TvTab.Buscar -> TvSearch(library, lib, api, prefs, nav, myList, toggleList, tabFocus)
                 else -> Browse(lib, if (tab == TvTab.Series) true else if (tab == TvTab.Peliculas) false else null,
                     api, prefs, refreshTick, nav, explore, myList, toggleList, entry)
             }
@@ -170,6 +171,7 @@ fun TvHome(
                     val on = t == tab
                     Row(
                         (if (t == TvTab.Inicio) Modifier.focusRequester(first) else Modifier)
+                            .then(if (on) Modifier.focusRequester(tabFocus) else Modifier)
                             .then(toContent)
                             .padding(horizontal = 2.dp)
                             .tvFocusable(RoundedCornerShape(6.dp), grow = 1.05f) { tab = t }
@@ -424,7 +426,8 @@ private fun MyListGrid(lib: Library, myList: List<String>, api: Api, prefs: Pref
 }
 
 @Composable
-private fun TvSearch(library: Library?, lib: Library, api: Api, prefs: Prefs, nav: Nav, myList: List<String>, toggle: (Title) -> Unit) {
+private fun TvSearch(library: Library?, lib: Library, api: Api, prefs: Prefs, nav: Nav, myList: List<String>, toggle: (Title) -> Unit,
+                     barFocus: FocusRequester) {
     var q by rememberSaveable { mutableStateOf("") }
     val n = q.trim().lowercase()
     val all = remember(lib) { titlesOf(lib, null) }
@@ -435,9 +438,23 @@ private fun TvSearch(library: Library?, lib: Library, api: Api, prefs: Prefs, na
         item {
             Column(Modifier.padding(horizontal = 30.dp)) {
                 Text("Buscar", fontSize = 30.sp, fontWeight = FontWeight.Black)
-                OutlinedTextField(q, { q = it }, placeholder = { Text("Películas, series, artistas, álbumes, canciones…") }, singleLine = true,
-                    keyboardActions = closeKeyboard(), leadingIcon = { Icon(Icons.Filled.Search, null) },
-                    shape = RoundedCornerShape(8.dp), modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(vertical = 8.dp))
+                // En la tele el cuadro de texto no toma el foco al pasar encima (abría el teclado solo y no dejaba
+                // volver a subir a la barra): es un botón que abre el teclado al apretar OK.
+                var editing by remember { mutableStateOf(false) }
+                val box = remember { FocusRequester() }
+                val field = remember { FocusRequester() }
+                val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                LaunchedEffect(editing) { if (editing) { runCatching { field.requestFocus() }; keyboard?.show() } }
+                BackHandler(enabled = editing) { editing = false; runCatching { box.requestFocus() } }
+                Box(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(vertical = 8.dp)
+                    .focusRequester(box).focusProperties { up = barFocus }
+                    .tvFocusable(RoundedCornerShape(8.dp), grow = 1.02f) { editing = true }) {
+                    OutlinedTextField(q, { q = it }, placeholder = { Text("Películas, series, artistas, álbumes, canciones…") }, singleLine = true,
+                        keyboardActions = closeKeyboard { editing = false }, leadingIcon = { Icon(Icons.Filled.Search, null) },
+                        shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()
+                            .focusProperties { canFocus = editing; up = barFocus }.focusRequester(field)
+                            .onFocusChanged { if (editing && !it.hasFocus) editing = false })
+                }
             }
         }
         if (n.isEmpty()) row("Lo más nuevo") { items(all.sortedByDescending { it.added }.take(12), key = { "x" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
