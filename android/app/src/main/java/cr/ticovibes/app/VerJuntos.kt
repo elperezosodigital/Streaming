@@ -55,8 +55,17 @@ object VerJuntos {
         val id = activity.jamItemId() ?: run { error = "Primero ponga a correr la película o el episodio."; return }
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { api().jamStart(listOf(id), 0, activity.jamPosition(), activity.jamPlaying(), "video") } }
-                .onSuccess { follow(it) }.onFailure { error = "No se pudo empezar: ${it.message}" }
+                .onSuccess { follow(it) }.onFailure { error = startError(it) }
         }
+    }
+
+    /** Por qué no se pudo empezar, en palabras claras (antes podía salir «null»). */
+    private fun startError(e: Throwable): String = when (e) {
+        is NotFoundException -> "El servidor no reconoce Ver juntos (código 404). Hay que actualizar TicoVibes en el servidor."
+        is cr.ticovibes.app.data.AuthException -> "Se venció la sesión en este aparato. Salga y vuelva a entrar con su usuario."
+        is java.net.SocketTimeoutException, is java.net.ConnectException, is java.net.UnknownHostException ->
+            "No se pudo conectar con el servidor (${e.javaClass.simpleName}). Revise la conexión."
+        else -> "No se pudo empezar: ${e.message ?: e.javaClass.simpleName}"
     }
 
     fun join(context: Context, code: String, done: () -> Unit = {}) {
