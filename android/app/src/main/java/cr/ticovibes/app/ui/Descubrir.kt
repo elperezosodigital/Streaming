@@ -70,8 +70,9 @@ object Descubrir {
 
 /** Filas del servidor para la lista de títulos que se ve (Inicio, Series o Películas). */
 internal fun recRows(byKey: Map<String, Title>): List<Pair<String, List<Title>>> =
-    Descubrir.recs.map { r -> r.title to r.titles.mapNotNull { (type, id) -> byKey[(if (type == "show") "s:" else "m:") + id] } }
-        .filter { it.second.size >= 3 }
+    // Sin repetidos (un título dos veces en la misma fila o dos filas con el mismo nombre hacen caer la lista).
+    Descubrir.recs.map { r -> r.title to r.titles.mapNotNull { (type, id) -> byKey[(if (type == "show") "s:" else "m:") + id] }.distinctBy { it.key } }
+        .filter { it.second.size >= 3 }.distinctBy { it.first }
 
 /** Edad recomendada para mostrar junto al año: «Todo público», «13+». */
 internal fun ageLabel(age: Int?): String? = age?.let { if (it == 0) "Todo público" else "$it+" }
@@ -182,7 +183,7 @@ fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Un
  */
 @Composable
 fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Alignment = Alignment.TopEnd,
-                zoom: Float = 1f, muteButton: Boolean = true) {
+                zoom: Float = 1f, muteButton: Boolean = true, youtube: Boolean = true) {
     val ref = remember(t.key) { TrailerRef.of(t) } ?: return
     if (Route.away) return
     var playing by remember(t.key) { mutableStateOf(false) }
@@ -193,7 +194,7 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
         if (!ref.local) { delay(150_000); playing = false }
     }
     if (!playing) return
-    if (!ref.local) { YouTubeMuted(ref.youtube ?: return, modifier, zoom); return }
+    if (!ref.local) { if (youtube) YouTubeMuted(ref.youtube ?: return, modifier, zoom); return }
     Box(modifier.clipToBounds()) {
         TrailerVideo(api.trailerUrl(ref.id), muted, controls = false, onEnd = { playing = false },
             modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom })
@@ -241,6 +242,11 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
             webViewClient = object : android.webkit.WebViewClient() {
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, url: String?): Boolean = true
+                // Si el proceso de la página se cae (pasa en algunas teles), que no se lleve la app entera.
+                @android.annotation.TargetApi(26)
+                override fun onRenderProcessGone(view: android.webkit.WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view); view?.destroy(); return true
+                }
             }
             isFocusable = false
             isFocusableInTouchMode = false

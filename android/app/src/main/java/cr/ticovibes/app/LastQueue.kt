@@ -126,6 +126,14 @@ class TicoMediaButtonReceiver : MediaButtonReceiver() {
 
 /** Solo guarda el contexto de la app para el receptor de los audífonos (que no recibe uno). */
 class TicoApp : Application() {
-    override fun onCreate() { super.onCreate(); context = applicationContext }
+    override fun onCreate() {
+        super.onCreate(); context = applicationContext
+        // Si la app se cae, guarda el error para mostrarlo al abrirla otra vez (en la tele no hay otra forma de verlo).
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching { java.io.File(filesDir, "ultimo-error.txt").writeText(android.util.Log.getStackTraceString(e).take(6000)) }
+            prev?.uncaughtException(t, e)
+        }
+    }
     companion object { @Volatile var context: Context? = null; private set }
 }
