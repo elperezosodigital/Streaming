@@ -17,6 +17,12 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -234,4 +240,32 @@ fun closeKeyboard(then: () -> Unit = {}): androidx.compose.foundation.text.Keybo
 fun hideIme(view: android.view.View) {
     val imm = view.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
     imm?.hideSoftInputFromWindow(view.windowToken, 0)
+}
+
+/**
+ * En la tele, un cuadro de texto NO abre el teclado al pasarle por encima con las flechas: queda marcado
+ * con borde y solo abre el teclado al apretar OK. Atrás o salir del cuadro lo vuelve a dejar así.
+ * En celulares y tabletas no cambia nada.
+ */
+fun Modifier.tvTypeOnClick(): Modifier = if (!Device.isTv) this else composed {
+    var editing by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val outer = remember { androidx.compose.ui.focus.FocusRequester() }
+    val inner = remember { androidx.compose.ui.focus.FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    LaunchedEffect(editing) { if (editing) { runCatching { inner.requestFocus() }; keyboard?.show() } }
+    androidx.activity.compose.BackHandler(enabled = editing) { editing = false; runCatching { outer.requestFocus() } }
+    this
+        .onFocusChanged { focused = it.isFocused }
+        .border(if (focused) 3.dp else 0.dp, if (focused) CR.Dorado else Color.Transparent, RoundedCornerShape(6.dp))
+        .then(Modifier.onKeyEvent { e ->
+            val ok = e.key == androidx.compose.ui.input.key.Key.DirectionCenter || e.key == androidx.compose.ui.input.key.Key.Enter ||
+                e.key == androidx.compose.ui.input.key.Key.NumPadEnter
+            if (!editing && ok && e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) { editing = true; true } else false
+        })
+        .focusRequester(outer)
+        .focusable()
+        .focusProperties { canFocus = editing }
+        .focusRequester(inner)
+        .onFocusChanged { if (editing && !it.hasFocus) editing = false }
 }

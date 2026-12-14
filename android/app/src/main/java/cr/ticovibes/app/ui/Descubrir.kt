@@ -138,7 +138,7 @@ fun rememberTrailerOpener(api: Api): (TrailerRef) -> Unit {
 
 /** Video del tráiler con ExoPlayer (se suelta al salir de la pantalla). */
 @Composable
-fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Unit, modifier: Modifier = Modifier) {
+fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Unit, modifier: Modifier = Modifier, zoom: Float = 1f) {
     val ctx = LocalContext.current
     val player = remember(url) {
         ExoPlayer.Builder(ctx).build().apply {
@@ -168,11 +168,23 @@ fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Un
             useController = true
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             isFocusable = true
-        } else (android.view.LayoutInflater.from(c).inflate(cr.ticovibes.app.R.layout.trailer_portada, null) as PlayerView).apply {
-            this.player = player
-            subtitleView?.visibility = android.view.View.GONE
-            isFocusable = false
-            descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        } else android.view.TextureView(c).also { tv ->
+            // Portada: TextureView simple con la escala calculada a mano (cubre todo el recuadro, centrado,
+            // agrandado [zoom]). Con PlayerView el video salía corrido y se veía solo la mitad en el Fire TV.
+            tv.isFocusable = false
+            fun fit() {
+                val vs = player.videoSize
+                val w = tv.width.toFloat(); val h = tv.height.toFloat()
+                if (vs.width == 0 || vs.height == 0 || w == 0f || h == 0f) return
+                val vw = vs.width * vs.pixelWidthHeightRatio; val vh = vs.height.toFloat()
+                val sc = maxOf(w / vw, h / vh) * zoom
+                tv.setTransform(android.graphics.Matrix().apply { setScale(vw * sc / w, vh * sc / h, w / 2f, h / 2f) })
+            }
+            tv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fit() }
+            player.addListener(object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { fit() }
+            })
+            player.setVideoTextureView(tv)
         }
     }, modifier)
 }
@@ -197,7 +209,7 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
     if (!ref.local) { if (youtube) YouTubeMuted(ref.youtube ?: return, modifier, zoom); return }
     Box(modifier.clipToBounds()) {
         TrailerVideo(api.trailerUrl(ref.id), muted, controls = false, onEnd = { playing = false },
-            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom })
+            modifier = Modifier.fillMaxSize(), zoom = zoom)
         if (!muteButton) return@Box
         val pad = if (muteAlign == Alignment.TopEnd) Modifier.padding(12.dp) else Modifier.padding(end = 40.dp, bottom = 32.dp)
         Box(Modifier.align(muteAlign).then(pad).size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
@@ -225,7 +237,8 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
         allow="autoplay; encrypted-media"></iframe></div>
         <script>
         var f=document.getElementById('f');
-        function fit(){var W=window.innerWidth,H=window.innerHeight,w=W,h=W*9/16;if(h<H){h=H;w=H*16/9}f.style.width=w+'px';f.style.height=h+'px'}
+        var NW=0,NH=0;function setSize(a,b){NW=a;NH=b;fit()}
+        function fit(){var W=NW||window.innerWidth,H=NH||window.innerHeight,w=W,h=W*9/16;if(h<H){h=H;w=H*16/9}f.style.width=w+'px';f.style.height=h+'px'}
         window.addEventListener('resize',fit);fit();
         var n=0,t=setInterval(function(){fit();try{
           f.contentWindow.postMessage(JSON.stringify({event:'command',func:'unloadModule',args:['captions']}),'*');
@@ -242,6 +255,7 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
             webViewClient = object : android.webkit.WebViewClient() {
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, url: String?): Boolean = true
+                override fun onPageFinished(view: android.webkit.WebView?, url: String?) { view?.let { pushSize(it) } }
                 // Si el proceso de la página se cae (pasa en algunas teles), que no se lleve la app entera.
                 @android.annotation.TargetApi(26)
                 override fun onRenderProcessGone(view: android.webkit.WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
@@ -251,11 +265,19 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
             isFocusable = false
             isFocusableInTouchMode = false
             isClickable = false
+            // Tamaño real de la vista al JavaScript (en algunas teles innerHeight sale en 0).
+            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> pushSize(v as android.webkit.WebView) }
             loadDataWithBaseURL("https://ticovibes.app/", html, "text/html", "utf-8", null)
         }
     }, modifier, onRelease = { it.loadUrl("about:blank"); it.destroy() })
     // Capa encima que no consume nada: así el toque no llega al video y lo recibe la portada.
     Box(modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
+}
+
+private fun pushSize(w: android.webkit.WebView) {
+    if (w.width <= 0 || w.height <= 0) return
+    val d = w.resources.displayMetrics.density
+    w.evaluateJavascript("setSize(${w.width / d},${w.height / d})", null)
 }
 
 /** Ícono del botón de tráiler. */

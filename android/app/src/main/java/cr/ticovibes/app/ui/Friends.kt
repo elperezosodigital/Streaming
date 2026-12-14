@@ -48,17 +48,17 @@ fun CompleteAccountDialog(me: UserProfile, api: Api, onDone: (UserProfile) -> Un
                 Spacer(Modifier.height(12.dp))
                 if (me.needsEmail) {
                     OutlinedTextField(email, { email = it.take(120) }, label = { Text("tu@correo.com") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth().tvTypeOnClick())
                 }
                 if (me.needsPin) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(pin, { pin = it.filter(Char::isDigit).take(12) }, label = { Text("PIN nuevo ($minPin números o más)") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth().tvTypeOnClick())
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(pin2, { pin2 = it.filter(Char::isDigit).take(12) }, label = { Text("Repite el PIN") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth())
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth().tvTypeOnClick())
                 }
                 error?.let { Spacer(Modifier.height(8.dp)); Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -113,7 +113,7 @@ fun FriendsSection(api: Api) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(email, { email = it.take(120) }, label = { Text("Correo de tu amigo") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), keyboardActions = closeKeyboard(), modifier = Modifier.weight(1f))
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), keyboardActions = closeKeyboard(), modifier = Modifier.weight(1f).tvTypeOnClick())
             Spacer(Modifier.width(10.dp))
             TvButton("Mandar", Icons.Filled.PersonAdd) { if (email.isNotBlank()) run { api.addFriend(email.trim()) } }
         }

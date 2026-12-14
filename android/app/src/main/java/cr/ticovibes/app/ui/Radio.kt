@@ -97,7 +97,7 @@ fun RadioTab(api: Api) {
         OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar emisora de radio") }, singleLine = true, keyboardActions = closeKeyboard(),
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
-            shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
+            shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).tvTypeOnClick())
         val c = country
         when {
             q.isNotBlank() -> {

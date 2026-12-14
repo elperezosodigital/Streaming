@@ -313,7 +313,7 @@ internal fun SettingsTab(
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(device, { device = it.take(40) }, label = { Text("Nombre de este aparato") }, singleLine = true, keyboardActions = closeKeyboard(),
-                modifier = Modifier.widthIn(max = 320.dp))
+                modifier = Modifier.widthIn(max = 320.dp).tvTypeOnClick())
             Spacer(Modifier.width(12.dp))
             TvButton(if (device.isBlank()) "Apagar" else "Guardar", Icons.Filled.RecordVoiceOver, primary = false) { onDeviceName(device.trim()) }
         }

@@ -82,7 +82,7 @@ fun ConnectScreen(prefs: Prefs, onServer: (ServerKind) -> Unit, onLegacyConnecte
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 keyboardActions = closeKeyboard { if (!legacy) connect() },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().tvTypeOnClick(),
             )
             Text(
                 "Es la IP de la computadora con Windows. Si no pones puerto se usa 8080.",
@@ -98,7 +98,7 @@ fun ConnectScreen(prefs: Prefs, onServer: (ServerKind) -> Unit, onLegacyConnecte
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     keyboardActions = closeKeyboard { connect() },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().tvTypeOnClick(),
                 )
                 Spacer(Modifier.height(14.dp))
             }
