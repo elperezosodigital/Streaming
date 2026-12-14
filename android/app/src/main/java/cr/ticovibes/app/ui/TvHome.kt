@@ -123,6 +123,7 @@ fun TvHome(
     settings: @Composable () -> Unit, music: @Composable () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(TvTab.Inicio) }
+    SideEffect { BottomUi.tvMusicTab = tab == TvTab.Musica || tab == TvTab.EnVivo || tab == TvTab.Buscar }
     BackHandler(enabled = tab != TvTab.Inicio) { tab = TvTab.Inicio }
     var myList by remember(prefs.userId) { mutableStateOf(prefs.myList) }
     val toggleList: (Title) -> Unit = { t ->
