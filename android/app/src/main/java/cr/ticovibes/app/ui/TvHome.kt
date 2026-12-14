@@ -46,6 +46,7 @@ import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Prefs
 import cr.ticovibes.app.data.Show
+import kotlinx.coroutines.launch
 
 /*
  * Fire TV con diseño tipo Netflix (2026-12-12, pedido de Hernan; solo en la tele, el celular sigue igual):
@@ -276,8 +277,10 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
 
     // Columnas de la cuadrícula A-Z: tarjetas de unos 300 dp, como en Mi lista.
     val azCols = ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 48) / 300).coerceIn(2, 6)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
-        item { Hero(hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
+        item { Hero({ scope.launch { listState.animateScrollToItem(0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null) }
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
             items(continuing, key = { "c" + it.id }) { item ->
                 val t = titleOfItem(item.id) ?: return@items
@@ -351,13 +354,16 @@ private fun LazyListScope.top10(list: List<Title>, title: String, api: Api, nav:
 
 /** Portada grande: imagen de fondo, tipo, título, datos y los botones Reproducir, Más información y Mi lista. */
 @Composable
-private fun Hero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?,
+private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?,
                  tabFocus: FocusRequester? = null, genreFocus: FocusRequester? = null) {
     val openTrailer = rememberTrailerOpener(api)
     val trailer = TrailerRef.of(t)
     // Flecha arriba en la portada: de los botones al género elegido (Series/Películas) o directo a la pestaña
     // de la barra; antes se perdía detrás de la barra y había que darle la vuelta por la derecha.
-    Box(Modifier.fillMaxWidth().height(430.dp).upTo(tabFocus)) {
+    // Casi toda la pantalla (como Netflix): «Continuar viendo» asoma abajo y el tráiler se ve completo.
+    // Al pararse en un botón de la portada, la lista vuelve arriba para que se vea entera.
+    val h = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp.coerceAtLeast(430.dp)
+    Box(Modifier.fillMaxWidth().height(h).upTo(tabFocus).onFocusChanged { if (it.hasFocus) onFocus() }) {
         Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
         // En la tele el botón del sonido va abajo a la derecha: arriba quedaba escondido detrás de la barra y se robaba el foco.
         HeroTrailer(t, api, Modifier.fillMaxSize(), muteAlign = Alignment.BottomEnd)
