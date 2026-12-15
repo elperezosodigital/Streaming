@@ -214,17 +214,12 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
         val yt = ref.youtube ?: return
         LaunchedEffect(yt) { cr.ticovibes.app.Diag.log("tráiler", "YouTube $yt de «${ref.name}» · WebView ${cr.ticovibes.app.Diag.webViewVersion()}") }
         if (!probar) { YouTubeMuted(yt, modifier, zoom); return }
-        // Tele: se prueban las 4 formas de cargar YouTube. Cada tráiler empieza por una distinta; si a los 10 s
-        // no arrancó, pasa a la siguiente. Si ninguna arranca, se quita y queda la imagen (nunca negro).
+        // Tele: la prueba de 4 formas mostró que con transform (escala o translate) el Fire TV deja el video negro,
+        // congelado o corrido. Se usa la forma sin transformación; si a los 10 s no arranca, queda la imagen.
         LaunchedEffect(Unit) { registrarDecodificadores() }
-        val primera = remember(t.key) { YtPrueba.siguiente.also { YtPrueba.siguiente = (it + 1) % YtPrueba.nombres.size } }
-        var intentos by remember(t.key) { mutableStateOf(0) }
-        if (intentos >= YtPrueba.nombres.size) {
-            LaunchedEffect(Unit) { cr.ticovibes.app.Diag.log("tráiler", "ninguna forma arrancó; queda la imagen") }
-            return
-        }
-        val forma = (primera + intentos) % YtPrueba.nombres.size
-        key(forma) { YouTubeMuted(yt, modifier, zoom, forma, api.baseUrl, onFalla = { intentos++ }) }
+        var falló by remember(t.key) { mutableStateOf(false) }
+        if (falló) return
+        YouTubeMuted(yt, modifier, zoom, 4, api.baseUrl, onFalla = { falló = true })
         return
     }
     LaunchedEffect(ref.id) { cr.ticovibes.app.Diag.log("tráiler", "archivo de «${ref.name}»") }
@@ -244,8 +239,7 @@ private fun ytId(k: String) = k.filter { it.isLetterOrDigit() || it == '-' || it
 
 /** Prueba de formas de cargar YouTube de fondo en la tele (pedido de Hernan, tráiler negro en Fire TV). */
 private object YtPrueba {
-    val nombres = listOf("ahora", "anoche", "propuesta 640x360", "propuesta + dirección real")
-    var siguiente = 0
+    val nombres = listOf("ahora", "anoche", "propuesta 640x360", "propuesta + dirección real", "sin transformación")
     var codecsVistos = false
 }
 
@@ -307,6 +301,28 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, form
                 <script>var f=document.getElementById('f');function setSize(a,b){}
                 console.log('TV tamaño vista '+window.innerWidth+'x'+window.innerHeight+' video '+f.offsetWidth+'x'+f.offsetHeight);
                 $oyente</script></body></html>"""
+            // Sin transformación (prueba de Hernan 2026-12-15: con transform el video salía negro o congelado, y con
+            // translate salía corrido a la mitad). El tamaño y la posición se ponen en píxeles; lo que sobra queda fuera.
+            4 -> """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+                <style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
+                iframe{border:0;position:absolute;left:0;top:0;pointer-events:none}</style>
+                </head><body><iframe id="f" src="https://www.youtube.com/embed/$id?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&enablejsapi=1&disablekb=1&fs=0"
+                allow="autoplay; encrypted-media"></iframe>
+                <script>var f=document.getElementById('f');
+                var NW=0,NH=0,LW=0,LH=0;function setSize(a,b){NW=a;NH=b;fit()}
+                function fit(){var W=NW||window.innerWidth,H=NH||window.innerHeight,w=W,h=W*9/16;if(h<H){h=H;w=H*16/9}
+                  w=Math.round(w*$zoom);h=Math.round(h*$zoom);if(w===LW&&h===LH)return;LW=w;LH=h;
+                  f.style.width=w+'px';f.style.height=h+'px';f.style.left=Math.round((W-w)/2)+'px';f.style.top=Math.round((H-h)/2)+'px';
+                  console.log('TV tamaño vista '+W+'x'+H+' video '+w+'x'+h+' corrido '+Math.round((W-w)/2)+','+Math.round((H-h)/2))}
+                window.addEventListener('resize',fit);fit();
+                $oyente
+                var hecho=0;window.addEventListener('message',function(e){try{var d=JSON.parse(e.data);
+                  var st=d.event==='onStateChange'?d.info:(d.event==='infoDelivery'&&d.info?d.info.playerState:null);
+                  if(st===1&&!hecho){hecho=1;
+                    f.contentWindow.postMessage(JSON.stringify({event:'command',func:'mute',args:[]}),'*');
+                    f.contentWindow.postMessage(JSON.stringify({event:'command',func:'unloadModule',args:['captions']}),'*')}
+                }catch(x){}});
+                </script></body></html>"""
             // Propuesta: reproductor chico (640x360) y agrandado con CSS; silenciar y quitar subtítulos una sola vez, ya reproduciendo.
             2, 3 -> """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
                 <style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
@@ -417,7 +433,7 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, form
 private fun pushSize(w: android.webkit.WebView) {
     if (w.width <= 0 || w.height <= 0) return
     val d = w.resources.displayMetrics.density
-    w.evaluateJavascript("setSize(${w.width / d},${w.height / d})", null)
+    w.evaluateJavascript("if(window.setSize)setSize(${w.width / d},${w.height / d})", null)
 }
 
 /** Ícono del botón de tráiler. */
