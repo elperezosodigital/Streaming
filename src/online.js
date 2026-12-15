@@ -69,18 +69,32 @@ class Online {
 
   // Traduce un texto corto con DeepL al idioma de los metadatos. Sin clave o si falla: null (no se muestra).
   async translate(text) {
+    if (!this.deeplKey || !text) return null;
+    const r = await this.deeplRequest(text);
+    return r.ok ? r.text : null;
+  }
+
+  // Prueba la clave de DeepL con una frase corta, para avisar en ⚙ Datos de internet si sirve.
+  async testDeepl() {
+    if (!this.deeplKey) return { ok: false, error: 'No hay clave de DeepL guardada' };
+    return this.deeplRequest('Free your mind');
+  }
+
+  async deeplRequest(text) {
     const key = this.deeplKey;
-    if (!key || !text) return null;
     const host = process.env.DEEPL_API_URL || (key.endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com');
     const target = this.language.toLowerCase().startsWith('es') ? 'ES' : this.language.slice(0, 2).toUpperCase();
     try {
       const res = await fetch(`${host}/v2/translate`, { method: 'POST',
         headers: { Authorization: `DeepL-Auth-Key ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: [text], target_lang: target, source_lang: 'EN' }) });
-      if (!res.ok) return null;
+      if (res.status === 403) return { ok: false, error: 'DeepL dice que la clave no es válida' };
+      if (res.status === 456) return { ok: false, error: 'Se acabaron las letras gratis de este mes en DeepL' };
+      if (!res.ok) return { ok: false, error: `DeepL respondió ${res.status}` };
       const out = await res.json();
-      return (out.translations?.[0]?.text || '').trim() || null;
-    } catch { return null; }
+      const t = (out.translations?.[0]?.text || '').trim();
+      return t ? { ok: true, text: t } : { ok: false, error: 'DeepL no devolvió traducción' };
+    } catch (err) { return { ok: false, error: `No se pudo hablar con DeepL (${err.message})` }; }
   }
 
   // Lema de la portada (orden que pidió Hernan): 1) el del idioma elegido (es-MX), 2) el de inglés

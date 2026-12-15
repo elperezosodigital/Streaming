@@ -1248,8 +1248,11 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (p === '/api/metadata' && req.method === 'PUT') {
     const body = await readBody(req);
     online.saveSettings(body);
-    return sendJSON(res, 200, online.publicSettings());
+    // Clave de DeepL nueva: se prueba al guardar para que la página diga si funciona.
+    const deeplTest = typeof body.deeplKey === 'string' && body.deeplKey.trim() ? await online.testDeepl() : undefined;
+    return sendJSON(res, 200, { ...online.publicSettings(), deeplTest });
   }
+  if (p === '/api/metadata/deepl-test' && req.method === 'POST') return sendJSON(res, 200, await online.testDeepl());
   if (p === '/api/metadata/refresh' && req.method === 'POST') {
     const body = await readBody(req);
     if (online.status.running) return sendJSON(res, 409, { error: 'Ya se están descargando metadatos' });
