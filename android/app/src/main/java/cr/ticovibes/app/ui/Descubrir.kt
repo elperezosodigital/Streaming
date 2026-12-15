@@ -152,7 +152,9 @@ fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Un
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) onEnd() }
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) { onEnd() }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                cr.ticovibes.app.Diag.log("tráiler", "archivo no se pudo reproducir: ${error.errorCodeName} ${error.message}"); onEnd()
+            }
         }
         player.addListener(l)
         onDispose { player.removeListener(l); player.release() }
@@ -206,7 +208,12 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
         if (!ref.local) { delay(150_000); playing = false }
     }
     if (!playing) return
-    if (!ref.local) { if (youtube) YouTubeMuted(ref.youtube ?: return, modifier, zoom); return }
+    if (!ref.local) {
+        if (youtube) { LaunchedEffect(ref.youtube) { cr.ticovibes.app.Diag.log("tráiler", "YouTube ${ref.youtube} de «${ref.name}» · WebView ${cr.ticovibes.app.Diag.webViewVersion()}") }
+            YouTubeMuted(ref.youtube ?: return, modifier, zoom) }
+        return
+    }
+    LaunchedEffect(ref.id) { cr.ticovibes.app.Diag.log("tráiler", "archivo de «${ref.name}»") }
     Box(modifier.clipToBounds()) {
         TrailerVideo(api.trailerUrl(ref.id), muted, controls = false, onEnd = { playing = false },
             modifier = Modifier.fillMaxSize(), zoom = zoom)
@@ -238,7 +245,18 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
         <script>
         var f=document.getElementById('f');
         var NW=0,NH=0;function setSize(a,b){NW=a;NH=b;fit()}
-        function fit(){var W=NW||window.innerWidth,H=NH||window.innerHeight,w=W,h=W*9/16;if(h<H){h=H;w=H*16/9}f.style.width=w+'px';f.style.height=h+'px'}
+        function fit(){var W=NW||window.innerWidth,H=NH||window.innerHeight,w=W,h=W*9/16;if(h<H){h=H;w=H*16/9}f.style.width=w+'px';f.style.height=h+'px';
+          console.log('TV tamaño vista '+W+'x'+H+' (innerWidth '+window.innerWidth+'x'+window.innerHeight+') video '+Math.round(w)+'x'+Math.round(h))}
+        // Avisos del reproductor de YouTube al registro: listo, estado (1 = reproduciendo) y errores (2, 5, 100, 101, 150, 152, 153).
+        var lastState=null;
+        window.addEventListener('message',function(e){try{var d=JSON.parse(e.data);
+          if(d.event==='onReady')console.log('TV YouTube listo');
+          else if(d.event==='onError')console.log('TV YouTube error '+d.info);
+          else if(d.event==='onStateChange'&&d.info!==lastState){lastState=d.info;console.log('TV YouTube estado '+d.info)}
+          else if(d.event==='infoDelivery'&&d.info&&d.info.playerState!=null&&d.info.playerState!==lastState){lastState=d.info.playerState;console.log('TV YouTube estado '+lastState)}
+        }catch(x){}});
+        f.addEventListener('load',function(){console.log('TV iframe cargado');try{f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1,channel:'widget'}),'*')}catch(x){}});
+        setTimeout(function(){if(lastState===null)console.log('TV YouTube sin respuesta a los 15 s')},15000);
         window.addEventListener('resize',fit);fit();
         var n=0,t=setInterval(function(){fit();try{
           f.contentWindow.postMessage(JSON.stringify({event:'command',func:'unloadModule',args:['captions']}),'*');
@@ -252,13 +270,32 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
+            // Mensajes de la página al registro de fallas (solo los nuestros, que empiezan con «TV »).
+            webChromeClient = object : android.webkit.WebChromeClient() {
+                override fun onConsoleMessage(m: android.webkit.ConsoleMessage?): Boolean {
+                    val t = m?.message() ?: return true
+                    if (t.startsWith("TV ")) cr.ticovibes.app.Diag.log("tráiler", t.removePrefix("TV "))
+                    else if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) cr.ticovibes.app.Diag.log("tráiler", "JS: $t")
+                    return true
+                }
+            }
             webViewClient = object : android.webkit.WebViewClient() {
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, url: String?): Boolean = true
-                override fun onPageFinished(view: android.webkit.WebView?, url: String?) { view?.let { pushSize(it) } }
+                override fun onPageFinished(view: android.webkit.WebView?, url: String?) { view?.let { pushSize(it); cr.ticovibes.app.Diag.log("tráiler", "página lista, vista ${it.width}x${it.height} px") } }
+                @android.annotation.TargetApi(23)
+                override fun onReceivedError(view: android.webkit.WebView?, req: android.webkit.WebResourceRequest?, err: android.webkit.WebResourceError?) {
+                    cr.ticovibes.app.Diag.log("tráiler", "error de red ${err?.errorCode} ${err?.description} en ${req?.url?.host}${req?.url?.path?.take(60)}")
+                }
+                @android.annotation.TargetApi(23)
+                override fun onReceivedHttpError(view: android.webkit.WebView?, req: android.webkit.WebResourceRequest?, res: android.webkit.WebResourceResponse?) {
+                    if (req?.isForMainFrame == true || req?.url?.host?.contains("youtube") == true)
+                        cr.ticovibes.app.Diag.log("tráiler", "HTTP ${res?.statusCode} en ${req?.url?.host}${req?.url?.path?.take(60)}")
+                }
                 // Si el proceso de la página se cae (pasa en algunas teles), que no se lleve la app entera.
                 @android.annotation.TargetApi(26)
                 override fun onRenderProcessGone(view: android.webkit.WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                    cr.ticovibes.app.Diag.log("tráiler", "se cayó el proceso de la WebView (choque: ${detail?.didCrash()})")
                     (view?.parent as? android.view.ViewGroup)?.removeView(view); view?.destroy(); return true
                 }
             }

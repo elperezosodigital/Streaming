@@ -878,6 +878,7 @@ function publicAllowed(req, p) {
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
   if (/^\/api\/charts\/[\w-]{1,40}$/.test(p)) return m === 'GET'; // Top 100 (solo nombres y carátulas de internet)
   if (p === '/api/me/avisos' || p === '/api/me/avisos/device' || p === '/api/me/avisos/prueba') return true; // avisos al celular
+  if (p === '/api/applog') return m === 'POST'; // registro de fallas de la app (para revisarlo desde ⚙)
   if (p === '/api/me/resumen') return m === 'GET'; // Tu año en TicoVibes (por internet, solo la música)
   if (p === '/api/me/mixes' || p === '/api/me/autoplay') return m === 'GET'; // mezclas «Para ti» y autoplay (solo música)
   if (p === '/api/jam' || /^\/api\/jam\/\d{4}(\/(join|leave|state|add))?$/.test(p)) return true; // Escuchar juntos
@@ -1166,6 +1167,24 @@ async function handle(req, res, { publicMode = false } = {}) {
     return sendJSON(res, 200, { ...musicStats(library, audioAnalysis), space: await spaceReport(library, diskHistory) });
   }
   // Top 100: estado, ajustes y "revisar ahora".
+  // Registro de fallas que manda cada app (Fire TV, celular): se guarda el último por aparato y usuario.
+  if (p === '/api/applog' && req.method === 'POST') {
+    const body = await readBody(req);
+    const device = String(body.device || 'aparato').replace(/[^\w .-]/g, '').slice(0, 40) || 'aparato';
+    const text = String(body.text || '').slice(-200_000);
+    const dir = path.join(config.dataDir, 'applogs');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = `${device}-${String(user.id || user.name || 'x').replace(/[^\w-]/g, '').slice(0, 30)}.txt`;
+    fs.writeFileSync(path.join(dir, file), `${user.name || ''} · ${device} · ${body.version || ''}\n${text}`);
+    return sendJSON(res, 200, { ok: true });
+  }
+  if (p === '/api/admin/applogs' && req.method === 'GET') {
+    const dir = path.join(config.dataDir, 'applogs');
+    const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.txt')) : [];
+    const logs = files.map((f) => { const full = path.join(dir, f); return { name: f.replace(/\.txt$/, ''), at: fs.statSync(full).mtimeMs, text: fs.readFileSync(full, 'utf8') }; })
+      .sort((a, b) => b.at - a.at);
+    return sendJSON(res, 200, { logs });
+  }
   if (p === '/api/admin/charts' && req.method === 'GET') return sendJSON(res, 200, charts.status());
   if (p === '/api/admin/charts' && req.method === 'PUT') return sendJSON(res, 200, charts.saveSettings(await readBody(req)));
   if (p === '/api/admin/charts/refresh' && req.method === 'POST') {

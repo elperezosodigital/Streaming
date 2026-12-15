@@ -708,6 +708,11 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     suspend fun testAviso() { request("/api/me/avisos/prueba", "POST", JSONObject()) }
 
+    /** Manda el registro de fallas de la app al servidor (⚙ → «Registro de fallas de las apps»). */
+    suspend fun sendLog(device: String, version: String, text: String) {
+        request("/api/applog", "POST", JSONObject().put("device", device).put("version", version).put("text", text))
+    }
+
     private suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
 
     private suspend fun request(path: String, method: String, body: JSONObject? = null, auth: Boolean = true): String = withContext(Dispatchers.IO) {
