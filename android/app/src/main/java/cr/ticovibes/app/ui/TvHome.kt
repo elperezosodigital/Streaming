@@ -484,7 +484,7 @@ private fun HeroBackground(t: Title, api: Api, modifier: Modifier, chrome: () ->
         androidx.compose.animation.core.tween(20_000), androidx.compose.animation.core.RepeatMode.Reverse), label = "acercar")
     Box(modifier.clipToBounds()) {
         Poster(t.name, t.image(api), api, Modifier.fillMaxSize().graphicsLayer { scaleX = s; scaleY = s })
-        key(t.key) { HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false, onDone = onTrailerDone) }
+        key(t.key) { HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false, probar = true, onDone = onTrailerDone) }
         // Degradado oscuro desde la izquierda y desde abajo para leer el título, la descripción y los botones.
         // Los degradados se van con las letras cuando no se toca el control.
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = chrome() }.background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.45f to CR.AzulNoche.copy(alpha = 0.55f), 0.75f to Color.Transparent)))

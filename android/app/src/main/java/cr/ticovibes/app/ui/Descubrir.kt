@@ -197,7 +197,8 @@ fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Un
  */
 @Composable
 fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Alignment = Alignment.TopEnd,
-                zoom: Float = 1f, muteButton: Boolean = true, youtube: Boolean = true, onDone: () -> Unit = {}) {
+                zoom: Float = 1f, muteButton: Boolean = true, youtube: Boolean = true, probar: Boolean = false,
+                onDone: () -> Unit = {}) {
     val ref = remember(t.key) { TrailerRef.of(t) } ?: return
     if (Route.away) return
     var playing by remember(t.key) { mutableStateOf(false) }
@@ -209,8 +210,21 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
     }
     if (!playing) return
     if (!ref.local) {
-        if (youtube) { LaunchedEffect(ref.youtube) { cr.ticovibes.app.Diag.log("tráiler", "YouTube ${ref.youtube} de «${ref.name}» · WebView ${cr.ticovibes.app.Diag.webViewVersion()}") }
-            YouTubeMuted(ref.youtube ?: return, modifier, zoom) }
+        if (!youtube) return
+        val yt = ref.youtube ?: return
+        LaunchedEffect(yt) { cr.ticovibes.app.Diag.log("tráiler", "YouTube $yt de «${ref.name}» · WebView ${cr.ticovibes.app.Diag.webViewVersion()}") }
+        if (!probar) { YouTubeMuted(yt, modifier, zoom); return }
+        // Tele: se prueban las 4 formas de cargar YouTube. Cada tráiler empieza por una distinta; si a los 10 s
+        // no arrancó, pasa a la siguiente. Si ninguna arranca, se quita y queda la imagen (nunca negro).
+        LaunchedEffect(Unit) { registrarDecodificadores() }
+        val primera = remember(t.key) { YtPrueba.siguiente.also { YtPrueba.siguiente = (it + 1) % YtPrueba.nombres.size } }
+        var intentos by remember(t.key) { mutableStateOf(0) }
+        if (intentos >= YtPrueba.nombres.size) {
+            LaunchedEffect(Unit) { cr.ticovibes.app.Diag.log("tráiler", "ninguna forma arrancó; queda la imagen") }
+            return
+        }
+        val forma = (primera + intentos) % YtPrueba.nombres.size
+        key(forma) { YouTubeMuted(yt, modifier, zoom, forma, api.baseUrl, onFalla = { intentos++ }) }
         return
     }
     LaunchedEffect(ref.id) { cr.ticovibes.app.Diag.log("tráiler", "archivo de «${ref.name}»") }
@@ -228,41 +242,118 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
 
 private fun ytId(k: String) = k.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
 
-/** Tráiler de YouTube sin sonido ni controles en la portada, llenando el recuadro. No toma el foco del control. */
+/** Prueba de formas de cargar YouTube de fondo en la tele (pedido de Hernan, tráiler negro en Fire TV). */
+private object YtPrueba {
+    val nombres = listOf("ahora", "anoche", "propuesta 640x360", "propuesta + dirección real")
+    var siguiente = 0
+    var codecsVistos = false
+}
+
+/** Una vez por arranque: qué video puede decodificar este aparato (H.264, VP9, AV1) y hasta qué tamaño. */
+private fun registrarDecodificadores() {
+    if (YtPrueba.codecsVistos) return
+    YtPrueba.codecsVistos = true
+    try {
+        val todos = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+        for ((mime, nombre) in listOf("video/avc" to "H.264", "video/x-vnd.on2.vp9" to "VP9", "video/av01" to "AV1")) {
+            val ds = todos.filter { !it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }
+            if (ds.isEmpty()) { cr.ticovibes.app.Diag.log("tráiler", "decodificador $nombre: ninguno"); continue }
+            for (d in ds) {
+                val vc = d.getCapabilitiesForType(mime).videoCapabilities ?: continue
+                cr.ticovibes.app.Diag.log("tráiler", "decodificador $nombre ${d.name}: hasta ${vc.supportedWidths.upper}x${vc.supportedHeights.upper}, " +
+                    "1440p ${vc.isSizeSupported(2560, 1440)}, 4K ${vc.isSizeSupported(3840, 2160)}")
+            }
+        }
+    } catch (e: Throwable) { cr.ticovibes.app.Diag.log("tráiler", "no pude leer los decodificadores: ${e.message}") }
+}
+
+/**
+ * Tráiler de YouTube sin sonido ni controles, llenando el recuadro. No toma el foco del control.
+ * [forma]: 0 = como ahora (reproductor grande, órdenes cada segundo), 1 = como anoche (versión 274),
+ * 2 = propuesta (reproductor de 640x360 agrandado con CSS, para que YouTube mande 720p), 3 = la propuesta
+ * con la dirección real del servidor como origen de la página. [onFalla] se llama si a los 10 s no arrancó.
+ */
 @android.annotation.SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
-    // Tamaño calculado con JavaScript (no con vh, que en la WebView de la tele salía mal): el video cubre todo
-    // el recuadro (como object-fit: cover), agrandado [zoom] veces para cortar barras negras.
-    // Sin subtítulos (cc_load_policy=0 y se quita el módulo de subtítulos) y sin sonido.
-    val html = remember(key, zoom) {
-        """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
-        #w{position:absolute;top:0;left:0;right:0;bottom:0;overflow:hidden}
-        iframe{border:0;position:absolute;top:50%;left:50%;pointer-events:none;transform:translate(-50%,-50%) scale($zoom)}</style>
-        </head><body><div id="w"><iframe id="f" src="https://www.youtube.com/embed/${ytId(key)}?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&hl=es&enablejsapi=1&disablekb=1&fs=0"
-        allow="autoplay; encrypted-media"></iframe></div>
-        <script>
-        var f=document.getElementById('f');
-        var NW=0,NH=0;function setSize(a,b){NW=a;NH=b;fit()}
-        function fit(){var W=NW||window.innerWidth,H=NH||window.innerHeight,w=W,h=W*9/16;if(h<H){h=H;w=H*16/9}f.style.width=w+'px';f.style.height=h+'px';
-          console.log('TV tamaño vista '+W+'x'+H+' (innerWidth '+window.innerWidth+'x'+window.innerHeight+') video '+Math.round(w)+'x'+Math.round(h))}
-        // Avisos del reproductor de YouTube al registro: listo, estado (1 = reproduciendo) y errores (2, 5, 100, 101, 150, 152, 153).
-        var lastState=null;
+private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, forma: Int = 0, baseReal: String? = null,
+                         onFalla: (() -> Unit)? = null) {
+    val etiqueta = YtPrueba.nombres[forma]
+    fun log(s: String) = cr.ticovibes.app.Diag.log("tráiler", if (onFalla != null) "[$etiqueta] $s" else s)
+    val id = ytId(key)
+    // Avisos del reproductor de YouTube al registro: listo, estado (1 = reproduciendo), calidad y errores.
+    val oyente = """
+        var lastState=null,q=null,aq=0;
         window.addEventListener('message',function(e){try{var d=JSON.parse(e.data);
           if(d.event==='onReady')console.log('TV YouTube listo');
           else if(d.event==='onError')console.log('TV YouTube error '+d.info);
           else if(d.event==='onStateChange'&&d.info!==lastState){lastState=d.info;console.log('TV YouTube estado '+d.info)}
-          else if(d.event==='infoDelivery'&&d.info&&d.info.playerState!=null&&d.info.playerState!==lastState){lastState=d.info.playerState;console.log('TV YouTube estado '+lastState)}
+          else if(d.event==='infoDelivery'&&d.info){var i=d.info;
+            if(i.playerState!=null&&i.playerState!==lastState){lastState=i.playerState;console.log('TV YouTube estado '+lastState)}
+            if(i.playbackQuality&&i.playbackQuality!==q){q=i.playbackQuality;console.log('TV YouTube calidad '+q)}
+            if(!aq&&i.availableQualityLevels&&i.availableQualityLevels.length){aq=1;console.log('TV YouTube calidades posibles '+i.availableQualityLevels.join(','))}
+          }
         }catch(x){}});
         f.addEventListener('load',function(){console.log('TV iframe cargado');try{f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1,channel:'widget'}),'*')}catch(x){}});
         setTimeout(function(){if(lastState===null)console.log('TV YouTube sin respuesta a los 15 s')},15000);
-        window.addEventListener('resize',fit);fit();
-        var n=0,t=setInterval(function(){fit();try{
-          f.contentWindow.postMessage(JSON.stringify({event:'command',func:'unloadModule',args:['captions']}),'*');
-          f.contentWindow.postMessage(JSON.stringify({event:'command',func:'mute',args:[]}),'*');
-        }catch(e){} if(++n>30)clearInterval(t)},1000);
-        </script></body></html>"""
+    """
+    val html = remember(key, zoom, forma) {
+        when (forma) {
+            // Como anoche (versión 274): tamaño con vh/vw, sin órdenes. Solo se agregó enablejsapi para saber si arranca.
+            1 -> """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+                <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
+                iframe{border:0;position:absolute;top:50%;left:50%;width:max(100vw,177.78vh);height:max(100vh,56.25vw);transform:translate(-50%,-50%)}</style>
+                </head><body><iframe id="f" src="https://www.youtube.com/embed/$id?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1"
+                allow="autoplay; encrypted-media"></iframe>
+                <script>var f=document.getElementById('f');function setSize(a,b){}
+                console.log('TV tamaño vista '+window.innerWidth+'x'+window.innerHeight+' video '+f.offsetWidth+'x'+f.offsetHeight);
+                $oyente</script></body></html>"""
+            // Propuesta: reproductor chico (640x360) y agrandado con CSS; silenciar y quitar subtítulos una sola vez, ya reproduciendo.
+            2, 3 -> """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+                <style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
+                iframe{border:0;position:absolute;top:50%;left:50%;width:640px;height:360px;pointer-events:none;transform-origin:50% 50%}</style>
+                </head><body><iframe id="f" src="https://www.youtube.com/embed/$id?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&enablejsapi=1&disablekb=1&fs=0"
+                allow="autoplay; encrypted-media"></iframe>
+                <script>var f=document.getElementById('f');
+                var NW=0,NH=0;function setSize(a,b){NW=a;NH=b;fit()}
+                function fit(){var W=NW||window.innerWidth,H=NH||window.innerHeight,s=Math.max(W/640,H/360)*$zoom;
+                  f.style.transform='translate(-50%,-50%) scale('+s+')';
+                  console.log('TV tamaño vista '+W+'x'+H+' reproductor 640x360 agrandado '+s.toFixed(2)+' veces')}
+                window.addEventListener('resize',fit);fit();
+                $oyente
+                var hecho=0;window.addEventListener('message',function(e){try{var d=JSON.parse(e.data);
+                  var st=d.event==='onStateChange'?d.info:(d.event==='infoDelivery'&&d.info?d.info.playerState:null);
+                  if(st===1&&!hecho){hecho=1;
+                    f.contentWindow.postMessage(JSON.stringify({event:'command',func:'mute',args:[]}),'*');
+                    f.contentWindow.postMessage(JSON.stringify({event:'command',func:'unloadModule',args:['captions']}),'*')}
+                }catch(x){}});
+                </script></body></html>"""
+            // Como ahora (versiones 276 a 294): reproductor del tamaño de la pantalla × zoom, órdenes cada segundo.
+            else -> """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+                <style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
+                #w{position:absolute;top:0;left:0;right:0;bottom:0;overflow:hidden}
+                iframe{border:0;position:absolute;top:50%;left:50%;pointer-events:none;transform:translate(-50%,-50%) scale($zoom)}</style>
+                </head><body><div id="w"><iframe id="f" src="https://www.youtube.com/embed/$id?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&hl=es&enablejsapi=1&disablekb=1&fs=0"
+                allow="autoplay; encrypted-media"></iframe></div>
+                <script>
+                var f=document.getElementById('f');
+                var NW=0,NH=0;function setSize(a,b){NW=a;NH=b;fit()}
+                function fit(){var W=NW||window.innerWidth,H=NH||window.innerHeight,w=W,h=W*9/16;if(h<H){h=H;w=H*16/9}f.style.width=w+'px';f.style.height=h+'px';
+                  console.log('TV tamaño vista '+W+'x'+H+' (innerWidth '+window.innerWidth+'x'+window.innerHeight+') video '+Math.round(w)+'x'+Math.round(h))}
+                $oyente
+                window.addEventListener('resize',fit);fit();
+                var n=0,t=setInterval(function(){fit();try{
+                  f.contentWindow.postMessage(JSON.stringify({event:'command',func:'unloadModule',args:['captions']}),'*');
+                  f.contentWindow.postMessage(JSON.stringify({event:'command',func:'mute',args:[]}),'*');
+                }catch(e){} if(++n>30)clearInterval(t)},1000);
+                </script></body></html>"""
+        }
+    }
+    val base = if (forma == 3 && baseReal != null) baseReal.trimEnd('/') + "/" else "https://ticovibes.app/"
+    var arranco by remember(key, forma) { mutableStateOf(false) }
+    if (onFalla != null) LaunchedEffect(key, forma) {
+        log("probando, origen $base")
+        delay(10_000)
+        if (!arranco) { log("NO arrancó en 10 s"); onFalla() }
     }
     AndroidView({ c ->
         android.webkit.WebView(c).apply {
@@ -274,28 +365,40 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
             webChromeClient = object : android.webkit.WebChromeClient() {
                 override fun onConsoleMessage(m: android.webkit.ConsoleMessage?): Boolean {
                     val t = m?.message() ?: return true
-                    if (t.startsWith("TV ")) cr.ticovibes.app.Diag.log("tráiler", t.removePrefix("TV "))
-                    else if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) cr.ticovibes.app.Diag.log("tráiler", "JS: $t")
+                    if (t.startsWith("TV ")) {
+                        log(t.removePrefix("TV "))
+                        if (t == "TV YouTube estado 1" && !arranco) { arranco = true; log("SÍ arrancó") }
+                    } else if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) log("JS: $t")
                     return true
                 }
             }
+            var pedidos = 0
             webViewClient = object : android.webkit.WebViewClient() {
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, url: String?): Boolean = true
-                override fun onPageFinished(view: android.webkit.WebView?, url: String?) { view?.let { pushSize(it); cr.ticovibes.app.Diag.log("tráiler", "página lista, vista ${it.width}x${it.height} px") } }
+                // Qué formato de video le pide YouTube a sus servidores (itag y tipo). No se bloquea nada.
+                override fun shouldInterceptRequest(view: android.webkit.WebView?, req: android.webkit.WebResourceRequest?): android.webkit.WebResourceResponse? {
+                    val u = req?.url
+                    if (u != null && u.host?.contains("googlevideo") == true && u.path?.contains("videoplayback") == true && pedidos < 6) {
+                        pedidos++
+                        log("pide video itag=${u.getQueryParameter("itag")} tipo=${u.getQueryParameter("mime")} tamaño=${u.getQueryParameter("clen")}")
+                    }
+                    return null
+                }
+                override fun onPageFinished(view: android.webkit.WebView?, url: String?) { view?.let { pushSize(it); log("página lista, vista ${it.width}x${it.height} px") } }
                 @android.annotation.TargetApi(23)
                 override fun onReceivedError(view: android.webkit.WebView?, req: android.webkit.WebResourceRequest?, err: android.webkit.WebResourceError?) {
-                    cr.ticovibes.app.Diag.log("tráiler", "error de red ${err?.errorCode} ${err?.description} en ${req?.url?.host}${req?.url?.path?.take(60)}")
+                    log("error de red ${err?.errorCode} ${err?.description} en ${req?.url?.host}${req?.url?.path?.take(60)}")
                 }
                 @android.annotation.TargetApi(23)
                 override fun onReceivedHttpError(view: android.webkit.WebView?, req: android.webkit.WebResourceRequest?, res: android.webkit.WebResourceResponse?) {
-                    if (req?.isForMainFrame == true || req?.url?.host?.contains("youtube") == true)
-                        cr.ticovibes.app.Diag.log("tráiler", "HTTP ${res?.statusCode} en ${req?.url?.host}${req?.url?.path?.take(60)}")
+                    if (req?.isForMainFrame == true || req?.url?.host?.contains("youtube") == true || req?.url?.host?.contains("googlevideo") == true)
+                        log("HTTP ${res?.statusCode} en ${req?.url?.host}${req?.url?.path?.take(60)}")
                 }
                 // Si el proceso de la página se cae (pasa en algunas teles), que no se lleve la app entera.
                 @android.annotation.TargetApi(26)
                 override fun onRenderProcessGone(view: android.webkit.WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
-                    cr.ticovibes.app.Diag.log("tráiler", "se cayó el proceso de la WebView (choque: ${detail?.didCrash()})")
+                    log("se cayó el proceso de la WebView (choque: ${detail?.didCrash()})")
                     (view?.parent as? android.view.ViewGroup)?.removeView(view); view?.destroy(); return true
                 }
             }
@@ -304,7 +407,7 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f) {
             isClickable = false
             // Tamaño real de la vista al JavaScript (en algunas teles innerHeight sale en 0).
             addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> pushSize(v as android.webkit.WebView) }
-            loadDataWithBaseURL("https://ticovibes.app/", html, "text/html", "utf-8", null)
+            loadDataWithBaseURL(base, html, "text/html", "utf-8", null)
         }
     }, modifier, onRelease = { it.loadUrl("about:blank"); it.destroy() })
     // Capa encima que no consume nada: así el toque no llega al video y lo recibe la portada.
