@@ -21,6 +21,7 @@ function put(rel, content = 'x') {
   fs.writeFileSync(file, content);
 }
 
+const deeplSeen = [];
 function startMock() {
   return new Promise((resolve) => {
     mock = http.createServer((req, res) => {
@@ -33,9 +34,15 @@ function startMock() {
         if (url.searchParams.get('api_key') !== 'clave123') { res.writeHead(401); return res.end(); }
         return json({ results: [{ id: 603, title: 'Matrix', release_date: '1999-03-31', overview: 'Un hacker…', poster_path: '/p.jpg', backdrop_path: '/b.jpg' }] });
       }
-      if (p === '/tmdb/movie/603') return json({ title: 'Matrix', release_date: '1999-03-31', overview: 'Un hacker descubre la verdad.', genres: [{ name: 'Acción' }, { name: 'Ciencia ficción' }], vote_average: 8.24, runtime: 136 });
+      if (p === '/tmdb/movie/603') return json({ title: 'Matrix', release_date: '1999-03-31', overview: 'Un hacker descubre la verdad.', genres: [{ name: 'Acción' }, { name: 'Ciencia ficción' }], vote_average: 8.24, runtime: 136,
+        tagline: '', translations: { translations: [{ iso_639_1: 'es', iso_3166_1: 'ES', data: { tagline: 'Lema de España' } }, { iso_639_1: 'en', iso_3166_1: 'US', data: { tagline: 'Free your mind' } }] } });
+      if (p === '/deepl/v2/translate' && req.method === 'POST') {
+        let body = ''; req.on('data', (d) => { body += d; });
+        return req.on('end', () => { const b = JSON.parse(body); deeplSeen.push({ ...b, auth: req.headers.authorization });
+          json({ translations: [{ text: b.text[0] === 'Free your mind' ? 'Libera tu mente' : '?' }] }); });
+      }
       if (p === '/tmdb/search/tv') return json({ results: [{ id: 4607, name: 'Lost', first_air_date: '2004-09-22', overview: 'Sobrevivientes en una isla.', poster_path: '/lost.jpg' }] });
-      if (p === '/tmdb/tv/4607') return json({ name: 'Lost', first_air_date: '2004-09-22', overview: 'Sobrevivientes en una isla.', genres: [{ name: 'Misterio' }], vote_average: 7.9, seasons: [{ season_number: 1, name: 'Temporada 1', poster_path: '/s1.jpg' }] });
+      if (p === '/tmdb/tv/4607') return json({ name: 'Lost', first_air_date: '2004-09-22', overview: 'Sobrevivientes en una isla.', genres: [{ name: 'Misterio' }], vote_average: 7.9, tagline: 'Perdidos en la isla', seasons: [{ season_number: 1, name: 'Temporada 1', poster_path: '/s1.jpg' }] });
       if (p === '/tmdb/tv/4607/season/1') return json({ episodes: [{ episode_number: 1, name: 'Piloto (1)', overview: 'El avión cae.', still_path: '/e1.jpg' }, { episode_number: 2, name: 'Piloto (2)', overview: 'Siguen.', still_path: '/e2.jpg' }] });
       if (p === '/mb/release-group/') return json({ 'release-groups': [{ id: 'rg-1', score: 100, 'first-release-date': '2004-05-01' }] });
       if (p === '/caa/release-group/rg-1/front-500') { res.writeHead(302, { Location: '/img/cover-rg-1.jpg' }); return res.end(); }
@@ -58,7 +65,7 @@ before(async () => {
     env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CONFIG: '/nonexistent', PASSWORD: '',
       DATA_DIR: path.join(root, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe',
       MOVIE_DIRS: path.join(root, 'Peliculas'), SHOW_DIRS: path.join(root, 'Series'), MUSIC_DIRS: path.join(root, 'Musica'),
-      TMDB_API_KEY: 'clave123', TMDB_API_URL: `${m}/tmdb`, TMDB_IMAGE_URL: `${m}/img`, MB_API_URL: `${m}/mb`, CAA_URL: `${m}/caa` },
+      TMDB_API_KEY: 'clave123', DEEPL_API_KEY: 'llave:fx', DEEPL_API_URL: `${m}/deepl`, TMDB_API_URL: `${m}/tmdb`, TMDB_IMAGE_URL: `${m}/img`, MB_API_URL: `${m}/mb`, CAA_URL: `${m}/caa` },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
@@ -164,4 +171,14 @@ test('Identificar: /api/identify busca en TMDB y avisa que Matrix ya está', asy
   assert.strictEqual(r.results[0].extId, 'tmdb:movie:603');
   const bad = await fetch(`${base}/api/identify?type=pelicula&q=m`);
   assert.strictEqual(bad.status, 400);
+});
+
+test('lema: es-MX si TMDB lo tiene; si no, el de inglés traducido con DeepL (no el de España)', async () => {
+  const data = await library();
+  assert.strictEqual(data.shows[0].tagline, 'Perdidos en la isla');
+  const movie = data.items.find((i) => i.category === 'movie');
+  assert.strictEqual(movie.tagline, 'Libera tu mente');
+  assert.strictEqual(deeplSeen[0].target_lang, 'ES');
+  assert.strictEqual(deeplSeen[0].auth, 'DeepL-Auth-Key llave:fx');
+  assert.ok(seen.find((x) => x.path === '/tmdb/movie/603').query.append_to_response.includes('translations'));
 });

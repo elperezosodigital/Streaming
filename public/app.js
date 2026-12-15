@@ -2812,6 +2812,8 @@ function renderMetadataSettings(main, md) {
   main.append(el('h2', { class: 'row-title' }, 'Datos de internet'));
   const key = el('input', { type: 'password', autocomplete: 'off',
     placeholder: md.tmdbConfigured ? 'Clave guardada ✓ (escribe otra para cambiarla)' : 'Pega aquí tu clave de TMDB' });
+  const deepl = el('input', { type: 'password', autocomplete: 'off',
+    placeholder: md.deeplConfigured ? 'Clave guardada ✓ (escribe otra para cambiarla)' : 'Opcional: pega aquí tu clave de DeepL' });
   const lang = el('select', {}, ...[['es-MX', 'Español (Latinoamérica)'], ['es-ES', 'Español (España)'], ['en-US', 'Inglés']]
     .map(([v, l]) => el('option', { value: v, selected: md.language === v }, l)));
   const music = el('input', { type: 'checkbox', checked: md.musicMetadata });
@@ -2825,6 +2827,10 @@ function renderMetadataSettings(main, md) {
       el('a', { href: 'https://www.themoviedb.org/signup', target: '_blank', rel: 'noopener' }, 'themoviedb.org'),
       ', entra a ', el('a', { href: 'https://www.themoviedb.org/settings/api', target: '_blank', rel: 'noopener' }, 'Ajustes → API'),
       ', pide una clave para uso personal y copia la "Clave de API" o el "Token de acceso de lectura". Pégala solo aquí.'),
+    el('label', {}, 'Clave de DeepL, para traducir lemas que solo están en inglés (opcional, gratis)'), deepl,
+    el('p', { class: 'card-sub' }, 'Cómo obtenerla: crea una cuenta ',
+      el('a', { href: 'https://www.deepl.com/pro-api', target: '_blank', rel: 'noopener' }, 'DeepL API Free'),
+      ' (500.000 letras al mes sin costo) y copia la clave de la sección "Claves de API". Pégala solo aquí.'),
     el('label', {}, 'Idioma de los datos'), lang,
     el('label', { class: 'check' }, music, ' Bajar portadas de álbumes de MusicBrainz (no necesita clave)'),
     msg,
@@ -2835,8 +2841,9 @@ function renderMetadataSettings(main, md) {
     e.preventDefault();
     const body = { language: lang.value, musicMetadata: music.checked };
     if (key.value.trim()) body.tmdbKey = key.value.trim();
+    if (deepl.value.trim()) body.deeplKey = deepl.value.trim();
     await fetch('/api/metadata', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    key.value = '';
+    key.value = ''; deepl.value = '';
     refreshMetadata(null, false);
   });
   main.append(form);
