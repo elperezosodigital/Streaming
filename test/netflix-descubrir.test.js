@@ -21,6 +21,16 @@ test('edad y tráiler salen de TMDB', () => {
     { site: 'Vimeo', type: 'Trailer', iso_639_1: 'es', key: 'nope' },
   ] } });
   assert.equal(t, 'trailer-es');
+  const lat = trailerOf({ videos: { results: [
+    { site: 'YouTube', type: 'Trailer', iso_639_1: 'es', iso_3166_1: 'ES', key: 'espana', official: true },
+    { site: 'YouTube', type: 'Trailer', iso_639_1: 'es', iso_3166_1: 'MX', key: 'latino' },
+  ] } });
+  assert.equal(lat, 'latino');
+  const soloEspana = trailerOf({ videos: { results: [
+    { site: 'YouTube', type: 'Trailer', iso_639_1: 'es', name: 'Tráiler oficial en castellano', key: 'castellano', official: true },
+    { site: 'YouTube', type: 'Trailer', iso_639_1: 'en', key: 'ingles', official: true },
+  ] } });
+  assert.equal(soloEspana, 'ingles');
 });
 
 test('clasificación del .nfo y filtro infantil', () => {
