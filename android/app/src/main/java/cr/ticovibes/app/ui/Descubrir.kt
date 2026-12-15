@@ -220,7 +220,8 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
         // Pantalla exacta y con sonido (como Netflix); si a los 10 s no arranca, sin sonido; si tampoco, la imagen.
         var intento by remember(t.key) { mutableStateOf(0) }
         if (intento >= 2) return
-        key(intento) { YouTubeMuted(yt, modifier, 1f, 5 + intento, api.baseUrl, onFalla = { intento++ }) }
+        key(intento) { YouTubeMuted(yt, modifier, 1f, 5 + intento, api.baseUrl, onFalla = { intento++ },
+            onFin = { playing = false; onDone() }) }
         return
     }
     LaunchedEffect(ref.id) { cr.ticovibes.app.Diag.log("tráiler", "archivo de «${ref.name}»") }
@@ -271,7 +272,7 @@ private fun registrarDecodificadores() {
 @android.annotation.SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, forma: Int = 0, baseReal: String? = null,
-                         onFalla: (() -> Unit)? = null) {
+                         onFalla: (() -> Unit)? = null, onFin: (() -> Unit)? = null) {
     val etiqueta = YtPrueba.nombres[forma]
     fun log(s: String) = cr.ticovibes.app.Diag.log("tráiler", if (onFalla != null) "[$etiqueta] $s" else s)
     val id = ytId(key)
@@ -415,6 +416,8 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, form
                     if (t.startsWith("TV ")) {
                         log(t.removePrefix("TV "))
                         if (t == "TV YouTube estado 1" && !arranco) { arranco = true; log("SÍ arrancó") }
+                        // Al terminar, quitarlo antes de que YouTube muestre su pantalla final (con el botón de repetir).
+                        if (t == "TV YouTube estado 0") onFin?.invoke()
                     } else if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) log("JS: $t")
                     return true
                 }
