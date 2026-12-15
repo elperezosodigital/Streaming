@@ -146,8 +146,9 @@ class Online {
     if (e.notFound) return Date.now() - e.fetchedAt < RETRY_MISSES_AFTER;
     // x: 2 = también trae edad recomendada, tráiler, reparto y recomendaciones (lo de antes se vuelve a pedir una vez).
     // x: 3 = también el lema (tagline) en el idioma de los metadatos (2026-12-14, portada de la tele).
+    // x: 5 = tráiler en español latino antes que el de España (pedido de Hernan, 2026-12-15).
     // x: 4 = si falta, el lema sale de otra variante del idioma o del inglés traducido (2026-12-15).
-    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 4)) return false;
+    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 5)) return false;
     return true;
   }
 
@@ -163,7 +164,7 @@ class Online {
     const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations,translations',
       include_video_language: 'es,en,null' }).catch(() => hit);
     this.store.set(key, {
-      x: 4,
+      x: 5,
       tagline: await this.taglineOf(details), // si no hay en ningún idioma, no se muestra
       ...extras(details, 'movie'),
       tmdbId: hit.id,
@@ -198,7 +199,7 @@ class Online {
         };
       }
       this.store.set(key, {
-        x: 4,
+        x: 5,
         tagline: await this.taglineOf(details),
         ...extras(details, 'tv'),
         tmdbId: hit.id,
@@ -423,7 +424,17 @@ function ageOf(details, kind) {
 }
 function trailerOf(details) {
   const vids = ((details.videos && details.videos.results) || []).filter((v) => v.site === 'YouTube' && /trailer|teaser/i.test(v.type || ''));
-  const rank = (v) => (v.iso_639_1 === 'es' ? 0 : v.iso_639_1 === 'en' ? 2 : 3) + (v.type === 'Trailer' ? 0 : 1) + (v.official ? 0 : 0.5);
+  // Idioma: español latino primero; luego inglés; el de España al final (Hernan lo quiere en latino, no de España).
+  const lang = (v) => {
+    const name = v.name || '';
+    if (v.iso_639_1 === 'es') {
+      if (/latino|latinoam[eé]rica|latam/i.test(name)) return 0;
+      if (v.iso_3166_1 === 'ES' || /castellano|espa[ñn]a/i.test(name)) return 3;
+      return 0.2;
+    }
+    return v.iso_639_1 === 'en' ? 2 : 4;
+  };
+  const rank = (v) => lang(v) + (v.type === 'Trailer' ? 0 : 1) + (v.official ? 0 : 0.5);
   vids.sort((a, b) => rank(a) - rank(b));
   return vids[0] ? vids[0].key : null;
 }
