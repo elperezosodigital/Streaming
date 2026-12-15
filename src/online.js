@@ -14,6 +14,7 @@ const TMDB_API = process.env.TMDB_API_URL || 'https://api.themoviedb.org/3';
 const TMDB_IMG = process.env.TMDB_IMAGE_URL || 'https://image.tmdb.org/t/p';
 const MB_API = process.env.MB_API_URL || 'https://musicbrainz.org/ws/2';
 const CAA = process.env.CAA_URL || 'https://coverartarchive.org';
+const YOUTUBE = process.env.YOUTUBE_URL || 'https://www.youtube.com';
 const USER_AGENT = 'TicoVibes/0.4 (servidor personal de streaming)';
 const RETRY_MISSES_AFTER = 30 * 24 * 3600 * 1000; // lo no encontrado se reintenta al mes
 
@@ -65,6 +66,28 @@ class Online {
     if (res.status === 429) { await sleep(2000); return this.tmdb(pathname, params); }
     if (!res.ok) throw new Error(`TMDB respondió ${res.status}`);
     return res.json();
+  }
+
+  // Tráiler SOLO en español latino (Hernan, 2026-12-15: ni inglés ni España): el latino de TMDB; si no hay, se
+  // busca en YouTube; si tampoco, ninguno (la portada muestra la imagen).
+  async trailerFor(details, title, originalTitle, date, kind = 'película') {
+    const best = trailerPick(details);
+    if (best && best.latino) return best.key;
+    const year = String(date || '').slice(0, 4);
+    return (await this.youtubeLatino(title, originalTitle, year, kind).catch(() => null)) || null;
+  }
+
+  // Busca en YouTube (sin clave: la página de resultados) un tráiler en español latino del título.
+  async youtubeLatino(title, originalTitle, year, kind) {
+    if (!title) return null;
+    const q = `${title} ${year || ''} tráiler ${kind === 'serie' ? 'serie ' : ''}español latino`.replace(/\s+/g, ' ');
+    const url = `${YOUTUBE}/results?search_query=${encodeURIComponent(q)}&hl=es-419&gl=MX`;
+    const res = await fetch(url, { headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+      'Accept-Language': 'es-419,es;q=0.9', Cookie: 'CONSENT=YES+1; SOCS=CAI',
+    }, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) return null;
+    return pickLatino(await res.text(), [title, originalTitle]);
   }
 
   // Traduce un texto corto con DeepL al idioma de los metadatos. Sin clave o si falla: null (no se muestra).
@@ -146,9 +169,10 @@ class Online {
     if (e.notFound) return Date.now() - e.fetchedAt < RETRY_MISSES_AFTER;
     // x: 2 = también trae edad recomendada, tráiler, reparto y recomendaciones (lo de antes se vuelve a pedir una vez).
     // x: 3 = también el lema (tagline) en el idioma de los metadatos (2026-12-14, portada de la tele).
+    // x: 6 = si TMDB no tiene tráiler latino, se busca en YouTube «<título> tráiler español latino».
     // x: 5 = tráiler en español latino antes que el de España (pedido de Hernan, 2026-12-15).
     // x: 4 = si falta, el lema sale de otra variante del idioma o del inglés traducido (2026-12-15).
-    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 5)) return false;
+    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 6)) return false;
     return true;
   }
 
@@ -164,9 +188,10 @@ class Online {
     const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations,translations',
       include_video_language: 'es,en,null' }).catch(() => hit);
     this.store.set(key, {
-      x: 5,
+      x: 6,
       tagline: await this.taglineOf(details), // si no hay en ningún idioma, no se muestra
       ...extras(details, 'movie'),
+      trailer: await this.trailerFor(details, details.title || hit.title, details.original_title, details.release_date),
       tmdbId: hit.id,
       title: details.title || hit.title,
       originalTitle: details.original_title || null,
@@ -199,9 +224,10 @@ class Online {
         };
       }
       this.store.set(key, {
-        x: 5,
+        x: 6,
         tagline: await this.taglineOf(details),
         ...extras(details, 'tv'),
+        trailer: await this.trailerFor(details, details.name || hit.name, details.original_name, details.first_air_date, 'serie'),
         tmdbId: hit.id,
         name: details.name || hit.name,
         overview: details.overview || hit.overview || null,
@@ -422,6 +448,48 @@ function ageOf(details, kind) {
   }
   return null;
 }
+// De la página de resultados de YouTube: el primer video que diga tráiler/avance + latino (no castellano/España)
+// y que nombre el título. Devuelve su id o null.
+function pickLatino(html, names) {
+  const i = html.indexOf('ytInitialData');
+  if (i < 0) return null;
+  const start = html.indexOf('{', i);
+  const end = html.indexOf(';</script>', start);
+  if (start < 0 || end < 0) return null;
+  let data;
+  try { data = JSON.parse(html.slice(start, end)); } catch { return null; }
+  const vids = [];
+  (function walk(o) {
+    if (!o || typeof o !== 'object' || vids.length >= 20) return;
+    if (o.videoRenderer && o.videoRenderer.videoId) {
+      const t = o.videoRenderer.title || {};
+      vids.push({ id: o.videoRenderer.videoId, title: t.runs ? t.runs.map((r) => r.text).join('') : (t.simpleText || '') });
+    }
+    for (const v of Object.values(o)) walk(v);
+  })(data);
+  const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ');
+  const words = names.filter(Boolean).map((n) => norm(n).split(/\s+/).filter((w) => w.length >= 3));
+  const ok = vids.find((v) => {
+    const t = norm(v.title);
+    if (!/trailer|teaser|avance|adelanto/.test(t)) return false;
+    if (!/latino|latinoamerica|latam/.test(t) || /castellano|espana/.test(t)) return false;
+    // Que nombre el título: al menos la mitad de sus palabras (o una, si es corto).
+    return words.some((ws) => ws.length && ws.filter((w) => t.includes(w)).length >= Math.max(1, Math.ceil(ws.length / 2)));
+  });
+  return ok ? ok.id : null;
+}
+
+// El mejor tráiler de TMDB y si es latino seguro (dice «latino» o es de un país de Latinoamérica).
+const LATAM = new Set(['MX', 'AR', 'CO', 'CL', 'PE', 'VE', 'EC', 'GT', 'CR', 'PA', 'UY', 'PY', 'BO', 'DO', 'HN', 'SV', 'NI', 'PR', 'CU', 'US']);
+function trailerPick(details) {
+  const vids = ((details.videos && details.videos.results) || []).filter((v) => v.site === 'YouTube' && /trailer|teaser/i.test(v.type || ''));
+  const latino = (v) => v.iso_639_1 === 'es' && (/latino|latinoam[eé]rica|latam/i.test(v.name || '') || (LATAM.has(v.iso_3166_1) && !/castellano|espa[ñn]a/i.test(v.name || '')));
+  const lat = vids.filter(latino).sort((x, y) => (x.type === 'Trailer' ? 0 : 1) + (x.official ? 0 : 0.5) - (y.type === 'Trailer' ? 0 : 1) - (y.official ? 0 : 0.5));
+  if (lat.length) return { key: lat[0].key, latino: true };
+  const key = trailerOf(details);
+  return key ? { key, latino: false } : null;
+}
+
 function trailerOf(details) {
   const vids = ((details.videos && details.videos.results) || []).filter((v) => v.site === 'YouTube' && /trailer|teaser/i.test(v.type || ''));
   // Idioma: español latino primero; luego inglés; el de España al final (Hernan lo quiere en latino, no de España).
@@ -450,4 +518,4 @@ function albumKeyFor(artist, album) {
   return hash(`${artist.toLowerCase()}|${album.toLowerCase()}`);
 }
 
-module.exports = { Online, ageOf, trailerOf };
+module.exports = { Online, ageOf, trailerOf, pickLatino };

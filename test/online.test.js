@@ -65,7 +65,7 @@ before(async () => {
     env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CONFIG: '/nonexistent', PASSWORD: '',
       DATA_DIR: path.join(root, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe',
       MOVIE_DIRS: path.join(root, 'Peliculas'), SHOW_DIRS: path.join(root, 'Series'), MUSIC_DIRS: path.join(root, 'Musica'),
-      TMDB_API_KEY: 'clave123', DEEPL_API_KEY: 'llave:fx', DEEPL_API_URL: `${m}/deepl`, TMDB_API_URL: `${m}/tmdb`, TMDB_IMAGE_URL: `${m}/img`, MB_API_URL: `${m}/mb`, CAA_URL: `${m}/caa` },
+      TMDB_API_KEY: 'clave123', DEEPL_API_KEY: 'llave:fx', DEEPL_API_URL: `${m}/deepl`, TMDB_API_URL: `${m}/tmdb`, YOUTUBE_URL: `${m}/yt`, TMDB_IMAGE_URL: `${m}/img`, MB_API_URL: `${m}/mb`, CAA_URL: `${m}/caa` },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
