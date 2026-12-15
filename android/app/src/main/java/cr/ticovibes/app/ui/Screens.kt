@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
@@ -321,8 +322,55 @@ internal fun SettingsTab(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("TicoVibes ${cr.ticovibes.app.Updater.currentName} · Hecho con orgullo tico 🇨🇷", color = CR.Texto2, modifier = Modifier.padding(end = 16.dp))
             TvButton("Buscar actualización", Icons.Filled.SystemUpdate, primary = false, onClick = onCheckUpdate)
+            // Solo en la tele (allí no hay otra forma de ver por qué algo falla).
+            if (Device.isTv) {
+                Spacer(Modifier.width(12.dp))
+                var showLog by remember { mutableStateOf(false) }
+                TvButton("Registro de fallas", Icons.Filled.BugReport, primary = false) { showLog = true }
+                if (showLog) LogDialog(api, prefs) { showLog = false }
+            }
         }
     }
+}
+
+/** Registro de fallas: lo último que anotó la app (tráileres, video, cierres) y botón para mandarlo al servidor. */
+@Composable
+private fun LogDialog(api: Api, prefs: cr.ticovibes.app.data.Prefs, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf(cr.ticovibes.app.Diag.text()) }
+    var status by remember { mutableStateOf("") }
+    val header = "TicoVibes ${cr.ticovibes.app.Updater.currentName} · ${cr.ticovibes.app.Diag.device()} · WebView ${cr.ticovibes.app.Diag.webViewVersion()}"
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Registro de fallas") },
+        text = {
+            Column {
+                Text(header, color = CR.Texto2, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                // En la tele no se puede desplazar texto con facilidad: se muestran las últimas 40 líneas.
+                Text(text.lines().takeLast(40).joinToString("\n").ifBlank { "Todavía no hay nada anotado." },
+                    fontSize = 11.sp, lineHeight = 13.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                if (status.isNotBlank()) Text(status, color = CR.Dorado, modifier = Modifier.padding(top = 6.dp))
+            }
+        },
+        confirmButton = {
+            TvButton("Enviar al servidor", Icons.Filled.CloudUpload) {
+                status = "Enviando…"
+                scope.launch {
+                    status = runCatching {
+                        api.sendLog(prefs.deviceName.ifBlank { android.os.Build.MODEL }, cr.ticovibes.app.Updater.currentName, header + "\n" + cr.ticovibes.app.Diag.text())
+                    }.fold({ "✓ Enviado. Se ve en la página web: ⚙ → Registro de fallas de las apps." }, { "⚠ No se pudo enviar: ${it.message}" })
+                }
+            }
+        },
+        dismissButton = {
+            Row {
+                TvButton("Borrar", Icons.Filled.Delete, primary = false) { cr.ticovibes.app.Diag.clear(); text = "" }
+                Spacer(Modifier.width(8.dp))
+                TvButton("Cerrar", Icons.Filled.Close, primary = false, onClick = onClose)
+            }
+        },
+    )
 }
 
 /**

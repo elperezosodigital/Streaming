@@ -132,6 +132,7 @@ class TicoApp : Application() {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             runCatching { java.io.File(filesDir, "ultimo-error.txt").writeText(android.util.Log.getStackTraceString(e).take(6000)) }
+            runCatching { Diag.log("cierre", android.util.Log.getStackTraceString(e).take(1500)) }
             prev?.uncaughtException(t, e)
         }
     }

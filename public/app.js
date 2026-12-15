@@ -2358,6 +2358,7 @@ async function renderLibraries(main) {
   await renderUsersAdmin(main);
   renderMetadataSettings(main, data.metadata);
   renderMailSettings(main, data.mail || {});
+  renderAppLogs(main);
   renderApnsSettings(main);
   renderIdentifySettings(main);
   renderChartSettings(main);
@@ -2857,6 +2858,21 @@ function renderMetadataSettings(main, md) {
     refreshMetadata(null, false);
   });
   main.append(form);
+}
+
+// Registro de fallas que mandan las apps (Perfil → «Enviar registro» en la tele o el celular).
+async function renderAppLogs(main) {
+  const box = el('div', {});
+  main.append(el('h2', { class: 'row-title' }, 'Registro de fallas de las apps'), box);
+  const r = await fetch('/api/admin/applogs');
+  const { logs = [] } = r.ok ? await r.json() : {};
+  if (!logs.length) { box.append(el('p', { class: 'card-sub' }, 'Todavía ninguna app mandó su registro. En la app: Perfil → «Registro de fallas» → «Enviar al servidor».')); return; }
+  for (const l of logs) {
+    const pre = el('textarea', { readonly: true, rows: 12, style: 'width:100%;font-family:monospace;font-size:12px' });
+    pre.value = l.text;
+    box.append(el('p', { class: 'card-sub' }, `${l.name} · ${new Date(l.at).toLocaleString()}`), pre,
+      el('div', { class: 'toolbar' }, el('button', { type: 'button', onclick: () => { pre.select(); navigator.clipboard?.writeText(l.text); } }, 'Copiar')));
+  }
 }
 
 // Correo con Resend: para mandar el link de "olvidé mi contraseña".
