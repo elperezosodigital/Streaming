@@ -74,3 +74,29 @@ test('Ver juntos: la sesión de video dice que es de video', () => {
   assert.equal(j.start({ id: 'b', name: 'Beto' }, { queue: ['0123456789abcdef'] }).kind, 'music');
   assert.equal(j.start({ id: 'c', name: 'Caro' }, { kind: 'otra' }).kind, 'music');
 });
+
+test('Juntos: las sesiones sobreviven a un reinicio del servidor (se guardan en el disco)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'juntos-'));
+  const file = path.join(dir, 'juntos.json');
+  let t = 1000000;
+  const a = new Jams({ now: () => t, file });
+  const v = a.start(ana, { queue: [s(7)], index: 0, position: 100, playing: false, kind: 'video' });
+  a.join(beto, v.code);
+  a.flush();
+  t += 20 * 60000; // 20 minutos en pausa y el servidor se actualiza
+  const b = new Jams({ now: () => t, file });
+  const back = b.view(b.get(v.code));
+  assert.strictEqual(back.kind, 'video');
+  assert.strictEqual(back.position, 100, 'sigue en el mismo segundo de la pausa');
+  assert.strictEqual(back.playing, false);
+  assert.deepStrictEqual(back.members.map((m) => m.name), ['Ana', 'Beto']);
+  // Una que estaba corriendo vuelve en pausa, en el segundo al que había llegado.
+  const c = a.start(beto, { queue: [s(8)], index: 0, position: 10, playing: true, kind: 'video' });
+  a.flush();
+  t += 5000;
+  const d = new Jams({ now: () => t, file });
+  const run = d.view(d.get(c.code));
+  assert.strictEqual(run.playing, false);
+  assert.ok(Math.abs(run.position - 15) < 1, 'avanzó lo que había corrido antes del reinicio');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

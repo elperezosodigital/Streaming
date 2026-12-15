@@ -727,7 +727,9 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        VerJuntos.detach(this, leaving = !jamSwitching && !isChangingConfigurations)
+        // Solo sale de Ver juntos quien cierra el video (Atrás o X). Si el sistema cierra la pantalla por su cuenta
+        // (protector de pantalla o reposo del Fire TV tras una pausa larga), la sesión sigue abierta para todos.
+        VerJuntos.detach(this, leaving = isFinishing && !jamSwitching && !isChangingConfigurations)
         if (RemoteControl.playerActivity === this) { RemoteControl.player = null; RemoteControl.playerActivity = null }
         session?.release()
         extras?.release()

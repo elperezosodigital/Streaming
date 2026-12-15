@@ -137,7 +137,7 @@ const tv = new Tv({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
 // Amigos: sin amistad nadie ve el nombre, la foto ni lo que escucha o ve otra persona.
 const amigos = new Amigos(config.dataDir);
-const jams = new Jams();
+const jams = new Jams({ file: path.join(config.dataDir, 'juntos.json') });
 const lyrics = new Lyrics({ dataDir: config.dataDir });
 const karaoke = new Karaoke({ dataDir: config.dataDir });
 const escuchas = new Escuchas(config.dataDir);
@@ -2095,6 +2095,7 @@ function shutdown() {
   meta.progress.saveNow();
   users.sessions.saveNow();
   requests.store.saveNow();
+  jams.flush(); // Ver juntos / Escuchar juntos siguen abiertas al volver
   optimizer.jobs.saveNow();
   downloads.jobs.saveNow();
   online.store.saveNow();
