@@ -70,7 +70,7 @@ test('servidor: diálogo grabado → Whisper (falso) → Wikiquote (falso) → T
   const { spawn } = require('node:child_process');
   const server = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
     env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CONFIG: '/nonexistent', PASSWORD: '', DATA_DIR: data,
-      FFPROBE_PATH: '/nonexistent/ffprobe', TMDB_API_KEY: 'k', TMDB_API_URL: `${m}/tmdb`, TMDB_IMAGE_URL: `${m}/img`, WIKIQUOTE_URLS: `${m}/wq` },
+      FFPROBE_PATH: '/nonexistent/ffprobe', TMDB_API_KEY: 'k', TMDB_API_URL: `${m}/tmdb`, YOUTUBE_URL: `${m}/yt`, TMDB_IMAGE_URL: `${m}/img`, WIKIQUOTE_URLS: `${m}/wq` },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(() => { server.kill(); mock.close(); fs.rmSync(root, { recursive: true, force: true }); });

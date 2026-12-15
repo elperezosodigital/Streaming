@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { ageOf, trailerOf } = require('../src/online');
+const { ageOf, trailerOf, pickLatino } = require('../src/online');
 const { recommend } = require('../src/recomendar');
 const ninos = require('../src/ninos');
 
@@ -31,6 +31,15 @@ test('edad y tráiler salen de TMDB', () => {
     { site: 'YouTube', type: 'Trailer', iso_639_1: 'en', key: 'ingles', official: true },
   ] } });
   assert.equal(soloEspana, 'ingles');
+  const page = (vids) => '<script>var ytInitialData = ' + JSON.stringify({ contents: { list: vids.map(([id, t]) => ({ videoRenderer: { videoId: id, title: { runs: [{ text: t }] } } })) } }) + ';</script>';
+  const html = page([
+    ['otra', 'Shrek 2 tráiler español latino'],
+    ['espana', 'Coyote vs. Acme - Tráiler oficial (castellano)'],
+    ['bueno', 'COYOTE VS. ACME | Tráiler Oficial Español Latino'],
+  ]);
+  assert.equal(pickLatino(html, ['Coyote vs. Acme', 'Coyote vs. Acme']), 'bueno');
+  assert.equal(pickLatino(page([['x', 'Coyote vs. Acme trailer oficial']]), ['Coyote vs. Acme']), null);
+  assert.equal(pickLatino('<html>nada</html>', ['Coyote vs. Acme']), null);
 });
 
 test('clasificación del .nfo y filtro infantil', () => {
