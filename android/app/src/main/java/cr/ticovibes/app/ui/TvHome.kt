@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package cr.ticovibes.app.ui
 
 import androidx.activity.compose.BackHandler
@@ -322,6 +324,10 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     DisposableEffect(Unit) { onDispose { onTop(true) } }
     // Foco en la barra de arriba: la lista vuelve al principio (antes Reproducir quedaba a media pantalla).
     LaunchedEffect(barTick) { if (barTick > 0) listState.animateScrollToItem(0, 0) }
+    // En la tele Compose usa «pivote»: al enfocar Reproducir movía toda la portada y luego volvía (un brinco).
+    // Aquí la lista solo se mueve si lo enfocado no cabe; las filas de tarjetas siguen como antes.
+    val rowSpec = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
+    CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides NoJumpSpec, LocalRowSpec provides rowSpec) {
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
         item { Hero({ scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null, chrome) }
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
@@ -367,15 +373,36 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
             }
         }
     }
+    }
 }
 
 private fun kindTag(t: Title) = if (t.isShow) "SERIE" else "PELÍCULA"
+
+/** Lista vertical de la portada: solo se mueve lo justo para que lo enfocado quepa (sin «pivote»). */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val NoJumpSpec = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val end = offset + size
+        return when {
+            offset >= 0f && end <= containerSize -> 0f
+            offset < 0f || size > containerSize -> offset
+            else -> end - containerSize
+        }
+    }
+}
+/** El modo normal de la tele, para las filas de tarjetas dentro de la lista. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val LocalRowSpec = staticCompositionLocalOf<androidx.compose.foundation.gestures.BringIntoViewSpec?> { null }
 
 private fun LazyListScope.row(title: String, content: LazyListScope.() -> Unit) {
     item(key = "t:$title") {
         Column {
             Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 30.dp, top = 22.dp, bottom = 6.dp))
-            LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), verticalAlignment = Alignment.Top, content = content)
+            val spec = LocalRowSpec.current
+            if (spec == null) LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), verticalAlignment = Alignment.Top, content = content)
+            else CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides spec) {
+                LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), verticalAlignment = Alignment.Top, content = content)
+            }
         }
     }
 }
@@ -409,7 +436,7 @@ private fun HeroBackground(t: Title, api: Api, modifier: Modifier, chrome: () ->
         androidx.compose.animation.core.tween(20_000), androidx.compose.animation.core.RepeatMode.Reverse), label = "acercar")
     Box(modifier.clipToBounds()) {
         Poster(t.name, t.image(api), api, Modifier.fillMaxSize().graphicsLayer { scaleX = s; scaleY = s })
-        HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false, youtube = false)
+        HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false)
         // Degradado oscuro desde la izquierda y desde abajo para leer el título, la descripción y los botones.
         // Los degradados se van con las letras cuando no se toca el control.
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = chrome() }.background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.45f to CR.AzulNoche.copy(alpha = 0.55f), 0.75f to Color.Transparent)))
