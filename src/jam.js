@@ -1,9 +1,11 @@
 // Escuchar juntos (como Jam de Spotify o SharePlay): varias personas oyen la misma música al mismo tiempo,
 // cada una en su aparato. El servidor guarda la fila, cuál suena, por dónde va y si está en pausa;
 // cada aparato la sigue y cualquiera puede poner pausa, saltar o agregar canciones.
-// Las sesiones viven en memoria: si el servidor se reinicia, se terminan (como un Jam que se cierra).
+// Las sesiones se guardan en data/juntos.json: si el servidor se actualiza o se reinicia, siguen abiertas.
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 
 const MAX_QUEUE = 500;
@@ -11,10 +13,51 @@ const IDLE_MS = 6 * 3600000; // sin nadie tocando nada en 6 horas, se cierra sol
 const isSong = (v) => typeof v === 'string' && /^[a-f0-9]{16}$/.test(v);
 
 class Jams {
-  constructor({ now = () => Date.now() } = {}) {
+  // file: dónde se guardan las sesiones abiertas. Así una actualización o un reinicio del servidor (que pasa
+  // justo cuando nadie está transmitiendo, p. ej. con Ver juntos en pausa) no las cierra: al volver siguen igual.
+  constructor({ now = () => Date.now(), file = null } = {}) {
     this.now = now;
+    this.file = file;
     this.sessions = new Map(); // code -> sesión
     this.waiters = new Map();  // code -> [resolve]
+    this.saveTimer = null;
+    this.load();
+  }
+
+  load() {
+    if (!this.file) return;
+    try {
+      const list = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      const t = this.now();
+      for (const s of Array.isArray(list) ? list : []) {
+        if (!s || !/^\d{4}$/.test(s.code) || !Array.isArray(s.members) || !s.members.length) continue;
+        if (t - (s.touchedAt || 0) > IDLE_MS) continue;
+        // Lo que sonaba sigue desde donde iba, pero en pausa: nadie lo estaba mirando mientras el servidor volvía.
+        if (s.playing) { s.position += Math.max(0, (t - s.updatedAt) / 1000); s.playing = false; s.updatedAt = t; }
+        this.sessions.set(s.code, s);
+      }
+    } catch { /* sin archivo o dañado: se empieza sin sesiones */ }
+  }
+
+  save() {
+    if (!this.file || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      try {
+        fs.mkdirSync(path.dirname(this.file), { recursive: true });
+        const tmp = this.file + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify([...this.sessions.values()]));
+        fs.renameSync(tmp, this.file);
+      } catch (e) { console.error('[juntos] no se pudo guardar:', e.message); }
+    }, 1000);
+    if (this.saveTimer.unref) this.saveTimer.unref();
+  }
+
+  /** Guardar ya (al apagar el servidor). */
+  flush() {
+    if (!this.file) return;
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    try { fs.writeFileSync(this.file, JSON.stringify([...this.sessions.values()])); } catch { /* nada */ }
   }
 
   newCode() {
@@ -87,6 +130,7 @@ class Jams {
     if (!s) return;
     s.ended = true;
     this.sessions.delete(code);
+    this.save();
     this.wake(code, s);
   }
 
@@ -135,6 +179,7 @@ class Jams {
   bump(s, user) {
     s.version++;
     s.touchedAt = this.now();
+    this.save();
     if (user) s.by = user.name;
     this.wake(s.code, s);
   }
