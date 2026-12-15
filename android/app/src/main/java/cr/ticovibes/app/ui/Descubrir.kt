@@ -197,7 +197,7 @@ fun TrailerVideo(url: String, muted: Boolean, controls: Boolean, onEnd: () -> Un
  */
 @Composable
 fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Alignment = Alignment.TopEnd,
-                zoom: Float = 1f, muteButton: Boolean = true, youtube: Boolean = true) {
+                zoom: Float = 1f, muteButton: Boolean = true, youtube: Boolean = true, onDone: () -> Unit = {}) {
     val ref = remember(t.key) { TrailerRef.of(t) } ?: return
     if (Route.away) return
     var playing by remember(t.key) { mutableStateOf(false) }
@@ -205,7 +205,7 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
     LaunchedEffect(t.key) {
         delay(3000); playing = true
         // El de YouTube se quita a los 2,5 minutos (no avisa cuándo termina).
-        if (!ref.local) { delay(150_000); playing = false }
+        if (!ref.local) { delay(150_000); playing = false; onDone() }
     }
     if (!playing) return
     if (!ref.local) {
@@ -215,7 +215,7 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
     }
     LaunchedEffect(ref.id) { cr.ticovibes.app.Diag.log("tráiler", "archivo de «${ref.name}»") }
     Box(modifier.clipToBounds()) {
-        TrailerVideo(api.trailerUrl(ref.id), muted, controls = false, onEnd = { playing = false },
+        TrailerVideo(api.trailerUrl(ref.id), muted, controls = false, onEnd = { playing = false; onDone() },
             modifier = Modifier.fillMaxSize(), zoom = zoom)
         if (!muteButton) return@Box
         val pad = if (muteAlign == Alignment.TopEnd) Modifier.padding(12.dp) else Modifier.padding(end = 40.dp, bottom = 32.dp)

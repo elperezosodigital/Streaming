@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateDpAsState
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -199,7 +200,7 @@ fun TvHome(
                 tab == TvTab.MiLista -> MyListGrid(lib, myList, api, prefs, nav, toggleList)
                 tab == TvTab.Buscar -> TvSearch(library, lib, api, prefs, nav, myList, toggleList, tabFocus)
                 else -> Browse(lib, if (tab == TvTab.Series) true else if (tab == TvTab.Peliculas) false else null,
-                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry, tabFocus, barTick, chrome) { atTop = it }
+                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry, tabFocus, barTick, chrome, wake = { lastKey = System.nanoTime() }) { atTop = it }
             }
         }
         // Barra de arriba (encima de la portada), como en Netflix.
@@ -248,7 +249,8 @@ fun TvHome(
 @Composable
 private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, explore: Api.Explore?,
                    myList: List<String>, toggleList: (Title) -> Unit, entry: TvEntry? = null,
-                   tabFocus: FocusRequester? = null, barTick: Int = 0, chrome: () -> Float = { 1f }, onTop: (Boolean) -> Unit = {}) {
+                   tabFocus: FocusRequester? = null, barTick: Int = 0, chrome: () -> Float = { 1f }, wake: () -> Unit = {},
+                   onTop: (Boolean) -> Unit = {}) {
     val all = remember(lib, which) { titlesOf(lib, which) }
     var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
     val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
@@ -290,7 +292,27 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     }
 
     val day = (System.currentTimeMillis() / 86_400_000L).toInt()
-    val hero = remember(all, day) { all.filter { it.backdropPath != null }.ifEmpty { all }.let { it[day % it.size] } }
+    // Portada que rota como la del Fire TV: varios títulos del día; cada uno muestra su imagen, luego su tráiler,
+    // y al terminar (o a los 10 s si no tiene tráiler) pasa al siguiente. Puntos abajo de los botones.
+    val heroes = remember(all, day) {
+        val pool = all.filter { it.backdropPath != null }.ifEmpty { all }
+        List(minOf(6, pool.size)) { k -> pool[(day + k * 7919) % pool.size] }.distinctBy { it.key }
+    }
+    var heroIdx by rememberSaveable(which) { mutableIntStateOf(0) }
+    val hero = heroes[heroIdx % heroes.size]
+    // Dónde está el control: en la portada (inHero) o en las filas (ficha arriba con el título enfocado).
+    var inHero by remember { mutableStateOf(true) }
+    var focused by remember { mutableStateOf<Title?>(null) }
+    var trailerDoneFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(hero.key, inHero) {
+        if (!inHero || heroes.size < 2) return@LaunchedEffect
+        val plays = TrailerRef.of(hero) != null && !cr.ticovibes.app.data.Route.away
+        if (plays) kotlinx.coroutines.withTimeoutOrNull(200_000) { snapshotFlow { trailerDoneFor }.first { it == hero.key } }
+        else kotlinx.coroutines.delay(10_000)
+        kotlinx.coroutines.delay(800)
+        heroIdx = (heroIdx + 1) % heroes.size
+        wake() // el título nuevo se muestra con sus letras, como en el Fire TV
+    }
     val continuing = remember(lib, refreshTick, which) {
         prefs.continueWatching().mapNotNull { lib.byId(it) }.filter { which == null || it.isEpisode == which }.distinctBy { it.seriesKey ?: it.id }.take(20)
     }
@@ -316,20 +338,30 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     val bgAlpha by remember { derivedStateOf {
         if (listState.firstVisibleItemIndex > 0) 0f else (1f - listState.firstVisibleItemScrollOffset / heroPx).coerceIn(0f, 1f)
     } }
-    HeroBackground(hero, api, Modifier.fillMaxSize().graphicsLayer { alpha = bgAlpha }, chrome)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val screenH = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+    val panelH = screenH * 0.48f
+    if (inHero) HeroBackground(hero, api, Modifier.fillMaxSize().graphicsLayer { alpha = bgAlpha }, chrome) { trailerDoneFor = hero.key }
+    else InfoPanel(focused ?: hero, api, panelH)
     // Las letras solo se esconden si la portada está a la vista (no al estar más abajo en la lista).
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 200 }.collect { onTop(it) }
     }
     DisposableEffect(Unit) { onDispose { onTop(true) } }
     // Foco en la barra de arriba: la lista vuelve al principio (antes Reproducir quedaba a media pantalla).
-    LaunchedEffect(barTick) { if (barTick > 0) listState.animateScrollToItem(0, 0) }
+    LaunchedEffect(barTick) { if (barTick > 0) { inHero = true; listState.animateScrollToItem(0, 0) } }
+    // En las filas la lista empieza debajo de la ficha (lo de arriba queda oculto) y la fila enfocada se queda fija ahí.
+    val listTop by animateDpAsState(if (inHero) 0.dp else panelH, label = "ficha")
+    val titlePx = with(density) { 52.dp.toPx() }
+    val listSpec = remember { PinSpec(titlePx) { !inHero } }
+    val leftSpec = remember { LeftPinSpec(with(density) { 24.dp.toPx() }) }
     // En la tele Compose usa «pivote»: al enfocar Reproducir movía toda la portada y luego volvía (un brinco).
     // Aquí la lista solo se mueve si lo enfocado no cabe; las filas de tarjetas siguen como antes.
-    val rowSpec = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
-    CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides NoJumpSpec, LocalRowSpec provides rowSpec) {
-    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
-        item { Hero({ scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null, chrome) }
+    CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides listSpec, LocalRowSpec provides leftSpec,
+        LocalCardFocus provides { t: Title -> focused = t; inHero = false }) {
+    LazyColumn(Modifier.fillMaxSize().padding(top = listTop).clipToBounds(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
+        item { Hero({ inHero = true; scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null, chrome,
+            dots = heroes.size to heroIdx % heroes.size) }
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
             items(continuing, key = { "c" + it.id }) { item ->
                 val t = titleOfItem(item.id) ?: return@items
@@ -390,6 +422,21 @@ private val NoJumpSpec = object : androidx.compose.foundation.gestures.BringInto
         }
     }
 }
+/**
+ * Lista de la portada: en las filas, la fila enfocada queda siempre arriba (debajo de la ficha), como el menú del
+ * Fire TV; en la portada solo se mueve lo justo ([NoJumpSpec]).
+ */
+private class PinSpec(val titlePx: Float, val pin: () -> Boolean) : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+        if (pin()) offset - titlePx else NoJumpSpec.calculateScrollDistance(offset, size, containerSize)
+}
+/** Filas de tarjetas: la tarjeta enfocada queda a la izquierda y la fila corre (como el Fire TV). */
+private class LeftPinSpec(val padPx: Float) : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = offset - padPx
+}
+/** Avisa qué tarjeta tiene el foco (para la ficha de arriba). Si es null, la tarjeta crece como antes. */
+private val LocalCardFocus = staticCompositionLocalOf<((Title) -> Unit)?> { null }
+
 /** El modo normal de la tele, para las filas de tarjetas dentro de la lista. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private val LocalRowSpec = staticCompositionLocalOf<androidx.compose.foundation.gestures.BringIntoViewSpec?> { null }
@@ -414,7 +461,8 @@ private fun LazyListScope.top10(list: List<Title>, title: String, api: Api, nav:
             Row(Modifier.padding(end = 10.dp), verticalAlignment = Alignment.Bottom) {
                 Text("${i + 1}", fontSize = 130.sp, fontWeight = FontWeight.Black, lineHeight = 120.sp,
                     style = TextStyle(drawStyle = Stroke(width = 5f)), color = CR.Texto2, modifier = Modifier.offset(x = 14.dp))
-                Box(Modifier.width(120.dp).aspectRatio(2f / 3f).tvFocusable(RoundedCornerShape(6.dp)) { t.open(nav) }) {
+                val report = LocalCardFocus.current
+                Box(Modifier.width(120.dp).aspectRatio(2f / 3f).onFocusChanged { if (it.hasFocus) report?.invoke(t) }.tvFocusable(RoundedCornerShape(6.dp)) { t.open(nav) }) {
                     Poster(t.name, t.poster(api), api, Modifier.fillMaxSize())
                 }
             }
@@ -427,7 +475,7 @@ private fun heroHeight() = (androidx.compose.ui.platform.LocalConfiguration.curr
 
 /** Fondo de la portada en pantalla completa: imagen, tráiler sin sonido ni subtítulos (agrandado para quitar barras negras) y degradados. */
 @Composable
-private fun HeroBackground(t: Title, api: Api, modifier: Modifier, chrome: () -> Float = { 1f }) {
+private fun HeroBackground(t: Title, api: Api, modifier: Modifier, chrome: () -> Float = { 1f }, onTrailerDone: () -> Unit = {}) {
     // En el Fire TV el video de YouTube dentro de una WebView no se dibuja bien (salía en una franja o negro):
     // de fondo va la imagen con un acercamiento lento, y solo los tráileres propios (archivo) se reproducen.
     // El de YouTube se ve con el botón «Tráiler».
@@ -436,7 +484,7 @@ private fun HeroBackground(t: Title, api: Api, modifier: Modifier, chrome: () ->
         androidx.compose.animation.core.tween(20_000), androidx.compose.animation.core.RepeatMode.Reverse), label = "acercar")
     Box(modifier.clipToBounds()) {
         Poster(t.name, t.image(api), api, Modifier.fillMaxSize().graphicsLayer { scaleX = s; scaleY = s })
-        HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false)
+        key(t.key) { HeroTrailer(t, api, Modifier.fillMaxSize(), zoom = 1.3f, muteButton = false, onDone = onTrailerDone) }
         // Degradado oscuro desde la izquierda y desde abajo para leer el título, la descripción y los botones.
         // Los degradados se van con las letras cuando no se toca el control.
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = chrome() }.background(Brush.horizontalGradient(0f to CR.AzulNoche, 0.45f to CR.AzulNoche.copy(alpha = 0.55f), 0.75f to Color.Transparent)))
@@ -444,10 +492,33 @@ private fun HeroBackground(t: Title, api: Api, modifier: Modifier, chrome: () ->
     }
 }
 
+/**
+ * Ficha de arriba cuando el control está en las filas (como el Fire TV): título, datos y descripción a la izquierda
+ * y la imagen del título enfocado a la derecha, que se funde hacia la izquierda y hacia abajo.
+ */
+@Composable
+private fun InfoPanel(t: Title, api: Api, height: androidx.compose.ui.unit.Dp) {
+    Box(Modifier.fillMaxSize()) {
+        androidx.compose.animation.Crossfade(t, label = "ficha") { cur ->
+            Box(Modifier.fillMaxWidth().height(height + 40.dp)) {
+                Poster(cur.name, cur.image(api), api, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).fillMaxHeight())
+                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0.3f to CR.AzulNoche, 0.55f to CR.AzulNoche.copy(alpha = 0.6f), 0.75f to Color.Transparent)))
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to CR.AzulNoche)))
+                Column(Modifier.padding(start = 40.dp, top = 84.dp).widthIn(max = 620.dp)) {
+                    Text(cur.name, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(cur.meta(), color = CR.Texto2, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
+                    cur.overview?.let { Text(it, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp)) }
+                }
+            }
+        }
+    }
+}
+
 /** Portada grande: imagen de fondo, tipo, título, datos y los botones Reproducir, Más información y Mi lista. */
 @Composable
 private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?,
-                 tabFocus: FocusRequester? = null, genreFocus: FocusRequester? = null, chrome: () -> Float = { 1f }) {
+                 tabFocus: FocusRequester? = null, genreFocus: FocusRequester? = null, chrome: () -> Float = { 1f },
+                 dots: Pair<Int, Int> = 1 to 0) {
     val openTrailer = rememberTrailerOpener(api)
     val trailer = TrailerRef.of(t)
     // Flecha arriba en la portada: de los botones al género elegido (Series/Películas) o directo a la pestaña
@@ -490,6 +561,13 @@ private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav
                 Spacer(Modifier.width(12.dp))
                 RateButtons(t.id, api, compact = true, tint = Color.White)
             }
+            // Puntos de la portada que rota (cuál de los títulos del día se ve).
+            if (dots.first > 1) Row(Modifier.padding(top = 12.dp, start = 4.dp)) {
+                repeat(dots.first) { k ->
+                    Box(Modifier.padding(end = 6.dp).size(if (k == dots.second) 18.dp else 7.dp, 7.dp)
+                        .background(if (k == dots.second) Color.White else Color.White.copy(alpha = 0.4f), RoundedCornerShape(4.dp)))
+                }
+            }
         }
     }
 }
@@ -502,9 +580,12 @@ private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav
 private fun NfCard(t: Title, api: Api, nav: Nav, tag: String? = null, progress: Float = 0f, sub: String? = null,
                    grow: Boolean = true, onClick: (() -> Unit)? = null) {
     var focused by remember { mutableStateOf(false) }
-    val w by animateDpAsState(if (focused && grow) 420.dp else 300.dp, label = "ancho")
+    // En la portada de Inicio/Series/Películas la ficha va arriba (como el Fire TV): la tarjeta no crece.
+    val report = LocalCardFocus.current
+    val grows = grow && report == null
+    val w by animateDpAsState(if (focused && grows) 420.dp else 300.dp, label = "ancho")
     Column(Modifier.then(if (grow) Modifier.width(w) else Modifier.fillMaxWidth()).padding(7.dp).animateContentSize()) {
-        Box(Modifier.fillMaxWidth().height(162.dp).onFocusChanged { focused = it.hasFocus }
+        Box(Modifier.fillMaxWidth().height(162.dp).onFocusChanged { focused = it.hasFocus; if (it.hasFocus) report?.invoke(t) }
             .tvFocusable(RoundedCornerShape(8.dp), grow = 1f) { onClick?.invoke() ?: t.open(nav) }) {
             Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.75f))))
@@ -516,7 +597,7 @@ private fun NfCard(t: Title, api: Api, nav: Nav, tag: String? = null, progress: 
             if (progress > 0f) LinearProgressIndicator(progress = { progress }, color = CR.Rojo, trackColor = Color.Black.copy(alpha = 0.5f),
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp))
         }
-        if (focused) {
+        if (focused && report == null) {
             Column(Modifier.fillMaxWidth().background(CR.AzulPanel, RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp)).padding(12.dp)) {
                 if (sub != null) Text(sub, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(t.meta(), color = CR.Texto2, fontSize = 13.sp)
