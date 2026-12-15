@@ -217,9 +217,11 @@ fun HeroTrailer(t: Title, api: Api, modifier: Modifier = Modifier, muteAlign: Al
         // Tele: la prueba de 4 formas mostró que con transform (escala o translate) el Fire TV deja el video negro,
         // congelado o corrido. Se usa la forma sin transformación; si a los 10 s no arranca, queda la imagen.
         LaunchedEffect(Unit) { registrarDecodificadores() }
-        var falló by remember(t.key) { mutableStateOf(false) }
-        if (falló) return
-        YouTubeMuted(yt, modifier, zoom, 4, api.baseUrl, onFalla = { falló = true })
+        // Pantalla exacta y con sonido (como Netflix); si a los 10 s no arranca, sin sonido; si tampoco, la imagen.
+        var intento by remember(t.key) { mutableStateOf(0) }
+        if (intento >= 2) return
+        key(intento) { YouTubeMuted(yt, modifier, 1f, 5 + intento, api.baseUrl, onFalla = { intento++ },
+            onFin = { playing = false; onDone() }) }
         return
     }
     LaunchedEffect(ref.id) { cr.ticovibes.app.Diag.log("tráiler", "archivo de «${ref.name}»") }
@@ -239,7 +241,7 @@ private fun ytId(k: String) = k.filter { it.isLetterOrDigit() || it == '-' || it
 
 /** Prueba de formas de cargar YouTube de fondo en la tele (pedido de Hernan, tráiler negro en Fire TV). */
 private object YtPrueba {
-    val nombres = listOf("ahora", "anoche", "propuesta 640x360", "propuesta + dirección real", "sin transformación")
+    val nombres = listOf("ahora", "anoche", "propuesta 640x360", "propuesta + dirección real", "sin transformación", "pantalla exacta con sonido", "pantalla exacta sin sonido")
     var codecsVistos = false
 }
 
@@ -270,7 +272,7 @@ private fun registrarDecodificadores() {
 @android.annotation.SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, forma: Int = 0, baseReal: String? = null,
-                         onFalla: (() -> Unit)? = null) {
+                         onFalla: (() -> Unit)? = null, onFin: (() -> Unit)? = null) {
     val etiqueta = YtPrueba.nombres[forma]
     fun log(s: String) = cr.ticovibes.app.Diag.log("tráiler", if (onFalla != null) "[$etiqueta] $s" else s)
     val id = ytId(key)
@@ -323,6 +325,25 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, form
                     f.contentWindow.postMessage(JSON.stringify({event:'command',func:'unloadModule',args:['captions']}),'*')}
                 }catch(x){}});
                 </script></body></html>"""
+            // Pantalla exacta (android-298 mostró que con left/top negativos el video sale corrido arriba e izquierda):
+            // el iframe mide lo mismo que la vista, sin corrimiento ni transform. 5 = con sonido, 6 = sin sonido.
+            5, 6 -> """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+                <style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
+                iframe{border:0;position:absolute;left:0;top:0;pointer-events:none}</style>
+                </head><body><iframe id="f" src="https://www.youtube.com/embed/$id?autoplay=1${if (forma == 6) "&mute=1" else ""}&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&enablejsapi=1&disablekb=1&fs=0"
+                allow="autoplay; encrypted-media"></iframe>
+                <script>var f=document.getElementById('f');
+                var NW=0,NH=0,LW=0,LH=0;function setSize(a,b){NW=a;NH=b;fit()}
+                function fit(){var w=Math.round(NW||window.innerWidth),h=Math.round(NH||window.innerHeight);if(w===LW&&h===LH)return;LW=w;LH=h;
+                  f.style.width=w+'px';f.style.height=h+'px';console.log('TV tamaño vista y video '+w+'x'+h)}
+                window.addEventListener('resize',fit);fit();
+                $oyente
+                var hecho=0;window.addEventListener('message',function(e){try{var d=JSON.parse(e.data);
+                  var st=d.event==='onStateChange'?d.info:(d.event==='infoDelivery'&&d.info?d.info.playerState:null);
+                  if(st===1&&!hecho){hecho=1;
+                    f.contentWindow.postMessage(JSON.stringify({event:'command',func:'unloadModule',args:['captions']}),'*')}
+                }catch(x){}});
+                </script></body></html>"""
             // Propuesta: reproductor chico (640x360) y agrandado con CSS; silenciar y quitar subtítulos una sola vez, ya reproduciendo.
             2, 3 -> """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
                 <style>html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
@@ -366,6 +387,16 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, form
     }
     val base = if (forma == 3 && baseReal != null) baseReal.trimEnd('/') + "/" else "https://ticovibes.app/"
     var arranco by remember(key, forma) { mutableStateOf(false) }
+    // Si se abre otra pantalla (el reproductor) o la app queda atrás, la página se pausa para que no siga sonando.
+    val vista = remember { arrayOfNulls<android.webkit.WebView>(1) }
+    @Suppress("DEPRECATION") val ciclo = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(ciclo) {
+        val o = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) vista[0]?.onPause()
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) vista[0]?.onResume()
+        }
+        ciclo.addObserver(o); onDispose { ciclo.removeObserver(o) }
+    }
     if (onFalla != null) LaunchedEffect(key, forma) {
         log("probando, origen $base")
         delay(10_000)
@@ -373,6 +404,7 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, form
     }
     AndroidView({ c ->
         android.webkit.WebView(c).apply {
+            vista[0] = this
             setBackgroundColor(android.graphics.Color.BLACK)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -384,6 +416,8 @@ private fun YouTubeMuted(key: String, modifier: Modifier, zoom: Float = 1f, form
                     if (t.startsWith("TV ")) {
                         log(t.removePrefix("TV "))
                         if (t == "TV YouTube estado 1" && !arranco) { arranco = true; log("SÍ arrancó") }
+                        // Al terminar, quitarlo antes de que YouTube muestre su pantalla final (con el botón de repetir).
+                        if (t == "TV YouTube estado 0") onFin?.invoke()
                     } else if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) log("JS: $t")
                     return true
                 }
