@@ -34,13 +34,16 @@ class Online {
   get tmdbKey() { return this.settings.get('tmdbKey') || process.env.TMDB_API_KEY || ''; }
   get language() { return this.settings.get('metadataLanguage') || 'es-MX'; }
   get musicEnabled() { return this.settings.get('musicMetadata') !== false; }
+  // DeepL (plan gratis, 500.000 letras al mes): traduce el lema del inglés cuando TMDB no lo tiene en español.
+  get deeplKey() { return this.settings.get('deeplKey') || process.env.DEEPL_API_KEY || ''; }
 
   publicSettings() {
-    return { tmdbConfigured: !!this.tmdbKey, language: this.language, musicMetadata: this.musicEnabled };
+    return { tmdbConfigured: !!this.tmdbKey, deeplConfigured: !!this.deeplKey, language: this.language, musicMetadata: this.musicEnabled };
   }
 
-  saveSettings({ tmdbKey, language, musicMetadata }) {
+  saveSettings({ tmdbKey, deeplKey, language, musicMetadata }) {
     if (typeof tmdbKey === 'string') this.settings.set('tmdbKey', tmdbKey.trim());
+    if (typeof deeplKey === 'string') this.settings.set('deeplKey', deeplKey.trim());
     if (language) this.settings.set('metadataLanguage', String(language));
     if (typeof musicMetadata === 'boolean') this.settings.set('musicMetadata', musicMetadata);
     this.settings.saveNow();
@@ -62,6 +65,34 @@ class Online {
     if (res.status === 429) { await sleep(2000); return this.tmdb(pathname, params); }
     if (!res.ok) throw new Error(`TMDB respondió ${res.status}`);
     return res.json();
+  }
+
+  // Traduce un texto corto con DeepL al idioma de los metadatos. Sin clave o si falla: null (no se muestra).
+  async translate(text) {
+    const key = this.deeplKey;
+    if (!key || !text) return null;
+    const host = process.env.DEEPL_API_URL || (key.endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com');
+    const target = this.language.toLowerCase().startsWith('es') ? 'ES' : this.language.slice(0, 2).toUpperCase();
+    try {
+      const res = await fetch(`${host}/v2/translate`, { method: 'POST',
+        headers: { Authorization: `DeepL-Auth-Key ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: [text], target_lang: target, source_lang: 'EN' }) });
+      if (!res.ok) return null;
+      const out = await res.json();
+      return (out.translations?.[0]?.text || '').trim() || null;
+    } catch { return null; }
+  }
+
+  // Lema de la portada (orden que pidió Hernan): 1) el del idioma elegido (es-MX), 2) el de inglés
+  // traducido con DeepL. Otras variantes (es-ES) no se usan. Si no hay ninguno: null y no se muestra.
+  async taglineOf(details) {
+    const own = (details.tagline || '').trim();
+    if (own) return own;
+    if (this.language.startsWith('en')) return null;
+    const list = details.translations?.translations || [];
+    const tg = (t) => (t?.data?.tagline || '').trim();
+    const en = list.filter((t) => t.iso_639_1 === 'en' && tg(t)).sort((a, b) => (b.iso_3166_1 === 'US') - (a.iso_3166_1 === 'US'));
+    return en.length ? this.translate(tg(en[0])) : null;
   }
 
   async musicbrainz(pathname, params) {
@@ -101,7 +132,8 @@ class Online {
     if (e.notFound) return Date.now() - e.fetchedAt < RETRY_MISSES_AFTER;
     // x: 2 = también trae edad recomendada, tráiler, reparto y recomendaciones (lo de antes se vuelve a pedir una vez).
     // x: 3 = también el lema (tagline) en el idioma de los metadatos (2026-12-14, portada de la tele).
-    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 3)) return false;
+    // x: 4 = si falta, el lema sale de otra variante del idioma o del inglés traducido (2026-12-15).
+    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 4)) return false;
     return true;
   }
 
@@ -114,11 +146,11 @@ class Online {
     if (!found.length && item.year) found = (await this.tmdb('/search/movie', { query })).results || [];
     const hit = found[0];
     if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
-    const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations',
+    const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations,translations',
       include_video_language: 'es,en,null' }).catch(() => hit);
     this.store.set(key, {
-      x: 3,
-      tagline: (details.tagline || '').trim() || null, // TMDB lo deja vacío si no hay traducción: entonces no se muestra
+      x: 4,
+      tagline: await this.taglineOf(details), // si no hay en ningún idioma, no se muestra
       ...extras(details, 'movie'),
       tmdbId: hit.id,
       title: details.title || hit.title,
@@ -142,7 +174,7 @@ class Online {
       if (!found.length && show.year) found = (await this.tmdb('/search/tv', { query })).results || [];
       const hit = found[0];
       if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
-      const details = await this.tmdb(`/tv/${hit.id}`, { append_to_response: 'content_ratings,videos,aggregate_credits,recommendations',
+      const details = await this.tmdb(`/tv/${hit.id}`, { append_to_response: 'content_ratings,videos,aggregate_credits,recommendations,translations',
         include_video_language: 'es,en,null' }).catch(() => hit);
       const seasons = {};
       for (const s of details.seasons || []) {
@@ -152,8 +184,8 @@ class Online {
         };
       }
       this.store.set(key, {
-        x: 3,
-        tagline: (details.tagline || '').trim() || null,
+        x: 4,
+        tagline: await this.taglineOf(details),
         ...extras(details, 'tv'),
         tmdbId: hit.id,
         name: details.name || hit.name,
