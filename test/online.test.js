@@ -182,3 +182,9 @@ test('lema: es-MX si TMDB lo tiene; si no, el de inglés traducido con DeepL (no
   assert.strictEqual(deeplSeen[0].auth, 'DeepL-Auth-Key llave:fx');
   assert.ok(seen.find((x) => x.path === '/tmdb/movie/603').query.append_to_response.includes('translations'));
 });
+
+test('probar DeepL: dice si la clave sirve', async () => {
+  const r = await (await fetch(`${base}/api/metadata/deepl-test`, { method: 'POST' })).json();
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.text, 'Libera tu mente');
+});

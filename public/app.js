@@ -2808,6 +2808,8 @@ async function refreshMetadata(libraryId, force) {
   pollTimer = setTimeout(poll, 500);
 }
 
+const deeplMsg = (t) => (t.ok ? `✓ DeepL funciona: «Free your mind» → «${t.text}»` : `⚠ ${t.error}`);
+
 function renderMetadataSettings(main, md) {
   main.append(el('h2', { class: 'row-title' }, 'Datos de internet'));
   const key = el('input', { type: 'password', autocomplete: 'off',
@@ -2831,6 +2833,11 @@ function renderMetadataSettings(main, md) {
     el('p', { class: 'card-sub' }, 'Cómo obtenerla: crea una cuenta ',
       el('a', { href: 'https://www.deepl.com/pro-api', target: '_blank', rel: 'noopener' }, 'DeepL API Free'),
       ' (500.000 letras al mes sin costo) y copia la clave de la sección "Claves de API". Pégala solo aquí.'),
+    el('div', { class: 'toolbar' }, el('button', { type: 'button', onclick: async () => {
+      msg.textContent = 'Probando DeepL…';
+      const r = await fetch('/api/metadata/deepl-test', { method: 'POST' });
+      msg.textContent = deeplMsg(r.ok ? await r.json() : { ok: false, error: 'No se pudo probar' });
+    } }, 'Probar DeepL')),
     el('label', {}, 'Idioma de los datos'), lang,
     el('label', { class: 'check' }, music, ' Bajar portadas de álbumes de MusicBrainz (no necesita clave)'),
     msg,
@@ -2842,8 +2849,11 @@ function renderMetadataSettings(main, md) {
     const body = { language: lang.value, musicMetadata: music.checked };
     if (key.value.trim()) body.tmdbKey = key.value.trim();
     if (deepl.value.trim()) body.deeplKey = deepl.value.trim();
-    await fetch('/api/metadata', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch('/api/metadata', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const saved = r.ok ? await r.json() : {};
     key.value = ''; deepl.value = '';
+    msg.textContent = saved.deeplTest ? deeplMsg(saved.deeplTest) : (r.ok ? '✓ Guardado. Descargando datos…' : '⚠ No se pudo guardar');
+    if (saved.deeplConfigured) deepl.placeholder = 'Clave guardada ✓ (escribe otra para cambiarla)';
     refreshMetadata(null, false);
   });
   main.append(form);
