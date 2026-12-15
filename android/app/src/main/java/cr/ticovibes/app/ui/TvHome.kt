@@ -81,19 +81,22 @@ fun Modifier.tvEntry(e: TvEntry?): Modifier = if (e == null) this else this.then
 
 enum class TvTab(val label: String) { Buscar(""), Inicio("Inicio"), Series("Series"), Peliculas("Películas"), EnVivo("En vivo"), Musica("Música"), MiLista("Mi lista"), Perfil("") }
 
-/** Una película o una serie, para las filas. */
+/**
+ * Una película o una serie, para las filas. OJO: no usar `show?.x ?: movie!!.x`: si la serie no trae x
+ * (p. ej. sin lema en español) cae en movie!! y la app se cierra (pasó con tagline en android-283).
+ */
 class Title(val movie: MediaItem?, val show: Show?) {
     val isShow get() = show != null
     val key get() = if (show != null) "s:" + show.id else "m:" + movie!!.id
-    val name get() = show?.name ?: movie!!.title
-    val year get() = show?.year ?: movie!!.year
-    val genres get() = show?.genres ?: movie!!.genres
-    val age get() = show?.age ?: movie!!.age
-    val id get() = show?.id ?: movie!!.id
-    val overview get() = show?.plot ?: movie!!.overview
-    val tagline get() = show?.tagline ?: movie!!.tagline
-    val backdropPath get() = show?.backdrop ?: movie!!.backdrop
-    val added get() = show?.episodes?.maxOf { it.mtime } ?: movie!!.mtime
+    val name get() = if (show != null) show.name else movie!!.title
+    val year get() = if (show != null) show.year else movie!!.year
+    val genres get() = if (show != null) show.genres else movie!!.genres
+    val age get() = if (show != null) show.age else movie!!.age
+    val id get() = if (show != null) show.id else movie!!.id
+    val overview get() = if (show != null) show.plot else movie!!.overview
+    val tagline get() = if (show != null) show.tagline else movie!!.tagline
+    val backdropPath get() = if (show != null) show.backdrop else movie!!.backdrop
+    val added get() = if (show != null) show.episodes.maxOfOrNull { it.mtime } ?: 0L else movie!!.mtime
     fun image(api: Api): String? = api.absolute(backdropPath) ?: if (show != null) api.showPosterUrl(show.id) else api.posterUrl(movie!!)
     fun poster(api: Api): String? = if (show != null) api.showPosterUrl(show.id) else api.posterUrl(movie!!)
     fun meta(): String {
