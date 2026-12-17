@@ -56,7 +56,7 @@ struct PodcastsView: View {
                 Section("Episodios nuevos") {
                     let queue = fresh.map { listen.episodeItem($0.1, of: $0.0) }
                     ForEach(Array(fresh.enumerated()), id: \.offset) { i, pair in
-                        EpisodeRow(feed: pair.0, episode: pair.1) { AudioPlayer.shared.play(Array(queue), startAt: i) }
+                        PodcastEpisodeRow(feed: pair.0, episode: pair.1) { AudioPlayer.shared.play(Array(queue), startAt: i) }
                     }
                 }
                 .listRowBackground(pal.bg)
@@ -118,7 +118,7 @@ struct PodcastsView: View {
     }
 }
 
-struct EpisodeRow: View {
+struct PodcastEpisodeRow: View {
     let feed: PodcastFeed
     let episode: PodcastEpisode
     let play: () -> Void
@@ -161,7 +161,7 @@ struct PodcastView: View {
             .frame(maxWidth: .infinity).listRowBackground(pal.bg).listRowSeparator(.hidden)
             let queue = f.episodes.map { Listen.shared.episodeItem($0, of: f) }
             ForEach(Array(f.episodes.enumerated()), id: \.element.id) { i, e in
-                EpisodeRow(feed: f, episode: e) { AudioPlayer.shared.play(queue, startAt: i) }
+                PodcastEpisodeRow(feed: f, episode: e) { AudioPlayer.shared.play(queue, startAt: i) }
                     .listRowBackground(pal.bg)
             }
         }
