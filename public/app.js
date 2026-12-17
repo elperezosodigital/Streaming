@@ -3416,6 +3416,12 @@ async function playItem(it, queue) {
   if (it.kind === 'audio') { fetch(`/api/played/${it.id}`, { method: 'POST' }).catch(() => {}); markHeard(it.id); }
   if (it.kind === 'radio') fetch('/api/me/radio/played', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id }) }).catch(() => {});
   if (state.current && state.current.kind === 'video') saveProgress(true);
+  // App de computadora: el video se abre en mpv con el archivo original (ver.js).
+  if (it.kind === 'video' && typeof desktop !== 'undefined' && desktop) {
+    if (state.current && state.current.kind !== 'video') { audio.pause(); }
+    if (queue) state.queue = queue;
+    return desktopPlay(it);
+  }
   endUpkeep();
   if (!(preloaded && preloaded.item === it)) cancelFade();
   if (it.kind === 'audio') rememberPlayed(it.id);
