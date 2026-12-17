@@ -382,6 +382,19 @@ class Api(serverUrl: String, private val password: String, private val token: St
     }
     suspend fun deletePlaylist(id: String) { request("/api/me/playlists/$id", "DELETE") }
 
+    /** Resultado de importar una playlist de otro servicio. */
+    data class ImportResult(val playlist: Playlist, val service: String?, val total: Int, val found: Int, val missing: Int, val requested: Int)
+    /**
+     * Importa una playlist de Spotify, Apple Music, YouTube Music, Amazon Music, TIDAL, Deezer, SoundCloud, Pandora,
+     * Qobuz o Audiomack (url) o una lista pegada (text). El servidor la arma con lo que hay y pide lo que falta.
+     */
+    suspend fun importPlaylist(url: String, text: String, name: String, pedir: Boolean): ImportResult {
+        val o = JSONObject(request("/api/me/playlists/import", "POST",
+            JSONObject().put("url", url).put("text", text).put("name", name).put("pedir", pedir)))
+        return ImportResult(Playlist.fromJson(o.getJSONObject("playlist")), o.optStringOrNull("service"),
+            o.optInt("total"), o.optInt("found"), o.optInt("missing"), o.optInt("requested"))
+    }
+
     /** Cuenta lo que escucha cada uno (para "Lo más escuchado" en Explorar). */
     suspend fun played(id: String) { runCatching { request("/api/played/$id", "POST") } }
 
@@ -720,7 +733,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
         try {
             conn.requestMethod = method
             conn.connectTimeout = 6000
-            conn.readTimeout = 60000
+            conn.readTimeout = if (path.startsWith("/api/me/playlists/import")) 120000 else 60000
             if (auth) authHeader?.let { conn.setRequestProperty("Authorization", it) }
             conn.setRequestProperty("Accept", "application/json")
             if (method == "POST" || method == "PUT") {

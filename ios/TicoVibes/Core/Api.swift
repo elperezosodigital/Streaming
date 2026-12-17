@@ -282,6 +282,12 @@ struct Api {
         if let order { body["songs"] = order }
         return try await send("/api/me/playlists/\(id)", method: "PUT", body: body)
     }
+    /// Importar una playlist de Spotify, Apple Music, YouTube Music, etc. (enlace) o una lista pegada (texto/CSV).
+    /// El servidor arma la playlist con lo que ya está y pide lo que falta.
+    struct ImportResult: Codable { let playlist: Playlist; let service: String?; let total: Int; let found: Int; let missing: Int; let requested: Int }
+    func importPlaylist(url: String, text: String, name: String, pedir: Bool) async throws -> ImportResult {
+        try await send("/api/me/playlists/import", method: "POST", body: ["url": url, "text": text, "name": name, "pedir": pedir])
+    }
     func deletePlaylist(_ id: String) async throws {
         struct Ok: Codable {}
         let _: Ok = try await send("/api/me/playlists/\(id)", method: "DELETE", body: [:])
@@ -665,7 +671,7 @@ struct Api {
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
         if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
-        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/identify") ? 30 : path.hasPrefix("/api/jam/") && path.contains("?v=") ? 40 : 12)
+        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/identify") ? 30 : path.hasPrefix("/api/jam/") && path.contains("?v=") ? 40 : 12)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

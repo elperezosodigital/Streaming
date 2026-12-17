@@ -101,6 +101,49 @@ class Personal {
     this.put(userId, d);
     return pl;
   }
+  // ---------- Playlists importadas de otro servicio ----------
+  // pending: las canciones que no estaban en la biblioteca al importar ({ title, artist }). Cuando llegan,
+  // resolvePending las agrega al final de la playlist y las quita de pending.
+  setPending(userId, id, pending, source) {
+    const d = this.of(userId);
+    const pl = d.playlists.find((x) => x.id === id);
+    if (!pl) throw Object.assign(new Error('No existe esa playlist'), { status: 404 });
+    const list = [].concat(pending || []).filter((s) => s && s.title).slice(0, 2000)
+      .map((s) => ({ title: String(s.title).slice(0, 160), artist: String(s.artist || '').slice(0, 200), ...(s.swap ? { swap: true } : {}) }));
+    if (list.length) pl.pending = list; else delete pl.pending;
+    if (source) pl.importedFrom = String(source).slice(0, 40);
+    this.put(userId, d);
+    return pl;
+  }
+  // find(song) -> id de la canción en la biblioteca o null. Devuelve cuántas se agregaron en total.
+  resolvePending(find) {
+    let added = 0;
+    for (const u of this.everyone()) {
+      const d = this.of(u.userId);
+      let changed = false;
+      for (const pl of d.playlists) {
+        if (!Array.isArray(pl.pending) || !pl.pending.length) continue;
+        const left = [];
+        const ids = [];
+        for (const s of pl.pending) {
+          const id = find(s);
+          if (id && isId(id)) ids.push(id); else left.push(s);
+        }
+        if (!ids.length) continue;
+        pl.songs = uniqIds([...pl.songs, ...ids]);
+        if (left.length) pl.pending = left; else delete pl.pending;
+        pl.updatedAt = Date.now();
+        const set = new Set(d.songs);
+        for (const id of ids) set.add(id);
+        d.songs = [...set].slice(0, MAX_SONGS);
+        added += ids.length;
+        changed = true;
+      }
+      if (changed) this.put(u.userId, d);
+    }
+    return added;
+  }
+
   // ---------- Playlists compartidas (como las colaborativas de Spotify) ----------
   // El dueño marca la playlist como compartida: toda la casa la ve y cualquiera agrega, quita o reordena
   // canciones. Solo el dueño le cambia el nombre, la deja de compartir o la borra.

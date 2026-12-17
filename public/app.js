@@ -1762,7 +1762,9 @@ function renderPlaylists(body, q) {
     el('div', { class: 'music-actions' }, el('button', { class: 'primary', onclick: async () => {
       const pl = await newPlaylist();
       if (pl) location.hash = `#/musica/playlist/${pl.id}`;
-    } }, '+ Nueva playlist'))));
+    } }, '+ Nueva playlist'),
+    el('button', { class: 'secondary', title: 'Spotify, Apple Music, YouTube Music, Amazon Music, TIDAL, Deezer, SoundCloud, Pandora, Qobuz o Audiomack',
+      onclick: openImportPlaylist }, '⇩ Importar playlist'))));
   const list = (state.playlists || []).filter((pl) => !q || matches(q, pl.name));
   const shared = (state.sharedPlaylists || []).filter((pl) => !q || matches(q, pl.name));
   if (shared.length) {
@@ -1822,6 +1824,10 @@ function renderPlaylist(body, id) {
           if (!confirm(`¿Borrar la playlist “${pl.name}”? Las canciones siguen en su biblioteca.`)) return;
           if (await playlistCall('DELETE', `/api/me/playlists/${pl.id}`)) location.hash = '#/musica/playlists';
         } }, '🗑 Borrar playlist')))));
+  if (pl.pending && pl.pending.length) {
+    body.append(el('p', { class: 'card-sub' }, `⏳ ${plural(pl.pending.length, 'canción todavía no está', 'canciones todavía no están')} en TicoVibes`
+      + `${pl.importedFrom ? ` (importada de ${pl.importedFrom})` : ''}: se agregan solas a esta playlist cuando lleguen.`));
+  }
   if (!songs.length) {
     body.append(el('p', { class: 'card-sub' }, 'Esta playlist está vacía. En cualquier canción toque + o, en un álbum, "Agregar a una playlist".'));
     return;
@@ -1834,6 +1840,42 @@ function renderPlaylist(body, id) {
       if (u) row.querySelector('.song-title').append(el('span', { class: 'song-artist' }, `Agregada por ${u}`));
     }
   }
+}
+
+// Importar una playlist de otro servicio: se pega el enlace (o la lista de canciones) y el server arma la
+// playlist con lo que ya está en TicoVibes; lo que falta va a Pedidos y entra solo cuando llega.
+function openImportPlaylist() {
+  const dlg = el('dialog', { class: 'radio-dialog playlist-dialog' });
+  const close = () => { dlg.close(); dlg.remove(); };
+  const url = el('input', { type: 'url', placeholder: 'https://open.spotify.com/playlist/…', style: 'width:100%' });
+  const text = el('textarea', { rows: 5, placeholder: 'O pegue la lista: una canción por línea («Artista - Canción») o el CSV exportado', style: 'width:100%' });
+  const name = el('input', { type: 'text', placeholder: 'Nombre (opcional: se usa el de la playlist)', maxlength: 100, style: 'width:100%' });
+  const pedir = el('input', { type: 'checkbox', checked: true });
+  const msg = el('p', { class: 'card-sub', 'aria-live': 'polite' });
+  const go = el('button', { class: 'primary' }, 'Importar');
+  go.onclick = async () => {
+    if (!url.value.trim() && !text.value.trim()) { msg.textContent = 'Pegue el enlace de la playlist o la lista de canciones.'; return; }
+    go.disabled = true; msg.textContent = 'Leyendo la playlist y buscando cada canción…';
+    const r = await fetch('/api/me/playlists/import', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: url.value.trim(), text: url.value.trim() ? '' : text.value, name: name.value.trim(), pedir: pedir.checked }) })
+      .then((x) => x.json()).catch(() => ({ error: 'No hay conexión con el servidor' }));
+    go.disabled = false;
+    if (r.error) { msg.textContent = r.error; return; }
+    await playlistCall('GET', '/api/me/playlists');
+    msg.replaceChildren(el('strong', {}, `${r.found} de ${r.total} canciones ya estaban en TicoVibes.`), ' ',
+      r.missing ? `${plural(r.missing, 'falta', 'faltan')}${r.requested ? ` (${r.requested} quedaron pedidas)` : ''}; se agregan solas cuando lleguen.` : '¡Están todas!');
+    go.textContent = 'Abrir la playlist';
+    go.onclick = () => { close(); location.hash = `#/musica/playlist/${r.playlist.id}`; render(); };
+  };
+  dlg.append(el('h3', {}, 'Importar playlist'),
+    el('p', { class: 'card-sub' }, 'Spotify, Apple Music, YouTube Music, Amazon Music, TIDAL, Deezer, SoundCloud, Pandora, Qobuz o Audiomack. La playlist debe ser pública.'),
+    url, el('p', { class: 'card-sub' }, 'Si el enlace no funciona, expórtela gratis en tunemymusic.com o soundiiz.com y pegue el texto aquí:'), text, name,
+    el('label', { class: 'card-sub' }, pedir, ' Pedir las canciones que falten'), msg,
+    el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Cerrar'), go));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+  url.focus();
 }
 
 // Elegir a qué playlist agregar una o varias canciones (o crear una nueva con ellas).

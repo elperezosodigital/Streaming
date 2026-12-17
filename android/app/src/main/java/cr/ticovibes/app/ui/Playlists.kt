@@ -1,6 +1,8 @@
 package cr.ticovibes.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -83,14 +85,107 @@ private fun NewPlaylistRow(size: Dp, onClick: () -> Unit) {
     }
 }
 
+@Composable
+private fun ImportPlaylistRow(size: Dp, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f, onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(size).clip(RoundedCornerShape(6.dp)).background(CR.AzulPanel), Alignment.Center) {
+            Icon(Icons.Filled.Download, null, tint = CR.Rojo, modifier = Modifier.size(28.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text("Importar playlist…", color = CR.Rojo, fontWeight = FontWeight.SemiBold)
+            Text("Spotify, Apple Music, YouTube Music y más", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+        }
+    }
+}
+
+/**
+ * Importar una playlist de otro servicio: se pega el enlace (o la lista de canciones) y el servidor la arma con lo
+ * que ya está en TicoVibes; lo que falta se pide y entra solo a la playlist cuando llega. Igual que en el iPhone.
+ */
+@Composable
+fun ImportPlaylistDialog(api: Api, onOpen: (String) -> Unit, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var url by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var pedir by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var result by remember { mutableStateOf<Api.ImportResult?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() },
+        containerColor = CR.AzulPanel,
+        shape = RoundedCornerShape(8.dp),
+        title = { Text("Importar playlist") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Spotify, Apple Music, YouTube Music, Amazon Music, TIDAL, Deezer, SoundCloud, Pandora, Qobuz o Audiomack. Debe ser pública.",
+                    style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                OutlinedTextField(url, { url = it }, singleLine = true, label = { Text("Enlace de la playlist") }, keyboardActions = closeKeyboard(),
+                    modifier = Modifier.fillMaxWidth().tvTypeOnClick())
+                Text("O pegue la lista: una canción por línea («Artista - Canción») o el CSV de tunemymusic.com o soundiiz.com.",
+                    style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                OutlinedTextField(text, { text = it }, minLines = 3, maxLines = 6, label = { Text("Lista de canciones") },
+                    modifier = Modifier.fillMaxWidth().tvTypeOnClick())
+                OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Nombre (opcional)") }, keyboardActions = closeKeyboard(),
+                    modifier = Modifier.fillMaxWidth().tvTypeOnClick())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Pedir las canciones que falten", Modifier.weight(1f))
+                    Switch(pedir, { pedir = it }, colors = SwitchDefaults.colors(checkedTrackColor = CR.Rojo))
+                }
+                message?.let { Text(it, color = if (result == null && !busy) MaterialTheme.colorScheme.error else CR.Blanco) }
+            }
+        },
+        confirmButton = {
+            val r = result
+            when {
+                busy -> CircularProgressIndicator(Modifier.size(24.dp), color = CR.Rojo)
+                r != null -> TextButton({ onClose(); onOpen(r.playlist.id) }) { Text("Abrir") }
+                else -> TextButton({
+                    busy = true; message = "Leyendo la playlist y buscando cada canción…"
+                    scope.launch {
+                        val u = url.trim()
+                        runCatching { api.importPlaylist(u, if (u.isEmpty()) text else "", name.trim(), pedir) }
+                            .onSuccess { res ->
+                                result = res
+                                MyMusic.reload(api)
+                                if (res.found > 0) runCatching { MyMusic.songs = api.myMusic() }
+                                message = buildString {
+                                    append("${res.found} de ${res.total} canciones ya estaban en TicoVibes.")
+                                    if (res.missing > 0) {
+                                        append(if (res.missing == 1) " Falta 1" else " Faltan ${res.missing}")
+                                        if (res.requested > 0) append(" (${res.requested} quedaron pedidas)")
+                                        append("; se agregan solas cuando lleguen.")
+                                    } else append(" ¡Están todas!")
+                                }
+                            }
+                            .onFailure { e ->
+                                message = if (e is cr.ticovibes.app.data.NotFoundException) "No encontré esa playlist. Revise que sea pública, o pegue la lista de canciones."
+                                else e.message ?: "No se pudo importar"
+                            }
+                        busy = false
+                    }
+                }, enabled = url.isNotBlank() || text.isNotBlank()) { Text("Importar") }
+            }
+        },
+        dismissButton = { if (!busy) TextButton(onClose) { Text("Cerrar") } },
+    )
+}
+
 /** Pestaña Playlists dentro de Música. */
 @Composable
 fun PlaylistsList(library: Library, api: Api, nav: Nav) {
     val scope = rememberCoroutineScope()
     var askName by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
     val lists = MyMusic.playlists
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         item { NewPlaylistRow(60.dp) { askName = true } }
+        item { ImportPlaylistRow(60.dp) { importing = true } }
         if (lists.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Todavía no tiene playlists", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -139,6 +234,7 @@ fun PlaylistsList(library: Library, api: Api, nav: Nav) {
         askName = false
         scope.launch { MyMusic.createPlaylist(api, name)?.let { nav.openPlaylist(it.id) } }
     }, onCancel = { askName = false })
+    if (importing) ImportPlaylistDialog(api, onOpen = { nav.openPlaylist(it) }, onClose = { importing = false })
 }
 
 /** Una playlist: Reproducir, Aleatorio, Descargar, y en cada canción ⋮ con Subir, Bajar y Quitar. */
@@ -173,6 +269,10 @@ fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: ()
                     .joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
                 if (!own) Text("Playlist de ${p.ownerName ?: "otra persona"} · todos pueden agregar", color = CR.Rojo, style = MaterialTheme.typography.bodySmall)
                 else if (p.shared) Text("Compartida con tus amigos", color = CR.Rojo, style = MaterialTheme.typography.bodySmall)
+                if (p.pendingCount > 0) Text(
+                    (if (p.pendingCount == 1) "1 canción todavía no está" else "${p.pendingCount} canciones todavía no están") +
+                        " en TicoVibes" + (p.importedFrom?.let { " (de $it)" } ?: "") + ": se agregan solas cuando lleguen.",
+                    style = MaterialTheme.typography.bodySmall, color = CR.Texto2, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(16.dp))
                 if (songs.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
