@@ -26,6 +26,7 @@ const { Shazam } = require('./shazam');
 const { Listas } = require('./listas');
 const { Charts } = require('./charts');
 const { Importer } = require('./importar');
+const { Escuchar } = require('./escuchar');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
@@ -136,6 +137,8 @@ const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const tv = new Tv({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
+// Podcasts y audiolibros (con progreso y velocidad de cada usuario).
+const escuchar = new Escuchar({ dataDir: config.dataDir, personal });
 // Importar playlists de Spotify, Apple Music, YouTube Music, Deezer, etc. (lo que falta va a Pedidos).
 const importer = new Importer({ library, personal, requests, listas, shazam, newId: () => crypto.randomBytes(6).toString('hex') });
 // Amigos: sin amistad nadie ve el nombre, la foto ni lo que escucha o ve otra persona.
@@ -176,6 +179,7 @@ const newEpisodes = (lib) => {
   } catch (err) { console.error('[avisos]', err); }
 };
 library.onScanned = (lib) => {
+  escuchar.scanLibraries(lib.libraries).catch((err) => console.error('[audiolibros]', err));
   meta.enrich(lib)
     .catch((err) => console.error('[etiquetas]', err))
     .then(() => { audioAnalysis.applyAll(lib); marcas.apply(lib); embeddedSubs.apply(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
@@ -879,6 +883,10 @@ function publicAllowed(req, p) {
   if (p === '/api/me/avatar') return m === 'PUT' || m === 'POST' || m === 'DELETE';
   if (p === '/api/me/playlists' || /^\/api\/me\/playlists\/[a-f0-9]{12}$/.test(p)) return true; // sus playlists
   if (p === '/api/me/playlists/import' || p === '/api/me/playlists/import/services') return m === 'POST' || m === 'GET'; // importar de otro servicio
+  // Podcasts y audiolibros: solo audio, igual que la música.
+  if (p === '/api/audiolibros' || /^\/api\/audiolibros\/[a-f0-9]{12}\/portada$/.test(p) || /^\/audiolibro\/[a-f0-9]{12}\/\d{1,4}$/.test(p)) return m === 'GET' || m === 'HEAD';
+  if (p === '/api/podcasts/buscar' || /^\/podcast\/[a-f0-9]{12}\/[a-f0-9]{12}$/.test(p) || /^\/api\/podcasts\/[a-f0-9]{12}$/.test(p)) return m === 'GET' || m === 'HEAD';
+  if (p === '/api/me/podcasts' || /^\/api\/me\/podcasts\/[a-f0-9]{12}$/.test(p) || p === '/api/me/escuchar') return true;
   if (p === '/api/me/completar') return m === 'POST'; // poner el correo que falta
   if (p === '/api/me/friends' || /^\/api\/me\/friends\/(requests\/[a-f0-9]{12}(\/accept)?|[a-f0-9]{12})$/.test(p)) return true; // amigos
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
@@ -1209,7 +1217,7 @@ async function handle(req, res, { publicMode = false } = {}) {
 
   // ----- Bibliotecas (pantalla de administración) -----
   if (p === '/api/libraries' && req.method === 'GET') {
-    return sendJSON(res, 200, { libraries: library.summary(), status: library.status, tagStatus: meta.status, relocation,
+    return sendJSON(res, 200, { libraries: library.summary().map((l) => (l.type === 'audiobooks' ? { ...l, count: escuchar.bookList().filter((b) => escuchar.books.get(b.id).libraryId === l.id).length } : l)), status: library.status, tagStatus: meta.status, relocation,
       vigilar: vigilante.publicStatus(),
       metadata: { ...online.publicSettings(), status: online.status }, mail: mail.publicSettings(), types: TYPE_LABELS });
   }
@@ -1539,6 +1547,38 @@ async function handle(req, res, { publicMode = false } = {}) {
       return sendJSON(res, 200, pl);
     } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
+  // ---------- Podcasts y audiolibros ----------
+  if (p === '/api/audiolibros' && req.method === 'GET') return sendJSON(res, 200, { books: escuchar.bookList() });
+  m = /^\/api\/audiolibros\/([a-f0-9]{12})\/portada$/.exec(p);
+  if (m && req.method === 'GET') {
+    const f = escuchar.bookCover(m[1]);
+    return f ? serveFile(f, req, res, { 'Cache-Control': 'max-age=86400' }) : sendJSON(res, 404, { error: 'Sin portada' });
+  }
+  m = /^\/audiolibro\/([a-f0-9]{12})\/(\d{1,4})$/.exec(p);
+  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+    const t = escuchar.bookTrack(m[1], m[2]);
+    return t ? streamFile(t, req, res) : sendJSON(res, 404, { error: 'No existe ese capítulo' });
+  }
+  if (p === '/api/podcasts/buscar' && req.method === 'GET') {
+    try { return sendJSON(res, 200, { results: await escuchar.search(url.searchParams.get('q')) }); } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
+  }
+  m = /^\/api\/podcasts\/([a-f0-9]{12})$/.exec(p);
+  if (m && req.method === 'GET') {
+    const f = await escuchar.refresh(m[1]);
+    return f ? sendJSON(res, 200, escuchar.publicFeed(f)) : sendJSON(res, 404, { error: 'No existe ese podcast' });
+  }
+  m = /^\/podcast\/([a-f0-9]{12})\/([a-f0-9]{12})$/.exec(p);
+  if (m && (req.method === 'GET' || req.method === 'HEAD')) return escuchar.proxy(m[1], m[2], req, res);
+  if (p === '/api/me/podcasts' && req.method === 'GET') return sendJSON(res, 200, { podcasts: await escuchar.mine(user.id) });
+  if (p === '/api/me/podcasts' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    try { return sendJSON(res, 200, await escuchar.subscribe(user.id, body.feedUrl)); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  m = /^\/api\/me\/podcasts\/([a-f0-9]{12})$/.exec(p);
+  if (m && req.method === 'DELETE') { escuchar.unsubscribe(user.id, m[1]); return sendJSON(res, 200, { ok: true }); }
+  if (p === '/api/me/escuchar' && req.method === 'GET') return sendJSON(res, 200, escuchar.progress(user.id));
+  if (p === '/api/me/escuchar' && (req.method === 'PUT' || req.method === 'POST')) return sendJSON(res, 200, escuchar.saveProgress(user.id, await readBody(req).catch(() => ({}))));
+
   // Importar una playlist de otro servicio: { url } o { text }, { name }, { pedir }.
   if (p === '/api/me/playlists/import/services' && req.method === 'GET') {
     return sendJSON(res, 200, { services: require('./importar').SERVICES.map((x) => ({ id: x.id, name: x.name })) });

@@ -46,7 +46,7 @@ object Jam {
     val isGuest: Boolean get() = state != null && !isHost
 
     private fun player(): Player? = MusicService.instance
-    private fun isRadio(p: Player) = p.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true
+    private fun isRadio(p: Player) = p.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true || Listen.isListen(p.currentMediaItem)
 
     /** Al abrir la app: si esta persona ya estaba en una sesión, sigue en ella. */
     fun resume(context: Context) {

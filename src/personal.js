@@ -33,7 +33,8 @@ class Personal {
 
   of(userId) {
     const d = this.store.get(`u:${userId}`) || {};
-    return { songs: d.songs || [], playlists: d.playlists || [], radioFav: d.radioFav || [], radioRecent: d.radioRecent || [], plays: d.plays || {},
+    // ...d: lo demás de la persona (podcasts, progreso de audiolibros) se conserva al guardar.
+    return { ...d, songs: d.songs || [], playlists: d.playlists || [], radioFav: d.radioFav || [], radioRecent: d.radioRecent || [], plays: d.plays || {},
       ratings: d.ratings || {} };
   }
   put(userId, d) { this.store.set(`u:${userId}`, d); }

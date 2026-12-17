@@ -273,3 +273,31 @@ data class Playlist(
         }
     }
 }
+
+// ---------- Podcasts y audiolibros ----------
+data class BookTrack(val n: Int, val title: String, val duration: Double?)
+data class AudioBook(val id: String, val title: String, val author: String?, val cover: Boolean, val duration: Double?, val tracks: List<BookTrack>) {
+    companion object {
+        fun fromJson(o: JSONObject): AudioBook {
+            val a = o.optJSONArray("tracks")
+            return AudioBook(o.optString("id"), o.optString("title"), o.optStringOrNull("author"), o.optBoolean("cover"),
+                o.optDouble("duration").takeIf { !it.isNaN() },
+                (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { BookTrack(it.optInt("n"), it.optString("title"), it.optDouble("duration").takeIf { d -> !d.isNaN() }) } })
+        }
+    }
+}
+data class PodcastEpisode(val id: String, val title: String, val date: Long?, val duration: Double?, val description: String?, val image: String?)
+data class PodcastFeed(val id: String, val title: String, val author: String?, val description: String?, val image: String?, val episodes: List<PodcastEpisode>) {
+    companion object {
+        fun fromJson(o: JSONObject): PodcastFeed {
+            val a = o.optJSONArray("episodes")
+            return PodcastFeed(o.optString("id"), o.optString("title"), o.optStringOrNull("author"), o.optStringOrNull("description"), o.optStringOrNull("image"),
+                (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let {
+                    PodcastEpisode(it.optString("id"), it.optString("title"), if (it.isNull("date")) null else it.optLong("date"),
+                        it.optDouble("duration").takeIf { d -> !d.isNaN() }, it.optStringOrNull("description"), it.optStringOrNull("image"))
+                } })
+        }
+    }
+}
+data class PodcastResult(val feedUrl: String, val title: String, val author: String?, val image: String?)
+data class ListenProgress(val pos: Double, val dur: Double?, val done: Boolean, val track: Int?)

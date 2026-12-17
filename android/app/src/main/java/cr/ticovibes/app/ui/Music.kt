@@ -624,6 +624,8 @@ val PHONE_MUSIC = listOf(
     Triple("canciones", "Canciones", Icons.Filled.MusicNote),
     Triple("atmos", "Dolby Atmos", Icons.Filled.Hd),
     Triple("descargadas", "Descargadas", Icons.Filled.Download),
+    Triple("podcasts", "Podcasts", Icons.Filled.Mic),
+    Triple("audiolibros", "Audiolibros", Icons.AutoMirrored.Filled.MenuBook),
     Triple("pedidos", "Hacer un pedido", Icons.AutoMirrored.Filled.PlaylistAdd),
 )
 
@@ -701,6 +703,8 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
         if (!searching && songs.isNotEmpty()) SectionButtons(songs, nav, canDownload = section != "descargadas")
         when (section) {
             "pedidos" -> RequestsView(api, isAdmin)
+            "podcasts" -> PodcastsSection(api)
+            "audiolibros" -> AudiobooksSection(api, isAdmin)
             "playlists" -> PlaylistsList(library, api, nav)
             "atmos" -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             "descargadas" -> if (songs.isEmpty()) EmptyMusic("Nada descargado todavía", "Toque Descargar en un álbum, una playlist o una canción para escucharla sin internet.")

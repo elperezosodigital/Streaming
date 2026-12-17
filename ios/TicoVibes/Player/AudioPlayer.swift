@@ -68,6 +68,7 @@ final class AudioPlayer {
     }
 
     var isRadio: Bool { current?.isRadio == true }
+    var isListen: Bool { current?.isListen == true }
 
     // MARK: Karaoke (como Apple Music Sing)
     /// El usuario prendió el micrófono en la letra. Queda prendido para las canciones que siguen.
@@ -137,6 +138,7 @@ final class AudioPlayer {
                 if let d = self.player.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
                 // Cada tanto se guarda por dónde va, por si iOS cierra la app.
                 if self.isPlaying, Date().timeIntervalSince(self.lastSave) > 15 { self.saveQueue() }
+                if self.isPlaying, let cur = self.current, cur.isListen { Listen.shared.tick(cur, position: self.position, duration: self.duration) }
                 self.checkUpcoming()
             }
         }
@@ -254,7 +256,18 @@ final class AudioPlayer {
         if isPlaying { pause() } else { resume() }
     }
 
-    func pause() { wantsToPlay = false; finishFade(); player.pause(); voice.pause(); saveQueue() }
+    func pause() {
+        wantsToPlay = false; finishFade(); player.pause(); voice.pause(); saveQueue()
+        if let cur = current, cur.isListen { Listen.shared.tick(cur, position: position, duration: duration, force: true) }
+    }
+
+    /// Cambió la velocidad de podcasts/audiolibros: se aplica a lo que suena.
+    func applyListenSpeed() {
+        guard let cur = current, cur.isListen else { return }
+        player.defaultRate = Float(Listen.shared.speed)
+        if player.rate != 0 { player.rate = Float(Listen.shared.speed) }
+        updateNowPlaying()
+    }
 
     func resume() {
         Self.configureSession()
@@ -346,7 +359,7 @@ final class AudioPlayer {
     func setKaraoke(_ on: Bool) {
         guard on != karaokeOn else { return }
         karaokeOn = on
-        guard let item = current, !item.isRadio else { return }
+        guard let item = current, !item.notSong else { return }
         if on {
             if KaraokeStore.shared.isReady(item.id) { reloadForKaraoke() }
             else { KaraokeStore.shared.prepare(item.id) }
@@ -447,12 +460,12 @@ final class AudioPlayer {
         finishFade()
         // Sin conexión: si esta canción no está descargada, sigue con la próxima que sí lo esté
         // (si no hay ninguna, se intenta igual por si la red ya volvió).
-        if !item.isRadio, !isLocal(item), !online, let j = nextLocalIndex(after: index) {
+        if !item.notSong, !isLocal(item), !online, let j = nextLocalIndex(after: index) {
             index = j
             item = queue[j]
             keepPosition = false
         }
-        let resumeAt = keepPosition && !item.isRadio ? position : 0
+        var resumeAt = keepPosition && !item.isRadio ? position : 0
         // Para Explorar ("Lo más escuchado") y la radio ("Escuchadas recientemente").
         if autoplay { wantsToPlay = true }
         if autoplay && !keepPosition { reportPlayed(item) }
@@ -460,14 +473,18 @@ final class AudioPlayer {
         try? AVAudioSession.sharedInstance().setActive(true)
         // Karaoke: con el micrófono prendido, si la canción ya tiene la voz separada y hay conexión con el servidor,
         // suena la música sin voz y la voz va aparte (con su barrita). Si no, la canción normal.
-        let sing = karaokeOn && !item.isRadio && online && KaraokeStore.shared.isReady(item.id)
+        let sing = karaokeOn && !item.notSong && online && KaraokeStore.shared.isReady(item.id)
         if !sing { stopVoice() }
-        if karaokeOn && !item.isRadio && !sing { KaraokeStore.shared.prepare(item.id) }
+        if karaokeOn && !item.notSong && !sing { KaraokeStore.shared.prepare(item.id) }
         let playerItem = makeItem(item, sing: sing)
         liveTitle = nil
         watch(playerItem, id: item.id)
         player.replaceCurrentItem(with: playerItem)
         if sing { startVoice(item) }
+        // Podcast o audiolibro: desde donde quedó (si no se está retomando otra cosa) y a su velocidad.
+        let listenAt = item.isListen && resumeAt <= 1 ? Listen.shared.resumePoint(item) : 0
+        resumeAt = max(resumeAt, listenAt)
+        player.defaultRate = item.isListen ? Float(Listen.shared.speed) : 1
         if resumeAt > 1 { player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600)) }
         position = resumeAt
         duration = item.seconds
@@ -482,14 +499,14 @@ final class AudioPlayer {
     /// La canción lista para el reproductor: del aparato si está descargada, si no del servidor.
     private func makeItem(_ item: MediaItem, sing: Bool) -> AVPlayerItem {
         let api = AppModel.shared.api
-        let playerItem = AVPlayerItem(url: item.isRadio ? api.radioURL(item) : sing ? api.karaokeURL(item.id, "instrumental") : api.audioURL(item))
+        let playerItem = AVPlayerItem(url: item.isRadio ? api.radioURL(item) : item.isListen ? api.listenURL(item) : sing ? api.karaokeURL(item.id, "instrumental") : api.audioURL(item))
         // Deja que iOS dé el Dolby Atmos (multicanal) como Audio espacial con AirPods, HomePod o Apple TV.
         playerItem.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
         // Canción: que baje bastante por adelantado. Así, si otra app (Google Maps bajando el mapa) o la
         // misma TicoVibes usan la red un momento, la música no se queda sin datos y no se corta.
         if !item.isRadio {
             playerItem.preferredForwardBufferDuration = 180
-            if !sing { Equalizer.attach(to: playerItem) }
+            if !sing && !item.isListen { Equalizer.attach(to: playerItem) }
         }
         if item.isRadio { icy.attach(to: playerItem) }
         return playerItem
@@ -504,6 +521,7 @@ final class AudioPlayer {
             MainActor.assumeIsolated {
                 guard let self, self.player.currentItem === playerItem else { return }
                 if self.isRadio { self.retryRadio(); return }
+                if let cur = self.current, cur.isListen { Listen.shared.tick(cur, position: self.duration, duration: self.duration, force: true, done: true) }
                 if self.repeatMode == .one { self.seek(to: 0); self.player.play() }
                 else if self.sleepAtEndOfSong { self.stopForSleep() }
                 else { self.next() }
@@ -546,7 +564,7 @@ final class AudioPlayer {
     private func loadArtwork(_ item: MediaItem) {
         let api = AppModel.shared.api
         let id = item.id
-        let artURL = item.isRadio ? api.radioLogoURL(item) : api.artURL(id)
+        let artURL = item.isRadio ? api.radioLogoURL(item) : item.isListen ? api.listenArtURL(item) : api.artURL(id)
         Task {
             var data: Data?
             if let artURL { data = try? await URLSession.shared.data(from: artURL).0 }
@@ -571,7 +589,7 @@ final class AudioPlayer {
     /// revisa el temporizador para dormir.
     private func checkUpcoming() {
         if let end = sleepEnd, Date() >= end { sleepFadeOut() }
-        guard let item = current, !item.isRadio, isPlaying, duration > 0, repeatMode != .one,
+        guard let item = current, !item.notSong, isPlaying, duration > 0, repeatMode != .one,
               !singing, !karaokeOn, !sleepAtEndOfSong else { return }
         let left = duration - position
         if left < 30, !endless, upcomingIndex() == nil, Self.autoplayOn, online, autoplayAsked != item.id {
@@ -591,7 +609,7 @@ final class AudioPlayer {
         guard let j = upcomingIndex(), j != index, queue.indices.contains(j) else { return }
         if nextIndex == j, nextPlayer != nil { return }
         let item = queue[j]
-        guard !item.isRadio, isLocal(item) || online else { return }
+        guard !item.notSong, isLocal(item) || online else { return }
         dropPreload()
         let p = AVPlayer()
         p.automaticallyWaitsToMinimizeStalling = true
@@ -688,7 +706,7 @@ final class AudioPlayer {
     @ObservationIgnored private var recentIds: [String] = []
 
     private func fetchAutoplay(play: Bool) async {
-        guard let cur = current, !cur.isRadio else { return }
+        guard let cur = current, !cur.notSong else { return }
         if !play && autoplayAsked == cur.id { return }
         autoplayAsked = cur.id
         let ids = (try? await AppModel.shared.api.autoplay(seeds: recentIds.isEmpty ? [cur.id] : recentIds,
@@ -780,13 +798,13 @@ final class AudioPlayer {
         let n = queue.count
         guard n > 1 else { return nil }
         let order = repeatMode == .all || endless ? (1..<n).map { (i + $0) % n } : Array((i + 1)..<max(n, i + 1))
-        return order.first { !queue[$0].isRadio && isLocal(queue[$0]) }
+        return order.first { !queue[$0].notSong && isLocal(queue[$0]) }
     }
 
     /// Sigue con lo descargado: la misma canción desde el archivo si ya está en el aparato, si no la próxima descargada.
     @discardableResult
     private func continueWithDownloaded(keepPosition: Bool) -> Bool {
-        guard let item = current, !item.isRadio else { return false }
+        guard let item = current, !item.notSong else { return false }
         if isLocal(item) {
             loadCurrent(autoplay: true, keepPosition: keepPosition)
             return true
@@ -800,7 +818,7 @@ final class AudioPlayer {
     /// Una canción del servidor se quedó cargando: si es por falta de red, a lo descargado.
     private func watchStall() {
         stallTask?.cancel()
-        guard let item = current, !item.isRadio, !isLocal(item), wantsToPlay else { return }
+        guard let item = current, !item.notSong, !isLocal(item), wantsToPlay else { return }
         let id = item.id
         stallTask = Task {
             var waited = 0
@@ -869,7 +887,7 @@ final class AudioPlayer {
             MPMediaItemPropertyAlbumTitle: item.albumName,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? (item.isListen ? Listen.shared.speed : 1.0) : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyPlaybackQueueIndex: index,
             MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count,

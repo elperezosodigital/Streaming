@@ -56,7 +56,8 @@ object LastQueue {
                 .put("art", md.artworkUri?.toString() ?: "")
                 .put("atmos", md.extras?.getBoolean("atmos") == true)
                 .put("radio", md.extras?.getBoolean("radio") == true)
-                .put("logo", md.extras?.getString("logo") ?: ""))
+                .put("logo", md.extras?.getString("logo") ?: "")
+                .put("listen", md.extras?.getString("listen") ?: ""))
         }
         if (arr.length() == 0) { clear(ctx); return }
         val radio = p.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true
@@ -76,6 +77,7 @@ object LastQueue {
             val extras = Bundle().apply {
                 putBoolean("atmos", o.optBoolean("atmos"))
                 if (o.optBoolean("radio")) { putBoolean("radio", true); putString("logo", o.optString("logo")) }
+                o.optString("listen").takeIf { it.isNotEmpty() }?.let { putString("listen", it) }
             }
             MediaItem.Builder()
                 .setMediaId(o.optString("id"))

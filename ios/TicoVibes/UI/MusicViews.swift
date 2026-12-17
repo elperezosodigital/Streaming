@@ -55,6 +55,8 @@ struct MusicHomeView: View {
                         }
                         .padding(.horizontal)
 
+                        listenLink(pal, "Podcasts", "mic") { PodcastsView() }
+                        listenLink(pal, "Audiolibros", "book.closed") { AudiobooksView() }
                         requestsLink(pal, lib)
 
                         // Debajo de la lista va todo lo que era Explorar (pedido de Hernan, 2026-12-12).
@@ -70,6 +72,21 @@ struct MusicHomeView: View {
         .navigationTitle("Música")
         .profileButton()
         .ticoScreen()
+    }
+
+    private func listenLink<D: View>(_ pal: TicoPalette, _ title: String, _ icon: String, @ViewBuilder _ dest: @escaping () -> D) -> some View {
+        NavigationLink { dest() } label: {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.title3).foregroundStyle(pal.accent).frame(width: 30)
+                Text(title).font(.title3).foregroundStyle(pal.fg)
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(pal.muted)
+            }
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
     }
 
     private func requestsLink(_ pal: TicoPalette, _ lib: Library) -> some View {
@@ -421,9 +438,9 @@ struct NowPlayingView: View {
                     Capsule().fill(pal.fg.opacity(0.35)).frame(width: 40, height: 5)
                     HStack {
                         SleepTimerMenu()
-                        if !player.isRadio { JamButton() }
+                        if !player.isRadio && !player.isListen { JamButton() }
                         Spacer()
-                        if !player.isRadio {
+                        if !player.isRadio && !player.isListen {
                             Button { showSound = true } label: {
                                 Image(systemName: "slider.vertical.3").font(.title3).foregroundStyle(pal.fg.opacity(0.7))
                                     .frame(width: 44, height: 44)
@@ -433,7 +450,7 @@ struct NowPlayingView: View {
                     }
                 }
                 .padding(.top, 2)
-                let lyricsMode = showLyrics && !showQueue && !player.isRadio && player.current != nil
+                let lyricsMode = showLyrics && !showQueue && !player.isRadio && !player.isListen && player.current != nil
                 if lyricsMode, let song = player.current {
                     // Arriba la carátula chiquita con el nombre; la letra ocupa el resto de la pantalla.
                     HStack(spacing: 12) {
@@ -482,7 +499,7 @@ struct NowPlayingView: View {
                             if song.isAtmos { AtmosBadge().padding(.top, 4) }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        if !song.isRadio { NowPlayingLibraryButtons(song: song) }
+                        if !song.notSong { NowPlayingLibraryButtons(song: song) }
                     }
                 }
 
@@ -529,6 +546,24 @@ struct NowPlayingView: View {
                         Spacer()
                         AirPlayButton(tint: UIColor(pal.fg)).frame(width: 30, height: 30)
                         Spacer()
+                    } else if player.isListen {
+                        // Podcast o audiolibro: atrás 15 s, velocidad, AirPlay y adelante 30 s.
+                        Button { player.seek(to: max(0, player.position - 15)) } label: { Image(systemName: "gobackward.15") }
+                            .accessibilityLabel("Atrás 15 segundos")
+                        Spacer()
+                        Menu {
+                            ForEach(Listen.speeds, id: \.self) { v in
+                                Button { Listen.shared.setSpeed(v) } label: {
+                                    if Listen.shared.speed == v { Label(speedText(v), systemImage: "checkmark") } else { Text(speedText(v)) }
+                                }
+                            }
+                        } label: { Text(speedText(Listen.shared.speed)).font(.headline) }
+                        .accessibilityLabel("Velocidad")
+                        Spacer()
+                        AirPlayButton(tint: UIColor(pal.fg)).frame(width: 30, height: 30)
+                        Spacer()
+                        Button { player.seek(to: min(player.duration, player.position + 30)) } label: { Image(systemName: "goforward.30") }
+                            .accessibilityLabel("Adelante 30 segundos")
                     } else {
                     Button { withAnimation { showLyrics.toggle(); if showLyrics { showQueue = false } else { player.setKaraoke(false) } } } label: {
                         Image(systemName: lyricsMode ? "quote.bubble.fill" : "quote.bubble")
@@ -664,3 +699,6 @@ struct QueueList: View {
         .frame(maxHeight: .infinity)
     }
 }
+
+/// «1×», «1.5×»…
+func speedText(_ v: Double) -> String { (v == v.rounded() ? String(Int(v)) : String(v)) + "×" }

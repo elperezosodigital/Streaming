@@ -85,7 +85,7 @@ object KaraokeMode {
     private fun api(): Api? = app?.let { Prefs(it).api() }
     private fun uriOf(m: MediaItem?) = m?.localConfiguration?.uri?.toString().orEmpty()
     private fun isKaraoke(m: MediaItem?) = "/karaoke/" in uriOf(m)
-    private fun isRadio(m: MediaItem?) = "/radio/" in uriOf(m) || m?.mediaMetadata?.extras?.getBoolean("radio") == true
+    private fun isRadio(m: MediaItem?) = "/radio/" in uriOf(m) || m?.mediaMetadata?.extras?.getBoolean("radio") == true || Listen.isListen(m)
 
     private fun online(): Boolean {
         val cm = app?.getSystemService(ConnectivityManager::class.java) ?: return true
