@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>TicoVibes · Conectar</title>
+  <style>
+    body { margin: 0; height: 100vh; display: grid; place-items: center; background: linear-gradient(#1b2a4a, #0b1426);
+      color: #fff; font: 16px system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { width: min(460px, 90vw); }
+    h1 { font-size: 28px; margin: 0 0 6px; }
+    p { color: #ffffffb3; line-height: 1.45; }
+    input { width: 100%; box-sizing: border-box; padding: 12px 14px; font-size: 17px; border-radius: 8px;
+      border: 1px solid #ffffff40; background: #ffffff14; color: #fff; }
+    button { margin-top: 14px; width: 100%; padding: 12px; font-size: 16px; font-weight: 600; border: 0; border-radius: 8px;
+      background: #ce1126; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .6; }
+    .error { color: #ff9a9a; min-height: 1.4em; }
+    small { color: #ffffff80; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>TicoVibes</h1>
+    <p>Escribe la dirección del server. En la casa es la del PC (por ejemplo <b>192.168.1.223</b>); fuera de la casa,
+      la de Tailscale (<b>100.115.34.68</b> o <b>server-ticovibes</b>).</p>
+    <form id="f">
+      <input id="addr" placeholder="192.168.1.223:8080" autofocus autocomplete="off" spellcheck="false">
+      <button id="go">Conectar</button>
+    </form>
+    <p class="error" id="err"></p>
+    <small>Las películas y series se abren en mpv con el archivo original (4K HDR, Dolby Vision): tu computadora hace
+      el trabajo y el server no convierte nada.</small>
+  </main>
+  <script>
+    const err = document.getElementById('err');
+    const q = new URLSearchParams(location.search);
+    if (q.get('error')) err.textContent = q.get('error');
+    window.ticoDesktop.server().then((s) => { if (s) document.getElementById('addr').value = s.replace(/^http:\/\//, ''); });
+    document.getElementById('f').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const b = document.getElementById('go');
+      b.disabled = true; b.textContent = 'Probando…'; err.textContent = '';
+      const r = await window.ticoDesktop.connect(document.getElementById('addr').value);
+      if (!r.ok) { err.textContent = r.error; b.disabled = false; b.textContent = 'Conectar'; }
+    });
+  </script>
+</body>
+</html>

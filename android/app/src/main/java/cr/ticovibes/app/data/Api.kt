@@ -382,6 +382,30 @@ class Api(serverUrl: String, private val password: String, private val token: St
     }
     suspend fun deletePlaylist(id: String) { request("/api/me/playlists/$id", "DELETE") }
 
+    // ----- Podcasts y audiolibros -----
+    suspend fun audiobooks(): List<AudioBook> =
+        getJson("/api/audiolibros").optJSONArray("books").let { a -> (0 until (a?.length() ?: 0)).map { AudioBook.fromJson(a!!.getJSONObject(it)) } }
+    suspend fun myPodcasts(): List<PodcastFeed> =
+        getJson("/api/me/podcasts").optJSONArray("podcasts").let { a -> (0 until (a?.length() ?: 0)).map { PodcastFeed.fromJson(a!!.getJSONObject(it)) } }
+    suspend fun podcast(id: String): PodcastFeed = PodcastFeed.fromJson(getJson("/api/podcasts/$id"))
+    suspend fun searchPodcasts(q: String): List<PodcastResult> =
+        getJson("/api/podcasts/buscar?q=" + java.net.URLEncoder.encode(q, "UTF-8")).optJSONArray("results").let { a ->
+            (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it).let { o -> PodcastResult(o.optString("feedUrl"), o.optString("title"), o.optStringOrNull("author"), o.optStringOrNull("image")) } }
+        }
+    suspend fun subscribePodcast(feedUrl: String): PodcastFeed =
+        PodcastFeed.fromJson(JSONObject(request("/api/me/podcasts", "POST", JSONObject().put("feedUrl", feedUrl))))
+    suspend fun unsubscribePodcast(id: String) { request("/api/me/podcasts/$id", "DELETE") }
+    /** Dónde quedó cada episodio/libro (clave -> progreso) y la velocidad elegida. */
+    suspend fun listenState(): Pair<Map<String, ListenProgress>, Float> {
+        val o = getJson("/api/me/escuchar")
+        val p = o.optJSONObject("progress")
+        val map = p?.keys()?.asSequence()?.associateWith { k -> p.getJSONObject(k).let {
+            ListenProgress(it.optDouble("pos", 0.0), it.optDouble("dur").takeIf { d -> !d.isNaN() }, it.optBoolean("done"), if (it.has("track")) it.optInt("track") else null)
+        } } ?: emptyMap()
+        return map to o.optDouble("speed", 1.0).toFloat()
+    }
+    suspend fun saveListen(body: JSONObject) { request("/api/me/escuchar", "PUT", body) }
+
     /** Resultado de importar una playlist de otro servicio. */
     data class ImportResult(val playlist: Playlist, val service: String?, val total: Int, val found: Int, val missing: Int, val requested: Int)
     /**

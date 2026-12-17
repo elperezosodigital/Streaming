@@ -1,0 +1,34 @@
+{
+  "name": "ticovibes-escritorio",
+  "productName": "TicoVibes",
+  "version": "1.0.0",
+  "description": "TicoVibes para Windows y Mac: películas y series 4K HDR con mpv, sin convertir en el server.",
+  "main": "main.js",
+  "author": "El Perezoso Digital",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.8.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.elperezosodigital.ticovibes.escritorio",
+    "productName": "TicoVibes",
+    "artifactName": "TicoVibes-${os}-${arch}.${ext}",
+    "files": ["main.js", "preload.js", "mpv-control.js", "conectar.html", "icon.png"],
+    "extraResources": [{ "from": "mpv", "to": "mpv", "filter": ["**/*", "!.gitkeep"] }],
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "icon.png" },
+    "nsis": { "oneClick": true, "perMachine": false, "shortcutName": "TicoVibes" },
+    "mac": {
+      "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }],
+      "category": "public.app-category.entertainment",
+      "icon": "icon.png",
+      "identity": "-",
+      "hardenedRuntime": false
+    }
+  }
+}

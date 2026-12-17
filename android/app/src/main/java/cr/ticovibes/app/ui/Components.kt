@@ -83,7 +83,8 @@ fun Poster(title: String, imageUrl: String?, api: Api, modifier: Modifier = Modi
             val ctx = LocalContext.current
             val req = remember(imageUrl) {
                 ImageRequest.Builder(ctx).data(imageUrl).crossfade(true).apply {
-                    api.headers.forEach { (k, v) -> addHeader(k, v) }
+                    // La sesión solo va al servidor de TicoVibes (no a sitios de afuera como las portadas de podcasts).
+                    if (!imageUrl.startsWith("http") || imageUrl.startsWith(api.baseUrl)) api.headers.forEach { (k, v) -> addHeader(k, v) }
                 }.build()
             }
             AsyncImage(req, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())

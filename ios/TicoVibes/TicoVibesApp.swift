@@ -32,11 +32,12 @@ struct TicoVibesApp: App {
     }
 }
 
-/// ticovibes://ahora (widget) y ticovibes://continuar (Siri).
+/// ticovibes://ahora y ticovibes://tocar (widgets) y ticovibes://continuar (Siri).
 enum Deeplink {
     @MainActor static func handle(_ url: URL) {
         switch url.host {
         case "ahora": if AudioPlayer.shared.current != nil { AppModel.shared.showNowPlaying = true }
+        case "tocar": Recientes.play(url) // widget «Seguir escuchando»
         case "continuar": if let item = AppModel.shared.continueWatching.first { AppModel.shared.watching = item }
         default: break
         }

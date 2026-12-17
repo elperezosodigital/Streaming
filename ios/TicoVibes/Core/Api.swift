@@ -282,6 +282,33 @@ struct Api {
         if let order { body["songs"] = order }
         return try await send("/api/me/playlists/\(id)", method: "PUT", body: body)
     }
+    // MARK: Podcasts y audiolibros
+    private struct Books: Codable { let books: [AudioBook] }
+    func audiobooks() async throws -> [AudioBook] { let r: Books = try await get("/api/audiolibros"); return r.books }
+    private struct Feeds: Codable { let podcasts: [PodcastFeed] }
+    func myPodcasts() async throws -> [PodcastFeed] { let r: Feeds = try await get("/api/me/podcasts"); return r.podcasts }
+    func podcast(_ id: String) async throws -> PodcastFeed { try await get("/api/podcasts/\(id)") }
+    private struct Found: Codable { let results: [PodcastResult] }
+    func searchPodcasts(_ q: String) async throws -> [PodcastResult] {
+        let r: Found = try await get("/api/podcasts/buscar?q=\(q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&+=?"))) ?? "")")
+        return r.results
+    }
+    func subscribePodcast(_ feedUrl: String) async throws -> PodcastFeed { try await send("/api/me/podcasts", method: "POST", body: ["feedUrl": feedUrl]) }
+    func unsubscribePodcast(_ id: String) async throws {
+        struct Ok: Codable {}
+        let _: Ok = try await send("/api/me/podcasts/\(id)", method: "DELETE", body: [:])
+    }
+    func listenState<T: Decodable>() async throws -> T { try await get("/api/me/escuchar") }
+    func saveListen(_ body: [String: Any]) async throws {
+        struct Ok: Codable {}
+        let _: Ok = try await send("/api/me/escuchar", method: "PUT", body: body)
+    }
+    func listenURL(_ item: MediaItem) -> URL { url(item.listenPath) }
+    func listenArtURL(_ item: MediaItem) -> URL? {
+        guard let a = item.backdrop, !a.isEmpty else { return nil }
+        return a.hasPrefix("http") ? URL(string: a) : url(a)
+    }
+
     /// Importar una playlist de Spotify, Apple Music, YouTube Music, etc. (enlace) o una lista pegada (texto/CSV).
     /// El servidor arma la playlist con lo que ya está y pide lo que falta.
     struct ImportResult: Codable { let playlist: Playlist; let service: String?; let total: Int; let found: Int; let missing: Int; let requested: Int }
@@ -671,7 +698,7 @@ struct Api {
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
         if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
-        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/identify") ? 30 : path.hasPrefix("/api/jam/") && path.contains("?v=") ? 40 : 12)
+        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/me/podcasts") || path.hasPrefix("/api/podcasts") ? 40 : path.hasPrefix("/api/identify") ? 30 : path.hasPrefix("/api/jam/") && path.contains("?v=") ? 40 : 12)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

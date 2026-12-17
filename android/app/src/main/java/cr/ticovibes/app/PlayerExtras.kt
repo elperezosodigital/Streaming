@@ -190,7 +190,7 @@ object Crossfade {
         main.post(poll)
     }
 
-    private fun isRadio(m: androidx.media3.common.MediaItem?) = m?.mediaMetadata?.extras?.getBoolean("radio") == true ||
+    private fun isRadio(m: androidx.media3.common.MediaItem?) = m?.mediaMetadata?.extras?.getBoolean("radio") == true || Listen.isListen(m) ||
         "/radio/" in (m?.localConfiguration?.uri?.toString() ?: "")
 
     private fun check() {
@@ -275,7 +275,7 @@ class Autoplay(private val app: Context, private val p: ExoPlayer) : Player.List
         var startId by mutableStateOf<String?>(null)
     }
 
-    private fun isRadio(m: androidx.media3.common.MediaItem?) = m?.mediaMetadata?.extras?.getBoolean("radio") == true ||
+    private fun isRadio(m: androidx.media3.common.MediaItem?) = m?.mediaMetadata?.extras?.getBoolean("radio") == true || Listen.isListen(m) ||
         "/radio/" in (m?.localConfiguration?.uri?.toString() ?: "")
 
     override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {

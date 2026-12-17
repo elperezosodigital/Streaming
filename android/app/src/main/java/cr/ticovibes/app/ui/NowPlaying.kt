@@ -60,6 +60,9 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
     val atmos = remember(tick) { player.mediaMetadata.extras?.getBoolean("atmos") == true }
     // Radio: el nombre de la emisora queda arriba y la canción que suena (si la emisora la manda) abajo.
     val radio = remember(tick) { player.isRadio() }
+    // Podcast o audiolibro: sin letra ni cola; atrás 15 s / adelante 30 s y velocidad.
+    val listen = remember(tick) { cr.ticovibes.app.Listen.isListen(player.currentMediaItem) }
+    val listenArt = remember(tick) { player.mediaMetadata.artworkUri?.toString() }
     val station = remember(tick) { player.currentMediaItem?.mediaMetadata }
     val radioLine = remember(tick) { if (radio) liveLine(player.mediaMetadata, station) else null }
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -75,9 +78,9 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
         showLyrics = on; sp.edit().putBoolean("showLyrics", on).apply()
         if (!on) cr.ticovibes.app.KaraokeMode.turn(false) // al cerrar la letra se apaga el karaoke
     }
-    val lyricsMode = showLyrics && !showQueue && !radio && id != null
+    val lyricsMode = showLyrics && !showQueue && !radio && !listen && id != null
     // La letra se pide apenas cambia la canción: así el botón ya sabe si hay o no.
-    LaunchedEffect(id, radio) { if (id != null && !radio) LyricsCache.load(api, id) }
+    LaunchedEffect(id, radio) { if (id != null && !radio && !listen) LyricsCache.load(api, id) }
     val lyricsMissing = id == null || LyricsCache.missing(id)
     var showSound by remember { mutableStateOf(false) }
 
@@ -88,7 +91,8 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
             val wide = maxWidth > maxHeight
             val artBig = minOf(if (wide) maxHeight * 0.85f else maxWidth * 0.85f, 420.dp)
             val art: @Composable (Dp) -> Unit = { size ->
-                if (showQueue && !radio) QueueList(player, api, tick, Modifier.size(size))
+                if (listen) Poster(title, listenArt, api, Modifier.size(size).clip(RoundedCornerShape(10.dp)), Icons.Filled.Mic)
+                else if (showQueue && !radio) QueueList(player, api, tick, Modifier.size(size))
                 else if (radio) StationLogo(station?.title?.toString() ?: "", station?.extras?.getString("logo"), api,
                     Modifier.size(size).clip(RoundedCornerShape(10.dp)))
                 else Poster(title, id?.let { "${api.baseUrl}/art/$it" }, api,
@@ -102,7 +106,7 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                             Text(if (radio) radioLine ?: "" else artist, style = MaterialTheme.typography.titleMedium, color = CR.Rojo, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         // (+) agrega la canción a Mi biblioteca, (−) la quita; ya agregada, se puede descargar. No con la radio.
-                        if (!radio && id != null) NowPlayingLibraryButtons(id, title, api)
+                        if (!radio && !listen && id != null) NowPlayingLibraryButtons(id, title, api)
                     }
                     if (atmos) {
                         Spacer(Modifier.height(6.dp))
@@ -134,14 +138,16 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                     }
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                        if (!radio) ControlButton(Icons.Filled.Shuffle, "Aleatorio", 26.dp, active = shuffle) {
+                        if (listen) ControlButton(Icons.Filled.Replay, "Atrás 15 segundos", 30.dp) { player.seekTo((player.currentPosition - 15_000).coerceAtLeast(0)) }
+                        if (!radio && !listen) ControlButton(Icons.Filled.Shuffle, "Aleatorio", 26.dp, active = shuffle) {
                             player.shuffleModeEnabled = !player.shuffleModeEnabled
                         }
                         ControlButton(Icons.Filled.SkipPrevious, "Anterior", 40.dp) { player.seekToPrevious() }
                         ControlButton(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pausa" else "Reproducir", 56.dp,
                             modifier = Modifier.focusRequester(focus)) { if (playing) player.pause() else player.play() }
                         ControlButton(Icons.Filled.SkipNext, "Siguiente", 40.dp) { player.seekToNext() }
-                        if (!radio) ControlButton(if (repeat == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat, "Repetir", 26.dp,
+                        if (listen) ControlButton(Icons.Filled.Forward30, "Adelante 30 segundos", 30.dp) { player.seekTo(player.currentPosition + 30_000) }
+                        if (!radio && !listen) ControlButton(if (repeat == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat, "Repetir", 26.dp,
                             active = repeat != Player.REPEAT_MODE_OFF) {
                             player.repeatMode = when (player.repeatMode) {
                                 Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -151,7 +157,15 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                         }
                     }
                     // Abajo, como en el iPhone: Letra a la izquierda y A continuación a la derecha.
-                    if (!radio) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (listen) Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.Center) {
+                        // Velocidad: cada toque pasa a la siguiente (0,75× … 2×) y se guarda para el usuario.
+                        val sp = cr.ticovibes.app.Listen.speed
+                        TextButton({
+                            val all = cr.ticovibes.app.Listen.speeds
+                            cr.ticovibes.app.Listen.setSpeed(ctx, all[(all.indexOf(sp) + 1).mod(all.size)])
+                        }) { Text("Velocidad " + (if (sp % 1f == 0f) sp.toInt().toString() else sp.toString()) + "×", color = CR.Blanco, fontWeight = FontWeight.Bold) }
+                    }
+                    if (!radio && !listen) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         ControlButton(Icons.Filled.FormatQuote, "Letra", 26.dp, active = lyricsMode || !lyricsMissing,
                             on = lyricsMode) { setLyrics(!lyricsMode); if (showLyrics) showQueue = false }
                         Spacer(Modifier.weight(1f))
@@ -190,9 +204,9 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
         // Arriba a la derecha (como en el iPhone): temporizador para dormir y Sonido.
         Row(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             SleepTimerButton(radio)
-            if (!radio) JamButton()
-            if (!radio && !Device.isTv) CastButton()
-            if (!radio) Box(Modifier.size(48.dp).tvFocusable(CircleShape, grow = 1.12f) { showSound = true }, Alignment.Center) {
+            if (!radio && !listen) JamButton()
+            if (!radio && !listen && !Device.isTv) CastButton()
+            if (!radio && !listen) Box(Modifier.size(48.dp).tvFocusable(CircleShape, grow = 1.12f) { showSound = true }, Alignment.Center) {
                 Icon(Icons.Filled.Tune, "Sonido", Modifier.size(26.dp), tint = CR.Texto2)
             }
         }

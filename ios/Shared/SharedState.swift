@@ -49,3 +49,36 @@ enum SharedState {
         if let data { try? data.write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
     }
 }
+
+/// Un cuadrito del widget «Seguir escuchando»: lo último que se escuchó (álbum, playlist, emisora,
+/// libro o podcast) o una playlist favorita. Al tocarlo se abre `link` y la app lo pone a sonar.
+struct WidgetTile: Codable, Equatable, Identifiable {
+    var id: String
+    var title: String
+    var subtitle: String
+    /// Símbolo de SF Symbols cuando no hay carátula.
+    var icon: String
+    var link: String
+    var hasImage: Bool
+}
+
+extension SharedState {
+    static func tiles(_ key: String) -> [WidgetTile] {
+        guard let data = defaults?.data(forKey: "tiles." + key),
+              let list = try? JSONDecoder().decode([WidgetTile].self, from: data) else { return [] }
+        return list
+    }
+
+    static func saveTiles(_ key: String, _ list: [WidgetTile]) {
+        guard let data = try? JSONEncoder().encode(list) else { return }
+        defaults?.set(data, forKey: "tiles." + key)
+    }
+
+    /// Carátula chiquita de un cuadrito (tiles/<id>.jpg en el App Group).
+    static func tileImageURL(_ id: String) -> URL? {
+        guard let dir = container?.appendingPathComponent("tiles", isDirectory: true) else { return nil }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = id.map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+        return dir.appendingPathComponent(safe + ".jpg")
+    }
+}

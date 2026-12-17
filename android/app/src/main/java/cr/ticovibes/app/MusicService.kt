@@ -103,6 +103,8 @@ class MusicService : MediaLibraryService() {
                     p.addListener(Autoplay(app, p)) // al acabarse la fila, música parecida
                     p.addListener(SoundListener(app, p)) // ecualizador y "al terminar la canción"
                     Crossfade.attach(app, p)
+                    Widgets.watch(app, p) // widget «Reproduciendo» de la pantalla de inicio
+                    Listen.attach(app, p) // podcasts y audiolibros: velocidad, seguir donde quedó y guardar el avance
                 }
         }
 
@@ -149,7 +151,7 @@ class MusicService : MediaLibraryService() {
         private fun enqueueAll(context: Context, items: List<cr.ticovibes.app.data.MediaItem>, next: Boolean) {
             if (items.isEmpty()) return
             val p = instance
-            val radio = p?.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true
+            val radio = p?.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true || Listen.isListen(p?.currentMediaItem)
             if (p == null || p.mediaItemCount == 0 || radio) {
                 context.startActivity(PlayerActivity.intent(context, items, 0, false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 return
@@ -160,7 +162,7 @@ class MusicService : MediaLibraryService() {
 
         private fun enqueue(context: Context, item: cr.ticovibes.app.data.MediaItem, next: Boolean) {
             val p = instance
-            val radio = p?.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true
+            val radio = p?.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true || Listen.isListen(p?.currentMediaItem)
             if (p == null || p.mediaItemCount == 0 || radio) {
                 // No suena nada (o suena la radio): la canción empieza a sonar sola.
                 context.startActivity(PlayerActivity.intent(context, listOf(item), 0, false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -176,7 +178,7 @@ class MusicService : MediaLibraryService() {
 @OptIn(UnstableApi::class)
 private class EndlessShuffle(private val app: Context, private val p: ExoPlayer) : Player.Listener {
     override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-        if (mediaItem == null || mediaItem.mediaMetadata.extras?.getBoolean("radio") == true) return
+        if (mediaItem == null || mediaItem.mediaMetadata.extras?.getBoolean("radio") == true || Listen.isListen(mediaItem)) return
         ShuffleHistory.heard(app, mediaItem.mediaId)
         val pool = MusicService.endlessPool ?: return
         val idx = p.currentMediaItemIndex
@@ -233,7 +235,7 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
     private val stallCheck = Runnable { onStalled() }
 
     private fun uriOf(item: androidx.media3.common.MediaItem?) = item?.localConfiguration?.uri?.toString().orEmpty()
-    private fun isRadio(item: androidx.media3.common.MediaItem?) = "/radio/" in uriOf(item)
+    private fun isRadio(item: androidx.media3.common.MediaItem?) = "/radio/" in uriOf(item) || Listen.isListen(item)
     private fun isLocal(item: androidx.media3.common.MediaItem?) = uriOf(item).startsWith("file:")
 
     private fun online(): Boolean {

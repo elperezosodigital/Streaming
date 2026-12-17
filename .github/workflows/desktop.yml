@@ -1,0 +1,81 @@
+name: App de computadora (Windows y Mac)
+
+# TicoVibes para Windows (.exe, trae mpv adentro) y Mac (.dmg, usa el mpv de Homebrew).
+# En main publica una versión en GitHub Releases (escritorio-N).
+
+on:
+  push:
+    paths:
+      - "desktop/**"
+      - "public/ver.js"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # mpv para Windows (compilación de shinchiro, la que recomienda mpv.io). Va dentro del instalador.
+      - name: Bajar mpv (Windows)
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL=$(gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest \
+            --jq '[.assets[] | select(.name | test("^mpv-x86_64-[0-9]{8}-git-.*\\.7z$"))][0].browser_download_url')
+          echo "mpv: $URL"
+          test -n "$URL"
+          curl -fsSL "$URL" -o mpv.7z
+          7z x mpv.7z -ompv -y > /dev/null
+          rm mpv.7z
+          ls mpv
+          test -f mpv/mpv.exe
+
+      - run: npm install --no-audit --no-fund
+      - run: node --check main.js && node --check preload.js && node --check mpv-control.js
+
+      - name: Armar instalador
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TicoVibes-${{ runner.os }}
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Publicar versión (GitHub Release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "escritorio-$GITHUB_RUN_NUMBER" out/*/* -R "$GITHUB_REPOSITORY" \
+            --title "TicoVibes para computadora (versión $GITHUB_RUN_NUMBER)" \
+            --notes "Windows: TicoVibes-win-x64.exe (trae mpv). Mac: TicoVibes-mac-arm64.dmg (M1 o más nuevas) o TicoVibes-mac-x64.dmg (Intel); antes instala mpv con «brew install mpv». Compilado de ${GITHUB_SHA::7}." \
+            --latest=false

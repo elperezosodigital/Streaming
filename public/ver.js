@@ -238,3 +238,55 @@ function renderVideoPrefs(main) {
       check('autoSkipIntro', 'Saltar las intros solo, sin tocar «Omitir intro»'),
       el('p', { class: 'card-sub' }, 'Se guarda en tu perfil: vale para la web, el iPhone, Android y la Fire TV.')));
 }
+
+// ---------- App de computadora (Windows / Mac) ----------
+// Dentro de la app TicoVibes para computadora, las películas y series se abren en mpv con el archivo
+// ORIGINAL (4K HDR, Dolby Vision, audio sin tocar): la computadora hace el trabajo y el server solo manda
+// el archivo, sin convertir. La app avisa por dónde va y aquí se guarda el avance como siempre.
+const desktop = window.ticoDesktop || null;
+let desktopItem = null;
+
+function desktopPlay(it) {
+  const p = state.progress[it.id];
+  const start = p && !p.finished && p.t > 5 ? p.t : 0;
+  const prefs = videoPrefs();
+  desktopItem = it;
+  desktop.play({
+    id: it.id,
+    title: it.showId ? `${it.showName} · ${epCode(it)} · ${it.title}` : it.title,
+    url: `${location.origin}/stream/${it.id}?direct=1`,
+    start,
+    duration: it.duration || 0,
+    audioLang: currentAudioLangPref(it, prefs.audioLang),
+    subLang: prefs.subLang,
+    // Los subtítulos que vienen dentro del archivo mpv ya los ve; aquí van los de afuera (.srt junto al video).
+    subs: (it.subtitles || []).map((s, i) => ({ i, s })).filter(({ s }) => !s.embedded)
+      .map(({ i, s }) => ({ url: `${location.origin}/api/subs/${it.id}/${i}`, label: s.label || s.lang || 'Subtítulos', lang: s.lang || '' })),
+    intro: it.intro || null,
+    autoSkipIntro: !!prefs.autoSkipIntro,
+  });
+}
+
+function currentAudioLangPref(it, want) {
+  if (want) return want;
+  return it.audioLang || '';
+}
+
+if (desktop) {
+  document.documentElement.classList.add('desktop-app');
+  desktop.onProgress(({ id, t, duration, ended }) => {
+    if (!id) return;
+    const finished = duration > 0 && t > duration - Math.max(30, duration * 0.05);
+    state.progress[id] = finished ? { t: 0, duration, finished: true, updatedAt: Date.now() } : { t, duration, updatedAt: Date.now() };
+    fetch(`/api/progress/${id}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t, duration }), keepalive: true,
+    }).catch(() => {});
+    if (!ended) return;
+    const it = desktopItem && desktopItem.id === id ? desktopItem : null;
+    desktopItem = null;
+    // Terminó el episodio: el siguiente, si así lo tiene en sus preferencias.
+    const next = finished && it && videoPrefs().autoNext ? nextEpisodeOf(it) : null;
+    if (next) playItem(next, state.queue);
+    else if (typeof render === 'function') render();
+  });
+}

@@ -42,7 +42,7 @@ final class AppModel {
     /// La biblioteca de música de este usuario: Artistas, Álbumes y Canciones muestran solo esto.
     private(set) var myLibrary: Library = .empty
     /// Playlists de este usuario (la que se tocó de último va primero).
-    var playlists: [Playlist] = []
+    var playlists: [Playlist] = [] { didSet { if playlists != oldValue { Recientes.publishFavorites() } } }
     /// Playlists que otras personas de la casa compartieron (cualquiera les agrega canciones).
     var sharedPlaylists: [Playlist] = []
     /// Canciones esperando que se elija a qué playlist van (abre la hoja "Agregar a una playlist").
