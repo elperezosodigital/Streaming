@@ -194,6 +194,7 @@ final class AudioPlayer {
     /// `endless`: para el Aleatorio de toda la biblioteca: nunca se detiene, al acabarse vuelve a mezclar.
     func play(_ items: [MediaItem], startAt: Int = 0, shuffle: Bool = false, endless: Bool = false) {
         guard !items.isEmpty else { return }
+        Recientes.record(items) // widget «Seguir escuchando»
         original = items
         shuffled = shuffle
         wantsEndless = endless && items.count > 1 && !items.contains(where: \.isRadio)

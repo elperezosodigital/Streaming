@@ -41,23 +41,7 @@ object LastQueue {
         val to = minOf(n, from + MAX)
         val arr = JSONArray()
         for (i in from until to) {
-            val m = p.getMediaItemAt(i)
-            var uri = m.localConfiguration?.uri?.toString() ?: continue
-            // Karaoke (música sin voz): se guarda la canción normal.
-            if ("/karaoke/" in uri) uri = runCatching { "${Prefs(ctx).api().baseUrl}/stream/${m.mediaId}" }.getOrNull() ?: continue
-            val md = m.mediaMetadata
-            arr.put(JSONObject()
-                .put("id", m.mediaId)
-                .put("uri", uri)
-                .put("mime", m.localConfiguration?.mimeType ?: "")
-                .put("title", md.title?.toString() ?: "")
-                .put("subtitle", md.subtitle?.toString() ?: "")
-                .put("artist", md.artist?.toString() ?: "")
-                .put("art", md.artworkUri?.toString() ?: "")
-                .put("atmos", md.extras?.getBoolean("atmos") == true)
-                .put("radio", md.extras?.getBoolean("radio") == true)
-                .put("logo", md.extras?.getString("logo") ?: "")
-                .put("listen", md.extras?.getString("listen") ?: ""))
+            arr.put(toJson(ctx, p.getMediaItemAt(i)) ?: continue)
         }
         if (arr.length() == 0) { clear(ctx); return }
         val radio = p.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true
@@ -72,28 +56,51 @@ object LastQueue {
     fun load(ctx: Context): MediaSession.MediaItemsWithStartPosition? {
         val pr = prefs(ctx)
         val arr = runCatching { JSONArray(pr.getString("items", null) ?: return null) }.getOrNull() ?: return null
-        val items = (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            val extras = Bundle().apply {
-                putBoolean("atmos", o.optBoolean("atmos"))
-                if (o.optBoolean("radio")) { putBoolean("radio", true); putString("logo", o.optString("logo")) }
-                o.optString("listen").takeIf { it.isNotEmpty() }?.let { putString("listen", it) }
-            }
-            MediaItem.Builder()
-                .setMediaId(o.optString("id"))
-                .setUri(Uri.parse(o.optString("uri")))
-                .apply { o.optString("mime").takeIf { it.isNotEmpty() }?.let { setMimeType(it) } }
-                .setMediaMetadata(MediaMetadata.Builder()
-                    .setTitle(o.optString("title"))
-                    .setSubtitle(o.optString("subtitle").ifEmpty { null })
-                    .setArtist(o.optString("artist").ifEmpty { null })
-                    .setArtworkUri(o.optString("art").takeIf { it.isNotEmpty() }?.let(Uri::parse))
-                    .setExtras(extras)
-                    .build())
-                .build()
-        }
+        val items = (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
         if (items.isEmpty()) return null
         return MediaSession.MediaItemsWithStartPosition(items, pr.getInt("index", 0).coerceIn(items.indices), pr.getLong("position", 0L))
+    }
+
+    /** Una canción, emisora o episodio del reproductor como JSON (también lo usa el widget «Seguir escuchando»). */
+    fun toJson(ctx: Context, m: MediaItem): JSONObject? {
+        var uri = m.localConfiguration?.uri?.toString() ?: return null
+        // Karaoke (música sin voz): se guarda la canción normal.
+        if ("/karaoke/" in uri) uri = runCatching { "${Prefs(ctx).api().baseUrl}/stream/${m.mediaId}" }.getOrNull() ?: return null
+        val md = m.mediaMetadata
+        return JSONObject()
+            .put("id", m.mediaId)
+            .put("uri", uri)
+            .put("mime", m.localConfiguration?.mimeType ?: "")
+            .put("title", md.title?.toString() ?: "")
+            .put("subtitle", md.subtitle?.toString() ?: "")
+            .put("artist", md.artist?.toString() ?: "")
+            .put("album", md.albumTitle?.toString() ?: "")
+            .put("art", md.artworkUri?.toString() ?: "")
+            .put("atmos", md.extras?.getBoolean("atmos") == true)
+            .put("radio", md.extras?.getBoolean("radio") == true)
+            .put("logo", md.extras?.getString("logo") ?: "")
+            .put("listen", md.extras?.getString("listen") ?: "")
+    }
+
+    fun fromJson(o: JSONObject): MediaItem {
+        val extras = Bundle().apply {
+            putBoolean("atmos", o.optBoolean("atmos"))
+            if (o.optBoolean("radio")) { putBoolean("radio", true); putString("logo", o.optString("logo")) }
+            o.optString("listen").takeIf { it.isNotEmpty() }?.let { putString("listen", it) }
+        }
+        return MediaItem.Builder()
+            .setMediaId(o.optString("id"))
+            .setUri(Uri.parse(o.optString("uri")))
+            .apply { o.optString("mime").takeIf { it.isNotEmpty() }?.let { setMimeType(it) } }
+            .setMediaMetadata(MediaMetadata.Builder()
+                .setTitle(o.optString("title"))
+                .setSubtitle(o.optString("subtitle").ifEmpty { null })
+                .setArtist(o.optString("artist").ifEmpty { null })
+                .setAlbumTitle(o.optString("album").ifEmpty { null })
+                .setArtworkUri(o.optString("art").takeIf { it.isNotEmpty() }?.let(Uri::parse))
+                .setExtras(extras)
+                .build())
+            .build()
     }
 
     /** Guarda la fila al cambiar de canción, al pausar y al cambiar la lista. */

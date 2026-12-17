@@ -103,6 +103,7 @@ class MusicService : MediaLibraryService() {
                     p.addListener(Autoplay(app, p)) // al acabarse la fila, música parecida
                     p.addListener(SoundListener(app, p)) // ecualizador y "al terminar la canción"
                     Crossfade.attach(app, p)
+                    Widgets.watch(app, p) // widget «Reproduciendo» de la pantalla de inicio
                     Listen.attach(app, p) // podcasts y audiolibros: velocidad, seguir donde quedó y guardar el avance
                 }
         }

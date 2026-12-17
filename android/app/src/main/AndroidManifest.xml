@@ -106,6 +106,15 @@
         </service>
 
         <!-- Play en los audífonos con la app cerrada: sigue la última música (LastQueue.kt) -->
+        <!-- Widgets de la pantalla de inicio (iguales a los del iPhone). -->
+        <receiver android:name=".NowPlayingWidget" android:exported="false" android:label="@string/widget_ahora">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_ahora_info" />
+        </receiver>
+        <receiver android:name=".SeguirWidget" android:exported="false" android:label="@string/widget_seguir">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_seguir_info" />
+        </receiver>
         <receiver
             android:name=".TicoMediaButtonReceiver"
             android:exported="true">

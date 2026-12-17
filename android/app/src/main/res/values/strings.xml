@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">TicoVibes</string>
+    <string name="widget_ahora">Reproduciendo</string>
+    <string name="widget_ahora_desc">Lo que suena en TicoVibes, con pausa y siguiente.</string>
+    <string name="widget_seguir">Seguir escuchando</string>
+    <string name="widget_seguir_desc">Lo último que escuchaste y tus playlists: tócalo y vuelve a sonar.</string>
 </resources>

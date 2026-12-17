@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
             if (queue.isEmpty()) return
             // Para "Lo más escuchado" en Explorar.
             queue.getOrNull(index)?.takeIf { it.isAudio }?.let { markPlayed(it.id) }
+            Widgets.recordSongs(this@MainActivity, queue) // widget «Seguir escuchando» (solo álbumes y playlists)
             startActivity(PlayerActivity.intent(this@MainActivity, queue, index, resume))
         }
     }
@@ -224,9 +225,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         musicPlayer = MusicService.instance
+        // Tocaron un cuadrito del widget «Seguir escuchando»: ponerlo a sonar.
+        if (prefs.isConfigured) Widgets.handle(this, intent) { songs -> nav.play(songs, 0, false) }
         // Volviendo de dar permiso para instalar apps: seguir con la instalación. En Android 11+ activar el permiso
         // cierra TicoVibes, así que el APK pendiente se lee del disco (no de memoria) y se instala al volver a abrirla.
         Updater.pending(this)?.let { apk -> if (Updater.ensurePermissionQuiet(this)) launchInstaller(apk) }
@@ -279,6 +287,7 @@ class MainActivity : ComponentActivity() {
                 if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
                 launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
                 RemoteControl.library = library
+                Widgets.publishFavorites(this@MainActivity, library)
                 RemoteControl.start(this@MainActivity)
                 runCatching { prefs.applyServer(api.progress()) }
                 refreshTick++
@@ -360,7 +369,7 @@ class MainActivity : ComponentActivity() {
         prefs.saveLogin(login)
         completeFor = login.user.takeIf { it.needsEmail || it.needsPin }
         Themes.current = Themes.byId(prefs.theme)
-        library = null; tab = Tab.Musica; mySongs = emptySet(); MyMusic.loaded = false; MyMusic.playlists = emptyList(); MyMusic.shared = emptyList(); Jam.leaveLocal()
+        library = null; tab = Tab.Musica; mySongs = emptySet(); MyMusic.loaded = false; MyMusic.playlists = emptyList(); MyMusic.shared = emptyList(); Jam.leaveLocal(); Widgets.clear(this)
         stack.clear(); stack.add(Screen.Home)
         reload()
         if (!isTv) { askNotificationsOnce(); lifecycleScope.launch { Avisos.check(this@MainActivity) } }

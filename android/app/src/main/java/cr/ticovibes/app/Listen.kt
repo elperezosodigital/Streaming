@@ -143,6 +143,7 @@ object Listen {
         p.repeatMode = Player.REPEAT_MODE_OFF
         p.setPlaybackSpeed(speed)
         p.setMediaItems(items, index, resumeMs(items[index]))
+        Widgets.recordPlayer(ctx, items, index) // widget «Seguir escuchando»
         p.prepare()
         p.play()
         MusicService.connect(ctx)
