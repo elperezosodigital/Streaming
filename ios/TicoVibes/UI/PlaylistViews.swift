@@ -49,6 +49,7 @@ struct PlaylistCover: View {
 }
 
 struct PlaylistsView: View {
+    @State private var importing = false
     @State private var askName = false
     @State private var newName = ""
     @State private var open: PlaylistRef?
@@ -72,6 +73,21 @@ struct PlaylistsView: View {
                         }
                         .frame(width: 60, height: 60)
                         Text("Nueva playlist…").font(.headline).foregroundStyle(pal.accent)
+                    }
+                }
+                .listRowBackground(pal.bg)
+                // Traer una playlist de Spotify, Apple Music, YouTube Music, etc.
+                Button { importing = true } label: {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pal.panel)
+                            Image(systemName: "square.and.arrow.down").font(.title2.weight(.semibold)).foregroundStyle(pal.accent)
+                        }
+                        .frame(width: 60, height: 60)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Importar playlist…").font(.headline).foregroundStyle(pal.accent)
+                            Text("Spotify, Apple Music, YouTube Music y más").font(.caption).foregroundStyle(pal.muted)
+                        }
                     }
                 }
                 .listRowBackground(pal.bg)
@@ -140,6 +156,7 @@ struct PlaylistsView: View {
                 Task { if let p = await app.createPlaylist(name: name) { open = PlaylistRef(id: p.id) } }
             }
         }
+        .sheet(isPresented: $importing) { ImportPlaylistSheet { open = PlaylistRef(id: $0) } }
         .navigationDestination(item: $open) { PlaylistView(id: $0.id) }
         .navigationTitle("Playlists")
         .ticoScreen()
@@ -175,6 +192,11 @@ struct PlaylistView: View {
                     }
                     Text([songCount(songs.count), durationText(total)].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(pal.muted)
+                    if let pend = p.pending, !pend.isEmpty {
+                        Label(pendingText(pend.count, from: p.importedFrom),
+                              systemImage: "hourglass")
+                            .font(.caption).foregroundStyle(pal.muted).multilineTextAlignment(.center)
+                    }
                     if !songs.isEmpty {
                         HStack(spacing: 14) {
                             Button { AudioPlayer.shared.play(songs) } label: { Label("Reproducir", systemImage: "play.fill") }
@@ -328,6 +350,82 @@ struct PlaylistPickerSheet: View {
         }
         .presentationDetents([.medium, .large])
     }
+}
+
+/// Importar una playlist: se pega el enlace (o la lista) y el servidor la arma con lo que hay; lo que falta se pide.
+struct ImportPlaylistSheet: View {
+    var opened: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var url = ""
+    @State private var text = ""
+    @State private var name = ""
+    @State private var pedir = true
+    @State private var busy = false
+    @State private var message: String?
+    @State private var result: Api.ImportResult?
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://open.spotify.com/playlist/…", text: $url)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: { Text("Enlace de la playlist") } footer: {
+                    Text("Spotify, Apple Music, YouTube Music, Amazon Music, TIDAL, Deezer, SoundCloud, Pandora, Qobuz o Audiomack. Debe ser pública.")
+                }
+                Section {
+                    TextEditor(text: $text).frame(minHeight: 110).font(.callout)
+                } header: { Text("O pegue la lista de canciones") } footer: {
+                    Text("Una por línea («Artista - Canción») o el CSV que exportan tunemymusic.com o soundiiz.com, por si el enlace no funciona.")
+                }
+                Section {
+                    TextField("Nombre (opcional)", text: $name)
+                    Toggle("Pedir las canciones que falten", isOn: $pedir)
+                }
+                if let message {
+                    Section { Text(message).foregroundStyle(result == nil ? .red : pal.fg) }
+                }
+            }
+            .navigationTitle("Importar playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy { ProgressView() }
+                    else if let r = result { Button("Abrir") { dismiss(); opened(r.playlist.id) } }
+                    else { Button("Importar") { Task { await run() } }.disabled(url.trimmingCharacters(in: .whitespaces).isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+                }
+            }
+        }
+    }
+
+    private func run() async {
+        busy = true; message = "Leyendo la playlist y buscando cada canción…"
+        defer { busy = false }
+        let u = url.trimmingCharacters(in: .whitespaces)
+        do {
+            let r = try await AppModel.shared.importPlaylist(url: u, text: u.isEmpty ? text : "", name: name.trimmingCharacters(in: .whitespaces), pedir: pedir)
+            result = r
+            var m = "\(r.found) de \(r.total) canciones ya estaban en TicoVibes."
+            if r.missing > 0 {
+                m += r.missing == 1 ? " Falta 1" : " Faltan \(r.missing)"
+                if r.requested > 0 { m += " (\(r.requested) quedaron pedidas)" }
+                m += "; se agregan solas cuando lleguen."
+            } else { m += " ¡Están todas!" }
+            message = m
+        } catch ApiError.notFound {
+            message = "No encontré esa playlist. Revise que sea pública, o pegue la lista de canciones."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+}
+
+func pendingText(_ n: Int, from: String?) -> String {
+    let what = n == 1 ? "1 canción todavía no está" : "\(n) canciones todavía no están"
+    let src = from.map { " (de \($0))" } ?? ""
+    return what + " en TicoVibes" + src + ": se agregan solas cuando lleguen."
 }
 
 func songCount(_ n: Int) -> String { n == 1 ? "1 canción" : "\(n) canciones" }

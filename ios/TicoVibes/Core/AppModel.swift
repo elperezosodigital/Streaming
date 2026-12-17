@@ -337,6 +337,13 @@ final class AppModel {
         if !songs.isEmpty, let mine = try? await api.myMusic() { mySongs = mine }
         return p
     }
+    /// Importa una playlist de otro servicio (enlace) o pegada (texto). Lanza el error del servidor para mostrarlo.
+    func importPlaylist(url: String, text: String, name: String, pedir: Bool) async throws -> Api.ImportResult {
+        let r = try await api.importPlaylist(url: url, text: text, name: name, pedir: pedir)
+        if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
+        if r.found > 0, let mine = try? await api.myMusic() { mySongs = mine }
+        return r
+    }
     func changePlaylist(_ id: String, name: String? = nil, add: [String] = [], remove: [String] = [], order: [String]? = nil,
                         shared: Bool? = nil) async {
         // Compartida por otra persona: se cambia en el servidor y se vuelve a leer.

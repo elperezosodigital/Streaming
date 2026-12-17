@@ -520,7 +520,13 @@ struct Playlist: Codable, Identifiable, Hashable {
     var ownerName: String?
     /// Quién agregó cada canción (id de canción -> nombre).
     var addedByName: [String: String]?
+    /// Importada de otro servicio: canciones que todavía no están en TicoVibes (entran solas cuando llegan).
+    var pending: [PendingSong]?
+    var importedFrom: String?
 }
+
+/// Canción de una playlist importada que aún no está en la biblioteca.
+struct PendingSong: Codable, Hashable { let title: String; let artist: String? }
 
 /// Abre una playlist desde Biblioteca (se busca por id para ver siempre lo último guardado).
 struct PlaylistRef: Hashable { let id: String }

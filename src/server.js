@@ -25,6 +25,7 @@ const { Dialogo } = require('./dialogo');
 const { Shazam } = require('./shazam');
 const { Listas } = require('./listas');
 const { Charts } = require('./charts');
+const { Importer } = require('./importar');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
@@ -135,6 +136,8 @@ const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const tv = new Tv({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
+// Importar playlists de Spotify, Apple Music, YouTube Music, Deezer, etc. (lo que falta va a Pedidos).
+const importer = new Importer({ library, personal, requests, listas, shazam, newId: () => crypto.randomBytes(6).toString('hex') });
 // Amigos: sin amistad nadie ve el nombre, la foto ni lo que escucha o ve otra persona.
 const amigos = new Amigos(config.dataDir);
 const jams = new Jams({ file: path.join(config.dataDir, 'juntos.json') });
@@ -161,6 +164,8 @@ optimizer.onIdle = () => downloads.next();
 // vez con los nombres de TMDB, que pueden cambiar el título de una película).
 const arrived = (lib) => {
   try { avisos.requestsArrived(markArrived({ requests, library: lib, listas })); } catch (err) { console.error('[pedidos]', err); }
+  // Canciones que faltaban en playlists importadas y ya llegaron: entran solas a su playlist.
+  try { const n = importer.fillPending(); if (n) console.log(`[importar] ${n} canciones nuevas entraron a playlists importadas`); } catch (err) { console.error('[importar]', err); }
 };
 // Episodios nuevos de las series que cada quien sigue (aviso al celular). Los perfiles infantiles solo de lo que les toca.
 const newEpisodes = (lib) => {
@@ -873,6 +878,7 @@ function publicAllowed(req, p) {
   // Su propia foto de perfil (cambiarla o quitarla); la de otros, solo el admin y desde casa.
   if (p === '/api/me/avatar') return m === 'PUT' || m === 'POST' || m === 'DELETE';
   if (p === '/api/me/playlists' || /^\/api\/me\/playlists\/[a-f0-9]{12}$/.test(p)) return true; // sus playlists
+  if (p === '/api/me/playlists/import' || p === '/api/me/playlists/import/services') return m === 'POST' || m === 'GET'; // importar de otro servicio
   if (p === '/api/me/completar') return m === 'POST'; // poner el correo que falta
   if (p === '/api/me/friends' || /^\/api\/me\/friends\/(requests\/[a-f0-9]{12}(\/accept)?|[a-f0-9]{12})$/.test(p)) return true; // amigos
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
@@ -1532,6 +1538,21 @@ async function handle(req, res, { publicMode = false } = {}) {
       if (songs.length) personal.changeSongs(user.id, { add: songs });
       return sendJSON(res, 200, pl);
     } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+  }
+  // Importar una playlist de otro servicio: { url } o { text }, { name }, { pedir }.
+  if (p === '/api/me/playlists/import/services' && req.method === 'GET') {
+    return sendJSON(res, 200, { services: require('./importar').SERVICES.map((x) => ({ id: x.id, name: x.name })) });
+  }
+  if (p === '/api/me/playlists/import' && req.method === 'POST') {
+    // Hasta 2 MB: un CSV exportado de una playlist larga pasa de los 100 KB normales.
+    let body = {};
+    try { body = JSON.parse((await readRaw(req, 2 * 1024 * 1024)).toString('utf8') || '{}'); } catch (e) {
+      return sendJSON(res, e.status || 400, { error: e.status === 413 ? 'La lista es muy larga (máximo 2 MB)' : 'No pude leer la lista' });
+    }
+    try { return sendJSON(res, 200, await importer.run(user, body)); } catch (e) {
+      if (!e.status) console.error('[importar]', e);
+      return sendJSON(res, e.status && e.status < 600 ? e.status : 502, { error: e.status ? e.message : 'No pude leer ese enlace. Revisa que la playlist sea pública o pega la lista de canciones.' });
+    }
   }
   m = /^\/api\/me\/playlists\/([a-f0-9]{12})$/.exec(p);
   const sharedOther = m && !personal.playlists(user.id).some((x) => x.id === m[1]) ? personal.findPlaylist(m[1]) : null;

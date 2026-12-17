@@ -259,6 +259,8 @@ data class Playlist(
     val id: String, val name: String, val songs: List<String>,
     val shared: Boolean = false, val owner: String? = null, val ownerName: String? = null,
     val addedByName: Map<String, String> = emptyMap(),
+    /** Importada de otro servicio: cuántas canciones aún no están en TicoVibes (entran solas al llegar) y de dónde vino. */
+    val pendingCount: Int = 0, val importedFrom: String? = null,
 ) {
     companion object {
         fun fromJson(o: JSONObject): Playlist {
@@ -266,7 +268,8 @@ data class Playlist(
             val by = o.optJSONObject("addedByName")
             return Playlist(o.optString("id"), o.optString("name"), if (a == null) emptyList() else (0 until a.length()).map { a.optString(it) },
                 o.optBoolean("shared"), o.optString("owner").ifEmpty { null }, o.optString("ownerName").ifEmpty { null },
-                by?.keys()?.asSequence()?.associateWith { by.optString(it) } ?: emptyMap())
+                by?.keys()?.asSequence()?.associateWith { by.optString(it) } ?: emptyMap(),
+                o.optJSONArray("pending")?.length() ?: 0, o.optString("importedFrom").ifEmpty { null })
         }
     }
 }
