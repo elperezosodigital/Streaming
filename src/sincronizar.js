@@ -95,6 +95,7 @@ function speechFrames(db) {
 function align(cues, speech, { maxShift = MAX_SHIFT, scales = SCALES } = {}) {
   const n = speech.length;
   if (!n || !cues.length) return null;
+  if (cues.length < 8) return { offset: 0, scale: 1, changed: false, few: true, before: 0, after: 0 };
   let mean = 0;
   for (let i = 0; i < n; i++) mean += speech[i];
   mean /= n;
@@ -123,18 +124,28 @@ function align(cues, speech, { maxShift = MAX_SHIFT, scales = SCALES } = {}) {
     }
     return len ? v / len : 0;
   };
-  let best = { scale: 1, offset: 0, s: score(1, 0) };
-  const identity = best.s;
-  // Primero a grandes pasos (0,1 s), luego fino (20 ms) alrededor del mejor.
-  for (const scale of scales) {
-    for (let off = -maxShift; off <= maxShift; off += 0.1) {
+  const identity = score(1, 0);
+  let cueFrames = 0;
+  for (let k = 0; k < starts.length; k++) cueFrames += Math.max(0, (ends[k] - starts[k]) / FRAME);
+  // Primero a grandes pasos (0,1 s), luego fino (20 ms) alrededor del mejor. Si empatan, gana el corrimiento más chico.
+  const bestFor = (scale) => {
+    let b = { scale, offset: 0, s: score(scale, 0) };
+    for (let off = -maxShift; off <= maxShift + 1e-9; off += 0.1) {
       const s = score(scale, off);
-      if (s > best.s) best = { scale, offset: off, s };
+      if (s > b.s || (s === b.s && Math.abs(off) < Math.abs(b.offset))) b = { scale, offset: off, s };
     }
-  }
-  for (let off = best.offset - 0.2; off <= best.offset + 0.2; off += FRAME) {
-    const s = score(best.scale, off);
-    if (s > best.s) best = { ...best, offset: off, s };
+    for (let off = b.offset - 0.2; off <= b.offset + 0.2; off += FRAME) {
+      const s = score(scale, off);
+      if (s > b.s) b = { ...b, offset: off, s };
+    }
+    return b;
+  };
+  let best = bestFor(1);
+  // Otra velocidad solo si mejora claramente (si no, cualquier ruido parece «otra velocidad»).
+  for (const scale of scales) {
+    if (scale === 1) continue;
+    const b = bestFor(scale);
+    if (b.s > best.s + 0.03 * cueFrames) best = b;
   }
   const before = voiceIn(1, 0);
   const after = voiceIn(best.scale, best.offset);
@@ -227,6 +238,7 @@ class Sincronizar {
         if (!cues.length) throw new Error('El subtítulo está vacío o no se pudo leer');
         if (!speech.some((x) => x)) throw new Error('No se distingue la voz en el audio de este video');
         const r = align(cues, speech);
+        if (r.few) throw new Error('El subtítulo tiene muy pocas líneas para ajustarlo solo');
         this.store.set(k, { ...r, sig: this.fileSig(file), at: Date.now() });
         this.jobs.delete(k);
         console.log(`[ajustar subtítulos] ${item.title} (${n}): ${r.changed ? `${r.offset > 0 ? '+' : ''}${r.offset} s, escala ${r.scale}` : 'ya estaba bien'} (${r.before}% -> ${r.after}%)`);

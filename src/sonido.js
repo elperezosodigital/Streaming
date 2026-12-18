@@ -87,7 +87,7 @@ class Sonido {
   }
 
   song(it) {
-    return { id: it.id, title: it.title, artist: it.artist || it.albumArtist || '', album: it.album || '', duration: it.duration || null, bpm: it.bpm || null, key: it.key || null };
+    return { id: it.id, title: it.title, artist: it.artist || it.albumArtist || String(it.folder || '').split(' / ')[0] || '', album: it.album || '', duration: it.duration || null, bpm: it.bpm || null, key: it.key || null };
   }
 
   // Lo más cercano a un vector (sin las de `skip`).

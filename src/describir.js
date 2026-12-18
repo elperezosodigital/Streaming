@@ -10,6 +10,8 @@
 const { artistOf } = require('./mixes');
 const { parseJsonReply } = require('./ia');
 
+// Nombre del artista para mostrar (si la canción no lo trae en las etiquetas, el de la carpeta).
+const shownArtist = (it) => it.artist || it.albumArtist || String(it.folder || '').split(' / ')[0] || '';
 function fold(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9&]+/g, ' ').trim(); }
 
 // Ánimos y actividades: palabras que los disparan, ritmo (BPM), energía (0 a 1), tono y géneros que le van.
@@ -89,7 +91,7 @@ class Describir {
       const gHit = want.genres.find((x) => g.some((y) => y === x || y.includes(x)));
       if (gHit) { s += 2.5; why.push(cap((it.genres || []).find((y) => fold(y).includes(gHit)) || gHit)); }
       const a = artistOf(it);
-      if (want.artists.includes(a)) { s += 3; if (!why.length) why.push(`De ${it.artist || it.albumArtist}`); }
+      if (want.artists.includes(a)) { s += 3; if (!why.length) why.push(`De ${shownArtist(it)}`); }
       if (want.decades.length && it.year) {
         const d = want.decades.find((dd) => it.year >= dd && it.year < dd + 10);
         if (d) { s += 1.5; why.push(`de los ${d >= 2000 ? d : String(d).slice(2)}`); } else s -= 1;
@@ -158,7 +160,7 @@ class Describir {
       throw Object.assign(new Error('No encontré canciones para eso. Prueba con un género (salsa, rock), un ánimo (alegre, tranquila) o una actividad (cocinar, entrenar).'), { status: 404 });
     }
     const picked = this.pickVaried(scored, size, rand);
-    return { name, mode: 'etiquetas', note, songs: picked.map((x) => ({ id: x.it.id, title: x.it.title, artist: x.it.artist || x.it.albumArtist || '', album: x.it.album || '', why: this.reasonText(x, want) })) };
+    return { name, mode: 'etiquetas', note, songs: picked.map((x) => ({ id: x.it.id, title: x.it.title, artist: shownArtist(x.it), album: x.it.album || '', why: this.reasonText(x, want) })) };
   }
 
   async withIa(text, songs, scored, energy, size, rand) {
@@ -171,7 +173,7 @@ class Describir {
     for (const it of songs) for (const g of it.genres || []) genres.set(g, (genres.get(g) || 0) + 1);
     const summary = `La biblioteca tiene ${songs.length} canciones. Géneros más comunes: ${[...genres].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([g, n]) => `${g} (${n})`).join(', ') || 'sin géneros'}.`;
     const lvl = (e) => (e == null ? '?' : e < 0.33 ? 'baja' : e < 0.66 ? 'media' : 'alta');
-    const lines = cands.map((it, i) => `${i + 1}|${it.title}|${it.artist || it.albumArtist || ''}|${(it.genres || []).slice(0, 2).join('/')}|${it.year || ''}|${it.bpm || ''}|${it.key || ''}|${lvl(energy.get(it.id))}`);
+    const lines = cands.map((it, i) => `${i + 1}|${it.title}|${shownArtist(it)}|${(it.genres || []).slice(0, 2).join('/')}|${it.year || ''}|${it.bpm || ''}|${it.key || ''}|${lvl(energy.get(it.id))}`);
     const sys = 'Eres el DJ de TicoVibes, una app familiar de música de Costa Rica. Respondes solo con JSON válido, en español sencillo de Costa Rica.';
     const user = `${summary}\nLa persona pidió: «${text}».\nCanciones candidatas (n|título|artista|género|año|BPM|tono|energía):\n${lines.join('\n')}\n\n` +
       `Elige entre ${Math.min(size, cands.length)} y ${Math.min(size + 5, cands.length)} canciones de la lista que mejor encajen, en un orden agradable para escuchar. ` +
@@ -186,7 +188,7 @@ class Describir {
       const it = cands[Number(x && (x.n ?? x.id)) - 1];
       if (!it || seen.has(it.id)) continue;
       seen.add(it.id);
-      out.push({ id: it.id, title: it.title, artist: it.artist || it.albumArtist || '', album: it.album || '', why: String(x.por_que || x.why || '').trim().slice(0, 160) || 'Encaja con lo que pediste.' });
+      out.push({ id: it.id, title: it.title, artist: shownArtist(it), album: it.album || '', why: String(x.por_que || x.why || '').trim().slice(0, 160) || 'Encaja con lo que pediste.' });
       if (out.length >= size + 5) break;
     }
     if (out.length < 3) throw new Error('eligió muy pocas canciones');
