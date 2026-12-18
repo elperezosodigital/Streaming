@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1920, initial-scale=1">
+  <title>TicoVibes</title>
+  <!--
+    Lanzador de TicoVibes para teles Samsung (Tizen) y LG (webOS).
+    Es lo único que va dentro de la app: guarda la dirección del server y abre SERVER/tele/,
+    la app de tele que sirve el propio server. Así cada actualización del server llega sola a la tele,
+    sin reinstalar nada ni volver a pasar por la tienda.
+  -->
+  <style>
+    html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #0a1328 url('fondo.jpg') center / cover;
+      color: #eef2fa; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 28px; }
+    .box { position: absolute; left: 560px; top: 170px; width: 800px; padding: 50px 60px; border-radius: 16px; background: rgba(0,0,0,.78); }
+    img { display: block; width: 110px; height: 110px; margin: 0 auto 16px; border-radius: 22px; }
+    h1 { text-align: center; font-size: 52px; margin: 0 0 14px; }
+    p { color: #b9c4da; line-height: 1.45; margin: 0 0 26px; }
+    input { width: 100%; box-sizing: border-box; font: inherit; font-size: 36px; padding: 16px 20px; border-radius: 8px;
+      border: 3px solid rgba(255,255,255,.3); background: rgba(255,255,255,.08); color: #fff; outline: none; }
+    input:focus { border-color: #fff; background: rgba(255,255,255,.18); }
+    button { display: block; width: 100%; margin: 26px 0 0; padding: 18px; font: inherit; font-size: 32px; font-weight: 600; border: 0;
+      border-radius: 8px; background: rgba(255,255,255,.16); color: #fff; outline: none; }
+    button:focus { background: #ce1126; }
+    .err { color: #ff9a9a; min-height: 40px; margin: 18px 0 0; }
+    .wait { position: absolute; left: 0; right: 0; top: 500px; text-align: center; font-size: 36px; text-shadow: 0 2px 8px #000; }
+  </style>
+</head>
+<body>
+  <div class="wait" id="wait">Conectando con TicoVibes…</div>
+  <div class="box" id="box" style="display:none">
+    <img src="icon.png" alt="">
+    <h1>TicoVibes</h1>
+    <p>Escribe la dirección de tu server de TicoVibes. En la casa es la del PC (por ejemplo <b>192.168.1.223</b>);
+      fuera de la casa, la que te dio quien administra TicoVibes.</p>
+    <input id="addr" type="text" autocomplete="off" spellcheck="false" placeholder="192.168.1.223 o tu-dominio.com">
+    <button id="go">Conectar</button>
+    <div class="err" id="err"></div>
+  </div>
+  <script>
+  (function () {
+    'use strict';
+    var APP = window.TICO_APP || (window.tizen ? 'samsung' : 'lg');
+    var q = location.search;
+    var box = document.getElementById('box'), wait = document.getElementById('wait');
+    var addr = document.getElementById('addr'), go = document.getElementById('go'), err = document.getElementById('err');
+
+    function exit() {
+      try { if (window.tizen) { tizen.application.getCurrentApplication().exit(); return; } } catch (e) {}
+      try { if (window.webOS && webOS.platformBack) { webOS.platformBack(); return; } } catch (e) {}
+      try { if (window.PalmSystem && PalmSystem.platformBack) { PalmSystem.platformBack(); return; } } catch (e) {}
+      window.close();
+    }
+    if (/[?&]salir=1/.test(q)) { exit(); return; }
+
+    // Samsung: Atrás y las teclas de reproducción llegan a la página solo si se piden.
+    try { if (window.tizen && tizen.tvinputdevice) tizen.tvinputdevice.registerKeyBatch(['MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaFastForward', 'MediaRewind', 'MediaTrackNext', 'MediaTrackPrevious']); } catch (e) {}
+
+    // 192.168.1.223 -> http://192.168.1.223:8080 · server-ticovibes -> http://server-ticovibes:8080
+    // ejemplo.com -> https://ejemplo.com · lo que traiga http(s):// o puerto se deja tal cual.
+    function normalize(s) {
+      s = String(s || '').trim().replace(/\/+$/, '').replace(/\/tele$/, '');
+      if (!s) return '';
+      if (/^https?:\/\//i.test(s)) return s;
+      if (/:\d+$/.test(s)) return 'http://' + s;
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(s) || s.indexOf('.') < 0) return 'http://' + s + ':8080';
+      return 'https://' + s;
+    }
+    function ping(base) {
+      // no-cors: solo importa si contesta (el server no manda CORS a un archivo de la app).
+      return new Promise(function (ok, fail) {
+        var done = false;
+        var t = setTimeout(function () { if (!done) { done = true; fail(new Error('No contestó')); } }, 6000);
+        fetch(base + '/api/ping', { mode: 'no-cors', cache: 'no-store' }).then(function () {
+          if (!done) { done = true; clearTimeout(t); ok(); }
+        }).catch(function (e) { if (!done) { done = true; clearTimeout(t); fail(e); } });
+      });
+    }
+    function open(base) {
+      var here = location.href.split('?')[0];
+      location.href = base + '/tele/?app=' + APP + '&launcher=' + encodeURIComponent(here);
+    }
+    function ask(msg) {
+      wait.style.display = 'none'; box.style.display = '';
+      err.textContent = msg || '';
+      addr.value = (localStorage.getItem('tico.server') || '').replace(/^http:\/\//, '').replace(/:8080$/, '');
+      addr.focus();
+    }
+    function connect() {
+      var base = normalize(addr.value);
+      if (!base) { err.textContent = 'Escribe la dirección del server.'; return; }
+      err.textContent = 'Probando ' + base + '…'; go.disabled = true;
+      ping(base).then(function () {
+        localStorage.setItem('tico.server', base);
+        open(base);
+      }).catch(function () {
+        go.disabled = false;
+        err.textContent = 'No contestó ' + base + '. Revisa la dirección y que el server esté encendido.';
+      });
+    }
+    go.addEventListener('click', connect);
+    addr.addEventListener('keydown', function (e) {
+      if (e.keyCode === 13) { e.preventDefault(); connect(); }
+      if (e.keyCode === 40) { e.preventDefault(); go.focus(); }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.keyCode === 38 && document.activeElement === go) { e.preventDefault(); addr.focus(); }
+      if (e.keyCode === 13 && document.activeElement === go) { e.preventDefault(); connect(); }
+      if (e.keyCode === 10009 || e.keyCode === 461 || (e.keyCode === 27)) { e.preventDefault(); exit(); }
+    });
+
+    var saved = localStorage.getItem('tico.server');
+    if (!saved || /[?&]cambiar=1/.test(q)) { ask(); return; }
+    ping(saved).then(function () { open(saved); }).catch(function () { ask('No contestó ' + saved + '. ¿Cambió la dirección?'); });
+  })();
+  </script>
+</body>
+</html>

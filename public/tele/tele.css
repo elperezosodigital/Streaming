@@ -1,0 +1,184 @@
+/* TicoVibes en la tele. Medidas pensadas para una pantalla de 1920×1080 (tele.js escala si es otra).
+   Sin grid ni funciones nuevas de CSS: tiene que andar en teles Samsung y LG desde 2018. */
+:root, [data-theme="volcan"] { --bg: #0a1328; --panel: #13234a; --text: #eef2fa; --muted: #9fb0cf; --accent: #ce1126; --accent2: #f5a623; --ink: #fff; }
+[data-theme="carreta"] { --bg: #1c0d08; --panel: #3a1d11; --text: #fbe9d0; --muted: #c9a98a; --accent: #f2a541; --accent2: #c8102e; --ink: #3a0d06; }
+[data-theme="guaria"] { --bg: #160a1f; --panel: #2c1640; --text: #f6ecfb; --muted: #c2a8d4; --accent: #b03fd0; --accent2: #f2c14e; --ink: #fff; }
+[data-theme="yiguirro"] { --bg: #14110c; --panel: #2c2518; --text: #f3ead8; --muted: #bfae8c; --accent: #c98a3a; --accent2: #6aa84f; --ink: #1b1208; }
+[data-theme="ola"] { --bg: #04161f; --panel: #0b3140; --text: #e6f7fb; --muted: #8fbccb; --accent: #1fb5c9; --accent2: #f4b860; --ink: #03222b; }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: var(--bg); color: var(--text);
+  font-family: 'Segoe UI', Roboto, 'Samsung One', 'LG Smart', Helvetica, Arial, sans-serif; font-size: 28px; }
+body { transform-origin: 0 0; }
+#app { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; }
+[hidden] { display: none !important; }
+.f { outline: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
+
+/* ---------- Menú de la izquierda (como Netflix en la tele) ---------- */
+#nav { position: absolute; left: 0; top: 0; bottom: 0; width: 120px; z-index: 5; padding: 40px 0 0;
+  background: linear-gradient(to right, rgba(0,0,0,.85), rgba(0,0,0,0)); -webkit-transition: width .2s; transition: width .2s; }
+#nav.open { width: 420px; background: linear-gradient(to right, rgba(0,0,0,.95) 60%, rgba(0,0,0,0)); }
+#nav .logo { display: block; width: 72px; height: 72px; margin: 0 0 30px 24px; border-radius: 16px; }
+#nav .item { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;
+  height: 72px; margin: 4px 16px; padding: 0 18px; border-radius: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+#nav .item .ico { width: 52px; min-width: 52px; text-align: center; font-size: 34px; }
+#nav .item .lbl { margin-left: 22px; font-size: 32px; opacity: 0; }
+#nav.open .item .lbl { opacity: 1; }
+#nav .item.on { color: var(--text); }
+#nav .item.on .ico { color: var(--accent); }
+#nav .item:focus { background: var(--text); color: var(--bg); }
+#nav .item:focus .ico { color: var(--bg); }
+
+/* ---------- Pantallas ---------- */
+.screen { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; }
+.scroller { position: absolute; left: 0; top: 0; right: 0; bottom: 0; overflow: hidden; }
+.with-nav .scroller { left: 120px; }
+.pad { padding: 50px 60px 200px 60px; }
+h1.big { font-size: 64px; margin: 0 0 20px; }
+h2.row-title { font-size: 34px; margin: 34px 0 14px 4px; font-weight: 600; }
+.muted { color: var(--muted); }
+
+/* Portada grande del inicio */
+.hero { position: relative; height: 680px; margin: -50px -60px 0; }
+.hero .bg { position: absolute; left: 0; right: 0; top: 0; bottom: 0; background-size: cover; background-position: center 25%; }
+.hero .shade { position: absolute; left: 0; right: 0; top: 0; bottom: 0;
+  background: linear-gradient(to right, var(--bg) 8%, rgba(0,0,0,.35) 55%, rgba(0,0,0,0)), linear-gradient(to top, var(--bg), rgba(0,0,0,0) 45%); }
+.hero .txt { position: absolute; left: 60px; bottom: 60px; width: 900px; }
+.hero h1 { font-size: 76px; margin: 0 0 12px; text-shadow: 0 2px 12px rgba(0,0,0,.6); }
+.hero p { font-size: 28px; line-height: 1.4; margin: 0 0 26px; max-height: 120px; overflow: hidden; color: #dde3ee; }
+.meta { font-size: 26px; color: var(--muted); margin: 0 0 16px; }
+.meta b { color: var(--accent2); font-weight: 600; }
+
+/* Botones (rectángulos, nada de pastillas) */
+.btn { display: inline-block; padding: 16px 36px; margin: 0 18px 0 0; border-radius: 8px; background: rgba(255,255,255,.16);
+  font-size: 30px; font-weight: 600; color: var(--text); }
+.btn.primary { background: var(--text); color: var(--bg); }
+.btn:focus { background: var(--accent); color: var(--ink); -webkit-transform: scale(1.06); transform: scale(1.06); }
+
+/* Filas de carátulas */
+.row { position: relative; height: 400px; overflow: hidden; margin: 0 -60px 0 -10px; }
+.row .track { position: absolute; left: 0; top: 0; white-space: nowrap; padding: 28px 24px; -webkit-transition: -webkit-transform .2s; transition: transform .2s; }
+.card { display: inline-block; vertical-align: top; width: 220px; margin: 0 18px 0 0; white-space: normal; }
+.card .img { width: 220px; height: 330px; border-radius: 10px; background: var(--panel) center / cover no-repeat; position: relative; overflow: hidden;
+  -webkit-transition: -webkit-transform .15s; transition: transform .15s; }
+.card .img .t { position: absolute; left: 12px; right: 12px; bottom: 14px; font-size: 24px; font-weight: 600; text-shadow: 0 1px 4px #000; }
+.card .bar { position: absolute; left: 0; bottom: 0; height: 8px; background: var(--accent); }
+.card .cap { font-size: 22px; color: var(--muted); margin-top: 8px; height: 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card:focus .img { -webkit-transform: scale(1.08); transform: scale(1.08); box-shadow: 0 0 0 5px var(--text), 0 12px 30px rgba(0,0,0,.6); }
+.card:focus .cap { color: var(--text); }
+.row.wide { height: 290px; }
+.card.wide, .card.wide .img { width: 384px; }
+.card.wide .img { height: 216px; }
+.row.square { height: 360px; }
+.card.sq, .card.sq .img { width: 260px; }
+.card.sq .img { height: 260px; }
+.card .num { position: absolute; left: -6px; bottom: -30px; font-size: 200px; font-weight: 900; color: var(--bg); -webkit-text-stroke: 4px var(--text); }
+
+/* Cuadrícula (Películas, Series, Música) */
+.grid { margin-right: -20px; padding-left: 24px; }
+.grid .card { margin: 0 26px 34px 0; }
+
+/* ---------- Detalle de película o serie ---------- */
+.detail .bg { position: absolute; left: 0; top: 0; right: 0; bottom: 0; background-size: cover; background-position: center 20%; }
+.detail .shade { position: absolute; left: 0; top: 0; right: 0; bottom: 0;
+  background: linear-gradient(to right, var(--bg) 25%, rgba(0,0,0,.55) 65%, rgba(0,0,0,.2)), linear-gradient(to top, var(--bg) 5%, rgba(0,0,0,0) 60%); }
+.detail .info { position: absolute; left: 100px; top: 120px; width: 1000px; }
+.detail h1 { font-size: 72px; margin: 0 0 14px; }
+.detail p.plot { font-size: 28px; line-height: 1.45; max-height: 205px; overflow: hidden; margin: 18px 0 34px; }
+.detail .eps { position: absolute; left: 100px; right: 0; top: 600px; }
+.seasons { margin: 0 0 6px; }
+.seasons .btn { padding: 10px 26px; font-size: 26px; }
+.seasons .btn.on { box-shadow: inset 0 -5px 0 var(--accent); }
+.ep { display: inline-block; vertical-align: top; width: 384px; margin: 0 22px 0 0; white-space: normal; }
+.ep .img { width: 384px; height: 216px; border-radius: 10px; background: var(--panel) center / cover no-repeat; position: relative; }
+.ep .n { font-size: 24px; margin-top: 10px; height: 64px; overflow: hidden; color: var(--muted); }
+.ep:focus .img { box-shadow: 0 0 0 5px var(--text); }
+.ep:focus .n { color: var(--text); }
+
+/* ---------- Lista de canciones ---------- */
+.album-head { overflow: hidden; margin: 0 0 30px; }
+.album-head .cover { float: left; width: 360px; height: 360px; border-radius: 12px; background: var(--panel) center / cover; margin-right: 50px; }
+.album-head h1 { font-size: 60px; margin: 30px 0 10px; }
+.tracks { width: 1500px; }
+.trk { display: block; width: 100%; text-align: left; padding: 18px 24px; border-radius: 10px; font-size: 30px; overflow: hidden; white-space: nowrap; }
+.trk .no { display: inline-block; width: 70px; color: var(--muted); }
+.trk .d { float: right; color: var(--muted); }
+.trk.playing { color: var(--accent2); }
+.trk:focus { background: var(--text); color: var(--bg); }
+.trk:focus .no, .trk:focus .d { color: var(--bg); }
+
+/* ---------- Formularios (entrar, buscar) ---------- */
+.login { position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: var(--bg) center / cover no-repeat; }
+.login .box { position: absolute; left: 610px; top: 190px; width: 700px; padding: 50px 60px; border-radius: 16px; background: rgba(0,0,0,.72); }
+.login img { width: 110px; height: 110px; border-radius: 22px; display: block; margin: 0 auto 20px; }
+.login h1 { text-align: center; font-size: 50px; margin: 0 0 30px; }
+.field { display: block; margin: 0 0 22px; }
+.field span { display: block; font-size: 24px; color: var(--muted); margin: 0 0 8px; }
+input.f { width: 100%; font: inherit; font-size: 34px; padding: 16px 20px; border-radius: 8px; border: 3px solid rgba(255,255,255,.25);
+  background: rgba(255,255,255,.08); color: var(--text); }
+input.f:focus { border-color: var(--text); background: rgba(255,255,255,.18); }
+.login .btn { display: block; text-align: center; margin: 30px 0 0; }
+.err { color: #ff9a9a; min-height: 40px; margin: 14px 0 0; font-size: 26px; }
+.search-box { width: 1200px; margin: 0 0 30px; }
+
+/* ---------- Reproductor ---------- */
+#player { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: #000; z-index: 20; }
+#player video { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: #000; }
+#player video::cue { font-size: 46px; background: rgba(0,0,0,.6); }
+#player iframe { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; border: 0; }
+#player .osd { position: absolute; left: 0; right: 0; bottom: 0; padding: 120px 90px 60px;
+  background: linear-gradient(to top, rgba(0,0,0,.92), rgba(0,0,0,0)); -webkit-transition: opacity .3s; transition: opacity .3s; }
+#player .top { position: absolute; left: 0; right: 0; top: 0; padding: 50px 90px 120px; background: linear-gradient(to bottom, rgba(0,0,0,.8), rgba(0,0,0,0));
+  font-size: 40px; font-weight: 600; -webkit-transition: opacity .3s; transition: opacity .3s; }
+#player .top small { display: block; font-size: 26px; font-weight: 400; color: #c8cfdc; margin-top: 6px; }
+#player.idle .osd, #player.idle .top { opacity: 0; }
+#player .seek { position: relative; height: 12px; border-radius: 6px; background: rgba(255,255,255,.3); margin: 0 0 18px; }
+#player .seek .buf { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; background: rgba(255,255,255,.35); }
+#player .seek .cur { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; background: var(--accent); }
+#player .seek .knob { position: absolute; top: -10px; width: 32px; height: 32px; margin-left: -16px; border-radius: 50%; background: #fff; opacity: 0; }
+#player .seek:focus { height: 16px; }
+#player .seek:focus .knob { opacity: 1; }
+#player .times { overflow: hidden; font-size: 26px; color: #dfe4ee; margin: 0 0 24px; }
+#player .times span:last-child { float: right; }
+#player .ctl .btn { padding: 12px 28px; font-size: 28px; background: rgba(255,255,255,.12); }
+#player .ctl .btn:focus { background: #fff; color: #000; }
+#player .spin { position: absolute; left: 910px; top: 490px; width: 100px; height: 100px; border-radius: 50%;
+  border: 8px solid rgba(255,255,255,.25); border-top-color: #fff; -webkit-animation: spin 1s linear infinite; animation: spin 1s linear infinite; }
+@-webkit-keyframes spin { to { -webkit-transform: rotate(360deg); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+#player .msg { position: absolute; left: 360px; right: 360px; top: 430px; text-align: center; font-size: 34px; line-height: 1.4; }
+
+/* Menú (calidad, subtítulos…) */
+.menu { position: absolute; right: 90px; bottom: 230px; width: 560px; padding: 20px; border-radius: 14px; background: rgba(20,24,36,.96); z-index: 30; }
+.menu h3 { margin: 4px 14px 14px; font-size: 28px; color: #aab4c8; font-weight: 500; }
+.menu .opt { display: block; padding: 14px 18px; border-radius: 8px; font-size: 30px; }
+.menu .opt.on:before { content: '✓ '; color: var(--accent2); }
+.menu .opt:focus { background: #fff; color: #000; }
+
+/* Siguiente episodio */
+.next-up { position: absolute; right: 90px; bottom: 250px; width: 520px; padding: 24px; border-radius: 12px; background: rgba(20,24,36,.95); font-size: 28px; }
+.next-up .btn { margin-top: 16px; }
+
+/* ---------- Música sonando (abajo) y pantalla Reproduciendo ---------- */
+#mini { position: absolute; left: 150px; right: 40px; bottom: 26px; height: 96px; z-index: 6; padding: 14px 24px 14px 120px;
+  border-radius: 12px; background: rgba(15,18,28,.94); font-size: 26px; }
+#mini .art { position: absolute; left: 14px; top: 12px; width: 72px; height: 72px; border-radius: 8px; background: var(--panel) center / cover; }
+#mini .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#mini .a { color: var(--muted); white-space: nowrap; overflow: hidden; }
+#mini .pp { position: absolute; right: 30px; top: 26px; font-size: 26px; color: var(--muted); }
+.np { text-align: center; padding-top: 120px; }
+.np .cover { width: 520px; height: 520px; margin: 0 auto 40px; border-radius: 16px; background: var(--panel) center / cover; box-shadow: 0 20px 60px rgba(0,0,0,.6); }
+.np h1 { font-size: 54px; margin: 0 0 8px; }
+.np .a { font-size: 32px; color: var(--muted); margin-bottom: 30px; }
+.np .seek { width: 900px; height: 10px; margin: 0 auto 30px; border-radius: 5px; background: rgba(255,255,255,.25); position: relative; }
+.np .seek div { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: var(--accent); }
+
+/* Avisos y diálogo de salir */
+#toast { position: absolute; left: 50%; bottom: 60px; z-index: 50; width: 900px; margin-left: -450px; padding: 22px 30px; border-radius: 12px;
+  background: rgba(15,18,28,.95); text-align: center; font-size: 28px; }
+.dialog { position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 40; background: rgba(0,0,0,.75); }
+.dialog .box { position: absolute; left: 560px; top: 340px; width: 800px; padding: 50px; border-radius: 16px; background: var(--panel); text-align: center; }
+.dialog h2 { font-size: 44px; margin: 0 0 36px; }
+.empty { font-size: 32px; color: var(--muted); margin: 40px 4px; line-height: 1.5; }
+.tag { display: inline-block; padding: 2px 10px; margin-right: 10px; border: 2px solid var(--muted); border-radius: 4px; font-size: 20px; color: var(--muted); vertical-align: middle; }

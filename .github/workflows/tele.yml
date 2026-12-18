@@ -1,0 +1,37 @@
+name: Apps de tele Samsung y LG (TicoVibes)
+
+on:
+  push:
+    paths:
+      - "tv-apps/**"
+      - ".github/workflows/tele.yml"
+  pull_request:
+    paths:
+      - "tv-apps/**"
+      - "public/tele/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  armar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      # LG: el .ipk se arma con las herramientas oficiales de webOS (no hace falta firmar).
+      - name: Armar la app de LG
+        run: ./tv-apps/armar.sh lg
+      # Samsung: el .wgt hay que firmarlo con el certificado de Samsung (Tizen Studio en la Mac).
+      # Aquí solo se deja la carpeta lista para empaquetar.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TicoVibes-LG
+          path: tv-apps/build/TicoVibes-LG.ipk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TicoVibes-Samsung-sin-firmar
+          path: tv-apps/build/samsung

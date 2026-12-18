@@ -560,6 +560,7 @@ async function handlePublic(req, res, url, publicMode = false) {
     return streamFile({ file: path.join(ANDROID_DIR, 'TicoVibes.apk'), size: info.size, mime: 'application/vnd.android.package-archive' }, req, res), true;
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
+  if (p === '/tele' && req.method === 'GET') { res.writeHead(302, { Location: '/tele/' + url.search }); res.end(); return true; }
   if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/tv/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/')) {
     serveStatic(p, res);
     return true;
@@ -614,7 +615,8 @@ function needsAdmin(p, method) {
 }
 
 function serveStatic(urlPath, res) {
-  const rel = urlPath === '/' ? 'index.html' : urlPath.slice(1);
+  // /tele/ (app de tele: Samsung, LG, Vega) y cualquier carpeta sirven su index.html.
+  const rel = urlPath === '/' ? 'index.html' : urlPath.endsWith('/') ? `${urlPath.slice(1)}index.html` : urlPath.slice(1);
   const file = path.normalize(path.join(PUBLIC, rel));
   if (!file.startsWith(PUBLIC + path.sep)) return sendJSON(res, 403, { error: 'Prohibido' });
   fs.readFile(file, (err, data) => {
