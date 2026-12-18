@@ -53,12 +53,14 @@ class Tv {
     return { id: c.id, name: c.name, number: c.number || null, region: c.region || null, note: c.note || null,
       homepage: c.homepage || null, logo: c.logoUrl ? `/api/tv/${c.id}/logo` : null,
       // 24 h = tiene señal propia (siempre al aire); si no, solo cuando su canal de YouTube está en vivo.
-      always: !!c.hls, youtube: !!c.youtube };
+      always: !!c.hls, youtube: !!c.youtube,
+      // Grabar: solo si el administrador lo permitió y el canal tiene señal propia (YouTube no se graba).
+      grabable: !!(c.grabable && c.hls) };
   }
   publicList() { return this.list().map((c) => this.public(c)); }
 
   // El administrador también ve los enlaces para poder corregirlos.
-  admin(c) { return { ...this.public(c), hls: c.hls || null, youtubeChannel: c.youtube || null, logoUrl: c.logoUrl || null }; }
+  admin(c) { return { ...this.public(c), hls: c.hls || null, youtubeChannel: c.youtube || null, logoUrl: c.logoUrl || null, permitirGrabar: !!c.grabable }; }
   adminList() { return this.list().map((c) => this.admin(c)); }
 
   check(c) {
@@ -74,6 +76,7 @@ class Tv {
       hls: hlsUrl(body.hls), youtube: youtubeId(body.youtube),
       homepage: isHttp(body.homepage) ? clip(body.homepage, 500) : null,
       logoUrl: isHttp(body.logoUrl) ? clip(body.logoUrl, 1000) : null,
+      grabable: body.grabable === true || body.grabable === 'on' || body.grabable === 'true',
       addedAt: Date.now(),
     };
     if (body.hls && !c.hls) throw err('La señal debe ser un enlace https que termine en .m3u8');
@@ -98,6 +101,7 @@ class Tv {
       if (body.youtube && !youtubeId(body.youtube)) throw err('El canal de YouTube debe ser un id que empiece con UC (o el enlace youtube.com/channel/UC…)');
       c.youtube = youtubeId(body.youtube);
     }
+    if (body.grabable !== undefined) c.grabable = body.grabable === true || body.grabable === 'on' || body.grabable === 'true';
     if (body.homepage !== undefined) c.homepage = isHttp(body.homepage) ? clip(body.homepage, 500) : null;
     const newLogo = body.logoUrl !== undefined;
     if (newLogo) c.logoUrl = isHttp(body.logoUrl) ? clip(body.logoUrl, 1000) : null;

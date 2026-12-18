@@ -53,15 +53,18 @@ const sha256 = (t) => crypto.createHash('sha256').update(String(t)).digest('hex'
 
 // Cómo le gusta ver a cada persona (igual en todas sus apps): idioma del audio y de los subtítulos,
 // estilo de los subtítulos, y si la intro se salta sola y el siguiente episodio empieza solo.
+// cinema: modo cine (tráilers antes de la película) y cuántos; dialogBoost: realce de diálogos y volumen parejo;
+// clipsFeed: la pestaña «Clips» (feed vertical) en el celular. Todo apagado de entrada.
 const VIDEO_DEFAULTS = { audioLang: '', subLang: 'auto', subSize: 'm', subColor: 'white', subBg: 'shadow',
-  autoNext: true, autoSkipIntro: false };
+  autoNext: true, autoSkipIntro: false, cinema: false, cinemaCount: 2, dialogBoost: false, clipsFeed: false };
 const VIDEO_CHOICES = { audioLang: ['', 'es', 'en', 'pt', 'fr', 'it', 'de', 'ja', 'ko'], subLang: ['auto', 'off', 'es', 'en', 'pt', 'fr'],
   subSize: ['s', 'm', 'l', 'xl'], subColor: ['white', 'yellow', 'cyan', 'green'], subBg: ['none', 'shadow', 'box'] };
 function videoPrefs(v) {
   const out = { ...VIDEO_DEFAULTS };
   if (!v || typeof v !== 'object') return out;
   for (const [k, list] of Object.entries(VIDEO_CHOICES)) if (list.includes(v[k])) out[k] = v[k];
-  for (const k of ['autoNext', 'autoSkipIntro']) if (typeof v[k] === 'boolean') out[k] = v[k];
+  for (const k of ['autoNext', 'autoSkipIntro', 'cinema', 'dialogBoost', 'clipsFeed']) if (typeof v[k] === 'boolean') out[k] = v[k];
+  if ([1, 2, 3].includes(v.cinemaCount)) out.cinemaCount = v.cinemaCount;
   return out;
 }
 
