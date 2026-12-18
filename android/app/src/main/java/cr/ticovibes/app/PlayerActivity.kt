@@ -197,7 +197,7 @@ class PlayerActivity : ComponentActivity() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
-        quality = prefs.playQuality
+        quality = cr.ticovibes.app.ui.capQuality(prefs.playQuality, prefs.maxQuality)
         view = PlayerView(this).apply {
             player = this@PlayerActivity.player
             keepScreenOn = true
@@ -548,7 +548,7 @@ class PlayerActivity : ComponentActivity() {
             "1080" to "1080p (muy buena)",
             "720" to "720p (buena, para internet lento)",
             "480" to "480p (la más liviana)",
-        )
+        ).filter { cr.ticovibes.app.ui.capQuality(it.first, prefs.maxQuality) == it.first } // fuera de casa puede haber un tope
         android.app.AlertDialog.Builder(this)
             .setTitle("Calidad del video")
             .setSingleChoiceItems(options.map { it.second }.toTypedArray(), options.indexOfFirst { it.first == quality }.coerceAtLeast(0)) { d, which ->
@@ -559,10 +559,11 @@ class PlayerActivity : ComponentActivity() {
             .show()
     }
 
-    private fun setQuality(q: String) {
+    private fun setQuality(asked: String) {
+        val q = cr.ticovibes.app.ui.capQuality(asked, prefs.maxQuality)
         if (q == quality) return
         quality = q
-        prefs.playQuality = q
+        if (q == asked) prefs.playQuality = q
         updateQualityButton()
         val idx = player.currentMediaItemIndex
         val e = queue.getOrNull(idx) ?: return

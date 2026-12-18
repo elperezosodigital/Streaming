@@ -28,6 +28,8 @@ const { Charts } = require('./charts');
 const { Importer } = require('./importar');
 const { Escuchar } = require('./escuchar');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
+const { Control, isRemote, capQuality, REPORT_KINDS } = require('./control');
+const { Boletin } = require('./boletin');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
 const mixes = require('./mixes');
@@ -127,6 +129,10 @@ const online = new Online(config);
 const users = new Users(config);
 const mail = new Mail(config);
 const avisos = new Avisos({ dataDir: config.dataDir });
+// Quién está viendo ahora, límites por persona, historial, registro de acciones y reportes de problemas.
+const control = new Control({ dataDir: config.dataDir });
+// Correo semanal con lo nuevo (domingos).
+const boletin = new Boletin({ dataDir: config.dataDir, mail });
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const listas = new Listas({ url: config.listasUrl, requests });
 const identify = new Identify({ online, library });
@@ -186,6 +192,7 @@ library.onScanned = (lib) => {
     .catch((err) => console.error('[internet]', err))
     .finally(() => {
       arrived(lib); newEpisodes(lib); optimizer.next(); audioAnalysis.start(lib);
+      try { boletin.observe(lib); } catch (err) { console.error('[boletín]', err); }
       // Series: dónde está la intro y los créditos. Videos: subtítulos internos y miniaturas al adelantar.
       marcas.start(lib); embeddedSubs.start(lib); trickplay.start(lib);
     });
@@ -346,6 +353,19 @@ function clientKey(req, publicMode = false) {
   return cf ? `cf:${String(cf).slice(0, 64)}` : (req.socket.remoteAddress || '?');
 }
 function profileKey(id) { return `u:${id}`; }
+// Nombre del aparato cuando la app no lo manda: se saca del navegador.
+function deviceName(req) {
+  const ua = String(req.headers['user-agent'] || '');
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+  const app = /Electron/.test(ua) ? 'App de computadora' : /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '';
+  return [app, os].filter(Boolean).join(' en ') || ua.slice(0, 40) || 'Aparato';
+}
+// Cómo se llama un título en el panel del administrador y en el historial.
+function itemLabel(it) {
+  if (it.showId) return `${it.showName || 'Serie'}${it.season != null && it.episode != null ? ` ${it.season}x${String(it.episode).padStart(2, '0')}` : ''}${it.title ? ` · ${it.title}` : ''}`;
+  if (it.kind === 'audio') return `${it.title || 'Canción'}${it.artist ? ` · ${it.artist}` : ''}`;
+  return `${it.title || it.id}${it.year ? ` (${it.year})` : ''}`;
+}
 function isLocked(key) {
   const f = loginFails.get(key);
   return !!f && f.until > Date.now();
@@ -460,10 +480,12 @@ async function handlePublic(req, res, url, publicMode = false) {
     if (user && publicMode && !user.hash) {
       return sendJSON(res, 403, { error: 'Este perfil necesita contraseña para entrar desde fuera de casa. Póntela desde la casa o por Tailscale.', needsPin: true }), true;
     }
-    const token = user && users.login(user.id, body.pin ?? body.password ?? '', body.device);
+    const token = user && users.login(user.id, body.pin ?? body.password ?? '', body.device || deviceName(req));
     if (!token) {
       noteLoginFail(who);
       if (user) noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
+      control.note(isLocked(who) || (user && isLocked(profileKey(user.id))) ? 'bloqueo' : 'entrada fallida',
+        { userId: user ? user.id : null, who: user ? user.name : String(body.email ?? body.name ?? '').slice(0, 60), ip: who, detail: publicMode ? 'por internet' : '' });
       await new Promise((r) => setTimeout(r, 400)); // frena intentos repetidos
       // Desde internet no se dice si el usuario existe: el mismo mensaje para nombre o contraseña.
       // Nunca se dice si el correo existe: el mismo mensaje para correo o PIN.
@@ -471,6 +493,7 @@ async function handlePublic(req, res, url, publicMode = false) {
     }
     loginFails.delete(who);
     loginFails.delete(profileKey(user.id));
+    control.note('entrada', { userId: user.id, who: user.name, ip: who, detail: String(body.device || deviceName(req)).slice(0, 60) });
     return loginResponse(res, req, user, token), true;
   }
   // ----- Recuperar la contraseña por correo (Resend) -----
@@ -888,6 +911,10 @@ function publicAllowed(req, p) {
   if (p === '/api/podcasts/buscar' || /^\/podcast\/[a-f0-9]{12}\/[a-f0-9]{12}$/.test(p) || /^\/api\/podcasts\/[a-f0-9]{12}$/.test(p)) return m === 'GET' || m === 'HEAD';
   if (p === '/api/me/podcasts' || /^\/api\/me\/podcasts\/[a-f0-9]{12}$/.test(p) || p === '/api/me/escuchar') return true;
   if (p === '/api/me/completar') return m === 'POST'; // poner el correo que falta
+  if (p === '/api/me/mensaje') return m === 'GET'; // mensaje del administrador
+  if (p === '/api/me/boletin') return m === 'PUT'; // apagar o encender el correo semanal
+  if (p === '/api/me/sesiones' || /^\/api\/me\/sesiones\/[a-f0-9]{16}$/.test(p)) return m === 'GET' || m === 'DELETE'; // mis aparatos
+  if (p === '/api/reportes') return m === 'GET' || m === 'POST'; // reportar un problema
   if (p === '/api/me/friends' || /^\/api\/me\/friends\/(requests\/[a-f0-9]{12}(\/accept)?|[a-f0-9]{12})$/.test(p)) return true; // amigos
   if (p === '/api/me/music' || p === '/api/me/radio' || p === '/api/me/radio/favorite' || p === '/api/me/radio/played' || p === '/api/explore') return true;
   if (/^\/api\/charts\/[\w-]{1,40}$/.test(p)) return m === 'GET'; // Top 100 (solo nombres y carátulas de internet)
@@ -962,8 +989,135 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (p.startsWith('/api/tv/') || p.startsWith('/tv/')) return sendJSON(res, 404, { error: 'No existe' });
   }
 
+  // ----- Reproducciones: quién ve qué, límites por persona y «Detener» del administrador -----
+  const remote = isRemote(req, publicMode);
+  const sm = /^\/(stream|hls)\/([a-f0-9]{16})(?:\/(\w+)\/)?/.exec(p);
+  if (sm && library.items.get(sm[2])) {
+    const it = library.items.get(sm[2]);
+    const cap = it.kind === 'video' ? control.capFor(user.id, remote) : '';
+    const isHls = sm[1] === 'hls';
+    const askedQ = isHls ? (QUALITIES[sm[3]] ? sm[3] : '1080') : (QUALITIES[url.searchParams.get('q')] ? url.searchParams.get('q') : 'original');
+    const liviana = !isHls && url.searchParams.get('v') === 'liviana';
+    if (cap && !isHls && (liviana ? cap !== '1080' && cap !== '2160' : askedQ === 'original' && control.overCap(it, cap))) {
+      return sendJSON(res, 403, { error: `Fuera de casa tu calidad máxima es ${cap}p. Elige esa calidad para ver este video.`, calidadMaxima: cap });
+    }
+    const quality = liviana ? '1080' : capQuality(askedQ, cap && askedQ !== 'original' ? cap : '');
+    if (!isHls && quality !== askedQ) url.searchParams.set('q', quality);
+    req.tvQuality = quality;
+    const converts = isHls || quality !== 'original' || (it.needsTranscode && !url.searchParams.get('direct')) || Number(url.searchParams.get('a')) > 0;
+    const reason = !converts || liviana ? '' : quality !== 'original' ? `calidad ${quality}p${quality !== askedQ ? ' (tope fuera de casa)' : ''}`
+      : Number(url.searchParams.get('a')) > 0 ? 'otro idioma de audio' : 'el formato no se reproduce directo';
+    const sess = users.sessions.get(tokenOf(req, url) || '') || {};
+    const ok = control.touch({ user, item: it, title: itemLabel(it), mode: liviana ? 'versión liviana' : converts ? 'convertido' : 'directo',
+      quality, reason, remote, device: sess.device || deviceName(req), res });
+    if (ok.error) return sendJSON(res, ok.status, { error: ok.error, detenido: ok.status === 403 });
+  }
+
   // ----- Mi usuario -----
-  if (p === '/api/me' && req.method === 'GET') return sendJSON(res, 200, users.private(user));
+  const meInfo = () => ({ ...users.private(user), calidadMaxima: control.capFor(user.id, remote) || null, boletin: !boletin.isOff(user.id) });
+  if (p === '/api/me' && req.method === 'GET') return sendJSON(res, 200, meInfo());
+  // Mensaje del administrador (por ejemplo al detener una reproducción): se entrega una vez.
+  if (p === '/api/me/mensaje' && req.method === 'GET') return sendJSON(res, 200, control.takeMessage(user.id) || {});
+  if (p === '/api/me/boletin' && req.method === 'PUT') {
+    const body = await readBody(req).catch(() => ({}));
+    boletin.setOff(user.id, body.on === false);
+    return sendJSON(res, 200, { boletin: !boletin.isOff(user.id) });
+  }
+  // Mis aparatos: dónde tengo la sesión abierta, y cerrarla a distancia.
+  if (p === '/api/me/sesiones' && req.method === 'GET') return sendJSON(res, 200, { sessions: users.sessionsOf(user.id, tokenOf(req, url)) });
+  let sx = /^\/api\/me\/sesiones\/([a-f0-9]{16})$/.exec(p);
+  if (sx && req.method === 'DELETE') {
+    const gone = users.revokeSession(sx[1], user.id);
+    if (gone) control.note('sesión cerrada', { userId: user.id, who: user.name, detail: gone.device || '' });
+    return sendJSON(res, gone ? 200 : 404, gone ? { ok: true } : { error: 'Esa sesión ya no existe' });
+  }
+  // Reportar un problema con un título (subtítulos, audio, información…): le llega al administrador.
+  if (p === '/api/reportes' && req.method === 'GET') return sendJSON(res, 200, { reports: control.reportList({ userId: user.id }), kinds: REPORT_KINDS });
+  if (p === '/api/reportes' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const it = library.items.get(String(body.itemId || '')) || library.shows.get(String(body.itemId || ''));
+    if (!it) return sendJSON(res, 404, { error: 'Ese título ya no está en la biblioteca' });
+    try {
+      const title = it.file ? itemLabel(it) : (it.name || it.title || '');
+      const r = control.addReport({ user, item: it, kind: String(body.kind || ''), note: body.note, title });
+      for (const a of users.list().filter((u) => u.admin && u.id !== user.id)) {
+        avisos.notify(a.id, { kind: 'reporte', title: 'Reporte de un problema', body: `${user.name}: ${REPORT_KINDS[r.kind]} en ${title}` }, { force: true });
+      }
+      return sendJSON(res, 201, r);
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  // ----- Panel del administrador -----
+  if (p === '/api/admin/ahora' && req.method === 'GET') {
+    const name = (id) => (users.get(id) || {}).name || 'Alguien';
+    return sendJSON(res, 200, { now: control.active().map((s) => ({ ...s, user: name(s.userId), limits: control.limitsOf(s.userId) })),
+      converting: activity.transcoding + hls.jobs.size, encoder: caps.encoderLabel || '' });
+  }
+  if (p === '/api/admin/ahora/detener' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const s = control.stop(String(body.key || ''), body.message);
+    if (!s) return sendJSON(res, 404, { error: 'Esa reproducción ya terminó' });
+    const text = String(body.message || '').trim().slice(0, 200);
+    avisos.notify(s.userId, { kind: 'admin', title: 'TicoVibes', body: text || `El administrador detuvo «${s.title}».` }, { force: true });
+    control.note('reproducción detenida', { userId: user.id, who: user.name, detail: `${(users.get(s.userId) || {}).name || ''}: ${s.title}` });
+    return sendJSON(res, 200, { ok: true });
+  }
+  if (p === '/api/admin/historial' && req.method === 'GET') {
+    const rep = control.historyReport();
+    const name = (id) => (users.get(id) || {}).name || 'Usuario borrado';
+    return sendJSON(res, 200, { ...rep, recent: rep.recent.map((h) => ({ ...h, user: name(h.u) })), users: rep.users.map((u) => ({ ...u, user: name(u.userId) })) });
+  }
+  if (p === '/api/admin/bitacora' && req.method === 'GET') return sendJSON(res, 200, { log: control.logList() });
+  if (p === '/api/admin/limites' && req.method === 'GET') {
+    return sendJSON(res, 200, { users: users.list().map((u) => ({ id: u.id, name: u.name, ...control.limitsOf(u.id) })) });
+  }
+  sx = /^\/api\/admin\/limites\/([a-f0-9]{12})$/.exec(p);
+  if (sx && req.method === 'PUT') {
+    const target = users.get(sx[1]);
+    if (!target) return sendJSON(res, 404, { error: 'No existe ese usuario' });
+    try {
+      const l = control.setLimits(target.id, await readBody(req));
+      control.note('límites', { userId: user.id, who: user.name, detail: `${target.name}: ${l.videos || 'sin límite de'} videos, fuera de casa ${l.remoteQ ? `${l.remoteQ}p` : 'sin tope'}` });
+      return sendJSON(res, 200, l);
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  if (p === '/api/admin/sesiones' && req.method === 'GET') {
+    return sendJSON(res, 200, { users: users.list().map((u) => ({ id: u.id, name: u.name, sessions: users.sessionsOf(u.id, tokenOf(req, url)) })) });
+  }
+  sx = /^\/api\/admin\/sesiones\/([a-f0-9]{16})$/.exec(p);
+  if (sx && req.method === 'DELETE') {
+    const gone = users.revokeSession(sx[1]);
+    if (gone) control.note('sesión cerrada', { userId: user.id, who: user.name, detail: `${(users.get(gone.userId) || {}).name || ''}: ${gone.device || ''}` });
+    return sendJSON(res, gone ? 200 : 404, gone ? { ok: true } : { error: 'Esa sesión ya no existe' });
+  }
+  if (p === '/api/admin/reportes' && req.method === 'GET') {
+    const name = (id) => (users.get(id) || {}).name || 'Usuario borrado';
+    return sendJSON(res, 200, { reports: control.reportList().map((r) => ({ ...r, user: name(r.userId) })), kinds: REPORT_KINDS });
+  }
+  sx = /^\/api\/admin\/reportes\/([a-f0-9]{12})$/.exec(p);
+  if (sx && req.method === 'PUT') {
+    try {
+      const body = await readBody(req);
+      const r = control.setReport(sx[1], body);
+      if (!r) return sendJSON(res, 404, { error: 'Ese reporte ya no existe' });
+      if (body.status === 'resuelto' && r.userId !== user.id) {
+        avisos.notify(r.userId, { kind: 'reporte', title: 'Problema resuelto', body: `${r.title}: ${r.answer || 'ya quedó arreglado. ¡Gracias por avisar!'}` }, { force: true });
+      }
+      return sendJSON(res, 200, r);
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  if (sx && req.method === 'DELETE') return sendJSON(res, control.removeReport(sx[1]) ? 200 : 404, { ok: true });
+  if (p === '/api/admin/boletin' && req.method === 'GET') {
+    return sendJSON(res, 200, { ...boletin.status(users.list()), preview: boletin.news(library) });
+  }
+  if (p === '/api/admin/boletin' && req.method === 'PUT') {
+    boletin.saveSettings(await readBody(req).catch(() => ({})));
+    return sendJSON(res, 200, boletin.status(users.list()));
+  }
+  if (p === '/api/admin/boletin/prueba' && req.method === 'POST') {
+    if (!user.email) return sendJSON(res, 400, { error: 'Primero pon tu correo en tu perfil' });
+    try { return sendJSON(res, 200, { ...(await boletin.send({ library, users: users.list(), url: resetBase(), only: user, force: true })), to: user.email }); }
+    catch (err) { return sendJSON(res, err.status || 502, { error: err.message }); }
+  }
   if (p === '/api/me/alexa') {
     if (req.method === 'POST') return sendJSON(res, 200, { code: newAlexaCode(user.id), expiresIn: 600, linked: alexaLinksOf(user.id).length });
     if (req.method === 'DELETE') { for (const k of alexaLinksOf(user.id)) alexaLinks.delete(k); return sendJSON(res, 200, { linked: 0 }); }
@@ -1082,6 +1236,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     const body = await readBody(req);
     try {
       const created = users.create({ name: body.name, password: body.pin || body.password, admin: !!body.isAdmin, theme: body.theme, email: body.email, kids: body.kids });
+      control.note('usuario creado', { userId: user.id, who: user.name, detail: created.name });
       return sendJSON(res, 201, users.private(created));
     } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
@@ -1108,7 +1263,8 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   if (mu && req.method === 'DELETE') {
     if (mu[1] === user.id) return sendJSON(res, 400, { error: 'No puedes borrar tu propio usuario' });
-    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); amigos.forgetUser(mu[1]); return sendJSON(res, 200, { ok: true }); }
+    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); amigos.forgetUser(mu[1]); control.forgetUser(mu[1]); boletin.setOff(mu[1], false);
+      control.note('usuario borrado', { userId: user.id, who: user.name, detail: mu[1] }); return sendJSON(res, 200, { ok: true }); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
 
@@ -1120,7 +1276,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     const seen = kidAge ? ninos.filterLibrary(all, kidAge) : all;
     return sendBigJSON(req, res, { ...all, ...seen, ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
-      tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
+      tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), calidadMaxima: control.capFor(user.id, remote) || null, video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
       requestsPending: user.admin ? requests.pendingCount() : undefined });
   }
   if (p === '/api/rescan' && req.method === 'POST') {
@@ -1933,7 +2089,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     const item = library.items.get(m[1]);
     if (!item) return sendJSON(res, 404, { error: 'No existe' });
     if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
-    const quality = QUALITIES[m[2]] ? m[2] : '1080';
+    const quality = req.tvQuality || (QUALITIES[m[2]] ? m[2] : '1080'); // ya con el tope de fuera de casa
     const audioTrack = Math.max(0, Math.floor(Number(url.searchParams.get('a')) || 0)); // idioma del audio
     if (m[3] === 'index.m3u8') {
       const duration = await hls.duration(item);
@@ -2142,6 +2298,7 @@ async function main() {
   androidUpdates.start(); // App de Android: revisa GitHub cada minuto y baja la versión nueva
   respaldo.start(); // respaldo de la configuración una vez al día (3 a. m. por defecto)
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
+  boletin.start(() => ({ library, users: users.list(), url: resetBase() })); // correo semanal con lo nuevo (domingos)
 
   http.createServer((req, res) => {
     handle(req, res).catch((err) => {
@@ -2174,6 +2331,8 @@ function shutdown() {
   meta.tags.saveNow();
   meta.progress.saveNow();
   users.sessions.saveNow();
+  control.flush();
+  if (boletin.store.timer) boletin.store.saveNow();
   requests.store.saveNow();
   jams.flush(); // Ver juntos / Escuchar juntos siguen abiertas al volver
   optimizer.jobs.saveNow();

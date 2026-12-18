@@ -32,6 +32,12 @@ enum VideoQuality: String, CaseIterable, Identifiable {
         case .q480: return "480p (datos móviles)"
         }
     }
+    /// La misma calidad, o el tope que puso el administrador para fuera de casa si esta lo pasa.
+    func capped(_ cap: VideoQuality?) -> VideoQuality {
+        guard let cap, cap != .original else { return self }
+        let order: [VideoQuality] = [.q480, .q720, .q1080, .original]
+        return (order.firstIndex(of: self) ?? 0) > (order.firstIndex(of: cap) ?? 3) ? cap : self
+    }
 }
 
 /// Cliente del servidor TicoVibes (src/server.js).
@@ -138,6 +144,17 @@ struct Api {
     func saveVideoPrefs(_ p: VideoPrefs) async throws {
         let _: UserProfile = try await send("/api/me", method: "PUT", body: ["video": p.dict])
     }
+
+    // MARK: Reportar un problema, mis aparatos y correo semanal
+    private struct Okay: Decodable { var ok: Bool? = nil }
+    private struct SessionsResponse: Decodable { let sessions: [DeviceSession] }
+    func report(itemId: String, kind: String, note: String) async throws {
+        let _: Okay = try await send("/api/reportes", method: "POST", body: ["itemId": itemId, "kind": kind, "note": note])
+    }
+    func sessions() async throws -> [DeviceSession] { (try await get("/api/me/sesiones") as SessionsResponse).sessions }
+    func closeSession(_ id: String) async throws { _ = try await raw("/api/me/sesiones/\(id)", method: "DELETE") }
+    func meExtras() async throws -> MeExtras { try await get("/api/me") }
+    func setBoletin(_ on: Bool) async throws { let _: Okay = try await send("/api/me/boletin", method: "PUT", body: ["on": on]) }
 
     // MARK: Me gusta, recomendaciones y tráileres (Netflix 2/3)
     func ratings() async throws -> [String: Int] { try await get("/api/me/ratings") }

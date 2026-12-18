@@ -401,7 +401,8 @@ final class VideoModel {
 
     func skip(_ delta: Double) { touched(); seek(to: position + delta); scheduleHide() }
 
-    func change(quality q: VideoQuality) {
+    func change(quality asked: VideoQuality) {
+        let q = asked.capped(AppModel.shared.maxQuality)
         guard q != quality else { return }
         quality = q
         if updating { return } // al volver el servidor se carga con la calidad nueva
@@ -537,7 +538,7 @@ struct VideoPlayerView: View {
     @State private var verJuntos = false
 
     init(item: MediaItem, quality: VideoQuality? = nil) {
-        _model = State(initialValue: VideoModel(item: item, quality: quality ?? NetworkQuality.suggested()))
+        _model = State(initialValue: VideoModel(item: item, quality: (quality ?? NetworkQuality.suggested()).capped(AppModel.shared.maxQuality)))
     }
 
     var body: some View {
@@ -747,7 +748,7 @@ struct VideoPlayerView: View {
                 Section("Calidad") { Label("Viendo la descarga (sin conexión)", systemImage: "arrow.down.circle.fill") }
             } else {
             Section("Calidad") {
-                ForEach(VideoQuality.allCases) { q in
+                ForEach(VideoQuality.allCases.filter { $0.capped(AppModel.shared.maxQuality) == $0 }) { q in
                     Button {
                         model.change(quality: q)
                     } label: {

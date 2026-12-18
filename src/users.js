@@ -318,6 +318,25 @@ class Users {
     return user && checkPassword(user, password) ? user : null;
   }
 
+  // ---------- Aparatos con la sesión abierta ----------
+  // El id que se muestra no es el token (que sirve para entrar), sino un resumen suyo.
+  sessionsOf(userId, currentToken = null) {
+    return Object.entries(this.sessions.all()).filter(([, s]) => s.userId === userId)
+      .map(([token, s]) => ({ id: sha256(token).slice(0, 16), device: s.device || 'Aparato', createdAt: s.createdAt, lastSeen: s.lastSeen, current: token === currentToken }))
+      .sort((a, b) => b.lastSeen - a.lastSeen);
+  }
+
+  // Cierra una sesión por su id. Con userId solo cierra las de esa persona. Devuelve la sesión cerrada.
+  revokeSession(id, userId = null) {
+    for (const [token, s] of Object.entries(this.sessions.all())) {
+      if (sha256(token).slice(0, 16) !== id || (userId && s.userId !== userId)) continue;
+      this.sessions.delete(token);
+      this.sessions.saveNow();
+      return s;
+    }
+    return null;
+  }
+
   logout(token) {
     this.sessions.delete(token);
     this.sessions.saveNow();

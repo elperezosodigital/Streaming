@@ -76,6 +76,8 @@ final class AppModel {
     private(set) var progress: [String: ServerProgress] = [:]
     /// Cómo le gusta ver a la persona (idiomas, subtítulos, siguiente episodio); viene de su perfil del servidor.
     var videoPrefs = VideoPrefs()
+    /// Calidad máxima fuera de casa (la pone el administrador por persona); nil = sin tope.
+    var maxQuality: VideoQuality? = nil
 
     func saveVideoPrefs(_ p: VideoPrefs) {
         videoPrefs = p
@@ -287,6 +289,7 @@ final class AppModel {
             library = Library(response: resp)
             // Quien entró antes de que se pidiera el correo también ve la ventana.
             if let me = resp.me, me.needsEmail == true || me.needsPin == true { needsCompletion = true }
+            maxQuality = resp.me?.calidadMaxima.flatMap { VideoQuality(rawValue: $0) }
             if let p = resp.me?.video, p != videoPrefs {
                 videoPrefs = p
                 ud.set(try? JSONEncoder().encode(p), forKey: "videoPrefs")

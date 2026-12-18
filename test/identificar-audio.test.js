@@ -73,7 +73,12 @@ test('servidor: diálogo grabado → Whisper (falso) → Wikiquote (falso) → T
       FFPROBE_PATH: '/nonexistent/ffprobe', TMDB_API_KEY: 'k', TMDB_API_URL: `${m}/tmdb`, YOUTUBE_URL: `${m}/yt`, TMDB_IMAGE_URL: `${m}/img`, WIKIQUOTE_URLS: `${m}/wq` },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  t.after(() => { server.kill(); mock.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  // Esperar a que el servidor termine de guardar al cerrarse antes de borrar la carpeta.
+  t.after(async () => {
+    const exited = server.exitCode === null ? new Promise((r) => server.once('exit', r)) : null;
+    server.kill(); mock.close(); await exited;
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
   const setup = await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json();
   const auth = { Authorization: `Bearer ${setup.token}` };
