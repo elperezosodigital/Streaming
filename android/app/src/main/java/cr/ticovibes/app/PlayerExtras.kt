@@ -345,7 +345,7 @@ object Crossfade {
         val dj = SoundPrefs.dj(ctx)
         // En un grupo de varios cuartos cada canción suena entera (todos los aparatos a la vez).
         if ((!dj && SoundPrefs.crossfade(ctx) <= 0) || item == null || isRadio(item) || "/karaoke/" in uri || KaraokeMode.on || SleepTimer.endOfSong ||
-            p.repeatMode == Player.REPEAT_MODE_ONE || !p.hasNextMediaItem() || Aparatos.inGroup) { dropTail(); return }
+            p.repeatMode == Player.REPEAT_MODE_ONE || !p.hasNextMediaItem() || Aparatos.inGroup || Locutor.tieneClipSiguiente()) { dropTail(); return } // con locutor no hay crossfade
         val durMs = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
         // Modo DJ: el cruce dura según el tempo y empieza cuando la canción que sale baja de volumen.
         val startMs: Long

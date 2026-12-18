@@ -105,6 +105,7 @@ class MusicService : MediaLibraryService() {
                     p.addListener(Autoplay(app, p)) // al acabarse la fila, música parecida
                     p.addListener(SoundListener(app, p)) // ecualizador y "al terminar la canción"
                     Crossfade.attach(app, p)
+                    Locutor.attach(app, p) // el locutor presenta la siguiente canción (si la persona lo encendió)
                     Widgets.watch(app, p) // widget «Reproduciendo» de la pantalla de inicio
                     Listen.attach(app, p) // podcasts y audiolibros: velocidad, seguir donde quedó y guardar el avance
                     p.volume = Loudness.factor(app, p.currentMediaItem?.mediaId) // volumen parejo y volumen de TicoVibes (lo puede cambiar otro aparato)

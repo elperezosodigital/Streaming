@@ -137,6 +137,7 @@ struct ShowDetailView: View {
                 TrailerButton(trailer: TrailerRef(show: show))
                 if !app.away { RateButtons(id: show.id) }
                 if !app.away { ReportButton(id: show.id, title: show.name) }
+                if !app.away { IaResumenButton(show: show) }
                 if let plot = show.plot { Text(plot).foregroundStyle(pal.fg.opacity(0.9)).font(.callout) }
                 if !show.cast.isEmpty { Text("Con \(show.cast.prefix(4).joined(separator: ", "))").font(.caption).foregroundStyle(pal.muted) }
 

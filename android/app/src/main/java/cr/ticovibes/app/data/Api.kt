@@ -188,6 +188,92 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     suspend fun saveVideoPrefs(p: VideoPrefs) { request("/api/me", "PUT", JSONObject().put("video", p.toJson())) }
 
+    // ----- Extras con IA (ideas 9 a 16). Igual que el iPhone (Api.swift / IaServicios.swift). -----
+    data class IaFunciones(val resumen: Boolean = false, val asistente: Boolean = false, val locutor: Boolean = false, val locutorActivo: Boolean = false,
+                           val caras: Boolean = false, val capitulos: Boolean = false, val fotos: Boolean = false, val fotosIa: Boolean = false)
+    data class IaCapitulo(val t: Double, val titulo: String)
+    data class IaVideoInfo(val capitulos: List<IaCapitulo>, val resumen: Boolean, val caras: Boolean, val mejorada: Boolean)
+    data class IaResumen(val texto: String, val hasta: String?)
+    data class IaPersona(val id: String, val nombre: String, val personaje: String?, val foto: String?)
+    data class IaCaras(val revisado: Boolean, val personas: List<IaPersona>)
+    data class IaMensaje(val role: String, val content: String)
+    data class IaAccion(val tipo: String, val ids: List<String>, val id: String?, val clase: String?)
+    data class IaFicha(val id: String, val tipo: String, val titulo: String, val sub: String?)
+    data class IaChat(val respuesta: String, val acciones: List<IaAccion>, val fichas: List<IaFicha>)
+    data class LocutorClip(val listo: Boolean, val url: String?, val texto: String?)
+    data class FotosEstado(val hay: Boolean, val fotos: Int, val videos: Int, val ia: Boolean)
+    data class Foto(val id: String, val fecha: Long, val tipo: String, val album: String?, val albumNombre: String?, val duracion: Double?) {
+        val isVideo get() = tipo == "video"
+    }
+    data class FotosLista(val fotos: List<Foto>, val mas: Boolean, val modo: String)
+    data class FotoAlbum(val id: String, val nombre: String, val n: Int, val portada: String, val hasta: Long)
+    data class FotoGrupo(val anio: Int, val hace: Int, val fotos: List<Foto>)
+    data class FotoPersona(val id: String, val nombre: String, val n: Int, val portada: String)
+
+    private fun JSONObject.strOrNull(k: String): String? = if (isNull(k)) null else optString(k).takeIf { it.isNotEmpty() }
+    private fun <T> JSONArray?.mapObj(f: (JSONObject) -> T): List<T> = if (this == null) emptyList() else (0 until length()).map { f(getJSONObject(it)) }
+    private fun foto(o: JSONObject) = Foto(o.getString("id"), o.optLong("fecha"), o.optString("tipo", "foto"), o.strOrNull("album"), o.strOrNull("albumNombre"),
+        o.optDouble("duracion").takeIf { !it.isNaN() })
+    private fun persona(o: JSONObject) = FotoPersona(o.getString("id"), o.optString("nombre"), o.optInt("n"), o.optString("portada"))
+
+    suspend fun iaFunciones(): IaFunciones = getJson("/api/servicios-ia").let {
+        IaFunciones(it.optBoolean("resumen"), it.optBoolean("asistente"), it.optBoolean("locutor"), it.optBoolean("locutorActivo"),
+            it.optBoolean("caras"), it.optBoolean("capitulos"), it.optBoolean("fotos"), it.optBoolean("fotosIa"))
+    }
+    suspend fun iaVideo(id: String): IaVideoInfo = getJson("/api/servicios-ia/video/$id").let { o ->
+        IaVideoInfo(o.optJSONArray("capitulos").mapObj { IaCapitulo(it.optDouble("t", 0.0), it.optString("titulo")) },
+            o.optBoolean("resumen"), o.optBoolean("caras"), o.optBoolean("mejorada"))
+    }
+    /** Resumen sin adelantar nada: de un video hasta el segundo [t], o de una serie hasta donde va (t = null). */
+    suspend fun iaResumen(id: String, t: Double?): IaResumen {
+        val body = JSONObject().put("id", id)
+        if (t != null) body.put("t", t.toLong())
+        return JSONObject(request("/api/servicios-ia/resumen", "POST", body)).let { IaResumen(it.optString("texto"), it.strOrNull("hasta")) }
+    }
+    suspend fun iaCaras(id: String, t: Double): IaCaras = getJson("/api/servicios-ia/caras/$id?t=${t.toLong()}").let { o ->
+        IaCaras(o.optBoolean("revisado"), o.optJSONArray("personas").mapObj { IaPersona(it.optString("id"), it.optString("nombre"), it.strOrNull("personaje"), it.strOrNull("foto")) })
+    }
+    suspend fun iaAsistente(mensajes: List<IaMensaje>): IaChat {
+        val arr = JSONArray()
+        mensajes.takeLast(12).forEach { arr.put(JSONObject().put("role", it.role).put("content", it.content)) }
+        val o = JSONObject(request("/api/servicios-ia/asistente", "POST", JSONObject().put("mensajes", arr)))
+        return IaChat(o.optString("respuesta", "Listo."),
+            o.optJSONArray("acciones").mapObj { a -> IaAccion(a.optString("tipo"), a.optJSONArray("ids")?.let { ids -> (0 until ids.length()).map { ids.getString(it) } } ?: emptyList(), a.strOrNull("id"), a.strOrNull("clase")) },
+            o.optJSONArray("fichas").mapObj { f -> IaFicha(f.getString("id"), f.optString("tipo"), f.optString("titulo"), f.strOrNull("sub")) })
+    }
+    suspend fun setLocutor(on: Boolean): Boolean = JSONObject(request("/api/me/locutor", "PUT", JSONObject().put("on", on))).optBoolean("on")
+    suspend fun locutorClips(ids: List<String>, prev: String?): Map<String, LocutorClip> {
+        val body = JSONObject().put("ids", JSONArray(ids))
+        if (prev != null) body.put("prev", prev)
+        val c = JSONObject(request("/api/servicios-ia/locutor", "POST", body)).optJSONObject("clips") ?: return emptyMap()
+        return c.keys().asSequence().associateWith { k -> c.getJSONObject(k).let { LocutorClip(it.optBoolean("listo"), it.strOrNull("url"), it.strOrNull("texto")) } }
+    }
+    suspend fun fotosEstado(): FotosEstado = getJson("/api/fotos/estado").let { FotosEstado(it.optBoolean("hay"), it.optInt("fotos"), it.optInt("videos"), it.optBoolean("ia")) }
+    suspend fun fotos(q: String = "", album: String? = null, persona: String? = null, antes: Long? = null): FotosLista {
+        val enc = { v: String -> java.net.URLEncoder.encode(v, "UTF-8") }
+        val path = buildString {
+            append("/api/fotos?limite=150")
+            if (q.isNotEmpty()) append("&q=").append(enc(q))
+            if (album != null) append("&album=").append(enc(album))
+            if (persona != null) append("&persona=").append(enc(persona))
+            if (antes != null) append("&antes=").append(antes)
+        }
+        return getJson(path).let { FotosLista(it.optJSONArray("fotos").mapObj { foto(it) }, it.optBoolean("mas"), it.optString("modo", "fecha")) }
+    }
+    suspend fun fotoAlbumes(): List<FotoAlbum> = getJson("/api/fotos/albumes").optJSONArray("albumes")
+        .mapObj { FotoAlbum(it.getString("id"), it.optString("nombre"), it.optInt("n"), it.optString("portada"), it.optLong("hasta")) }
+    suspend fun fotosDia(): List<FotoGrupo> {
+        val c = java.util.Calendar.getInstance()
+        val fecha = "%02d-%02d".format(c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH))
+        return getJson("/api/fotos/dia?fecha=$fecha").optJSONArray("grupos")
+            .mapObj { g -> FotoGrupo(g.optInt("anio"), g.optInt("hace"), g.optJSONArray("fotos").mapObj { foto(it) }) }
+    }
+    suspend fun fotoPersonas(): List<FotoPersona> = getJson("/api/fotos/personas").optJSONArray("personas").mapObj { persona(it) }
+    suspend fun nombrarPersona(id: String, nombre: String): FotoPersona =
+        persona(JSONObject(request("/api/fotos/personas/$id", "PUT", JSONObject().put("nombre", nombre))))
+    /** Las fotos las carga el sistema de imágenes: llevan ?token= porque no mandan cabeceras. */
+    fun fotoUrl(id: String, mini: Boolean = false): String = withToken("$baseUrl/foto/$id" + if (mini) "/mini" else "")
+
     // ----- Reportar un problema, mis aparatos y correo semanal -----
     data class DeviceSession(val id: String, val device: String, val lastSeen: Long, val current: Boolean)
     data class MeExtras(val hasEmail: Boolean, val boletin: Boolean)
@@ -1133,7 +1219,9 @@ class Api(serverUrl: String, private val password: String, private val token: St
         try {
             conn.requestMethod = method
             conn.connectTimeout = 6000
-            conn.readTimeout = if (path.startsWith("/api/me/playlists/import")) 120000 else 60000
+            conn.readTimeout = if (path.startsWith("/api/me/playlists/import")) 120000
+                else if (path.startsWith("/api/servicios-ia/resumen") || path.startsWith("/api/servicios-ia/asistente")) 240000 // la IA del mini PC es lenta
+                else 60000
             if (auth) authHeader?.let { conn.setRequestProperty("Authorization", it) }
             conn.setRequestProperty("Accept", "application/json")
             if (method == "POST" || method == "PUT") {

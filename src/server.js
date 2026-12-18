@@ -91,6 +91,7 @@ const { Adivina } = require('./adivina');
 const { Scrobble } = require('./scrobble');
 const { Palabras } = require('./palabras');
 const dj = require('./dj');
+const { crearIa } = require('./ia-rutas');
 const zlib = require('zlib');
 
 // ---------- Configuración ----------
@@ -278,10 +279,11 @@ const newEpisodes = (lib) => {
 };
 library.onScanned = (lib) => {
   escuchar.scanLibraries(lib.libraries).catch((err) => console.error('[audiolibros]', err));
+  iaServ.scanFotos(lib.libraries).catch((err) => console.error('[fotos]', err)); // bibliotecas de fotos familiares
   meta.enrich(lib)
     .catch((err) => console.error('[etiquetas]', err))
     // Con la resolución ya leída, la versión principal de cada título es la de mejor calidad.
-    .then(() => { lib.regroup(); audioAnalysis.applyAll(lib); marcas.apply(lib); embeddedSubs.apply(lib); subgen.apply(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
+    .then(() => { lib.regroup(); audioAnalysis.applyAll(lib); marcas.apply(lib); embeddedSubs.apply(lib); subgen.apply(lib); iaServ.apply(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
     .catch((err) => console.error('[internet]', err))
     .finally(() => {
       arrived(lib); newEpisodes(lib); optimizer.next(); audioAnalysis.start(lib);
@@ -291,6 +293,7 @@ library.onScanned = (lib) => {
       palabras.start(lib); // letras palabra por palabra con whisper.cpp (de madrugada, si está instalado)
       // IA: índice de frases, fichas para buscar por significado y subtítulos generados (de noche).
       frases.start(lib); significado.build(lib); significado.start(lib); subgen.start(lib);
+      iaServ.start(lib); // IA de noche: traducir subtítulos, capítulos, caras y mejorar imagen (src/ia-rutas.js)
     });
 };
 // El análisis espera mientras se convierte video (ver, preparar versiones livianas o descargas).
@@ -336,6 +339,9 @@ const limpiezaCtx = () => ({ lastWatched: watchedMap(), ratings: users.list().ma
 setInterval(() => { if (library.items.size) frases.start(library); }, 20 * 60 * 1000).unref();
 setInterval(() => { if (library.items.size) subgen.start(library); }, 10 * 60 * 1000).unref();
 setInterval(() => { if (library.items.size) significado.start(library); }, 6 * 3600 * 1000).unref();
+// Inteligencia artificial (ideas 9 a 16): proveedor de IA configurable, trabajos de noche, locutor, asistente y fotos.
+const iaServ = crearIa({ dataDir: config.dataDir, library, meta, online, fondo, users, amigos, personal,
+  sendJSON, readBody, streamFile, serveFile, itemLabel });
 // Respaldo nocturno de la configuración, usuarios y progreso (src/respaldo.js, docs/respaldos.md).
 const respaldo = new Respaldo({
   root: path.join(__dirname, '..'), dataDir: config.dataDir,
@@ -792,7 +798,7 @@ async function handlePublic(req, res, url, publicMode = false) {
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
   if (p === '/tele' && req.method === 'GET') { res.writeHead(302, { Location: '/tele/' + url.search }); res.end(); return true; }
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/tv/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/') && !p.startsWith('/escena/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/tv/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/') && !p.startsWith('/escena/') && !p.startsWith('/foto/') && !p.startsWith('/locutor/')) {
     serveStatic(p, res);
     return true;
   }
@@ -1092,6 +1098,7 @@ function streamFile(item, req, res) {
 // Lista cerrada de lo que se puede pedir desde internet. Todo lo demás responde 404,
 // aunque quien pregunte sea el administrador.
 function publicAllowed(req, p) {
+  if (iaServ.publicAllowed(p, req.method)) return true; // locutor y asistente (solo música)
   const m = req.method;
   if (p.startsWith('/api/voice/') || p.startsWith('/s/')) return true; // traen su propio secreto
   // Lo nuevo de la música (fila en otro aparato, fijados, playlists inteligentes, fiesta…): ver rutas-musica.js.
@@ -1273,6 +1280,9 @@ async function handle(req, res, { publicMode = false } = {}) {
       quality, reason, remote, device: sess.device || deviceName(req), res });
     if (ok.error) return sendJSON(res, ok.status, { error: ok.error, detenido: ok.status === 403 });
   }
+
+  // ----- Inteligencia artificial (src/ia-rutas.js) -----
+  if (await iaServ.rutas(req, res, url, user, { publicMode, kidAge })) return;
 
   // ----- Mi usuario -----
   const meInfo = () => ({ ...users.private(user), calidadMaxima: control.capFor(user.id, remote) || null, boletin: !boletin.isOff(user.id) });
@@ -2467,6 +2477,7 @@ async function handle(req, res, { publicMode = false } = {}) {
         { key: 'karaoke', name: 'Karaoke (pedido con el micrófono)', pending: k.queue, current: k.current ? k.current.title : null, urgent: true },
         { key: 'livianas', name: 'Versiones livianas', pending: Object.values(optimizer.all()).filter((j) => j.status === 'queued').length, current: optimizer.current ? (library.items.get(optimizer.current.id) || {}).title || null : null, urgent: true },
         { key: 'descargas', name: 'Descargas para ver sin internet', pending: Object.values(downloads.jobs.all()).filter((j) => j.status === 'queued').length, current: downloads.current ? 'preparando' : null, urgent: true },
+        ...iaServ.jobs().map((j) => ({ key: j.key, name: `${j.name} (IA, de noche)`, pending: j.pending, current: j.current })),
       ],
     });
   }
@@ -3117,6 +3128,12 @@ async function streamItem(item, req, res, url) {
     if (!file) return sendJSON(res, 404, { error: 'La versión liviana no está lista' });
     return streamFile({ file, size: fs.statSync(file).size, mime: 'video/mp4' }, req, res);
   }
+  // ?v=mejorada: la versión con la imagen mejorada que se preparó de noche (src/ia-mejorar.js).
+  if (url.searchParams.get('v') === 'mejorada') {
+    const f = iaServ.stream(item);
+    if (!f) return sendJSON(res, 404, { error: 'La versión mejorada no está lista' });
+    return streamFile(f, req, res);
+  }
   const q = url.searchParams.get('q');
   const quality = item.kind === 'video' && QUALITIES[q] ? q : 'original';
   // ?a=N: otra pista de audio (otro idioma). El archivo trae la primera, así que hay que armar el video.
@@ -3233,6 +3250,7 @@ async function main() {
   }
   audioAnalysis.enabled = ffmpegAvailable;
   marcas.enabled = trickplay.enabled = embeddedSubs.enabled = ffmpegAvailable;
+  iaServ.setFfmpeg(ffmpegAvailable);
   if (ffmpegAvailable) {
     const tool = await acoustid.detect();
     console.log(`Huellas de AcoustID: ${tool ? `con ${tool.kind === 'fpcalc' ? tool.path : 'ffmpeg (chromaprint)'}` : 'no hay fpcalc (se puede poner en data\\bin)'}.`);
@@ -3322,6 +3340,7 @@ function shutdown() {
   trickplay.store.saveNow();
   embeddedSubs.store.saveNow();
   grabador.stop();
+  iaServ.flush();
   process.exit(0);
 }
 process.on('SIGINT', shutdown);

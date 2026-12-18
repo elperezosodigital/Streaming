@@ -78,6 +78,8 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
         Row(Modifier.padding(start = 2.dp, bottom = 4.dp).horizontalScroll(rememberScrollState())) {
             PhoneTvView.entries.forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
             UnderlineTab("Ver juntos", cr.ticovibes.app.VerJuntos.code != null) { verJuntos = true }
+            // Fotos de la casa (si el administrador agregó la biblioteca); fuera de casa no. Igual que en el iPhone.
+            if (cr.ticovibes.app.IaExtras.f.fotos && !cr.ticovibes.app.data.Route.away) UnderlineTab("Fotos", false) { nav.openFotos() }
         }
         if (verJuntos) VerJuntosDialog { verJuntos = false }
         if (all.isEmpty()) {

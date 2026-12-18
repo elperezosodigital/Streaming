@@ -888,6 +888,48 @@ struct Api {
         try await send("/api/me/playlist-ia", method: "POST", body: ["text": text, "save": save])
     }
 
+    // MARK: Extras con IA (ideas 9 a 16; tipos en Core/IaServicios.swift). Igual que Android (data/Api.kt).
+
+    func iaFunciones() async throws -> IaFunciones { try await get("/api/servicios-ia") }
+    func iaVideo(_ id: String) async throws -> IaVideoInfo { try await get("/api/servicios-ia/video/\(id)") }
+    /// Resumen sin adelantar nada: de un video hasta el segundo `t`, o de una serie hasta donde va la persona (t = nil).
+    func iaResumen(id: String, t: Double?) async throws -> IaResumen {
+        var body: [String: Any] = ["id": id]
+        if let t { body["t"] = Int(t) }
+        return try await send("/api/servicios-ia/resumen", method: "POST", body: body)
+    }
+    func iaCaras(_ id: String, t: Double) async throws -> IaCaras { try await get("/api/servicios-ia/caras/\(id)?t=\(Int(t))") }
+    func iaAsistente(_ mensajes: [IaMensaje]) async throws -> IaChat {
+        try await send("/api/servicios-ia/asistente", method: "POST", body: ["mensajes": mensajes.suffix(12).map { ["role": $0.role, "content": $0.content] }])
+    }
+    func locutor() async throws -> LocutorEstado { try await get("/api/me/locutor") }
+    func setLocutor(_ on: Bool) async throws -> LocutorEstado { try await send("/api/me/locutor", method: "PUT", body: ["on": on]) }
+    func locutorClips(ids: [String], prev: String?) async throws -> LocutorClips {
+        var body: [String: Any] = ["ids": ids]
+        if let prev { body["prev"] = prev }
+        return try await send("/api/servicios-ia/locutor", method: "POST", body: body)
+    }
+    func fotosEstado() async throws -> FotosEstado { try await get("/api/fotos/estado") }
+    func fotos(q: String = "", album: String? = nil, persona: String? = nil, antes: Double? = nil) async throws -> FotosLista {
+        var items = [URLQueryItem(name: "limite", value: "150")]
+        if !q.isEmpty { items.append(URLQueryItem(name: "q", value: q)) }
+        if let album { items.append(URLQueryItem(name: "album", value: album)) }
+        if let persona { items.append(URLQueryItem(name: "persona", value: persona)) }
+        if let antes { items.append(URLQueryItem(name: "antes", value: String(Int64(antes)))) }
+        var c = URLComponents(); c.queryItems = items
+        return try await get("/api/fotos?\(c.percentEncodedQuery ?? "")")
+    }
+    func fotoAlbumes() async throws -> [FotoAlbum] { (try await get("/api/fotos/albumes") as FotoAlbumes).albumes }
+    func fotosDia(_ fecha: Date = Date()) async throws -> [FotoGrupo] {
+        let d = Calendar.current.dateComponents([.month, .day], from: fecha)
+        return (try await get(String(format: "/api/fotos/dia?fecha=%02ld-%02ld", d.month ?? 1, d.day ?? 1)) as FotosDia).grupos
+    }
+    func fotoPersonas() async throws -> [FotoPersona] { (try await get("/api/fotos/personas") as FotoPersonas).personas }
+    func nombrarPersona(_ id: String, nombre: String) async throws -> FotoPersona {
+        try await send("/api/fotos/personas/\(id)", method: "PUT", body: ["nombre": nombre])
+    }
+    func fotoURL(_ id: String, mini: Bool = false) -> URL { url("/foto/\(id)\(mini ? "/mini" : "")") }
+
     // MARK: Direcciones (con ?token= porque AVPlayer e imágenes no mandan cabeceras)
 
     func url(_ path: String, _ query: [URLQueryItem] = []) -> URL {
@@ -926,8 +968,10 @@ struct Api {
     /// (MP4 con el video intacto, HEVC/HDR, de /api/download); 4. la versión liviana 1080p ya preparada;
     /// 5. si nada de eso existe, HLS convertido al vuelo.
     /// audio: pista de audio elegida (otro idioma). Si no es la primera, siempre va por HLS con ?a=.
-    func playbackURL(_ item: MediaItem, quality: VideoQuality, livianaReady: Bool, audio: Int = 0, voz: Bool = false) async -> (URL, String?) {
+    func playbackURL(_ item: MediaItem, quality: VideoQuality, livianaReady: Bool, audio: Int = 0, voz: Bool = false, mejorada: Bool = false) async -> (URL, String?) {
         if let local = LocalFiles.shared.file(for: item.id) { return (local, nil) }
+        // Versión «Mejorada» (preparada de noche con IA para videos viejos en SD o 720p).
+        if mejorada && audio == 0 && !voz { return (url("/stream/\(item.id)", [URLQueryItem(name: "v", value: "mejorada")]), "Viendo la versión mejorada.") }
         // Otro idioma o realce de diálogos: el audio se rearma en el server, así que va por HLS (?a= y ?voz=1).
         if audio > 0 || voz {
             let q = quality == .original ? "1080" : quality.rawValue
@@ -1071,7 +1115,7 @@ struct Api {
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
         if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
-        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/me/podcasts") || path.hasPrefix("/api/podcasts") ? 40 : path.hasPrefix("/api/identify") ? 30 : (path.hasPrefix("/api/jam/") || path.hasPrefix("/api/fiesta/") || path.hasPrefix("/api/adivina/")) && path.contains("?v=") ? 40 : path.hasPrefix("/api/me/playlist-ia") ? 120 : path.hasPrefix("/api/significado") || path.hasPrefix("/api/sonido") || path.hasPrefix("/api/reparto") ? 30 : 12)
+        var req = URLRequest(url: u, timeoutInterval: path.hasPrefix("/api/servicios-ia/resumen") || path.hasPrefix("/api/servicios-ia/asistente") ? 240 : path.hasPrefix("/api/fotos") || path.hasPrefix("/api/servicios-ia") ? 40 : method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/me/podcasts") || path.hasPrefix("/api/podcasts") ? 40 : path.hasPrefix("/api/identify") ? 30 : (path.hasPrefix("/api/jam/") || path.hasPrefix("/api/fiesta/") || path.hasPrefix("/api/adivina/")) && path.contains("?v=") ? 40 : path.hasPrefix("/api/me/playlist-ia") ? 120 : path.hasPrefix("/api/significado") || path.hasPrefix("/api/sonido") || path.hasPrefix("/api/reparto") ? 30 : 12)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

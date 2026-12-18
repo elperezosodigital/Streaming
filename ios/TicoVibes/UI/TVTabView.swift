@@ -107,6 +107,12 @@ struct TVTabView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Button { verJuntos = true } label: { Label("Ver juntos", systemImage: "person.2") }
             }
+            // Fotos de la casa (si el administrador agregó la biblioteca); fuera de casa no.
+            if IaExtras.shared.fotos && !app.away {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { IaExtras.shared.showFotos = true } label: { Label("Fotos", systemImage: "photo.on.rectangle") }
+                }
+            }
         }
         .sheet(isPresented: $verJuntos) {
             NavigationStack {

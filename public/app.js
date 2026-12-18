@@ -568,6 +568,8 @@ function render() {
   else if (view === 'trivia' && !state.publicMode) return renderTrivia(main, arg);
   else if (view === 'clips' && !state.publicMode) return renderClips(main);
   else if (view === 'ia' && state.me && state.me.isAdmin) return renderIaAdmin(main);
+  else if (view === 'ia-servicios' && state.me && state.me.isAdmin) return renderIaServicios(main);
+  else if (view === 'fotos') return renderFotos(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -647,6 +649,7 @@ function renderLibraryHome(main) {
   if (!state.publicMode) rows.push(['peliculas', 'Películas', '🎬'], ['series', 'Series', '📺']);
   for (const [v, label, icon] of rows) list.append(el('a', { class: 'lib-link', href: `#/${v}` }, el('span', { class: 'side-icon' }, icon), el('span', {}, label), el('span', { class: 'chev' }, '›')));
   main.append(list);
+  if (typeof iasvFotosLink === 'function') iasvFotosLink(list); // Fotos familiares (ia-servicios.js)
   // Agregado recientemente: álbumes, películas y series nuevas, todo junto.
   const recent = [];
   for (const al of musicLibrary()) recent.push({ at: al.added, id: al.key, title: al.title, sub: al.artist, cover: al.cover, square: true,
@@ -858,7 +861,8 @@ function renderShow(main, showId) {
       el('div', { class: 'featured-actions' },
         nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
           `${state.progress[nextUp.id] && !state.progress[nextUp.id].finished ? 'Continuar' : 'Ver'} ${epCode(nextUp)}`) : null,
-        trailerButton({ ...show, title: show.name }), rateButtons(show.id), reportButton(show.id, show.name)),
+        trailerButton({ ...show, title: show.name }), rateButtons(show.id), reportButton(show.id, show.name),
+        typeof iasvResumenBoton === 'function' ? iasvResumenBoton(show) : null),
       show.cast && show.cast.length ? el('div', { class: 'card-sub' }, `Con ${show.cast.slice(0, 4).join(', ')}`) : null));
   main.append(head);
 
@@ -2437,7 +2441,7 @@ async function renderUsersAdmin(main) {
 }
 
 // ---------- Bibliotecas ----------
-const TYPE_OPTIONS = [['movies', 'Películas'], ['shows', 'Series'], ['music', 'Música'], ['audiobooks', 'Audiolibros']];
+const TYPE_OPTIONS = [['movies', 'Películas'], ['shows', 'Series'], ['music', 'Música'], ['audiobooks', 'Audiolibros'], ['photos', 'Fotos familiares']];
 
 async function renderLibraries(main) {
   const data = await fetch('/api/libraries').then((r) => r.json());
@@ -2468,6 +2472,7 @@ async function renderLibraries(main) {
     el('button', { title: 'Quién está viendo ahora, reportes de problemas, límites por persona, aparatos, historial y correo semanal', onclick: () => { location.hash = '#/control'; } }, 'Panel de control'),
     el('button', { title: 'Guía de programación, canales 24/7, grabaciones, filas de Inicio y Trakt', onclick: () => { location.hash = '#/envivo-admin'; } }, 'TV, canales y filas de Inicio'),
     el('button', { title: 'Buscar por frases y por significado, subtítulos con IA, canciones parecidas y playlists por descripción', onclick: () => { location.hash = '#/ia'; } }, 'Inteligencia artificial'),
+    el('button', { title: 'Proveedor de IA, voz del locutor, caras, fotos, traducir subtítulos, capítulos y mejorar imagen', onclick: () => { location.hash = '#/ia-servicios'; } }, 'Extras con IA'),
     el('span', { class: 'scan-status' }, statusText)));
   if (data.relocation) main.append(relocationNotice(data.relocation));
   if (data.vigilar && data.vigilar.active && data.libraries.length) {
@@ -2481,7 +2486,7 @@ async function renderLibraries(main) {
   const grid = el('div', { class: 'libs' });
   for (const lib of data.libraries) {
     const what = lib.type === 'shows' ? `${lib.shows} series · ${lib.count} episodios`
-      : lib.type === 'music' ? `${lib.count} canciones` : lib.type === 'audiobooks' ? `${lib.count} audiolibros` : `${lib.count} películas`;
+      : lib.type === 'music' ? `${lib.count} canciones` : lib.type === 'audiobooks' ? `${lib.count} audiolibros` : lib.type === 'photos' ? 'Se ven en Biblioteca → Fotos' : `${lib.count} películas`;
     grid.append(el('div', { class: 'lib' },
       el('h3', {}, lib.name),
       el('div', { class: 'card-sub' }, `${lib.typeLabel} · ${what}`),
@@ -3404,7 +3409,7 @@ function capped(it, q) {
   const cap = state.cap;
   if (!cap || it.kind !== 'video') return q;
   const order = ['480', '720', '1080', '2160'];
-  if (q === 'liviana') return order.indexOf(cap) >= 2 ? q : cap;
+  if (q === 'liviana' || q === 'mejorada') return order.indexOf(cap) >= 2 ? q : cap;
   if (q === 'original') return !it.width || it.width > { 480: 854, 720: 1280, 1080: 1920, 2160: 3840 }[cap] ? cap : q;
   return order.indexOf(q) > order.indexOf(cap) ? cap : q;
 }
@@ -3412,6 +3417,7 @@ function startQuality(it) { return capped(it, startQualityFree(it)); }
 function startQualityFree(it) {
   const pref = localStorage.getItem('quality') || 'auto';
   if (pref === 'liviana' && !isReady(it)) return 'original';
+  if (pref === 'mejorada') return typeof iasvMejorada === 'function' && iasvMejorada(it) ? 'mejorada' : 'original';
   if (pref !== 'auto') return pref;
   // Si hay versión liviana preparada de un video 4K, es lo más fluido.
   if (isReady(it)) return 'liviana';
@@ -3427,10 +3433,11 @@ function fillQualityMenu(it) {
   if (sel.hidden) return;
   const pref = localStorage.getItem('quality') || 'auto';
   const res = resolutionLabel(it);
-  const autoLabel = activeQuality === 'original' ? res || 'original' : activeQuality === 'liviana' ? '1080p ⚡' : `${activeQuality}p`;
+  const autoLabel = activeQuality === 'original' ? res || 'original' : activeQuality === 'liviana' ? '1080p ⚡' : activeQuality === 'mejorada' ? 'mejorada' : `${activeQuality}p`;
   const opts = [['auto', `Auto${pref === 'auto' ? ` (${autoLabel})` : ''}`],
     ['original', `Original${res ? ` (${res}${it.hdr ? ' HDR' : ''})` : ''}`],
     ...(isReady(it) ? [['liviana', '1080p preparada ⚡']] : []),
+    ...(typeof iasvMejorada === 'function' && iasvMejorada(it) ? [['mejorada', 'Mejorada con IA ✨']] : []),
     ...availableQualities(it).map(([k, , label]) => [k, label])];
   sel.replaceChildren(...opts.map(([v, l]) => el('option', { value: v, selected: v === pref }, l)));
 }
@@ -3450,7 +3457,7 @@ video.addEventListener('waiting', () => {
   stalls = stalls.filter((t) => now - t < 30000).concat(now);
   if (stalls.length < 3) return;
   const options = ['original', ...availableQualities(it).map(([k]) => k)];
-  const from = activeQuality === 'liviana' ? '1080' : activeQuality;
+  const from = activeQuality === 'liviana' || activeQuality === 'mejorada' ? '1080' : activeQuality;
   const next = options[options.indexOf(from) + 1];
   if (!next) return;
   stalls = [];
@@ -3510,7 +3517,7 @@ function setSource(it, start) {
   if (it.kind === 'audio') applyVolume();
   m.querySelectorAll('track').forEach((t) => t.remove());
   const q = it.kind === 'video' && state.ffmpeg ? activeQuality : 'original';
-  const prepared = q === 'liviana';
+  const prepared = q === 'liviana' || q === 'mejorada';
   const a = it.kind === 'video' && state.ffmpeg ? audioPick : 0; // otro idioma del audio (ver.js)
   // Realce de diálogos y volumen parejo (video-tv.js): el server rearma el audio, así que va convertido.
   const voz = it.kind === 'video' && state.ffmpeg && typeof dialogOn === 'function' && dialogOn();
@@ -3529,7 +3536,7 @@ function setSource(it, start) {
     seekOffset = 0;
     // Música en Atmos: va tal cual (passthrough). Solo si el navegador no la puede leer, se pide una copia estéreo.
     const stereo = needsStereo(it);
-    m.src = `/stream/${it.id}${prepared ? '?v=liviana' : stereo ? '?stereo=1' : ''}`;
+    m.src = `/stream/${it.id}${prepared ? `?v=${q}` : stereo ? '?stereo=1' : ''}`;
     if (start) m.addEventListener('loadedmetadata', () => { m.currentTime = start; }, { once: true });
   }
   (it.subtitles || []).forEach((s, i) => {

@@ -227,6 +227,7 @@ final class AudioPlayer {
     /// `endless`: para el Aleatorio de toda la biblioteca: nunca se detiene, al acabarse vuelve a mezclar.
     func play(_ items: [MediaItem], startAt: Int = 0, shuffle: Bool = false, endless: Bool = false) {
         guard !items.isEmpty else { return }
+        Locutor.shared.callar()
         Recientes.record(items) // widget «Seguir escuchando»
         original = items
         shuffled = shuffle
@@ -333,6 +334,7 @@ final class AudioPlayer {
     }
 
     func next() {
+        Locutor.shared.callar()
         guard !queue.isEmpty else { return }
         if isRadio { index = (index + 1) % queue.count; loadCurrent(autoplay: true); return }
         if index + 1 >= queue.count, endless { refillShuffle() }
@@ -342,6 +344,13 @@ final class AudioPlayer {
         else if Self.autoplayOn && online { Task { await self.fetchAutoplay(play: true) }; return }
         else { pause(); seek(to: 0); return }
         loadCurrent(autoplay: true)
+    }
+
+    /// La canción que sigue y las dos de después (para que el locutor las prepare de antemano).
+    var upcomingItem: MediaItem? { upcomingIndex().flatMap { queue.indices.contains($0) ? queue[$0] : nil } }
+    var upcomingItems: [MediaItem] {
+        guard let j = upcomingIndex() else { return [] }
+        return Array(queue[j..<min(queue.count, j + 3)]).filter { $0.isAudio }
     }
 
     /// Qué canción sigue (sin moverse): la próxima de la fila, la primera con Repetir todo, o nada.
@@ -560,7 +569,8 @@ final class AudioPlayer {
                 if let g = self.groupEnded { self.player.pause(); g() }
                 else if self.repeatMode == .one { self.seek(to: 0); self.player.play() }
                 else if self.sleepAtEndOfSong { self.stopForSleep() }
-                else { self.next() }
+                // Locutor: si la siguiente trae presentación, primero habla y después sigue la música.
+                else if !Locutor.shared.hablar(antesDe: self.upcomingItem, luego: { [weak self] in self?.next() }) { self.next() }
             }
         }
         // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
@@ -649,9 +659,11 @@ final class AudioPlayer {
         if left < 45, !endless, upcomingIndex() == nil, Self.autoplayOn, online, autoplayAsked != item.id {
             Task { await fetchAutoplay(play: false) }
         }
+        if item.isAudio { Locutor.shared.preparar(actual: item, siguientes: upcomingItems) }
+        let locutorClip = Locutor.shared.tieneClip(upcomingItem?.id)
         // Modo DJ: el cruce dura según el tempo y empieza cuando la canción que sale baja de volumen.
         let nextItem = upcomingIndex().flatMap { queue.indices.contains($0) ? queue[$0] : nil }
-        if Self.djOn, item.isAudio, let nextItem, nextItem.isAudio {
+        if Self.djOn, !locutorClip, item.isAudio, let nextItem, nextItem.isAudio {
             let tr = Self.djTransition(item, nextItem, duration: duration)
             if position >= tr.startAt - 15 { preloadNext() }
             if position >= tr.startAt, left > 0.3, fadingPlayer == nil, let np = nextPlayer,
@@ -660,7 +672,8 @@ final class AudioPlayer {
             }
             return
         }
-        let xf = Self.crossfade
+        // Con presentación del locutor lista no hay crossfade: termina la canción, habla y sigue la otra.
+        let xf = locutorClip ? 0 : Self.crossfade
         if left <= xf + 15 { preloadNext() }
         if xf > 0, left <= xf, left > 0.3, fadingPlayer == nil, let np = nextPlayer,
            np.currentItem?.status == .readyToPlay, nextIndex == upcomingIndex() {

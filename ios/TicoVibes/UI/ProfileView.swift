@@ -110,6 +110,8 @@ struct ProfileView: View {
 
             DevicesSection().listRowBackground(pal.panel)
 
+            LocutorSection().listRowBackground(pal.panel)
+
             AlexaSection().listRowBackground(pal.panel)
 
             ScrobbleSection().listRowBackground(pal.panel)

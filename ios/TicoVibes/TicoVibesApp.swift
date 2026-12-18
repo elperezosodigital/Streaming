@@ -26,6 +26,7 @@ struct TicoVibesApp: App {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, AppModel.shared.phase == .ready { Task { await AppModel.shared.refreshIfStale() } }
             if phase == .active, AppModel.shared.phase == .ready { Task { await AvisosManager.shared.start() } }
+            if phase == .active, AppModel.shared.phase == .ready { Task { await IaExtras.shared.refresh() } } // extras con IA listos en el server
             if phase == .active { DownloadManager.shared.retryFailed() } // lo que no bajó se vuelve a intentar solo
             if phase == .background { AudioPlayer.shared.saveQueue() } // por dónde iba la música, para el play de los audífonos
         }

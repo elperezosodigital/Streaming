@@ -39,7 +39,11 @@ before(async () => {
   const r = await fetch(`http://127.0.0.1:${PORT}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Hernan', pin: '246810' }) });
   auth = { Authorization: `Bearer ${(await r.json()).token}` };
 });
-after(() => { server.kill(); fs.rmSync(root, { recursive: true, force: true }); });
+after(async () => {
+  const exited = server.exitCode !== null ? null : new Promise((r) => server.once('exit', r));
+  server.kill(); await exited;
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 test('pedir, esperar y tocar instrumental y voz', { skip: process.platform === 'win32' }, async () => {
   const lib = await (await get(PORT, '/api/library')).json();
