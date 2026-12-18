@@ -18,6 +18,7 @@ const deflateRaw = promisify(zlib.deflateRaw);
 const EXCLUIR = new Set([
   'art', 'online', 'optimized', 'stereo', 'hls', 'karaoke', 'trickplay', 'subs', 'lyrics', 'downloads',
   'apps', 'bin', 'models', 'respaldos', 'tmp', 'cache',
+  'fotos', 'mejoradas', 'locutor', // IA: miniaturas y huellas de las fotos, videos mejorados y voces del locutor
 ]);
 const MAX_ARCHIVO = 50 * 1024 * 1024; // un archivo de datos más grande que esto no es configuración: se salta
 const NOMBRE = /^TicoVibes-respaldo-(\d{4}-\d{2}-\d{2})\.zip$/;

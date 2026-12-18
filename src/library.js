@@ -415,7 +415,7 @@ function publicCopy(obj) {
 }
 
 const SCANNERS = { movies: scanMovies, shows: scanShows, music: scanMusic };
-const TYPE_LABELS = { movies: 'Películas', shows: 'Series', music: 'Música', audiobooks: 'Audiolibros' };
+const TYPE_LABELS = { movies: 'Películas', shows: 'Series', music: 'Música', audiobooks: 'Audiolibros', photos: 'Fotos' };
 
 // Una "biblioteca" es como en Jellyfin: un nombre, un tipo y una o más carpetas.
 //   { id, name, type: 'movies' | 'shows' | 'music', paths: ['D:/Peliculas', 'E:/Peliculas'] }
