@@ -40,6 +40,14 @@ function isAtmos(stream) {
   return !!(stream && /atmos/i.test(stream.profile || '') && ['eac3', 'truehd'].includes(stream.codec_name));
 }
 
+// «2003-05-12», «2003-05-12T00:00:00Z» o «2003/05/12» -> «2003-05-12». Solo el año -> null.
+function fullDate(v) {
+  const m = /^(\d{4})[-/.](\d{2})[-/.](\d{2})/.exec(String(v || '').trim());
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return y > 1800 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+
 // Lo que importa de una pista de audio o subtítulos para elegir idioma.
 function trackInfo(s, n) {
   const t = s.tags || {};
@@ -95,6 +103,8 @@ function probe(file) {
             track: firstNumber(tags.track),
             disc: firstNumber(tags.disc),
             year: firstNumber(tags.date || tags.year),
+            // Fecha completa de salida (2003-05-12), si la etiqueta la trae: para «Un día como hoy».
+            released: fullDate(tags.originaldate || tags.original_date || tags.releasedate || tags.date || tags.tdor || tags.tdrl),
             genre: tags.genre || null,
           },
         };

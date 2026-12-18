@@ -56,6 +56,10 @@ const recursos = require('./recursos');
 const { Respaldo } = require('./respaldo');
 const { SaludDiscos } = require('./discos');
 const { Vigilante } = require('./vigilar');
+const { Musica } = require('./musica');
+const { Traducciones } = require('./traducir');
+const { Fiestas } = require('./fiesta');
+const { createRutasMusica, publicMusicAllowed } = require('./rutas-musica');
 const zlib = require('zlib');
 
 // ---------- Configuración ----------
@@ -153,6 +157,14 @@ const jams = new Jams({ file: path.join(config.dataDir, 'juntos.json') });
 const lyrics = new Lyrics({ dataDir: config.dataDir });
 const karaoke = new Karaoke({ dataDir: config.dataDir });
 const escuchas = new Escuchas(config.dataDir);
+// Lo nuevo de la música: seguir en otro aparato, fijados, carpetas, posponer, playlists inteligentes (musica.js),
+// traducción y pronunciación de letras (traducir.js) y la fiesta con karaoke en la tele (fiesta.js).
+const musica = new Musica({ dataDir: config.dataDir });
+const traducciones = new Traducciones({ dataDir: config.dataDir, online });
+const fiestas = new Fiestas({ dataDir: config.dataDir,
+  song: (id) => { const it = library.items.get(id); return it && it.kind === 'audio' ? { id, title: it.title, artist: it.artist || it.albumArtist || '' } : null; },
+  // Al pedir una canción en la fiesta, se pide de una vez su karaoke (si está instalado): así ya está sin voz al sonar.
+  onAdd: (id) => { const it = library.items.get(id); if (it && karaoke.available && karaoke.status(it).state === 'none') karaoke.request(it); } });
 const marcas = new Marcas({ dataDir: config.dataDir });
 const trickplay = new Trickplay({ dataDir: config.dataDir });
 const embeddedSubs = new EmbeddedSubs({ dataDir: config.dataDir, meta });
@@ -883,6 +895,9 @@ function streamFile(item, req, res) {
 function publicAllowed(req, p) {
   const m = req.method;
   if (p.startsWith('/api/voice/') || p.startsWith('/s/')) return true; // traen su propio secreto
+  // Lo nuevo de la música (fila en otro aparato, fijados, playlists inteligentes, fiesta…): ver rutas-musica.js.
+  const pm = publicMusicAllowed(req, p);
+  if (pm !== null) return pm;
   if (p === '/alexa') return m === 'POST'; // la skill de Alexa (Amazon firma cada pedido)
   // Página para bajar la app (teléfono y Fire TV): pública, para instalarla desde cualquier lado.
   if (p === '/api/ping') return m === 'GET' || m === 'HEAD'; // ¿el servidor se está actualizando?
@@ -927,6 +942,9 @@ function publicAllowed(req, p) {
   if (p === '/api/jam' || /^\/api\/jam\/\d{4}(\/(join|leave|state|add))?$/.test(p)) return true; // Escuchar juntos
   const played = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (played) { const it = library.items.get(played[1]); return !!it && it.kind === 'audio'; }
+  // Traducción y pronunciación de la letra; calificar una canción (para las playlists inteligentes).
+  const lt = /^\/api\/(?:lyrics\/([a-f0-9]{16})\/(?:traduccion|pronunciacion)|me\/ratings\/([a-f0-9]{16}))$/.exec(p);
+  if (lt) { const it = library.items.get(lt[1] || lt[2]); return !!it && it.kind === 'audio' && (lt[1] ? m === 'GET' : m === 'PUT'); }
   const id = /^\/(?:stream|art|api\/info|api\/progress|api\/lyrics)\/([a-f0-9]{16})$/.exec(p);
   if (id) {
     const item = library.items.get(id[1]);
@@ -944,6 +962,13 @@ function publicAllowed(req, p) {
   return m === 'GET'; // la página web y sus archivos
 }
 
+let rutasMusica = null;
+function musicRoutes() {
+  if (!rutasMusica) rutasMusica = createRutasMusica({ library, personal, escuchas, musica, escuchar, lyrics, traducciones, fiestas, amigos,
+    sendJSON, readBody, readRaw, deviceName, streamFile, config });
+  return rutasMusica;
+}
+
 async function handle(req, res, { publicMode = false } = {}) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
@@ -959,6 +984,8 @@ async function handle(req, res, { publicMode = false } = {}) {
   // La voz usa su propio token y los enlaces firmados no llevan contraseña.
   if (await voice.route(req, res, url, { publicMode })) return;
   trackActivity(p, res);
+  // Invitados de la fiesta (sin cuenta): su página y lo poquito que pueden hacer, con la llave del QR.
+  if (await musicRoutes().guest(req, res, url)) return;
   if (await handlePublic(req, res, url, publicMode)) return;
   const user = currentUser(req, url, publicMode);
   if (!user) return sendJSON(res, 401, { error: 'Entra con tu correo y tu PIN', needsLogin: true, needsSetup: users.needsSetup });
@@ -977,6 +1004,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     })));
   }
   if (needsAdmin(p, req.method) && !user.admin) return sendJSON(res, 403, { error: 'Solo el administrador puede hacer esto' });
+  if (await musicRoutes().handle(req, res, url, user)) return;
   // Perfil infantil: lo que no le toca no existe (ni la portada, ni el video, ni la descarga).
   const kidAge = ninos.kidAge(user);
   if (kidAge) {
@@ -1265,7 +1293,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   if (mu && req.method === 'DELETE') {
     if (mu[1] === user.id) return sendJSON(res, 400, { error: 'No puedes borrar tu propio usuario' });
-    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); amigos.forgetUser(mu[1]); control.forgetUser(mu[1]); boletin.setOff(mu[1], false);
+    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); musica.forget(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); amigos.forgetUser(mu[1]); control.forgetUser(mu[1]); boletin.setOff(mu[1], false);
       control.note('usuario borrado', { userId: user.id, who: user.name, detail: mu[1] }); return sendJSON(res, 200, { ok: true }); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
@@ -1726,11 +1754,19 @@ async function handle(req, res, { publicMode = false } = {}) {
     return f ? sendJSON(res, 200, escuchar.publicFeed(f)) : sendJSON(res, 404, { error: 'No existe ese podcast' });
   }
   m = /^\/podcast\/([a-f0-9]{12})\/([a-f0-9]{12})$/.exec(p);
-  if (m && (req.method === 'GET' || req.method === 'HEAD')) return escuchar.proxy(m[1], m[2], req, res);
+  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+    // Ya bajado en el server (descarga automática del último episodio): sale del disco, sin esperar al sitio del podcast.
+    const local = escuchar.localEpisode(m[1], m[2]);
+    return local ? streamFile(local, req, res) : escuchar.proxy(m[1], m[2], req, res);
+  }
   if (p === '/api/me/podcasts' && req.method === 'GET') return sendJSON(res, 200, { podcasts: await escuchar.mine(user.id) });
   if (p === '/api/me/podcasts' && req.method === 'POST') {
     const body = await readBody(req).catch(() => ({}));
-    try { return sendJSON(res, 200, await escuchar.subscribe(user.id, body.feedUrl)); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
+    try {
+      const f = await escuchar.subscribe(user.id, body.feedUrl);
+      escuchar.autoDownload().catch(() => {}); // el episodio más nuevo queda bajado en el server
+      return sendJSON(res, 200, f);
+    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   m = /^\/api\/me\/podcasts\/([a-f0-9]{12})$/.exec(p);
   if (m && req.method === 'DELETE') { escuchar.unsubscribe(user.id, m[1]); return sendJSON(res, 200, { ok: true }); }
@@ -1967,7 +2003,8 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   // Mezclas «Para ti» (diarias, Descubrimiento semanal, En repetición, Favoritas olvidadas, Nuevo para ti).
   if (p === '/api/me/mixes' && req.method === 'GET') {
-    const audio = [...library.items.values()].filter((i) => i.kind === 'audio');
+    const snoozed = musica.snoozed(user.id); // «Posponer»: no sale en mezclas ni en el autoplay por 30 días
+    const audio = [...library.items.values()].filter((i) => i.kind === 'audio' && !snoozed.has(i.id));
     const circle = circleOf(user.id);
     return sendJSON(res, 200, { mixes: mixes.forYou({ userId: user.id, audio, mine: personal.of(user.id),
       all: personal.everyone().filter((u) => circle.has(u.userId)) }) });
@@ -1975,7 +2012,8 @@ async function handle(req, res, { publicMode = false } = {}) {
   // Autoplay: canciones parecidas a las últimas que sonaron, para seguir cuando se acaba la fila.
   if (p === '/api/me/autoplay' && req.method === 'GET') {
     const ids = (k, n) => String(url.searchParams.get(k) || '').split(',').filter((x) => /^[a-f0-9]{16}$/.test(x)).slice(0, n);
-    const audio = [...library.items.values()].filter((i) => i.kind === 'audio');
+    const snoozed = musica.snoozed(user.id);
+    const audio = [...library.items.values()].filter((i) => i.kind === 'audio' && !snoozed.has(i.id));
     const size = Math.min(50, Math.max(1, Number(url.searchParams.get('size')) || 25));
     return sendJSON(res, 200, { songs: mixes.autoplay({ seeds: ids('seed', 5), exclude: ids('exclude', 300), audio, mine: personal.of(user.id), size }) });
   }
@@ -2301,6 +2339,10 @@ async function main() {
   respaldo.start(); // respaldo de la configuración una vez al día (3 a. m. por defecto)
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
   boletin.start(() => ({ library, users: users.list(), url: resetBase() })); // correo semanal con lo nuevo (domingos)
+  // Podcasts: el episodio más nuevo de cada podcast que alguien sigue se baja solo al server (cada hora).
+  const bajarPodcasts = () => escuchar.autoDownload().catch((err) => console.error('[podcasts]', err.message));
+  setTimeout(bajarPodcasts, 2 * 60000).unref();
+  setInterval(bajarPodcasts, 3600 * 1000).unref();
 
   http.createServer((req, res) => {
     handle(req, res).catch((err) => {
@@ -2337,6 +2379,8 @@ function shutdown() {
   if (boletin.store.timer) boletin.store.saveNow();
   requests.store.saveNow();
   jams.flush(); // Ver juntos / Escuchar juntos siguen abiertas al volver
+  fiestas.jams.flush(); // la fiesta también
+  musica.store.saveNow(); // la fila para seguir en otro aparato
   optimizer.jobs.saveNow();
   downloads.jobs.saveNow();
   online.store.saveNow();

@@ -38,13 +38,27 @@ class Online {
   // DeepL (plan gratis, 500.000 letras al mes): traduce el lema del inglés cuando TMDB no lo tiene en español.
   get deeplKey() { return this.settings.get('deeplKey') || process.env.DEEPL_API_KEY || ''; }
 
-  publicSettings() {
-    return { tmdbConfigured: !!this.tmdbKey, deeplConfigured: !!this.deeplKey, language: this.language, musicMetadata: this.musicEnabled };
+  // Traductor de las letras de canciones: DeepL (con la misma clave) o LibreTranslate (un servidor propio o
+  // uno público; dirección configurable, también con LIBRETRANSLATE_URL para probar con uno falso).
+  get libreUrl() { return this.settings.get('libreUrl') || process.env.LIBRETRANSLATE_URL || ''; }
+  get libreKey() { return this.settings.get('libreKey') || process.env.LIBRETRANSLATE_KEY || ''; }
+  get lyricsTranslator() {
+    const t = this.settings.get('lyricsTranslator');
+    if (t === 'deepl' || t === 'libre' || t === 'off') return t;
+    return this.deeplKey ? 'deepl' : this.libreUrl ? 'libre' : 'off';
   }
 
-  saveSettings({ tmdbKey, deeplKey, language, musicMetadata }) {
+  publicSettings() {
+    return { tmdbConfigured: !!this.tmdbKey, deeplConfigured: !!this.deeplKey, language: this.language, musicMetadata: this.musicEnabled,
+      lyricsTranslator: this.lyricsTranslator, libreUrl: this.libreUrl, libreConfigured: !!this.libreUrl };
+  }
+
+  saveSettings({ tmdbKey, deeplKey, language, musicMetadata, lyricsTranslator, libreUrl, libreKey }) {
     if (typeof tmdbKey === 'string') this.settings.set('tmdbKey', tmdbKey.trim());
     if (typeof deeplKey === 'string') this.settings.set('deeplKey', deeplKey.trim());
+    if (['deepl', 'libre', 'off', 'auto'].includes(lyricsTranslator)) this.settings.set('lyricsTranslator', lyricsTranslator === 'auto' ? '' : lyricsTranslator);
+    if (typeof libreUrl === 'string') this.settings.set('libreUrl', /^https?:\/\/\S+$/.test(libreUrl.trim()) ? libreUrl.trim().replace(/\/+$/, '') : '');
+    if (typeof libreKey === 'string') this.settings.set('libreKey', libreKey.trim());
     if (language) this.settings.set('metadataLanguage', String(language));
     if (typeof musicMetadata === 'boolean') this.settings.set('musicMetadata', musicMetadata);
     this.settings.saveNow();
@@ -101,6 +115,41 @@ class Online {
   async testDeepl() {
     if (!this.deeplKey) return { ok: false, error: 'No hay clave de DeepL guardada' };
     return this.deeplRequest('Free your mind');
+  }
+
+  // Traduce varias líneas (una letra completa) a «es» o «en». Devuelve { ok, texts, from } o { ok: false, error }.
+  async translateLines(texts, target = 'es') {
+    const service = this.lyricsTranslator;
+    if (service === 'off') return { ok: false, error: 'No hay un traductor configurado (⚙ Datos de internet)' };
+    try {
+      if (service === 'deepl') {
+        const key = this.deeplKey;
+        if (!key) return { ok: false, error: 'Falta la clave de DeepL' };
+        const host = process.env.DEEPL_API_URL || (key.endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com');
+        const out = [];
+        let from = null;
+        for (let i = 0; i < texts.length; i += 50) { // DeepL acepta hasta 50 textos por pedido
+          const res = await fetch(`${host}/v2/translate`, { method: 'POST', signal: AbortSignal.timeout(20000),
+            headers: { Authorization: `DeepL-Auth-Key ${key}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: texts.slice(i, i + 50), target_lang: target === 'en' ? 'EN-US' : 'ES' }) });
+          if (res.status === 403) return { ok: false, error: 'DeepL dice que la clave no es válida' };
+          if (res.status === 456) return { ok: false, error: 'Se acabaron las letras gratis de este mes en DeepL' };
+          if (!res.ok) return { ok: false, error: `DeepL respondió ${res.status}` };
+          const j = await res.json();
+          for (const t of j.translations || []) { out.push(String(t.text || '')); from = from || String(t.detected_source_language || '').toLowerCase().slice(0, 2) || null; }
+        }
+        return out.length === texts.length ? { ok: true, texts: out, from } : { ok: false, error: 'DeepL no devolvió la traducción completa' };
+      }
+      const res = await fetch(`${this.libreUrl}/translate`, { method: 'POST', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q: texts, source: 'auto', target, format: 'text', ...(this.libreKey ? { api_key: this.libreKey } : {}) }) });
+      if (!res.ok) return { ok: false, error: `LibreTranslate respondió ${res.status}` };
+      const j = await res.json();
+      const out = [].concat(j.translatedText || []).map(String);
+      const det = [].concat(j.detectedLanguage || [])[0];
+      return out.length === texts.length ? { ok: true, texts: out, from: det && det.language ? String(det.language).slice(0, 2) : null }
+        : { ok: false, error: 'LibreTranslate no devolvió la traducción completa' };
+    } catch (err) { return { ok: false, error: `No se pudo hablar con el traductor (${err.message})` }; }
   }
 
   async deeplRequest(text) {
