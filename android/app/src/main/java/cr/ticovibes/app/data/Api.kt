@@ -769,9 +769,9 @@ class Api(serverUrl: String, private val password: String, private val token: St
         request("/api/applog", "POST", JSONObject().put("device", device).put("version", version).put("text", text))
     }
 
-    private suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
+    internal suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
 
-    private suspend fun request(path: String, method: String, body: JSONObject? = null, auth: Boolean = true): String = withContext(Dispatchers.IO) {
+    internal suspend fun request(path: String, method: String, body: JSONObject? = null, auth: Boolean = true): String = withContext(Dispatchers.IO) {
         val conn = URL(baseUrl + path).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
@@ -797,6 +797,24 @@ class Api(serverUrl: String, private val password: String, private val token: St
                     throw Exception(msg?.takeIf { it.isNotBlank() } ?: "El servidor respondió $code")
                 }
             }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Manda bytes tal cual (el micrófono de la fiesta: audio de 16 kHz en pedacitos). */
+    internal suspend fun postBytes(path: String, bytes: ByteArray): Unit = withContext(Dispatchers.IO) {
+        val conn = URL(baseUrl + path).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 6000
+            conn.readTimeout = 15000
+            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/octet-stream")
+            conn.outputStream.use { it.write(bytes) }
+            if (conn.responseCode !in 200..299) throw Exception("El servidor respondió ${conn.responseCode}")
+            runCatching { conn.inputStream.use { it.readBytes() } }
         } finally {
             conn.disconnect()
         }

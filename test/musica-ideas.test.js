@@ -425,6 +425,12 @@ test('servidor: fila en otro aparato, playlists inteligentes, letras, posponer y
   assert.strictEqual((await call('PUT', '/api/me/meta-escucha', { token: ana, body: { minutes: 20 } })).data.goal, 20);
   assert.ok((await call('POST', '/api/me/marcadores', { token: ana, body: { key: 'b:' + 'a'.repeat(12), t: 30, note: 'Ojo' } })).data.id);
 
+  // Calificar canciones (no solo películas) desde «⋯» de Reproduciendo.
+  assert.strictEqual((await call('PUT', `/api/me/ratings/${contigo.id}`, { token: ana, body: { value: 2 } })).status, 200);
+  assert.strictEqual((await call('GET', '/api/me/ratings', { token: ana })).data[contigo.id], 2);
+  // La letra avisa si hay con qué traducir (para no mostrar el botón de balde).
+  assert.strictEqual((await call('GET', `/api/lyrics/${contigo.id}`, { token: ana })).data.canTranslate, true);
+
   // Letra traducida (DeepL falso), una sola vez; y pronunciación (no hay japonés ni coreano).
   const tr = (await call('GET', `/api/lyrics/${contigo.id}/traduccion`, { token: ana })).data;
   assert.deepStrictEqual(tr.lines, ['ES: You are my sunshine', 'ES: My only sunshine']);

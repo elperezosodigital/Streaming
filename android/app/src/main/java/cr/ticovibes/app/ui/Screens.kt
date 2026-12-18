@@ -129,14 +129,14 @@ fun HomeScreen(
 ) {
     // Música → Playlists, Artistas, Álbumes… (con "atrás" para volver a la lista).
     var section by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = tab == Tab.Musica && section != null) { section = null }
+    BackHandler(enabled = tab == Tab.Musica && section != null) { section = musicaSectionParent(section) }
     val pick: (Tab) -> Unit = { t -> if (t == tab && t == Tab.Musica) section = null; onTab(t) }
     // Fuera de casa no llegan películas ni series: solo se ven las descargadas en este aparato (sin avisos).
     val videoLib = remember(library, Route.away, cr.ticovibes.app.Downloads.list.size) {
         if (library != null && Route.away && !offline) cr.ticovibes.app.Downloads.offlineLibrary(prefs.userId) else library
     }
     val title = when (tab) {
-        Tab.Musica -> PHONE_MUSIC.firstOrNull { it.first == section }?.second ?: "Música"
+        Tab.Musica -> PHONE_MUSIC.firstOrNull { it.first == section }?.second ?: musicaSectionTitle(section) ?: "Música"
         Tab.Ajustes -> "Perfil"
         else -> tab.label
     }
@@ -180,7 +180,7 @@ fun HomeScreen(
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 val back = (tab == Tab.Musica && section != null) || tab == Tab.Ajustes
                 if (back) {
-                    Box(Modifier.tvFocusable(RoundedCornerShape(20.dp)) { if (tab == Tab.Ajustes) onTab(Tab.Musica) else section = null }.padding(6.dp)) {
+                    Box(Modifier.tvFocusable(RoundedCornerShape(20.dp)) { if (tab == Tab.Ajustes) onTab(Tab.Musica) else section = musicaSectionParent(section) }.padding(6.dp)) {
                         Icon(Icons.Filled.ArrowBack, "Atrás")
                     }
                     Spacer(Modifier.width(6.dp))

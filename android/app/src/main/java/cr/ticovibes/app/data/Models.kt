@@ -49,8 +49,13 @@ data class MediaItem(
     val trailerExt: String? = null,
     val cast: List<String> = emptyList(),
     val director: String? = null,
+    /** Volumen parejo (EBU R128): cuánto bajar esta canción y todo su álbum, en dB (lo mide el servidor). */
+    val gainDb: Double? = null,
+    val albumGainDb: Double? = null,
 ) {
     val isVideo get() = kind == "video"
+    /** La misma clave de álbum que usa la web (para los fijados, que se comparten entre aparatos). */
+    val webAlbumKey get() = album?.let { "a|${artist ?: ""}|$it" } ?: "d|$folder"
     val isAudio get() = kind == "audio"
     val isEpisode get() = isVideo && series != null
 
@@ -71,6 +76,7 @@ data class MediaItem(
         credits?.let { put("credits", it) }
         audioLang?.let { put("audioLang", it) }
         put("genres", org.json.JSONArray(genres)); rating?.let { put("rating", it) }
+        gainDb?.let { put("gainDb", it) }; albumGainDb?.let { put("albumGainDb", it) }
     }
 
     companion object {
@@ -152,6 +158,8 @@ data class MediaItem(
                 trailerExt = o.optStringOrNull("trailerExt"),
                 cast = o.strings("cast"),
                 director = o.optStringOrNull("director"),
+                gainDb = o.optDouble("gainDb").takeIf { !it.isNaN() },
+                albumGainDb = o.optDouble("albumGainDb").takeIf { !it.isNaN() },
             )
         }
     }
@@ -275,14 +283,17 @@ data class Playlist(
 }
 
 // ---------- Podcasts y audiolibros ----------
-data class BookTrack(val n: Int, val title: String, val duration: Double?)
+/** Capítulo adentro de un archivo (libros de un solo archivo): dónde empieza, en segundos. */
+data class BookChapter(val start: Double, val title: String?)
+data class BookTrack(val n: Int, val title: String, val duration: Double?, val chapters: List<BookChapter>? = null)
 data class AudioBook(val id: String, val title: String, val author: String?, val cover: Boolean, val duration: Double?, val tracks: List<BookTrack>) {
     companion object {
         fun fromJson(o: JSONObject): AudioBook {
             val a = o.optJSONArray("tracks")
             return AudioBook(o.optString("id"), o.optString("title"), o.optStringOrNull("author"), o.optBoolean("cover"),
                 o.optDouble("duration").takeIf { !it.isNaN() },
-                (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { BookTrack(it.optInt("n"), it.optString("title"), it.optDouble("duration").takeIf { d -> !d.isNaN() }) } })
+                (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { BookTrack(it.optInt("n"), it.optString("title"), it.optDouble("duration").takeIf { d -> !d.isNaN() },
+                    it.optJSONArray("chapters")?.let { c -> (0 until c.length()).map { j -> c.getJSONObject(j).let { ch -> BookChapter(ch.optDouble("start", 0.0), ch.optStringOrNull("title")) } } }) } })
         }
     }
 }

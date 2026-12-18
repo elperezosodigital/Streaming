@@ -34,6 +34,8 @@ private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optStr
 /** Tu año en TicoVibes: el resumen anual de lo que escuchó cada persona, con los colores de su tema. */
 @Composable
 fun ResumenScreen(api: Api, library: Library?, nav: Nav) {
+    // La semana, el mes o «un día como hoy» abiertos desde aquí (null = el resumen del año).
+    var sub by remember { mutableStateOf<String?>(null) }
     var year by remember { mutableStateOf<Int?>(null) }
     var data by remember { mutableStateOf<JSONObject?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -41,6 +43,7 @@ fun ResumenScreen(api: Api, library: Library?, nav: Nav) {
         data = null
         runCatching { api.resumen(year) }.onSuccess { data = it; failed = false }.onFailure { failed = true }
     }
+    sub?.let { ResumenSub(it, library, api, nav) { sub = null }; return }
     val r = data
     if (r == null) {
         Box(Modifier.fillMaxSize(), Alignment.Center) {
@@ -69,6 +72,8 @@ fun ResumenScreen(api: Api, library: Library?, nav: Nav) {
                 }
             }
         }
+        // La semana, el mes y «un día como hoy» (también en Música).
+        item { ResumenTabs { sub = it } }
         if (plays == 0) return@LazyColumn
         item {
             RsCard {
