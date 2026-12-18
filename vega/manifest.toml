@@ -1,0 +1,57 @@
+schema-version = 1
+
+[package]
+title = "TicoVibes"
+version = "1.0.0"
+# Cada subida a la tienda de Amazon necesita un número mayor (el workflow lo pone con --build-number).
+build-number = 1
+id = "cr.ticovibes.app"
+icon = "@image/app_icon.png"
+
+[os.version]
+min = "1.2"
+target = "2.0"
+
+[components]
+[[components.interactive]]
+id = "cr.ticovibes.app.main"
+runtime-module = "/com.amazon.kepler.runtime.react_native_kepler_4@IReactNativeKepler_0"
+launch-type = "singleton"
+categories = ["com.amazon.category.main"]
+
+[wants]
+# Dibujar la página web (la app de tele del servidor)
+[[wants.service]]
+id = "com.amazon.webview.renderer_service"
+
+# Teclado en pantalla (dirección del servidor, buscar, PIN)
+[[wants.service]]
+id = "com.amazon.inputmethod.service"
+
+# Video
+[[wants.service]]
+id = "com.amazon.media.server"
+[[wants.service]]
+id = "com.amazon.mediametrics.service"
+[[wants.service]]
+id = "com.amazon.mediabuffer.service"
+[[wants.service]]
+id = "com.amazon.mediatransform.service"
+
+# Audio (música y radio)
+[[wants.service]]
+id = "com.amazon.audio.stream"
+[[wants.service]]
+id = "com.amazon.audio.control"
+
+# Accesibilidad
+[[wants.service]]
+id = "com.amazon.kepler.ucc.publisher"
+
+# Group-IPC para llegar a los servicios de medios
+[[wants.service]]
+id = "com.amazon.gipc.uuid.*"
+
+[offers]
+[[offers.service]]
+id = "com.amazon.gipc.uuid.*"

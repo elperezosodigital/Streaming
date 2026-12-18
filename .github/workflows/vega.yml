@@ -1,0 +1,83 @@
+name: Vega (Fire TV con Vega OS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'vega/**'
+      - '.github/workflows/vega.yml'
+  pull_request:
+    paths:
+      - 'vega/**'
+      - '.github/workflows/vega.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # El SDK de Vega pide Ubuntu (no Windows ni WSL); se instala sin preguntas.
+    runs-on: ubuntu-22.04
+    env:
+      NONINTERACTIVE: 'true'
+    defaults:
+      run:
+        working-directory: vega
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Dependencias del sistema
+        working-directory: .
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq jq lz4 gawk binutils
+
+      - name: Instalar el SDK de Vega
+        working-directory: .
+        run: |
+          curl -fsSL https://sdk-installer.vega.labcollab.net/get_vvm.sh -o /tmp/get_vvm.sh
+          bash /tmp/get_vvm.sh
+          echo "$HOME/vega/bin" >> "$GITHUB_PATH"
+
+      - name: Número de versión
+        run: |
+          # Amazon exige un build-number mayor en cada subida.
+          BN=$((GITHUB_RUN_NUMBER))
+          sed -i "s/^build-number = .*/build-number = $BN/" manifest.toml
+          echo "BUILD_NUMBER=$BN" >> "$GITHUB_ENV"
+
+      - name: Instalar paquetes
+        run: |
+          vega --version
+          npm install --no-audit --no-fund
+
+      - name: Revisar el proyecto
+        run: vega project doctor || echo "::warning::vega project doctor encontró algo (ver arriba)"
+
+      - name: Compilar .vpkg
+        run: |
+          npx react-native build-vega --build-type Release
+          mkdir -p ../vpkg
+          find build -name '*.vpkg' -print -exec cp {} ../vpkg/ \;
+          ls -la ../vpkg
+          test -n "$(ls ../vpkg/*.vpkg 2>/dev/null)"
+          echo "{\"buildNumber\": $BUILD_NUMBER, \"version\": \"$(grep -m1 '^version' manifest.toml | cut -d'"' -f2)\"}" > ../vpkg/version.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TicoVibes-vega
+          path: vpkg/
+
+      # En main: deja el .vpkg (el de Fire TV es armv7) en una Release para subirlo a la tienda de Amazon.
+      # --latest=false: la «última» Release la usa el servidor para bajar el APK de Android.
+      - name: Publicar versión (GitHub Release)
+        if: github.ref == 'refs/heads/main'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "vega-$BUILD_NUMBER" vpkg/* \
+            --title "TicoVibes Vega $BUILD_NUMBER" --notes "Compilado de ${GITHUB_SHA::7}. Para Fire TV usar el archivo _armv7.vpkg." --latest=false
