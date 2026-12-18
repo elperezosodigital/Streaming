@@ -156,6 +156,9 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
             if (recs.isNotEmpty()) recs.forEach { (title, list) -> posterRow(title, list.take(20), api, nav) }
             else because?.let { (seen, like) -> posterRow("Porque viste ${seen.name}", like, api, nav) }
             posterRow("Nuevo en TicoVibes", newest, api, nav, tags = true)
+            // «Se va pronto»: lo que el administrador va a quitar, con la fecha de salida. Igual que iPhone.
+            val leaving = lib.leaving.mapNotNull { l -> byKey[(if (l.kind == "show") "s:" else "m:") + l.id]?.let { it to l.dateText } }
+            posterRow("Se va pronto", leaving.map { it.first }, api, nav, subtitles = leaving.associate { it.first.key to it.second })
             if (which == null) {
                 val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }
                 if (watching.isNotEmpty()) item {
@@ -188,14 +191,14 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
     }
 }
 
-private fun LazyListScope.posterRow(title: String, list: List<Title>, api: Api, nav: Nav, tags: Boolean = false) {
+private fun LazyListScope.posterRow(title: String, list: List<Title>, api: Api, nav: Nav, tags: Boolean = false, subtitles: Map<String, String> = emptyMap()) {
     if (list.isEmpty()) return
     item(key = "r:$title") {
         SectionTitle(title)
         LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
             items(list, key = { "p$title" + it.key }) { t ->
                 Box {
-                    MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 124.dp) { t.open(nav) }
+                    MediaCard(t.name, subtitles[t.key] ?: t.year?.toString(), t.poster(api), api, width = 124.dp) { t.open(nav) }
                     if (tags) Text(newTag(t), fontSize = 9.sp, fontWeight = FontWeight.Black, color = CR.OnAcento, maxLines = 1,
                         modifier = Modifier.padding(start = 6.dp, top = 6.dp).width(112.dp).background(CR.Rojo).padding(vertical = 2.dp),
                         textAlign = TextAlign.Center)

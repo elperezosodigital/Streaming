@@ -385,9 +385,14 @@ final class VideoModel {
     func togglePlay() {
         if updating { return }
         touched()
+        let pausing = isPlaying
         if isPlaying { player.pause() } else {
             if finished { seek(to: 0) }
             player.play()
+        }
+        // Avisa la pausa (o que sigue) para las señales de la casa inteligente.
+        if duration > 0, !updating {
+            AppModel.shared.saveProgress(item, seconds: position, duration: duration, paused: pausing)
         }
         scheduleHide()
     }

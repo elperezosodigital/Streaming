@@ -98,8 +98,10 @@ class Users {
   // needsEmail / needsPin: la app le pide a la persona que complete su cuenta (correo y PIN) al entrar.
   // Los perfiles infantiles no necesitan correo: entran con su nombre y el adulto les pone el PIN.
   private(u) {
+    // libs: bibliotecas que puede ver (null = todas). dosPasos / llaves: si entra con código o con llave de acceso.
     return { ...this.public(u), email: u.email || null, video: videoPrefs(u.video),
-      needsEmail: !u.email && !u.kids, needsPin: !u.hash };
+      needsEmail: !u.email && !u.kids, needsPin: !u.hash, libs: Array.isArray(u.libs) ? u.libs : null,
+      dosPasos: !!(u.totp && u.totp.on), llaves: (u.passkeys || []).length };
   }
 
   // ---------- Correo y recuperar la contraseña ----------
@@ -255,6 +257,10 @@ class Users {
       if (k && !KID_AGES.includes(k)) throw Object.assign(new Error('Edad no válida'), { status: 400 });
       if (k) next.kids = k; else delete next.kids;
     }
+    // Permisos por biblioteca (src/permisos.js): null = todas; una lista = solo esas. El server ya la limpió.
+    if (changes.libs !== undefined) {
+      if (Array.isArray(changes.libs)) next.libs = changes.libs.map(String); else delete next.libs;
+    }
     if (next.admin && next.kids) throw Object.assign(new Error('Un perfil infantil no puede ser administrador'), { status: 400 });
     if (changes.video != null) next.video = videoPrefs({ ...(user.video || {}), ...changes.video });
     if (changes.email !== undefined) {
@@ -291,6 +297,18 @@ class Users {
   login(id, password, device = '') {
     const user = this.get(id);
     if (!user || !checkPassword(user, password)) return null;
+    const token = crypto.randomBytes(24).toString('hex');
+    this.sessions.set(token, { userId: id, device: String(device).slice(0, 60), createdAt: Date.now(), lastSeen: Date.now() });
+    this.sessions.saveNow();
+    return token;
+  }
+
+  // ¿El PIN es correcto? (sin abrir sesión: la verificación en dos pasos puede faltar todavía)
+  checkPin(user, pin) { return !!user && checkPassword(user, pin); }
+
+  // Abre una sesión sin PIN: solo después de entrar con una llave de acceso o con una invitación.
+  startSession(id, device = '') {
+    if (!this.get(id)) return null;
     const token = crypto.randomBytes(24).toString('hex');
     this.sessions.set(token, { userId: id, device: String(device).slice(0, 60), createdAt: Date.now(), lastSeen: Date.now() });
     this.sessions.saveNow();

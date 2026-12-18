@@ -2,6 +2,8 @@ import Foundation
 
 enum ApiError: LocalizedError {
     case badURL, unauthorized, notFound, server(Int, String?), offline(String)
+    /// Verificación en dos pasos: el PIN está bien, pero falta (o está mal) el código de la app autenticadora.
+    case needsCode(String)
     var errorDescription: String? {
         switch self {
         case .badURL: return "La dirección del servidor no es válida."
@@ -9,6 +11,7 @@ enum ApiError: LocalizedError {
         case .notFound: return "No existe."
         case let .server(code, msg): return msg ?? "El servidor respondió \(code)."
         case let .offline(msg): return "No se pudo conectar con el servidor. \(msg)"
+        case let .needsCode(msg): return msg
         }
     }
 }
@@ -107,8 +110,11 @@ struct Api {
     }
 
     /// Iniciar sesión con el correo (o el nombre de usuario, si la persona todavía no tiene correo) y el PIN.
-    func login(name: String, password: String) async throws -> LoginResponse {
-        try await send("/api/login", method: "POST", body: ["email": name, "pin": password, "device": "iPhone"], auth: false)
+    /// code: el código de dos pasos, solo cuando el servidor lo pidió (al entrar desde fuera de casa).
+    func login(name: String, password: String, code: String = "") async throws -> LoginResponse {
+        var body: [String: Any] = ["email": name, "pin": password, "device": "iPhone"]
+        if !code.isEmpty { body["code"] = code }
+        return try await send("/api/login", method: "POST", body: body, auth: false)
     }
 
     /// Completar la cuenta al entrar: el correo que falta y, si no tiene, un PIN.
@@ -210,10 +216,12 @@ struct Api {
 
     /// Devuelve false si no se pudo (sin conexión): la app lo guarda y lo manda después.
     @discardableResult
-    func saveProgress(id: String, seconds: Double, duration: Double, updatedAt: Double? = nil) async -> Bool {
+    func saveProgress(id: String, seconds: Double, duration: Double, updatedAt: Double? = nil, paused: Bool? = nil) async -> Bool {
         struct Ok: Codable {}
         var body: [String: Any] = ["t": Int(seconds), "duration": Int(duration)]
         if let updatedAt { body["updatedAt"] = Int64(updatedAt) }
+        // Pausa o sigue: para las señales de la casa inteligente (luces, etc.).
+        if let paused { body["paused"] = paused }
         do {
             let _: Ok = try await send("/api/progress/\(id)", method: "POST", body: body)
             return true
@@ -729,7 +737,12 @@ struct Api {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         switch code {
         case 200..<300: return data
-        case 401: throw ApiError.unauthorized
+        case 401:
+            // Verificación en dos pasos: el servidor pide el código (needsCode) con su mensaje.
+            if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any], o["needsCode"] as? Bool == true {
+                throw ApiError.needsCode(o["error"] as? String ?? "Escribe el código de tu app autenticadora")
+            }
+            throw ApiError.unauthorized
         case 404: throw ApiError.notFound
         default:
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String

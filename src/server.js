@@ -17,7 +17,7 @@ const { createAlexaEndpoint } = require('./alexa-endpoint');
 const { createHandler: createAlexaSkill } = require('../alexa/lambda/index.js');
 const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
-const { Users } = require('./users');
+const { Users, THEMES } = require('./users');
 const { Requests } = require('./requests');
 const { markArrived } = require('./llegados');
 const { Identify } = require('./identify');
@@ -30,6 +30,13 @@ const { Escuchar } = require('./escuchar');
 const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
 const { Control, isRemote, capQuality, REPORT_KINDS } = require('./control');
 const { Boletin } = require('./boletin');
+const { Invitaciones } = require('./invitaciones');
+const { findDuplicates } = require('./duplicados');
+const { Casa } = require('./casa');
+const { Limpieza } = require('./limpieza');
+const { Revision } = require('./revision');
+const permisos = require('./permisos');
+const { DosPasos, hostOf } = require('./dospasos');
 const { Hls, playlist } = require('./hls');
 const { Personal, explore } = require('./personal');
 const mixes = require('./mixes');
@@ -133,6 +140,16 @@ const avisos = new Avisos({ dataDir: config.dataDir });
 const control = new Control({ dataDir: config.dataDir });
 // Correo semanal con lo nuevo (domingos).
 const boletin = new Boletin({ dataDir: config.dataDir, mail });
+// Invitaciones por enlace con vencimiento y guía de bienvenida.
+const invitaciones = new Invitaciones({ dataDir: config.dataDir });
+// Señales para la casa inteligente (Home Assistant): empezar, pausa, créditos y terminar.
+const casa = new Casa({ dataDir: config.dataDir });
+// Sugerencias de limpieza y la fila «Se va pronto» (nunca borra archivos).
+const limpieza = new Limpieza({ dataDir: config.dataDir });
+// Revisión nocturna de archivos dañados (ffmpeg de madrugada, con el turno de los trabajos de fondo).
+const revision = new Revision({ dataDir: config.dataDir, mail, users, publicUrl: config.publicUrl });
+// Verificación en dos pasos (código de la app autenticadora) y llaves de acceso.
+const dosPasos = new DosPasos({ users });
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const listas = new Listas({ url: config.listasUrl, requests });
 const identify = new Identify({ online, library });
@@ -212,7 +229,29 @@ fondo.busy = () => {
   if (Date.now() - activity.videoLast < 90000) return 'alguien está viendo video';
   return null;
 };
-audioAnalysis.fondo = marcas.fondo = trickplay.fondo = embeddedSubs.fondo = fondo;
+audioAnalysis.fondo = marcas.fondo = trickplay.fondo = embeddedSubs.fondo = revision.fondo = fondo;
+revision.hasFfmpeg = () => ffmpegAvailable;
+// Señales para la casa: el panel «Ahora mismo» dice cuándo empieza y termina cada reproducción.
+function playInfo(s) {
+  const item = library.items.get(s.itemId);
+  const user = users.get(s.userId);
+  if (!item || !user) return null;
+  return { user, item, label: s.title, device: s.device, remote: s.remote, show: item.showId ? library.shows.get(item.showId) : null };
+}
+control.onStart = (s) => { const info = playInfo(s); if (info) casa.started(info); };
+control.onEnd = (s) => { const info = playInfo(s); if (info) casa.ended(info); };
+// Última vez que alguien vio cada archivo (historial del panel y avance de cada persona), para la limpieza.
+function watchedMap() {
+  const out = new Map();
+  const put = (id, at) => { if (at > (out.get(id) || 0)) out.set(id, at); };
+  for (const h of control.history.get('list') || []) put(h.i, h.end || h.start || 0);
+  for (const [k, mine] of Object.entries(meta.progress.all())) {
+    if (!k.startsWith('u:') || !mine) continue;
+    for (const [id, pr] of Object.entries(mine)) put(id, (pr && pr.updatedAt) || 0);
+  }
+  return out;
+}
+const limpiezaCtx = () => ({ lastWatched: watchedMap(), ratings: users.list().map((u) => personal.ratings(u.id) || {}) });
 // Respaldo nocturno de la configuración, usuarios y progreso (src/respaldo.js, docs/respaldos.md).
 const respaldo = new Respaldo({
   root: path.join(__dirname, '..'), dataDir: config.dataDir,
@@ -298,6 +337,8 @@ function currentUser(req, url, publicMode = false) {
     const named = users.findByName(name);
     if (isLocked(who) || (named && isLocked(profileKey(named.id)))) return null;
     const user = users.checkCredentials(name, pass);
+    // Con verificación en dos pasos, desde fuera de casa no se puede entrar solo con el PIN.
+    if (user && dosPasos.required(user, isRemote(req, publicMode))) return null;
     if (user && !(publicMode && !user.hash)) { loginFails.delete(who); return user; }
     // Compatibilidad: la contraseña única de config.json entra como el primer administrador.
     if (config.password && pass.length === config.password.length &&
@@ -480,7 +521,23 @@ async function handlePublic(req, res, url, publicMode = false) {
     if (user && publicMode && !user.hash) {
       return sendJSON(res, 403, { error: 'Este perfil necesita contraseña para entrar desde fuera de casa. Póntela desde la casa o por Tailscale.', needsPin: true }), true;
     }
-    const token = user && users.login(user.id, body.pin ?? body.password ?? '', body.device || deviceName(req));
+    const pin = body.pin ?? body.password ?? '';
+    // Verificación en dos pasos: solo desde fuera de casa (internet o Tailscale) y solo si la persona la encendió.
+    // Si el PIN está bien pero falta el código, se pide (needsCode) sin contar como intento fallido.
+    if (user && users.checkPin(user, pin) && dosPasos.required(user, isRemote(req, publicMode))) {
+      const code = String(body.code ?? body.codigo ?? '').trim();
+      if (!code) return sendJSON(res, 401, { error: 'Escribe el código de 6 números de tu app autenticadora', needsCode: true }), true;
+      const ok = dosPasos.verify(user, code);
+      if (!ok) {
+        noteLoginFail(who);
+        noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
+        control.note('código incorrecto', { userId: user.id, who: user.name, ip: who, detail: publicMode ? 'por internet' : 'por Tailscale' });
+        await new Promise((r) => setTimeout(r, 400));
+        return sendJSON(res, 401, { error: 'Ese código no es correcto. Escribe el que sale ahora en tu app.', needsCode: true }), true;
+      }
+      if (ok === 'respaldo') control.note('código de respaldo usado', { userId: user.id, who: user.name, ip: who });
+    }
+    const token = user && users.login(user.id, pin, body.device || deviceName(req));
     if (!token) {
       noteLoginFail(who);
       if (user) noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
@@ -537,6 +594,56 @@ async function handlePublic(req, res, url, publicMode = false) {
       loginFails.delete(profileKey(user.id));
       return sendJSON(res, 200, { ok: true, name: user.name }), true;
     } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }), true; }
+  }
+  // ----- Invitación por enlace: la página de bienvenida pregunta y crea la cuenta -----
+  if (p === '/api/invitacion' && (req.method === 'GET' || req.method === 'POST')) {
+    const who = clientKey(req, publicMode);
+    if (isLocked(who)) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
+    const body = req.method === 'POST' ? await readBody(req) : {};
+    const token = req.method === 'POST' ? body.token : url.searchParams.get('token');
+    const inv = invitaciones.find(token);
+    if (!inv) {
+      noteLoginFail(who);
+      return sendJSON(res, 404, { error: 'Esta invitación venció o ya se usó. Pídele otra a quien te invitó.' }), true;
+    }
+    if (req.method === 'GET') return sendJSON(res, 200, { kids: inv.kids || 0, theme: inv.theme || '', expires: inv.expires, note: inv.note || '' }), true;
+    try {
+      const pinv = String(body.pin ?? '');
+      if (!/^\d+$/.test(pinv)) return sendJSON(res, 400, { error: 'El PIN es solo de números' }), true;
+      if (!inv.kids && !String(body.email || '').trim()) return sendJSON(res, 400, { error: 'Escribe tu correo: con él entras a TicoVibes' }), true;
+      const created = users.create({ name: body.name, password: pinv, theme: inv.theme || body.theme, email: body.email, kids: inv.kids || 0 });
+      invitaciones.use(token, created);
+      control.note('invitación usada', { userId: created.id, who: created.name, ip: who });
+      for (const a of users.list().filter((u) => u.admin)) {
+        avisos.notify(a.id, { kind: 'admin', title: 'TicoVibes', body: `${created.name} entró con tu invitación` }, { force: true });
+      }
+      return loginResponse(res, req, created, users.startSession(created.id, body.device || deviceName(req))), true;
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }), true; }
+  }
+  // Datos para la guía de bienvenida: dónde bajar la app y las direcciones para entrar (sin datos de nadie).
+  if (p === '/api/bienvenida' && req.method === 'GET') {
+    return sendJSON(res, 200, { lanUrls: lanUrls(), privateUrl: config.privateUrl || null, publicUrl: config.publicUrl || null,
+      android: !!androidApp() }), true;
+  }
+  // ----- Entrar con una llave de acceso (passkey) -----
+  if (p === '/api/llaves/opciones' && req.method === 'POST') {
+    if (isLocked(clientKey(req, publicMode))) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
+    return sendJSON(res, 200, dosPasos.loginOptions(hostOf(req))), true;
+  }
+  if (p === '/api/llaves/entrar' && req.method === 'POST') {
+    const who = clientKey(req, publicMode);
+    if (isLocked(who)) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
+    const body = await readBody(req);
+    try {
+      const user = dosPasos.login(body);
+      if (isLocked(profileKey(user.id))) return sendJSON(res, 429, { error: 'Este perfil tuvo demasiados intentos. Espera unos minutos.' }), true;
+      loginFails.delete(who);
+      control.note('entrada con llave', { userId: user.id, who: user.name, ip: who, detail: String(body.device || deviceName(req)).slice(0, 60) });
+      return loginResponse(res, req, user, users.startSession(user.id, body.device || deviceName(req))), true;
+    } catch (err) {
+      noteLoginFail(who);
+      return sendJSON(res, err.status || 401, { error: err.message }), true;
+    }
   }
   if (p === '/api/logout' && req.method === 'POST') {
     const token = tokenOf(req, url);
@@ -890,6 +997,10 @@ function publicAllowed(req, p) {
   if (p === '/api/setup') return m === 'GET'; // crear el primer administrador solo desde casa
   // La lista de perfiles no sale a internet (se entra con usuario y contraseña); la foto sí, pero solo con sesión.
   if (p === '/api/login' || p === '/api/logout') return true;
+  if (p === '/api/invitacion') return m === 'GET' || m === 'POST'; // la página de bienvenida de una invitación
+  if (p === '/api/bienvenida') return m === 'GET';
+  if (p === '/api/llaves/opciones' || p === '/api/llaves/entrar') return m === 'POST'; // entrar con llave de acceso
+  if (p === '/api/me/seguridad' || p.startsWith('/api/me/dospasos/') || p === '/api/me/llaves/opciones' || p === '/api/me/llaves' || /^\/api\/me\/llaves\/[\w-]{1,400}$/.test(p)) return true; // dos pasos y llaves
   if (p === '/api/password/forgot') return m === 'POST'; // recuperar la contraseña por correo
   if (p === '/api/password/reset') return m === 'GET' || m === 'POST';
   if (p === '/api/me' || p === '/api/me/alexa' || p === '/api/library' || p === '/api/progress' || p === '/api/remote/events') return true;
@@ -962,10 +1073,12 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (await handlePublic(req, res, url, publicMode)) return;
   const user = currentUser(req, url, publicMode);
   if (!user) return sendJSON(res, 401, { error: 'Entra con tu correo y tu PIN', needsLogin: true, needsSetup: users.needsSetup });
+  // Permisos por biblioteca (src/permisos.js): null = ve todas.
+  const libsOk = permisos.allowedLibs(user);
   if (publicMode && p === '/api/library') {
-    // Desde internet solo se ve la música.
+    // Desde internet solo se ve la música (y solo la de sus bibliotecas).
     const all = library.toJSON();
-    return sendBigJSON(req, res, { ...all, items: all.items.filter((i) => i.kind === 'audio'), shows: [],
+    return sendBigJSON(req, res, { ...all, items: all.items.filter((i) => i.kind === 'audio' && permisos.canSeeItem(i, libsOk)), shows: [],
       ffmpeg: ffmpegAvailable, publicMode: true, onlineStatus: online.status, tagStatus: meta.status,
       libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } });
   }
@@ -977,6 +1090,17 @@ async function handle(req, res, { publicMode = false } = {}) {
     })));
   }
   if (needsAdmin(p, req.method) && !user.admin) return sendJSON(res, 403, { error: 'Solo el administrador puede hacer esto' });
+  // Bibliotecas que no le tocan: no existen para esa persona (igual que el perfil infantil).
+  if (libsOk) {
+    const lm = /^\/(?:stream|hls|download|art|trailer|trickplay|api\/info|api\/subs|api\/download|api\/trickplay|api\/me\/ratings|api\/lyrics|api\/karaoke|karaoke|api\/played|api\/progress|api\/reportes)\/([a-f0-9]{16})(?:\/|$)/.exec(p);
+    if (lm) {
+      const it = library.items.get(lm[1]);
+      const ok = it ? permisos.canSeeItem(it, libsOk) : permisos.canSeeShow(library.shows.get(lm[1]), libsOk);
+      if (!ok) return sendJSON(res, 404, { error: 'No existe' });
+    }
+    const bm = /^\/(?:api\/audiolibros|audiolibro)\/([a-f0-9]{12})(?:\/|$)/.exec(p);
+    if (bm) { const b = escuchar.books.get(bm[1]); if (b && !libsOk.has(b.libraryId)) return sendJSON(res, 404, { error: 'No existe' }); }
+  }
   // Perfil infantil: lo que no le toca no existe (ni la portada, ni el video, ni la descarga).
   const kidAge = ninos.kidAge(user);
   if (kidAge) {
@@ -1032,6 +1156,59 @@ async function handle(req, res, { publicMode = false } = {}) {
     const gone = users.revokeSession(sx[1], user.id);
     if (gone) control.note('sesión cerrada', { userId: user.id, who: user.name, detail: gone.device || '' });
     return sendJSON(res, gone ? 200 : 404, gone ? { ok: true } : { error: 'Esa sesión ya no existe' });
+  }
+  // ----- Seguridad de mi cuenta: verificación en dos pasos y llaves de acceso -----
+  if (p === '/api/me/seguridad' && req.method === 'GET') return sendJSON(res, 200, { ...dosPasos.info(user), hasPin: !!user.hash, host: hostOf(req) });
+  const needPin = async (body) => {
+    if (isLocked(profileKey(user.id))) { sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }); return false; }
+    if (user.hash && !users.checkPin(user, String(body.pin ?? ''))) {
+      noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
+      sendJSON(res, 403, { error: 'El PIN no es correcto' });
+      return false;
+    }
+    return true;
+  };
+  if (p.startsWith('/api/me/dospasos/') && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const action = p.slice('/api/me/dospasos/'.length);
+    try {
+      if (action === 'empezar') { if (!(await needPin(body))) return; return sendJSON(res, 200, dosPasos.begin(user)); }
+      if (action === 'activar') {
+        const codes = dosPasos.activate(user, body.code);
+        control.note('dos pasos encendidos', { userId: user.id, who: user.name });
+        return sendJSON(res, 200, { ok: true, codes });
+      }
+      if (action === 'apagar') {
+        if (!(await needPin(body))) return;
+        dosPasos.disable(user);
+        control.note('dos pasos apagados', { userId: user.id, who: user.name });
+        return sendJSON(res, 200, dosPasos.info(users.get(user.id)));
+      }
+      if (action === 'respaldo') {
+        if (!(await needPin(body))) return;
+        if (!dosPasos.enabled(user)) return sendJSON(res, 400, { error: 'Primero enciende la verificación en dos pasos' });
+        return sendJSON(res, 200, { codes: dosPasos.newBackup(user) });
+      }
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+    return sendJSON(res, 404, { error: 'No encontrado' });
+  }
+  if (p === '/api/me/llaves/opciones' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    if (!(await needPin(body))) return;
+    return sendJSON(res, 200, dosPasos.registerOptions(users.get(user.id), hostOf(req)));
+  }
+  if (p === '/api/me/llaves' && req.method === 'POST') {
+    try {
+      const key = dosPasos.register(user, await readBody(req));
+      control.note('llave de acceso nueva', { userId: user.id, who: user.name, detail: key.name });
+      return sendJSON(res, 201, dosPasos.info(users.get(user.id)));
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  sx = /^\/api\/me\/llaves\/([\w-]{1,400})$/.exec(p);
+  if (sx && req.method === 'DELETE') {
+    if (!dosPasos.removeKey(user, sx[1])) return sendJSON(res, 404, { error: 'Esa llave ya no está' });
+    control.note('llave de acceso borrada', { userId: user.id, who: user.name });
+    return sendJSON(res, 200, dosPasos.info(users.get(user.id)));
   }
   // Reportar un problema con un título (subtítulos, audio, información…): le llega al administrador.
   if (p === '/api/reportes' && req.method === 'GET') return sendJSON(res, 200, { reports: control.reportList({ userId: user.id }), kinds: REPORT_KINDS });
@@ -1119,6 +1296,139 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (!user.email) return sendJSON(res, 400, { error: 'Primero pon tu correo en tu perfil' });
     try { return sendJSON(res, 200, { ...(await boletin.send({ library, users: users.list(), url: resetBase(), only: user, force: true })), to: user.email }); }
     catch (err) { return sendJSON(res, err.status || 502, { error: err.message }); }
+  }
+  // ----- Invitaciones por enlace -----
+  if (p === '/api/admin/invitaciones' && req.method === 'GET') {
+    return sendJSON(res, 200, { invitaciones: invitaciones.list().map((i) => invitaciones.public(i)).reverse(), mailReady: mail.configured, themes: THEMES });
+  }
+  if (p === '/api/admin/invitaciones' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    try {
+      const inv = invitaciones.create({ days: body.days, uses: body.uses, kids: body.kids, theme: body.theme, note: body.note, by: user.name,
+        kidAges: ninos.KID_AGES, themes: THEMES });
+      const link = `${resetBase()}/#/invitacion/${inv.token}`;
+      let sent = null;
+      const to = String(body.email || '').trim().toLowerCase();
+      if (to) {
+        if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to)) sent = { error: 'Ese correo no parece válido; copia el enlace y mándalo tú.' };
+        else if (!mail.configured) sent = { error: 'Falta configurar el correo (Resend). Copia el enlace y mándalo tú.' };
+        else {
+          try {
+            await mail.send({ to, subject: `${user.name} te invita a TicoVibes`,
+              text: `¡Hola!\n\n${user.name} te invitó a TicoVibes, el cine y la música de la familia.\n\nPara hacer tu cuenta abre este enlace:\n${link}\n\n` +
+                `El enlace vence el ${new Date(inv.expires).toLocaleDateString('es-CR')}.\n\nTicoVibes`,
+              html: `<p>¡Hola!</p><p>${escapeHtml(user.name)} te invitó a TicoVibes, el cine y la música de la familia.</p>` +
+                `<p><a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;background:#ce1126;color:#fff;text-decoration:none;border-radius:6px">Hacer mi cuenta</a></p>` +
+                `<p>O copia este enlace: ${escapeHtml(link)}</p><p>El enlace vence el ${new Date(inv.expires).toLocaleDateString('es-CR')}.</p>` });
+            invitaciones.markSent(inv.id, to);
+            sent = { ok: true, to };
+          } catch (err) { sent = { error: `No se pudo mandar el correo: ${err.message}` }; }
+        }
+      }
+      control.note('invitación creada', { userId: user.id, who: user.name, detail: `${inv.note || 'sin nota'} · vence ${new Date(inv.expires).toLocaleDateString('es-CR')}` });
+      return sendJSON(res, 201, { ...inv, link, sent });
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  sx = /^\/api\/admin\/invitaciones\/([a-f0-9]{12})(\/anular)?$/.exec(p);
+  if (sx && sx[2] && req.method === 'POST') return sendJSON(res, invitaciones.revoke(sx[1]) ? 200 : 404, { ok: true });
+  if (sx && !sx[2] && req.method === 'DELETE') return sendJSON(res, invitaciones.remove(sx[1]) ? 200 : 404, { ok: true });
+
+  // ----- Duplicados (solo informa; nunca borra) -----
+  if (p === '/api/admin/duplicados' && req.method === 'GET') {
+    return sendJSON(res, 200, findDuplicates(library, { fingerprintOf: (it) => {
+      const r = audioAnalysis.result(it);
+      return r && r.acoustid && r.acoustid.recordingId && ['ok', 'envivo', 'otra'].includes(r.acoustid.status) ? r.acoustid.recordingId : null;
+    } }));
+  }
+
+  // ----- Señales para la casa inteligente -----
+  if (p === '/api/admin/casa' && req.method === 'GET') {
+    return sendJSON(res, 200, { hooks: casa.publicHooks(), users: users.list().map((u) => ({ id: u.id, name: u.name })) });
+  }
+  if (p === '/api/admin/casa' && req.method === 'POST') {
+    try {
+      const h = casa.add(await readBody(req));
+      control.note('señal para la casa', { userId: user.id, who: user.name, detail: `nueva: ${h.name}` });
+      return sendJSON(res, 201, h);
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  sx = /^\/api\/admin\/casa\/([a-f0-9]{12})(\/prueba)?$/.exec(p);
+  if (sx && sx[2] && req.method === 'POST') {
+    const r = await casa.test(sx[1], user);
+    return r ? sendJSON(res, 200, r) : sendJSON(res, 404, { error: 'Esa señal ya no existe' });
+  }
+  if (sx && !sx[2] && req.method === 'PUT') {
+    try {
+      const h = casa.update(sx[1], await readBody(req));
+      return h ? sendJSON(res, 200, h) : sendJSON(res, 404, { error: 'Esa señal ya no existe' });
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  if (sx && !sx[2] && req.method === 'DELETE') return sendJSON(res, casa.remove(sx[1]) ? 200 : 404, { ok: true });
+
+  // ----- Sugerencias de limpieza y «Se va pronto» (nunca borra) -----
+  if (p === '/api/admin/limpieza' && req.method === 'GET') return sendJSON(res, 200, limpieza.report(library, limpiezaCtx()));
+  if (p === '/api/admin/limpieza' && req.method === 'PUT') {
+    try { limpieza.saveRules(await readBody(req)); return sendJSON(res, 200, limpieza.report(library, limpiezaCtx())); }
+    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  if (p === '/api/admin/limpieza/marcar' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const n = limpieza.mark(Array.isArray(body.ids) ? body.ids.slice(0, 500) : [], library, limpiezaCtx(), user.name);
+    if (n) control.note('se va pronto', { userId: user.id, who: user.name, detail: `${n} título(s) marcados` });
+    return sendJSON(res, 200, { ...limpieza.report(library, limpiezaCtx()), count: n });
+  }
+  if (p === '/api/admin/limpieza/quitar' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const id = String(body.id || '');
+    const t = library.items.get(id) || library.shows.get(id);
+    limpieza.unmark(id, { keep: !!body.keep, title: t ? (t.name || t.title || '') : '' });
+    return sendJSON(res, 200, limpieza.report(library, limpiezaCtx()));
+  }
+  sx = /^\/api\/admin\/limpieza\/guardadas\/([a-f0-9]{12,16})$/.exec(p);
+  if (sx && req.method === 'DELETE') { limpieza.unkeep(sx[1]); return sendJSON(res, 200, limpieza.report(library, limpiezaCtx())); }
+
+  // ----- Revisión nocturna de archivos dañados -----
+  if (p === '/api/admin/revision' && req.method === 'GET') return sendJSON(res, 200, revision.report(library));
+  if (p === '/api/admin/revision' && req.method === 'PUT') {
+    try { revision.saveSettings(await readBody(req)); return sendJSON(res, 200, revision.report(library)); }
+    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  if (p === '/api/admin/revision/ahora' && req.method === 'POST') {
+    if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
+    if (!revision.status.running) revision.run(library, { force: true }).catch((err) => console.error('[revisión]', err.message));
+    return sendJSON(res, 202, revision.report(library));
+  }
+  sx = /^\/api\/admin\/revision\/([a-f0-9]{16})\/otra-vez$/.exec(p);
+  if (sx && req.method === 'POST') { revision.forget(sx[1]); return sendJSON(res, 200, revision.report(library)); }
+
+  // ----- Permisos por biblioteca -----
+  if (p === '/api/admin/permisos' && req.method === 'GET') {
+    return sendJSON(res, 200, { libraries: libStore.get('list').map((l) => ({ id: l.id, name: l.name, type: l.type, typeLabel: TYPE_LABELS[l.type] || l.type })),
+      users: users.list().map((u) => ({ id: u.id, name: u.name, isAdmin: !!u.admin, kids: u.kids || 0, libs: Array.isArray(u.libs) ? u.libs : null })) });
+  }
+  sx = /^\/api\/admin\/permisos\/([a-f0-9]{12})$/.exec(p);
+  if (sx && req.method === 'PUT') {
+    const target = users.get(sx[1]);
+    if (!target) return sendJSON(res, 404, { error: 'No existe ese usuario' });
+    if (target.admin) return sendJSON(res, 400, { error: 'El administrador siempre ve todas las bibliotecas' });
+    try {
+      const body = await readBody(req);
+      const libs = permisos.cleanLibs(body.libs, libStore.get('list'));
+      const u = users.update(target.id, { libs });
+      const names = libs ? libStore.get('list').filter((l) => libs.includes(l.id)).map((l) => l.name).join(', ') || 'ninguna' : 'todas';
+      control.note('permisos', { userId: user.id, who: user.name, detail: `${target.name}: ${names}` });
+      return sendJSON(res, 200, { id: u.id, libs: Array.isArray(u.libs) ? u.libs : null });
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  // Quitarle a alguien la verificación en dos pasos y sus llaves (por ejemplo, si perdió el celular).
+  sx = /^\/api\/admin\/users\/([a-f0-9]{12})\/seguridad$/.exec(p);
+  if (sx && req.method === 'DELETE') {
+    const target = users.get(sx[1]);
+    if (!target) return sendJSON(res, 404, { error: 'No existe ese usuario' });
+    dosPasos.disable(target);
+    dosPasos.save(users.get(target.id), { passkeys: undefined });
+    control.note('dos pasos quitados', { userId: user.id, who: user.name, detail: target.name });
+    return sendJSON(res, 200, users.private(users.get(target.id)));
   }
   if (p === '/api/me/alexa') {
     if (req.method === 'POST') return sendJSON(res, 200, { code: newAlexaCode(user.id), expiresIn: 600, linked: alexaLinksOf(user.id).length });
@@ -1265,7 +1575,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   if (mu && req.method === 'DELETE') {
     if (mu[1] === user.id) return sendJSON(res, 400, { error: 'No puedes borrar tu propio usuario' });
-    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); amigos.forgetUser(mu[1]); control.forgetUser(mu[1]); boletin.setOff(mu[1], false);
+    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); amigos.forgetUser(mu[1]); control.forgetUser(mu[1]); casa.forgetUser(mu[1]); boletin.setOff(mu[1], false);
       control.note('usuario borrado', { userId: user.id, who: user.name, detail: mu[1] }); return sendJSON(res, 200, { ok: true }); }
     catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
   }
@@ -1275,8 +1585,11 @@ async function handle(req, res, { publicMode = false } = {}) {
 
   if (p === '/api/library' && req.method === 'GET') {
     const all = library.toJSON();
-    const seen = kidAge ? ninos.filterLibrary(all, kidAge) : all;
-    return sendBigJSON(req, res, { ...all, ...seen, ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
+    const mineLibs = permisos.filterLibrary(all, libsOk);
+    const seen = kidAge ? ninos.filterLibrary(mineLibs, kidAge) : mineLibs;
+    // «Se va pronto»: lo que el administrador marcó en la limpieza, solo lo que esta persona puede ver.
+    const visible = new Set([...seen.items.map((i) => i.id), ...seen.shows.map((x) => x.id)]);
+    return sendBigJSON(req, res, { ...all, ...seen, seVaPronto: limpieza.leaving((id) => visible.has(id)), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), calidadMaxima: control.capFor(user.id, remote) || null, video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
       requestsPending: user.admin ? requests.pendingCount() : undefined });
@@ -1706,7 +2019,9 @@ async function handle(req, res, { publicMode = false } = {}) {
     } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   // ---------- Podcasts y audiolibros ----------
-  if (p === '/api/audiolibros' && req.method === 'GET') return sendJSON(res, 200, { books: escuchar.bookList() });
+  if (p === '/api/audiolibros' && req.method === 'GET') {
+    return sendJSON(res, 200, { books: escuchar.bookList().filter((b) => !libsOk || libsOk.has((escuchar.books.get(b.id) || {}).libraryId)) });
+  }
   m = /^\/api\/audiolibros\/([a-f0-9]{12})\/portada$/.exec(p);
   if (m && req.method === 'GET') {
     const f = escuchar.bookCover(m[1]);
@@ -1951,7 +2266,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   if (p === '/api/me/recommendations' && req.method === 'GET') {
-    let { items, shows } = { items: [...library.items.values()], shows: [...library.shows.values()] };
+    let { items, shows } = permisos.filterLibrary({ items: [...library.items.values()], shows: [...library.shows.values()] }, libsOk);
     if (kidAge) ({ items, shows } = ninos.filterLibrary({ items, shows }, kidAge));
     return sendJSON(res, 200, { rows: recommend({ items, shows, progress: meta.progressFor(user.id), ratings: personal.ratings(user.id) }) });
   }
@@ -1967,7 +2282,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
   // Mezclas «Para ti» (diarias, Descubrimiento semanal, En repetición, Favoritas olvidadas, Nuevo para ti).
   if (p === '/api/me/mixes' && req.method === 'GET') {
-    const audio = [...library.items.values()].filter((i) => i.kind === 'audio');
+    const audio = [...library.items.values()].filter((i) => i.kind === 'audio' && permisos.canSeeItem(i, libsOk));
     const circle = circleOf(user.id);
     return sendJSON(res, 200, { mixes: mixes.forYou({ userId: user.id, audio, mine: personal.of(user.id),
       all: personal.everyone().filter((u) => circle.has(u.userId)) }) });
@@ -1975,12 +2290,12 @@ async function handle(req, res, { publicMode = false } = {}) {
   // Autoplay: canciones parecidas a las últimas que sonaron, para seguir cuando se acaba la fila.
   if (p === '/api/me/autoplay' && req.method === 'GET') {
     const ids = (k, n) => String(url.searchParams.get(k) || '').split(',').filter((x) => /^[a-f0-9]{16}$/.test(x)).slice(0, n);
-    const audio = [...library.items.values()].filter((i) => i.kind === 'audio');
+    const audio = [...library.items.values()].filter((i) => i.kind === 'audio' && permisos.canSeeItem(i, libsOk));
     const size = Math.min(50, Math.max(1, Number(url.searchParams.get('size')) || 25));
     return sendJSON(res, 200, { songs: mixes.autoplay({ seeds: ids('seed', 5), exclude: ids('exclude', 300), audio, mine: personal.of(user.id), size }) });
   }
   if (p === '/api/explore' && req.method === 'GET') {
-    let items = [...library.items.values()];
+    let items = [...library.items.values()].filter((i) => permisos.canSeeItem(i, libsOk));
     if (publicMode) items = items.filter((i) => i.kind === 'audio');
     if (kidAge) items = items.filter((i) => ninos.allowedItem(i, (id) => library.shows.get(id), kidAge));
     // Explorar solo mezcla lo de la persona y sus amigos (lo más escuchado, lo que ven, sus bibliotecas).
@@ -2082,6 +2397,16 @@ async function handle(req, res, { publicMode = false } = {}) {
     const body = await readBody(req);
     if (body.reset) meta.resetProgress(user.id, m[1]);
     else meta.saveProgress(user.id, m[1], Number(body.t), Number(body.duration), Number(body.updatedAt) || null);
+    // Señales para la casa (pausa, seguir y créditos). Lo guardado sin conexión y mandado después no cuenta.
+    if (!body.reset && !(Number(body.updatedAt) > 0 && Date.now() - Number(body.updatedAt) > 60000)) {
+      const it = library.items.get(m[1]);
+      const sess = control.sessions.get(`${user.id}:${it.id}`);
+      const paused = body.paused === true || body.estado === 'pausa' ? true : body.paused === false || body.estado === 'viendo' ? false : undefined;
+      try {
+        casa.progress({ user, item: it, label: itemLabel(it), device: sess ? sess.device : '', remote: sess ? sess.remote : remote,
+          show: it.showId ? library.shows.get(it.showId) : null }, Number(body.t) || 0, Number(body.duration) || 0, paused);
+      } catch (err) { console.error('[casa]', err.message); }
+    }
     return sendJSON(res, 200, { ok: true });
   }
 
@@ -2301,6 +2626,9 @@ async function main() {
   respaldo.start(); // respaldo de la configuración una vez al día (3 a. m. por defecto)
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
   boletin.start(() => ({ library, users: users.list(), url: resetBase() })); // correo semanal con lo nuevo (domingos)
+  revision.start(() => library); // revisión de archivos dañados, de madrugada
+  // Cierra solas las reproducciones que ya terminaron (para la señal «terminar» de la casa y el historial).
+  setInterval(() => control.purge(), 30000).unref();
 
   http.createServer((req, res) => {
     handle(req, res).catch((err) => {
@@ -2335,6 +2663,8 @@ function shutdown() {
   users.sessions.saveNow();
   control.flush();
   if (boletin.store.timer) boletin.store.saveNow();
+  for (const st of [invitaciones.store, casa.store, limpieza.store, revision.store]) if (st.timer) st.saveNow();
+  revision.stop();
   requests.store.saveNow();
   jams.flush(); // Ver juntos / Escuchar juntos siguen abiertas al volver
   optimizer.jobs.saveNow();

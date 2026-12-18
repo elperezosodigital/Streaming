@@ -191,6 +191,9 @@ struct TVTabView: View {
                 posterRow("Porque viste \(seen.name)", Array(all.filter { $0.key != seen.key && $0.genres.contains(where: seen.genres.contains) }.prefix(15)))
             }
             posterRow("Nuevo en TicoVibes", Array(all.sorted { $0.added > $1.added }.prefix(20)), tags: true)
+            // «Se va pronto»: lo que el administrador va a quitar, con la fecha de salida. Igual que Android.
+            let leaving = lib.leaving.compactMap { l in byKey[(l.kind == "show" ? "s:" : "m:") + l.id].map { ($0, l.dateText) } }
+            posterRow("Se va pronto", leaving.map { $0.0 }, subtitles: Dictionary(leaving.map { ($0.0.key, $0.1) }, uniquingKeysWith: { a, _ in a }))
             if which == nil {
                 let watching = (explore?.watching ?? []).compactMap { w in titleOf(w.id).map { (w.name, $0) } }
                 if !watching.isEmpty {
@@ -257,7 +260,7 @@ struct TVTabView: View {
         .padding(.horizontal)
     }
 
-    private func posterRow(_ title: String, _ list: [TVTitle], tags: Bool = false) -> some View {
+    private func posterRow(_ title: String, _ list: [TVTitle], tags: Bool = false, subtitles: [String: String] = [:]) -> some View {
         let app = AppModel.shared
         let pal = app.palette
         return Group {
@@ -265,7 +268,7 @@ struct TVTabView: View {
                 Row(title: title) {
                     ForEach(list) { t in
                         TitleLink(title: t) {
-                            PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 116,
+                            PosterCard(item: t.movie, title: t.name, subtitle: subtitles[t.key] ?? t.year.map(String.init), url: t.poster(app.api), width: 116,
                                        progress: t.movie.map { app.fraction(of: $0.id) } ?? 0)
                                 .overlay(alignment: .topLeading) {
                                     if tags {

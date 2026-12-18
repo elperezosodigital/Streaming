@@ -175,6 +175,12 @@ data class Show(
     val cast: List<String> = emptyList(),
 )
 
+/** Un título de la fila «Se va pronto». kind: "movie" o "show". hasta: fecha de salida (milisegundos). */
+data class LeavingSoon(val id: String, val kind: String, val hasta: Long) {
+    val dateText: String
+        get() = "Se va el " + java.text.SimpleDateFormat("d 'de' MMMM", java.util.Locale("es", "CR")).format(java.util.Date(hasta))
+}
+
 /** Filas de recomendaciones del servidor: «Recomendado para ti» y «Porque viste…» (type movie|show). */
 data class RecRow(val kind: String, val title: String, val titles: List<Pair<String, String>>)
 
@@ -185,6 +191,8 @@ data class Library(
     private val showInfo: Map<String, JSONObject> = emptyMap(),
     /** Preferencias de video de la persona (vienen con la biblioteca). */
     val meVideo: JSONObject? = null,
+    /** Fila «Se va pronto» (lo marcado por el administrador; el servidor ya filtró lo que esta persona ve). */
+    val leaving: List<LeavingSoon> = emptyList(),
 ) {
     val videos by lazy { items.filter { it.isVideo } }
     val movies by lazy { videos.filter { !it.isEpisode } }
@@ -233,7 +241,11 @@ data class Library(
             val info = buildMap {
                 if (shows != null) for (i in 0 until shows.length()) shows.getJSONObject(i).let { put(it.optString("id"), it) }
             }
-            return Library(o.optStringOrNull("scannedAt"), list, o.optBoolean("ffmpeg"), info, o.optJSONObject("me")?.optJSONObject("video"))
+            val lv = o.optJSONArray("seVaPronto")
+            val leaving = buildList {
+                if (lv != null) for (i in 0 until lv.length()) lv.getJSONObject(i).let { add(LeavingSoon(it.optString("id"), it.optString("kind"), it.optLong("hasta"))) }
+            }
+            return Library(o.optStringOrNull("scannedAt"), list, o.optBoolean("ffmpeg"), info, o.optJSONObject("me")?.optJSONObject("video"), leaving)
         }
     }
 }

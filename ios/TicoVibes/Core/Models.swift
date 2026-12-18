@@ -270,6 +270,21 @@ struct LibraryResponse: Codable {
     /// Versiones livianas (1080p MP4) preparadas en la PC: id -> estado.
     let optimized: [String: OptimizedJob]?
     let me: MeInfo?
+    /// «Se va pronto»: lo que el administrador marcó en la limpieza (película o serie y la fecha de salida).
+    var seVaPronto: [LeavingSoon]? = nil
+}
+
+/// Un título de la fila «Se va pronto». kind: "movie" o "show". hasta: fecha de salida (milisegundos).
+struct LeavingSoon: Codable, Hashable {
+    let id: String
+    let kind: String
+    let hasta: Double
+    var dateText: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_CR")
+        f.dateFormat = "d 'de' MMMM"
+        return "Se va el \(f.string(from: Date(timeIntervalSince1970: hasta / 1000)))"
+    }
 }
 
 struct OptimizedJob: Codable { let status: String? }
@@ -422,6 +437,8 @@ struct Library {
     let atmosAlbums: [Album]
     let requestsPending: Int
     let livianaReady: Set<String>
+    /// Fila «Se va pronto» (solo lo que esta persona puede ver; lo filtra el servidor).
+    let leaving: [LeavingSoon]
     private let byId: [String: MediaItem]
     private let source: LibraryResponse
 
@@ -432,6 +449,7 @@ struct Library {
         items = r.items
         ffmpeg = r.ffmpeg ?? false
         requestsPending = r.requestsPending ?? 0
+        leaving = r.seVaPronto ?? []
         livianaReady = Set((r.optimized ?? [:]).filter { $0.value.status == "done" }.keys)
         byId = Dictionary(r.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let videos = r.items.filter { $0.isVideo }
@@ -465,12 +483,14 @@ struct Library {
     /// La misma biblioteca con solo algunos elementos (p. ej. la música de "Mi biblioteca").
     func filtered(_ keep: (MediaItem) -> Bool) -> Library {
         Library(response: LibraryResponse(scannedAt: source.scannedAt, items: items.filter(keep), shows: source.shows,
-                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized, me: source.me))
+                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized, me: source.me,
+                                          seVaPronto: source.seVaPronto))
     }
     /// Una biblioteca armada con otros elementos (p. ej. lo descargado en el aparato).
     func with(items more: [MediaItem]) -> Library {
         Library(response: LibraryResponse(scannedAt: source.scannedAt, items: more, shows: source.shows,
-                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized, me: source.me))
+                                          ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized, me: source.me,
+                                          seVaPronto: source.seVaPronto))
     }
     func show(_ id: String) -> Show? { shows.first { $0.id == id } }
     func album(_ id: String) -> Album? { albums.first { $0.id == id } }

@@ -183,10 +183,16 @@ function showLoginForm(box, brand) {
   const pass = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN', autocomplete: 'current-password', style: 'letter-spacing:0' });
   const err = el('p', { class: 'error', role: 'alert' });
   const btn = el('button', { class: 'primary', type: 'submit' }, 'Entrar');
+  // Verificación en dos pasos: el campo aparece solo cuando el servidor lo pide (al entrar desde fuera de casa).
+  const code = el('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', placeholder: 'Código de 6 números', maxlength: 9, style: 'letter-spacing:0' });
+  const codeBox = el('label', { hidden: true }, 'Código de tu app autenticadora (o uno de respaldo)', code);
+  // Llave de acceso: solo en https (Tailscale o internet) o en la misma compu, y si el navegador las entiende.
+  const canPasskey = window.PublicKeyCredential && window.isSecureContext;
   const form = el('form', { class: 'login-box' },
     el('strong', {}, 'Iniciar sesión'),
     el('span', { class: 'card-sub' }, 'Escribe tu correo y tu PIN de TicoVibes. ¿Todavía no tienes correo en TicoVibes? Escribe tu nombre de usuario.'),
-    name, pass, err, btn,
+    name, pass, codeBox, err, btn,
+    canPasskey ? el('button', { type: 'button', onclick: () => loginWithPasskey(err) }, '🔑 Entrar con llave de acceso') : null,
     el('button', { type: 'button', class: 'link-button', onclick: () => { box.replaceChildren(); showForgotForm(box, brand); } }, '¿Olvidaste tu contraseña?'));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -194,8 +200,13 @@ function showLoginForm(box, brand) {
     btn.disabled = true;
     try {
       const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: name.value.trim(), pin: pass.value, device: navigator.userAgent.slice(0, 60) }) });
+        body: JSON.stringify({ email: name.value.trim(), pin: pass.value, code: codeBox.hidden ? undefined : code.value.trim(), device: navigator.userAgent.slice(0, 60) }) });
       const body = await r.json().catch(() => ({}));
+      if (!r.ok && body.needsCode) {
+        err.textContent = body.error || 'Escribe el código de tu app autenticadora';
+        codeBox.hidden = false; code.value = ''; code.focus();
+        return;
+      }
       if (!r.ok) { err.textContent = body.error || 'No se pudo entrar'; pass.value = ''; pass.focus(); return; }
       if (body.user && body.user.theme) applyTheme(body.user.theme);
       box.hidden = true;
@@ -358,6 +369,8 @@ async function logout() {
 async function load() {
   const reset = /^#\/recuperar\/([a-f0-9]{64})$/.exec(location.hash);
   if (reset) return showResetForm(reset[1]);
+  const invite = /^#\/invitacion\/([a-f0-9]{48})$/.exec(location.hash);
+  if (invite) return showInvitation(invite[1]);
   const libRes = await fetch('/api/library');
   if (libRes.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
   const [lib, progress] = await Promise.all([
@@ -374,6 +387,7 @@ async function load() {
   state.byId = new Map(lib.items.map((i) => [i.id, i]));
   state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
   state.showById = new Map(lib.shows.map((s) => [s.id, s]));
+  state.seVaPronto = lib.seVaPronto || [];
   state.ffmpeg = lib.ffmpeg;
   state.progress = progress;
   state.libraryCount = lib.libraryCount;
@@ -585,6 +599,13 @@ function renderFeatured(main, list, open) {
 }
 
 // Agregado recientemente: fila horizontal.
+// «Se va pronto»: lo que el administrador marcó en la limpieza, con la fecha en que sale.
+function leavingSoon(kind) {
+  return (state.seVaPronto || []).filter((l) => l.kind === kind)
+    .map((l) => ({ x: kind === 'show' ? state.showById.get(l.id) : state.byId.get(l.id), hasta: l.hasta })).filter((l) => l.x);
+}
+function fmtLeaving(ms) { return new Date(ms).toLocaleDateString('es-CR', { day: 'numeric', month: 'long' }); }
+
 function renderRecent(main, list, title = 'Agregado recientemente') {
   if (!list.length) return;
   main.append(el('h2', { class: 'row-title' }, title));
@@ -736,6 +757,8 @@ function renderMovies(main, q) {
     const recs = el('div'); main.append(recs); renderRecsRows(recs, 'movie');
     renderRecent(main, [...movies].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, 20).map((it) => ({
       id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, movies) })));
+    renderRecent(main, leavingSoon('movie').map(({ x, hasta }) => ({ id: x.id, title: x.title, sub: `Se va el ${fmtLeaving(hasta)}`,
+      open: () => playItem(x, movies) })), 'Se va pronto');
   }
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Películas (${movies.length})` : 'Todas las películas'),
     identifyButton('pelicula', 'Pedir una película')));
@@ -764,6 +787,8 @@ function renderShows(main, q) {
     for (const i of state.items) if (i.showId) newest.set(i.showId, Math.max(newest.get(i.showId) || 0, i.mtime || 0));
     renderRecent(main, [...shows].sort((a, b) => (newest.get(b.id) || 0) - (newest.get(a.id) || 0)).slice(0, 20).map((s) => ({
       id: s.id, title: s.name, sub: s.year || '', open: () => { location.hash = `#/series/${s.id}`; } })));
+    renderRecent(main, leavingSoon('show').map(({ x, hasta }) => ({ id: x.id, title: x.name, sub: `Se va el ${fmtLeaving(hasta)}`,
+      open: () => { location.hash = `#/series/${x.id}`; } })), 'Se va pronto');
   }
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Series (${shows.length})` : 'Todas las series'),
     identifyButton('serie', 'Pedir una serie')));
@@ -3538,8 +3563,9 @@ function saveProgress(force) {
   const duration = totalDuration();
   const finished = duration > 0 && t > duration - Math.max(30, duration * 0.05);
   state.progress[it.id] = finished ? { t: 0, duration, finished: true, updatedAt: Date.now() } : { t, duration, updatedAt: Date.now() };
+  // paused: para las señales de la casa inteligente (pausa / sigue).
   fetch(`/api/progress/${it.id}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t, duration }), keepalive: true,
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t, duration, paused: video.paused && !video.ended }), keepalive: true,
   }).catch(() => {});
 }
 
@@ -3952,6 +3978,7 @@ video.addEventListener('ended', () => {
   if (state.current && state.current.showId && videoPrefs().autoNext) step(1);
 });
 video.addEventListener('pause', () => saveProgress(true));
+video.addEventListener('play', () => saveProgress(true));
 video.addEventListener('timeupdate', () => {
   saveProgress(false);
   const it = state.current;

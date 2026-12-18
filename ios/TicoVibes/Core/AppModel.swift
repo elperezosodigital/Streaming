@@ -392,7 +392,7 @@ final class AppModel {
 
     func isWatched(_ id: String) -> Bool { progress[id]?.finished == true }
 
-    func saveProgress(_ item: MediaItem, seconds: Double, duration: Double) {
+    func saveProgress(_ item: MediaItem, seconds: Double, duration: Double, paused: Bool? = nil) {
         guard duration > 0 else { return }
         let finished = seconds > duration * 0.95
         let now = Date().timeIntervalSince1970 * 1000
@@ -400,7 +400,7 @@ final class AppModel {
         persistProgress()
         let a = api, id = item.id
         Task {
-            if !(await a.saveProgress(id: id, seconds: seconds, duration: duration)) {
+            if !(await a.saveProgress(id: id, seconds: seconds, duration: duration, paused: paused)) {
                 // Sin conexión: se manda cuando vuelva.
                 self.pendingProgress[id] = PendingProgress(t: seconds, duration: duration, updatedAt: now)
             }

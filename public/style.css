@@ -672,6 +672,15 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 .ctl-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
 .ctl-row .toolbar { margin: 0; }
 .ctl-check { display: block; margin: 10px 0; }
+.ctl-lib { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; white-space: nowrap; }
+.dup-copy { margin: 8px 0 0 12px; word-break: break-all; }
+.qr-box { background: #fff; display: inline-block; padding: 6px; border-radius: 6px; }
+.qr-box svg { display: block; max-width: 100%; height: auto; }
+code.secret { font-size: 15px; letter-spacing: 1px; }
+.backup-codes { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; font-size: 16px; line-height: 1.6; display: inline-block; }
+.login-box.guide { max-width: 520px; text-align: left; }
+.guide-step { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--line); }
+.guide-step ul { margin: 4px 0 0 18px; padding: 0; }
 .ctl-chart { display: flex; align-items: flex-end; gap: 6px; height: 140px; margin: 8px 0 26px; }
 .ctl-bar { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; position: relative; }
 .ctl-bar i { display: block; min-height: 0; }

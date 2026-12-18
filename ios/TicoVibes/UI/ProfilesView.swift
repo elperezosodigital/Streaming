@@ -301,6 +301,9 @@ struct SetupForm: View {
 struct LoginForm: View {
     @State private var name = ""
     @State private var password = ""
+    @State private var code = ""
+    /// El servidor pidió el código de dos pasos (al entrar desde fuera de casa).
+    @State private var askCode = false
     @State private var error: String?
     @State private var busy = false
 
@@ -315,13 +318,22 @@ struct LoginForm: View {
             SecureField("PIN", text: $password)
                 .textContentType(.password).keyboardType(.numberPad)
                 .padding(12).background(pal.panel, in: RoundedRectangle(cornerRadius: 8)).foregroundStyle(pal.fg)
+            if askCode {
+                Text("Código de tu app autenticadora (o uno de respaldo)").font(.footnote).foregroundStyle(pal.muted)
+                TextField("Código de 6 números", text: $code)
+                    .textContentType(.oneTimeCode).keyboardType(.numberPad)
+                    .padding(12).background(pal.panel, in: RoundedRectangle(cornerRadius: 8)).foregroundStyle(pal.fg)
+            }
             if let error { Text(error).foregroundStyle(.red).font(.callout).multilineTextAlignment(.center) }
             Button("Entrar") {
                 busy = true
                 Task {
                     defer { busy = false }
                     do {
-                        AppModel.shared.signedIn(try await AppModel.shared.api.login(name: name.trimmingCharacters(in: .whitespaces), password: password))
+                        AppModel.shared.signedIn(try await AppModel.shared.api.login(name: name.trimmingCharacters(in: .whitespaces), password: password,
+                                                                                     code: askCode ? code.trimmingCharacters(in: .whitespaces) : ""))
+                    } catch let ApiError.needsCode(msg) {
+                        askCode = true; code = ""; error = msg
                     } catch ApiError.unauthorized {
                         error = "Correo o PIN incorrectos"; password = ""
                     } catch {
@@ -330,7 +342,7 @@ struct LoginForm: View {
                 }
             }
             .buttonStyle(TicoButtonStyle(palette: pal))
-            .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+            .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty || (askCode && code.trimmingCharacters(in: .whitespaces).isEmpty))
             // Recuperar por correo se hace en la página web de TicoVibes (misma dirección del servidor).
             Link("¿Olvidaste tu contraseña?", destination: AppModel.shared.api.baseURL)
                 .font(.footnote).foregroundStyle(pal.muted).underline()
