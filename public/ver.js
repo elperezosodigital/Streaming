@@ -3,7 +3,7 @@
 // idioma del audio, estilo de los subtítulos e imagen en imagen. Usa lo de app.js (state, video, el, $…).
 'use strict';
 
-const VIDEO_PREFS = { audioLang: '', subLang: 'auto', subSize: 'm', subColor: 'white', subBg: 'shadow', autoNext: true, autoSkipIntro: false };
+const VIDEO_PREFS = { audioLang: '', subLang: 'auto', subSize: 'm', subColor: 'white', subBg: 'shadow', autoNext: true, autoSkipIntro: false, soloDialogos: false };
 function videoPrefs() { return { ...VIDEO_PREFS, ...((state.me && state.me.video) || {}) }; }
 async function saveVideoPrefs(changes) {
   const r = await fetch('/api/me', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ video: changes }) });
@@ -22,7 +22,57 @@ $('#seek-wrap').append(trickBox);
 // Audio, imagen en imagen, junto a la calidad.
 const audioSel = el('select', { id: 'audio-lang', title: 'Idioma del audio', hidden: true });
 const pipBtn = el('button', { id: 'pip', title: 'Imagen en imagen: ver en una ventanita mientras usas otra cosa', hidden: !document.pictureInPictureEnabled }, '⧉');
-$('#quality').after(audioSel, pipBtn);
+// Versión (4K, doblada…), velocidad y retraso de los subtítulos.
+const versionSel = el('select', { id: 'version', title: 'Versión de este título', hidden: true });
+const speedSel = el('select', { id: 'speed', title: 'Velocidad' },
+  ...[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => el('option', { value: v, selected: v === 1 }, v === 1 ? 'Velocidad normal' : `${String(v).replace('.', ',')}×`)));
+let subDelay = 0; // segundos; + = los subtítulos salen después
+const subDelayText = el('span', { class: 'sub-delay-text' }, 'Subtítulos a tiempo');
+const subDelayBox = el('span', { id: 'sub-delay', class: 'sub-delay', hidden: true, title: 'Si los subtítulos salen antes o después de lo que se dice' },
+  el('button', { type: 'button', title: 'Subtítulos antes (−0,5 s)', onclick: () => changeSubDelay(-0.5) }, '−'),
+  subDelayText,
+  el('button', { type: 'button', title: 'Subtítulos después (+0,5 s)', onclick: () => changeSubDelay(0.5) }, '+'));
+$('#quality').after(versionSel, audioSel, speedSel, subDelayBox, pipBtn);
+speedSel.addEventListener('change', () => {
+  const v = Number(speedSel.value) || 1;
+  video.defaultPlaybackRate = v; video.playbackRate = v;
+});
+versionSel.addEventListener('change', () => {
+  const cur = state.current;
+  const m = cur && mainOf(cur);
+  const v = m && (m.versions || []).find((x) => x.id === versionSel.value);
+  if (!v || v.id === cur.id) return;
+  setVersionPref(m, v.versionLabel);
+  playItem(v, state.queue); // guarda el minuto antes y la otra versión sigue desde ahí (comparten el progreso)
+});
+function fillVersionMenu(it) {
+  const m = mainOf(it);
+  const list = it.kind === 'video' && m && m.versions ? m.versions : [];
+  versionSel.hidden = list.length < 2;
+  versionSel.replaceChildren(...list.map((v) => el('option', { value: v.id, selected: v.id === it.id }, `🎞 ${v.versionLabel}`)));
+}
+// Retraso de los subtítulos: se vuelven a pedir corridos (el servidor mueve los tiempos).
+function changeSubDelay(d) {
+  subDelay = Math.round((subDelay + d) * 10) / 10;
+  subDelayText.textContent = subDelay ? `Subtítulos ${subDelay > 0 ? '+' : '−'}${String(Math.abs(subDelay)).replace('.', ',')} s` : 'Subtítulos a tiempo';
+  reloadSubtitles();
+}
+function subtitleSrc(it, i) {
+  const qs = new URLSearchParams();
+  if (seekOffset) qs.set('offset', Math.floor(seekOffset));
+  if (subDelay) qs.set('retraso', subDelay);
+  return `/api/subs/${it.id}/${i}${qs.toString() ? `?${qs}` : ''}`;
+}
+function reloadSubtitles() {
+  const it = state.current;
+  if (!it || it.kind !== 'video') return;
+  const showing = [...video.textTracks].findIndex((t) => t.mode === 'showing');
+  video.querySelectorAll('track').forEach((t) => t.remove());
+  (it.subtitles || []).forEach((sub, i) => {
+    video.append(el('track', { kind: 'subtitles', label: sub.label, srclang: sub.lang || 'und', src: subtitleSrc(it, i) }));
+  });
+  [...video.textTracks].forEach((t, i) => { t.mode = i === showing ? 'showing' : 'disabled'; });
+}
 pipBtn.addEventListener('click', () => {
   if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
   else video.requestPictureInPicture().catch(() => {});
@@ -93,7 +143,8 @@ let userTouched = Date.now();
 function nextEpisodeOf(it) {
   if (!it || !it.showId) return null;
   const eps = episodesOf(it.showId);
-  const i = eps.findIndex((e) => e.id === it.id);
+  const main = mainOf(it); // si se ve otra versión del episodio (4K, doblado)
+  const i = eps.findIndex((e) => e.id === main.id);
   return i >= 0 ? eps[i + 1] || null : null;
 }
 
@@ -150,7 +201,8 @@ video.addEventListener('timeupdate', () => {
   // Siguiente episodio en los créditos.
   const next = nextEpisodeOf(it);
   if (next && t >= creditsAt(it) && nextShownFor !== it.id) {
-    if (autoNexts >= 3 && Date.now() - userTouched > 90 * 60 * 1000) return askStillWatching(next);
+    // Tres episodios seguidos sin tocar nada: «¿Sigues viendo?» (tocar algo pone autoNexts en cero).
+    if (autoNexts >= 3) return askStillWatching(next);
     showNext(it, next);
   }
   if (t < creditsAt(it) - 2 && nextShownFor === it.id) { nextShownFor = null; hideNext(); }
@@ -174,9 +226,27 @@ async function loadTrick(it) {
     await new Promise((ok) => setTimeout(ok, 60000)); // se están haciendo: preguntar otra vez en un minuto
   }
 }
+// Nombre del capítulo en ese segundo (si el archivo trae capítulos con nombre).
+function chapterAt(it, sec) {
+  const list = (it && it.chapters) || [];
+  let found = null;
+  for (const c of list) { if (c.start <= sec + 0.5) found = c; else break; }
+  return found ? found.title : '';
+}
 function showTrick(sec, x) {
   const info = trick.info;
-  if (!info || trick.id !== (state.current && state.current.id)) { trickBox.hidden = true; return; }
+  const it = state.current;
+  const chapter = chapterAt(it, sec);
+  if (!info || trick.id !== (it && it.id)) {
+    // Sin miniaturas: igual se muestra el capítulo y el tiempo.
+    if (!chapter) { trickBox.hidden = true; return; }
+    trickBox.firstChild.style.display = 'none';
+    trickBox.lastChild.textContent = `${fmtTime(sec)} · ${chapter}`;
+    trickBox.style.left = `${Math.max(0, x - 80)}px`;
+    trickBox.hidden = false;
+    return;
+  }
+  trickBox.firstChild.style.display = '';
   const n = Math.min(info.count - 1, Math.max(0, Math.floor(sec / info.interval)));
   const per = info.cols * info.rows;
   const sheet = Math.floor(n / per); const k = n % per;
@@ -184,7 +254,7 @@ function showTrick(sec, x) {
   img.style.width = `${info.width}px`; img.style.height = `${info.height}px`;
   img.style.backgroundImage = `url(/trickplay/${trick.id}/${sheet}.jpg)`;
   img.style.backgroundPosition = `-${(k % info.cols) * info.width}px -${Math.floor(k / info.cols) * info.height}px`;
-  trickBox.lastChild.textContent = fmtTime(sec);
+  trickBox.lastChild.textContent = chapter ? `${fmtTime(sec)} · ${chapter}` : fmtTime(sec);
   trickBox.style.left = `${Math.max(0, x - info.width / 2)}px`;
   trickBox.hidden = false;
 }
@@ -205,7 +275,12 @@ seekEl.addEventListener('input', () => {
 // Cada vez que empieza un video (lo llama playItem en app.js).
 function videoStarted(it) {
   hideNext(); stillCard.hidden = true; skipBtn.hidden = true; nextShownFor = null;
-  if (it.kind !== 'video') { audioSel.hidden = true; pipBtn.hidden = true; return; }
+  const isVideo = it.kind === 'video';
+  speedSel.hidden = !isVideo;
+  subDelayBox.hidden = !isVideo || !(it.subtitles && it.subtitles.length);
+  if (!isVideo) { audioSel.hidden = true; pipBtn.hidden = true; versionSel.hidden = true; return; }
+  video.defaultPlaybackRate = Number(speedSel.value) || 1;
+  fillVersionMenu(it);
   pipBtn.hidden = !document.pictureInPictureEnabled;
   fillAudioMenu(it);
   loadTrick(it);
@@ -236,6 +311,7 @@ function renderVideoPrefs(main) {
       sample,
       check('autoNext', 'Pasar solo al siguiente episodio (cuenta regresiva de 10 s en los créditos)'),
       check('autoSkipIntro', 'Saltar las intros solo, sin tocar «Omitir intro»'),
+      check('soloDialogos', 'Subtítulos solo con diálogos: sin descripciones de sonidos como [música], (risas) o ♪'),
       el('p', { class: 'card-sub' }, 'Se guarda en tu perfil: vale para la web, el iPhone, Android y la Fire TV.')));
 }
 

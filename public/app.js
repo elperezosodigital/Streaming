@@ -14,7 +14,7 @@ function onAudio(type, fn) {
 }
 
 const state = {
-  items: [], byId: new Map(), shows: [], showById: new Map(),
+  items: [], byId: new Map(), versionMain: new Map(), shows: [], showById: new Map(),
   progress: {}, ffmpeg: false, query: '',
   current: null, queue: [], seasonByShow: {},
   mySongs: new Set(), musicScope: 'todo', explore: null, artBust: new Map(),
@@ -47,7 +47,7 @@ const fold = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').t
 const matches = (q, ...fields) => !q || fields.some((f) => f != null && fold(f).includes(fold(q)));
 const epCode = (it) => (it.episode != null ? `T${it.season}:E${it.episode}${it.episodeEnd ? `-${it.episodeEnd}` : ''}` : `T${it.season}`);
 
-function thumb(src, label, { progress, badge } = {}) {
+function thumb(src, label, { progress, badge, badges } = {}) {
   const box = el('div', { class: 'thumb' }, el('div', { class: 'ph' }, label));
   if (src) {
     const img = el('img', { src, alt: '', loading: 'lazy' });
@@ -55,6 +55,8 @@ function thumb(src, label, { progress, badge } = {}) {
     box.append(img);
   }
   if (badge) box.append(el('span', { class: 'badge' }, badge));
+  // Insignias del póster (4K, HDR, Dolby Vision, Atmos, Nuevo): se dibujan encima, la imagen queda igual.
+  if (badges && badges.length) box.append(badgeStrip(badges));
   if (progress > 0) box.append(el('div', { class: 'bar' }, el('i', { style: `width:${Math.min(100, progress * 100)}%` })));
   return box;
 }
@@ -187,7 +189,8 @@ function showLoginForm(box, brand) {
     el('strong', {}, 'Iniciar sesión'),
     el('span', { class: 'card-sub' }, 'Escribe tu correo y tu PIN de TicoVibes. ¿Todavía no tienes correo en TicoVibes? Escribe tu nombre de usuario.'),
     name, pass, err, btn,
-    el('button', { type: 'button', class: 'link-button', onclick: () => { box.replaceChildren(); showForgotForm(box, brand); } }, '¿Olvidaste tu contraseña?'));
+    el('button', { type: 'button', class: 'link-button', onclick: () => { box.replaceChildren(); showForgotForm(box, brand); } }, '¿Olvidaste tu contraseña?'),
+    el('button', { type: 'button', class: 'secondary', onclick: () => { box.replaceChildren(); showTvCode(box, brand); } }, '📺 Entrar con un código (en la tele)'));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     err.textContent = '';
@@ -372,6 +375,10 @@ async function load() {
   if (lib.me.needsEmail || lib.me.needsPin) openCompleteAccount(lib.me);
   state.items = lib.items;
   state.byId = new Map(lib.items.map((i) => [i.id, i]));
+  // Versiones de un mismo título (4K, 1080p, doblada): su id lleva a la ficha principal.
+  state.versionMain = new Map();
+  for (const i of lib.items) for (const v of i.versions || []) state.versionMain.set(v.id, i);
+  state.sagas = null; // se piden al abrir Películas
   state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
   state.showById = new Map(lib.shows.map((s) => [s.id, s]));
   state.ffmpeg = lib.ffmpeg;
@@ -490,11 +497,13 @@ function continueWatching() {
   const list = [];
   const entries = Object.entries(state.progress).sort((a, b) => b[1].updatedAt - a[1].updatedAt);
   for (const [id, p] of entries) {
-    const it = state.byId.get(id);
+    // Otra versión del título (4K, doblada): cuenta como el título.
+    const it = state.byId.get(id) || state.versionMain.get(id);
     if (!it || it.kind !== 'video') continue;
     const key = it.showId || it.id;
     if (seen.has(key)) continue;
     seen.add(key);
+    if (p.hidden) continue; // «Quitar de Continuar viendo»: el minuto se guarda, pero no sale en la fila
     if (!p.finished) { list.push(it); continue; }
     if (it.showId) { // terminaste un episodio: ofrecer el siguiente
       const eps = episodesOf(it.showId);
@@ -508,7 +517,7 @@ function continueWatching() {
 // ---------- Vistas ----------
 // Fuera de casa (dominio público) solo hay música y radio: películas y series no aparecen.
 const PUBLIC_VIEWS = ['musica', 'radio', 'perfil', 'explorar', 'biblioteca', 'resumen'];
-const LIBRARY_VIEWS = ['biblioteca', 'peliculas', 'series', 'musica'];
+const LIBRARY_VIEWS = ['biblioteca', 'peliculas', 'series', 'musica', 'sagas'];
 function route() {
   const [, view = 'explorar', a, b] = location.hash.split('/');
   // #/series/<id>  ·  #/musica/<sección>/<dato>
@@ -529,7 +538,7 @@ function render() {
   if (typeof navStack !== 'undefined') updateBack();
   const q = state.query.toLowerCase();
   // No hay pestaña Buscar: cada biblioteca (Música, Películas, Series y Radio) tiene su buscador.
-  $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || (view === 'series' && !!arg);
+  $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || ((view === 'series' || view === 'peliculas') && !!arg);
   $('#search').placeholder = view === 'musica' ? (sub === 'artistas' ? 'Buscar artistas' : sub === 'albumes' ? 'Buscar álbumes' : sub === 'canciones' ? 'Buscar canciones' : 'Artistas, álbumes, canciones…') : view === 'radio' ? 'Buscar emisora de radio' : view === 'series' ? 'Buscar series' : 'Buscar películas';
   if (view === 'perfil') renderProfile(main);
   else if (view === 'resumen') renderResumen(main, arg);
@@ -542,6 +551,8 @@ function render() {
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
   else if (view === 'radio') renderRadio(main, q);
+  else if (view === 'peliculas' && arg) renderMovie(main, arg);
+  else if (view === 'sagas' && arg) renderSaga(main, arg);
   else if (view === 'peliculas') renderMovies(main, q);
   else if (view === 'biblioteca') renderLibraryHome(main);
   else if (view === 'explorar' && arg) renderChart(main, arg);
@@ -555,8 +566,10 @@ function renderContinue(main, filter) {
   const row = el('div', { class: 'row' });
   for (const it of list) {
     const label = it.showId ? `${it.showName} · ${epCode(it)}` : it.title;
-    row.append(activate(el('div', { class: 'card' },
-      thumb(`/art/${it.id}`, label, { progress: progressOf(it) }),
+    const box = thumb(`/art/${it.id}`, label, { progress: progressOf(it) });
+    box.append(el('button', { class: 'cw-remove', type: 'button', title: 'Quitar de Continuar viendo (se guarda dónde quedaste)',
+      'aria-label': 'Quitar de Continuar viendo', onclick: (e) => { e.stopPropagation(); hideFromContinue(it); } }, '✕'));
+    row.append(activate(el('div', { class: 'card' }, box,
       el('div', { class: 'card-title' }, it.showId ? it.showName : it.title),
       el('div', { class: 'card-sub' }, it.showId ? `${epCode(it)} · ${it.title}` : (it.year || ''))),
     () => playItem(it)));
@@ -591,7 +604,7 @@ function renderRecent(main, list, title = 'Agregado recientemente') {
   const row = el('div', { class: 'row' });
   for (const x of list) {
     row.append(activate(el('div', { class: 'card' + (x.square ? ' album-card' : '') },
-      thumb(x.cover || `/art/${x.id}`, x.title),
+      thumb(x.cover || `/art/${x.id}`, x.title, { badges: x.badges }),
       el('div', { class: 'card-title' }, x.title),
       el('div', { class: 'card-sub' }, x.sub || '')), x.open));
   }
@@ -734,8 +747,9 @@ function renderMovies(main, q) {
     renderFeatured(main, movies, (it) => playItem(it, movies));
     renderContinue(main, (i) => i.category === 'movie');
     const recs = el('div'); main.append(recs); renderRecsRows(recs, 'movie');
+    const sagas = el('div'); main.append(sagas); renderSagasRow(sagas);
     renderRecent(main, [...movies].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, 20).map((it) => ({
-      id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, movies) })));
+      id: it.id, title: it.title, sub: it.year || '', badges: it.badges, open: () => openMovie(it) })));
   }
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Películas (${movies.length})` : 'Todas las películas'),
     identifyButton('pelicula', 'Pedir una película')));
@@ -743,10 +757,10 @@ function renderMovies(main, q) {
   for (const it of movies) {
     const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : isReady(it) ? '⚡ 1080p' : resolutionLabel(it) === '4K' ? '4K' : null;
     grid.append(activate(el('div', { class: 'card', title: it.plot || it.title },
-      thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge }),
+      thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge: badge === '4K' && (it.badges || []).includes('4K') ? null : badge, badges: it.badges }),
       el('div', { class: 'card-title' }, it.title),
-      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), it.rating ? `★ ${it.rating}` : ''].filter(Boolean).join(' · '))),
-    () => playItem(it, movies)));
+      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), ratingsText(it)].filter(Boolean).join(' · '))),
+    () => openMovie(it)));
   }
   main.append(grid);
   if (!movies.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay películas. Agrega una biblioteca de Películas en ⚙ Bibliotecas.';
@@ -763,7 +777,7 @@ function renderShows(main, q) {
     const newest = new Map();
     for (const i of state.items) if (i.showId) newest.set(i.showId, Math.max(newest.get(i.showId) || 0, i.mtime || 0));
     renderRecent(main, [...shows].sort((a, b) => (newest.get(b.id) || 0) - (newest.get(a.id) || 0)).slice(0, 20).map((s) => ({
-      id: s.id, title: s.name, sub: s.year || '', open: () => { location.hash = `#/series/${s.id}`; } })));
+      id: s.id, title: s.name, sub: s.year || '', badges: s.badges, open: () => { location.hash = `#/series/${s.id}`; } })));
   }
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Series (${shows.length})` : 'Todas las series'),
     identifyButton('serie', 'Pedir una serie')));
@@ -772,9 +786,9 @@ function renderShows(main, q) {
     const eps = state.items.filter((i) => i.showId === s.id);
     const seasons = new Set(eps.map((e) => e.season)).size;
     grid.append(activate(el('div', { class: 'card', title: s.plot || s.name },
-      thumb(`/art/${s.id}`, s.name),
+      thumb(`/art/${s.id}`, s.name, { badges: s.badges }),
       el('div', { class: 'card-title' }, s.name),
-      el('div', { class: 'card-sub' }, [s.year, `${seasons} temp.`, `${eps.length} ep.`].filter(Boolean).join(' · '))),
+      el('div', { class: 'card-sub' }, [s.year, `${seasons} temp.`, `${eps.length} ep.`, ratingsText(s)].filter(Boolean).join(' · '))),
     () => { location.hash = `#/series/${s.id}`; }));
   }
   main.append(grid);
@@ -797,7 +811,9 @@ function renderShow(main, showId) {
     el('div', {},
       el('h2', {}, show.name),
       el('div', { class: 'card-sub' }, [show.year, `${seasons.length} temporadas`, `${eps.length} episodios`,
-        show.rating ? `★ ${show.rating}` : '', (show.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')),
+        ratingsText(show), (show.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')),
+      show.badges && show.badges.length ? badgeStrip(show.badges, 'inline') : null,
+      versionPicker(show.id, eps),
       show.plot ? el('p', {}, show.plot) : null,
       el('div', { class: 'featured-actions' },
         nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
@@ -829,6 +845,8 @@ function renderShow(main, showId) {
   if (seasons.length > 1) main.append(tabs);
   main.append(list);
   drawSeason();
+  // Extras de la serie (detrás de cámaras, entrevistas…), si hay.
+  if (show.extras && show.extras.length) main.append(extrasSection(show.extras));
 }
 
 function nextEpisode(eps) {
@@ -2128,6 +2146,7 @@ function renderProfile(main) {
   main.append(form);
   renderEmailForm(main, me);
   renderFriends(main);
+  if (!state.publicMode) renderTvApprove(main);
   renderVideoPrefs(main);
   main.append(el('h2', { class: 'row-title' }, 'Música'));
   const level = el('input', { type: 'checkbox', checked: levelOn() });
@@ -3417,8 +3436,7 @@ function setSource(it, start) {
     if (start) m.addEventListener('loadedmetadata', () => { m.currentTime = start; }, { once: true });
   }
   (it.subtitles || []).forEach((s, i) => {
-    m.append(el('track', { kind: 'subtitles', label: s.label, srclang: s.lang || 'und',
-      src: `/api/subs/${it.id}/${i}${seekOffset ? `?offset=${Math.floor(seekOffset)}` : ''}` }));
+    m.append(el('track', { kind: 'subtitles', label: s.label, srclang: s.lang || 'und', src: subtitleSrc(it, i) }));
   });
   if (it.kind === 'video') pickSubtitles(it);
   fillQualityMenu(it);
@@ -3426,6 +3444,8 @@ function setSource(it, start) {
 }
 
 async function playItem(it, queue) {
+  // Varias versiones (4K, 1080p, doblada): la que la persona eligió la última vez para ese título (fichas.js).
+  if (it && it.kind === 'video') it = preferredVersion(it);
   // Para Explorar (lo más escuchado) y para Escuchadas recientemente en la radio.
   if (it.kind === 'audio') { fetch(`/api/played/${it.id}`, { method: 'POST' }).catch(() => {}); markHeard(it.id); }
   if (it.kind === 'radio') fetch('/api/me/radio/played', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id }) }).catch(() => {});
@@ -3537,7 +3557,9 @@ function saveProgress(force) {
   lastSaved = t;
   const duration = totalDuration();
   const finished = duration > 0 && t > duration - Math.max(30, duration * 0.05);
-  state.progress[it.id] = finished ? { t: 0, duration, finished: true, updatedAt: Date.now() } : { t, duration, updatedAt: Date.now() };
+  const entry = finished ? { t: 0, duration, finished: true, updatedAt: Date.now() } : { t, duration, updatedAt: Date.now() };
+  // Las versiones de un mismo título comparten el progreso.
+  for (const id of versionIds(it)) state.progress[id] = entry;
   fetch(`/api/progress/${it.id}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t, duration }), keepalive: true,
   }).catch(() => {});
