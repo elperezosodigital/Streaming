@@ -20,13 +20,13 @@ extension View {
             .navigationDestination(for: PlaylistRef.self) { PlaylistView(id: $0.id) }
             .navigationDestination(for: Api.Mix.self) { MixView(mix: $0) }
             .navigationDestination(for: MusicList.self) { list in
-                let mine = AppModel.shared.myLibrary
+                let lib = AppModel.shared.listLibrary
                 switch list {
                 case .playlists: PlaylistsView()
                 case .artists: ArtistsView()
-                case .albums: AlbumsView(title: "Álbumes", albums: mine.albums, allAlbums: AppModel.shared.library.albums, root: false, mine: true)
+                case .albums: AlbumsView(title: "Álbumes", albums: lib.albums, root: false, scoped: true)
                 case .songs: SongsView()
-                case .atmos: AlbumsView(title: "Dolby Atmos", albums: mine.atmosAlbums, allAlbums: AppModel.shared.library.atmosAlbums, root: false, mine: true)
+                case .atmos: AlbumsView(title: "Dolby Atmos", albums: lib.atmosAlbums, root: false, scoped: true)
                 case .downloaded: DownloadedSongsView()
                 }
             }

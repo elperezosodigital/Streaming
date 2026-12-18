@@ -41,6 +41,14 @@ final class AppModel {
     var mySongs: Set<String> = [] { didSet { myLibrary = library.filtered { mySongs.contains($0.id) } } }
     /// La biblioteca de música de este usuario: Artistas, Álbumes y Canciones muestran solo esto.
     private(set) var myLibrary: Library = .empty
+    /// Artistas, Álbumes, Canciones y Dolby Atmos: toda la música del servidor (true, lo normal) o solo «Mi biblioteca».
+    /// Pedido de Hernan (2026-12-18): esas listas deben desglosar toda su música; el selector de arriba deja ver
+    /// solo lo agregado. Se recuerda en el aparato.
+    var musicListsAll: Bool = UserDefaults.standard.object(forKey: "musicListsAll") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(musicListsAll, forKey: "musicListsAll") }
+    }
+    /// La biblioteca que muestran Artistas, Álbumes, Canciones y Dolby Atmos según el selector.
+    var listLibrary: Library { musicListsAll ? library : myLibrary }
     /// Playlists de este usuario (la que se tocó de último va primero).
     var playlists: [Playlist] = [] { didSet { if playlists != oldValue { Recientes.publishFavorites() } } }
     /// Playlists que otras personas de la casa compartieron (cualquiera les agrega canciones).

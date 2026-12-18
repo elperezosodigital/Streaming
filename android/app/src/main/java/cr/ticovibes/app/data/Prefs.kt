@@ -200,6 +200,12 @@ class Prefs(context: Context) {
         get() = sp.getString("theme_$userId", "") ?: ""
         set(v) = sp.edit().putString("theme_$userId", v).apply()
 
+    /** Artistas, Álbumes, Canciones y Dolby Atmos: toda la música del servidor (true) o solo «Mi biblioteca».
+     *  Pedido de Hernan (2026-12-18), igual que en el iPhone. */
+    var musicListsAll: Boolean
+        get() = sp.getBoolean("musicListsAll", true)
+        set(v) = sp.edit().putBoolean("musicListsAll", v).apply()
+
     /** Descargas inteligentes (como Netflix): al terminar un episodio descargado se borra y baja el siguiente. */
     var smartDownloads: Boolean
         get() = sp.getBoolean("smartDownloads", true)
