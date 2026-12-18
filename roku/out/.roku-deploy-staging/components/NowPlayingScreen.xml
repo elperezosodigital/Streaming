@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="NowPlayingScreen" extends="Group">
+    <interface>
+        <field id="audio" type="node" onChange="onAudio" />
+        <field id="action" type="assocarray" alwaysNotify="true" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/util.brs" />
+    <script type="text/brightscript" uri="NowPlayingScreen.brs" />
+    <script type="text/brightscript" uri="pkg:/source/bslib.brs" />
+    <children>
+        <Rectangle width="1920" height="1080" color="0x0B0D12FF" />
+        <Poster id="blur" width="1920" height="1080" loadDisplayMode="scaleToZoom" loadWidth="64" loadHeight="64" opacity="0.35" />
+        <Rectangle width="640" height="640" translation="[200, 220]" color="0x1C2130FF" />
+        <Poster id="cover" width="640" height="640" translation="[200, 220]" loadWidth="640" loadHeight="640" loadDisplayMode="scaleToZoom" />
+        <TvLabel id="title" width="900" translation="[920, 380]" color="0xFFFFFFFF" maxLines="2" wrap="true" size="56" bold="true" />
+        <TvLabel id="artist" width="900" translation="[920, 530]" color="0xD0D4DEFF" maxLines="1" size="34" />
+        <TvLabel id="album" width="900" translation="[920, 580]" color="0x8E93A3FF" maxLines="1" size="28" />
+        <Rectangle width="800" height="8" translation="[920, 690]" color="0x3A4050FF" />
+        <Rectangle id="bar" width="0" height="8" translation="[920, 690]" color="0xCE1126FF" />
+        <TvLabel id="time" width="800" translation="[920, 712]" color="0x8E93A3FF" size="24" />
+        <TvLabel id="state" width="800" translation="[920, 780]" color="0xB8BCC8FF" size="26" />
+        <TvLabel width="1720" translation="[100, 980]" color="0x6E7383FF" horizAlign="center" text="OK o ▶❚❚ pausa  ·  ◀◀ anterior  ·  ▶▶ siguiente  ·  ◀ ▶ adelantar 15 s" size="24" />
+    </children>
+</component>

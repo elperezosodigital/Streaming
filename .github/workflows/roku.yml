@@ -1,0 +1,32 @@
+name: App Roku (TicoVibes)
+
+on:
+  push:
+    paths:
+      - "roku/**"
+      - ".github/workflows/roku.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: roku
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # El compilador de BrighterScript revisa la sintaxis y los nombres de todo el canal.
+      - name: Revisar el código
+        run: npx --yes brighterscript@0 --rootDir . --createPackage false
+      # Número de compilación = número de corrida, para que cada paquete sea distinto.
+      - name: Armar el paquete (.zip)
+        run: |
+          sed -i "s/^build_version=.*/build_version=${GITHUB_RUN_NUMBER}/" manifest
+          zip -qr ../TicoVibes-roku.zip manifest source components images
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TicoVibes-roku
+          path: TicoVibes-roku.zip

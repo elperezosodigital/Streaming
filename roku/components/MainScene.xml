@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="MainScene" extends="Scene">
+  <interface>
+    <field id="exitApp" type="boolean" />
+    <field id="launchArgs" type="assocarray" onChange="onLaunchArgs" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/util.brs" />
+  <script type="text/brightscript" uri="MainScene.brs" />
+  <children>
+    <Rectangle width="1920" height="1080" color="0x0B0D12FF" />
+    <Group id="screens" />
+    <Group id="loading" visible="false">
+      <Rectangle width="1920" height="1080" color="0x0B0D12FF" />
+      <Poster uri="pkg:/images/logo_big.png" width="360" height="360" translation="[780, 240]" />
+      <TvLabel id="loadingText" width="1920" translation="[0, 660]" horizAlign="center" color="0xD0D4DEFF" wrap="true" size="32" />
+      <BusySpinner id="spinner" translation="[920, 760]" />
+    </Group>
+    <Audio id="audio" />
+  </children>
+</component>

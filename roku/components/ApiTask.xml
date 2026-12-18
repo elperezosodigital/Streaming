@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Pedidos HTTP fuera del hilo de la pantalla (roUrlTransfer solo funciona en tareas). -->
+<component name="ApiTask" extends="Task">
+  <interface>
+    <!-- { url, method ("GET" por defecto), body (objeto, se manda como JSON), token, timeout (ms) }
+         o { mode: "route", urls: [...] } para quedarse con la primera dirección que conteste. -->
+    <field id="request" type="assocarray" />
+    <!-- { code, json, error } o, en modo route, { url } -->
+    <field id="response" type="assocarray" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/util.brs" />
+  <script type="text/brightscript" uri="pkg:/components/http.brs" />
+  <script type="text/brightscript" uri="ApiTask.brs" />
+</component>

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Entrar: dirección del servidor, correo y PIN (como en el resto de las apps). -->
+<component name="LoginScreen" extends="Group">
+  <interface>
+    <field id="server" type="string" onChange="paint" />
+    <field id="message" type="string" onChange="onMessage" />
+    <!-- { type: "loggedIn", base, token, user, setup } -->
+    <field id="action" type="assocarray" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/util.brs" />
+  <script type="text/brightscript" uri="LoginScreen.brs" />
+  <children>
+    <Rectangle width="1920" height="1080" color="0x0B0D12FF" />
+    <Poster uri="pkg:/images/login_bg.jpg" width="1920" height="1080" loadDisplayMode="scaleToZoom" opacity="0.35" />
+    <Poster uri="pkg:/images/logo_big.png" width="360" height="360" translation="[780, 70]" />
+    <TvLabel width="1920" translation="[0, 450]" horizAlign="center" color="0xFFFFFFFF" text="Entra a TicoVibes" size="48" bold="true" />
+    <LabelList id="fields" translation="[560, 540]" itemSize="[800, 76]" itemSpacing="[0, 12]" numRows="4"
+      color="0xE8EAF0FF" focusedColor="0x0B0D12FF" focusBitmapUri="pkg:/images/button_focus.9.png" />
+    <TvLabel id="msg" width="1400" translation="[260, 920]" horizAlign="center" color="0xF2C94CFF" wrap="true" maxLines="3" size="28" />
+    <TvLabel width="1920" translation="[0, 1020]" horizAlign="center" color="0x6E7383FF" text="Desarrollado por El Perezoso Digital" size="22" />
+  </children>
+</component>
