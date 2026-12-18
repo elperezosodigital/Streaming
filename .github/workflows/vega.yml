@@ -71,34 +71,6 @@ jobs:
           name: TicoVibes-vega
           path: vpkg/
 
-      # Prueba de humo en el Vega Virtual Device: abre la app y saca una foto de la pantalla.
-      - name: Probar en el dispositivo virtual
-        if: github.event_name != 'push'
-        continue-on-error: true
-        timeout-minutes: 20
-        working-directory: .
-        run: |
-          sudo apt-get install -y -qq xvfb imagemagick >/dev/null
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          ls -la /dev/kvm || true
-          vega sdk list-installed || true
-          vega virtual-device status || true
-          export DISPLAY=:99
-          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
-          sleep 2
-          if ! vega virtual-device start --timeout 400; then
-            echo "---- registros del dispositivo virtual"
-            find ~/vega/sdk -path '*vvd*' \( -name '*.log' -o -name '*.txt' \) -newer /tmp/get_vvm.sh 2>/dev/null | head -20 | while read f; do echo "== $f"; tail -40 "$f"; done
-            find ~/vega/sdk -maxdepth 5 -path '*logs*' -type f -newer /tmp/get_vvm.sh | head -10 | while read f; do echo "== $f"; tail -40 "$f"; done
-          fi
-          vega device list
-          vega run-app vpkg/vega_x86_64.vpkg cr.ticovibes.app.main -d VirtualDevice || true
-          sleep 40
-          import -window root -resize 50% /tmp/vvd.png
-          echo "FOTO-INICIO"; base64 -w0 /tmp/vvd.png; echo; echo "FOTO-FIN"
-          vega exec vda shell loggingctl log --dump 2>/dev/null | grep -i "ticovibes\|webview" | tail -40 || true
-
       # En main: deja el .vpkg (el de Fire TV es armv7) en una Release para subirlo a la tienda de Amazon.
       # --latest=false: la «última» Release la usa el servidor para bajar el APK de Android.
       - name: Publicar versión (GitHub Release)
