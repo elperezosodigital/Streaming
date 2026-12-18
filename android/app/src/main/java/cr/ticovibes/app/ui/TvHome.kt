@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -773,12 +774,15 @@ private fun TvMusic(musicLib: @Composable () -> Unit, library: Library?, videoLi
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
         Row(Modifier.padding(bottom = 4.dp)) {
             // La radio se mudó a «En vivo» en la barra de arriba (junto con la TV).
-            listOf("Escuchar ahora", "Mi biblioteca").forEachIndexed { i, l -> UnderlineTab(l, sec == i) { sec = i } }
+            // La tele es la pantalla ideal para Adivina la canción en grupo y para controlar los grupos de varios cuartos.
+            listOf("Escuchar ahora", "Mi biblioteca", "Adivina la canción", "Mis aparatos").forEachIndexed { i, l -> UnderlineTab(l, sec == i) { sec = i } }
         }
         Box(Modifier.fillMaxSize()) {
             when {
                 library == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 sec == 1 -> musicLib()
+                sec == 2 -> AdivinaScreen(api)
+                sec == 3 -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Box(Modifier.widthIn(max = 760.dp)) { AparatosPanel() } }
                 else -> ExploreTab(library, videoLib ?: library, api, prefs, nav, cr.ticovibes.app.MyMusic.songs, musicOnly = true)
             }
         }

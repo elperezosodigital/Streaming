@@ -856,3 +856,44 @@ code.secret { font-size: 15px; letter-spacing: 1px; }
 .reaction-pop small { font-size: 12px; color: var(--muted); }
 @keyframes reaction-up { from { transform: translateY(0); opacity: 1; } to { transform: translateY(-320px); opacity: 0; } }
 @media (max-width: 760px) { .fiesta-host { grid-template-columns: 1fr; } .fiesta-qr { max-width: 320px; } }
+/* ---------- Mis aparatos, grupos, letra palabra por palabra y Adivina la canción (musica-extra.js) ---------- */
+#aparatos-toggle { background: none; border: 1px solid var(--line); border-radius: 6px; color: inherit; padding: 6px 9px; cursor: pointer; font: inherit; }
+#ap-bar { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 5; display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+body.has-mini #ap-bar { bottom: 96px; }
+#ap-bar .ap-bar-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#ap-bar .ap-bar-text span { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-dialog { width: min(640px, 94vw); }
+.ap-list, .ap-groups { display: grid; gap: 10px; margin: 8px 0 16px; }
+.ap-dev { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--panel); }
+.ap-dev.me { border-color: var(--accent); }
+.ap-dev-head { display: flex; align-items: center; gap: 8px; }
+.ap-dev .toolbar { margin-top: 8px; flex-wrap: wrap; }
+.ap-vol { display: inline-flex; align-items: center; gap: 6px; }
+.ap-queue { display: grid; gap: 4px; margin-top: 8px; max-height: 220px; overflow: auto; }
+.ap-q { text-align: left; background: var(--panel2); }
+.ap-q.on { border-color: var(--accent); }
+.ap-new { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+.lyr-panel { position: fixed; right: 16px; top: 80px; bottom: 110px; width: min(420px, 92vw); z-index: 6; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+.lyr-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.lyr-head .lyr-src { flex: 1; font-size: .8em; }
+.lyr-body { overflow: auto; padding: 16px; display: grid; gap: 12px; }
+.lyr-line { font-size: 1.25em; line-height: 1.35; color: var(--muted); cursor: pointer; opacity: .65; transition: opacity .2s; }
+.lyr-line.on { opacity: 1; color: var(--text); font-weight: 600; }
+.lyr-line.on .lyr-w { color: var(--muted); }
+.lyr-line.on .lyr-w.sung { color: var(--text); }
+.lyr-line.on .lyr-w.now { color: var(--accent2, var(--accent)); }
+.adv { max-width: 860px; margin: 0 auto; padding: 8px 4px 40px; display: grid; gap: 12px; }
+.adv-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.adv-code { font-size: 1.4em; }
+.adv-code strong { font-size: 1.6em; letter-spacing: .08em; color: var(--accent2, var(--accent)); }
+.adv-round { font-size: 1.2em; color: var(--muted); }
+.adv-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.adv-opt { padding: 18px 14px; font-size: 1.15em; text-align: left; border-radius: 6px; }
+.adv-opt.mine { outline: 2px solid var(--accent); }
+.adv-opt.right { background: #1f7a3a; color: #fff; }
+.adv-opt.wrong { background: #7a1f2a; color: #fff; }
+.adv-song { display: flex; gap: 14px; align-items: center; }
+.adv-song img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; }
+.adv-scores { margin: 0; padding-left: 22px; display: grid; gap: 4px; font-size: 1.1em; }
+.adv-ok { color: #4cd07d; }
+.adv-bad { color: #ff7a85; }

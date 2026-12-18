@@ -506,9 +506,111 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun played(id: String) { runCatching { request("/api/played/$id", "POST") } }
 
     /** Autoplay: canciones parecidas a las últimas que sonaron (`seeds`, la más reciente primero). */
-    suspend fun autoplay(seeds: List<String>, exclude: List<String>): List<String> =
-        getJson("/api/me/autoplay?seed=${seeds.take(5).joinToString(",")}&exclude=${exclude.takeLast(300).joinToString(",")}")
+    /** [dj]: modo DJ: el servidor las ordena por tono y tempo compatibles (rueda Camelot). */
+    suspend fun autoplay(seeds: List<String>, exclude: List<String>, dj: Boolean = false): List<String> =
+        getJson("/api/me/autoplay?seed=${seeds.take(5).joinToString(",")}&exclude=${exclude.takeLast(300).joinToString(",")}" + if (dj) "&dj=1" else "")
             .optJSONArray("songs").strings()
+
+    // ---------- Mis aparatos (como Spotify Connect) y grupos de varios cuartos ----------
+
+    data class DeviceState(val id: String?, val title: String, val artist: String, val position: Double, val duration: Double,
+                           val playing: Boolean, val volume: Double?, val queue: List<String>, val index: Int, val group: String?)
+    data class Aparato(val id: String, val name: String, val kind: String, val me: Boolean, val live: Boolean, val delayMs: Int, val state: DeviceState?)
+    data class GroupMember(val id: String, val name: String, val online: Boolean, val delayMs: Int)
+    data class Grupo(val id: String, val name: String, val version: Int, val queue: List<String>, val index: Int, val current: String?,
+                     val playing: Boolean, val anchorPos: Double, val anchorAt: Double, val members: List<GroupMember>)
+
+    fun grupo(o: JSONObject): Grupo {
+        val a = o.optJSONObject("anchor")
+        val m = o.optJSONArray("members") ?: JSONArray()
+        return Grupo(o.optString("id"), o.optString("name"), o.optInt("version"), o.optJSONArray("queue").strings(), o.optInt("index"),
+            o.str("current"), o.optBoolean("playing"), a?.optDouble("pos", 0.0) ?: 0.0, a?.optDouble("at", 0.0) ?: 0.0,
+            (0 until m.length()).map { i -> m.getJSONObject(i).let { x -> GroupMember(x.optString("id"), x.optString("name"), x.optBoolean("online"), x.optInt("delayMs")) } })
+    }
+    data class AparatosList(val devices: List<Aparato>, val groups: List<Grupo>)
+
+    private fun aparato(o: JSONObject): Aparato {
+        val s = o.optJSONObject("state")
+        val st = s?.let {
+            DeviceState(it.str("id"), it.optString("title"), it.optString("artist"), it.optDouble("position", 0.0), it.optDouble("duration", 0.0),
+                it.optBoolean("playing"), if (it.isNull("volume")) null else it.optDouble("volume"), it.optJSONArray("queue").strings(), it.optInt("index"), it.str("group"))
+        }
+        return Aparato(o.optString("id"), o.optString("name"), o.optString("kind"), o.optBoolean("me"), o.optBoolean("live"), o.optInt("delayMs"), st)
+    }
+
+    suspend fun aparatos(me: String): AparatosList {
+        val o = getJson("/api/aparatos?yo=$me")
+        val d = o.optJSONArray("devices") ?: JSONArray()
+        val g = o.optJSONArray("groups") ?: JSONArray()
+        return AparatosList((0 until d.length()).map { aparato(d.getJSONObject(it)) }, (0 until g.length()).map { grupo(g.getJSONObject(it)) })
+    }
+    /** Reporte de este aparato; contesta {orders, delayMs}. */
+    suspend fun reportDevice(body: JSONObject): JSONObject = JSONObject(request("/api/aparatos/estado", "POST", body))
+    suspend fun deviceCommand(id: String, body: JSONObject) { request("/api/aparatos/$id/orden", "POST", body) }
+    suspend fun transfer(from: String, to: String) { request("/api/aparatos/pasar", "POST", JSONObject().put("from", from).put("to", to)) }
+    suspend fun setDelay(id: String, ms: Int) { request("/api/aparatos/$id/retraso", "PUT", JSONObject().put("ms", ms)) }
+    suspend fun createGroup(name: String, members: List<String>): Grupo =
+        grupo(JSONObject(request("/api/grupos", "POST", JSONObject().put("name", name).put("members", JSONArray(members)))))
+    suspend fun deleteGroup(id: String) { request("/api/grupos/$id", "DELETE") }
+    suspend fun groupCommand(id: String, body: JSONObject): Grupo = grupo(JSONObject(request("/api/grupos/$id/orden", "POST", body)))
+
+    /** Diferencia con el reloj del server (ms) y la ida y vuelta (ms), para el reloj común de los grupos. */
+    suspend fun serverClock(): Pair<Double, Double>? = runCatching {
+        val t0 = System.currentTimeMillis().toDouble()
+        val t = getJson("/api/hora").getDouble("t")
+        val t1 = System.currentTimeMillis().toDouble()
+        (t - (t0 + t1) / 2) to (t1 - t0)
+    }.getOrNull()
+
+    /** Conexión en vivo para recibir órdenes (la misma de Siri y Alexa), con el id de este aparato. */
+    fun eventsUrl(aparato: String, name: String, kind: String, voiceName: String?): String = buildString {
+        append("$baseUrl/api/remote/events?aparato=").append(java.net.URLEncoder.encode(aparato, "UTF-8"))
+        append("&nombre=").append(java.net.URLEncoder.encode(name, "UTF-8"))
+        append("&tipo=").append(kind)
+        if (!voiceName.isNullOrBlank()) append("&device=").append(java.net.URLEncoder.encode(voiceName, "UTF-8"))
+    }
+
+    // ---------- Adivina la canción ----------
+
+    data class AdivinaAnswer(val choice: Int, val points: Int, val ok: Boolean)
+    data class AdivinaPlayer(val userId: String, val name: String, val score: Int, val answered: Boolean, val last: AdivinaAnswer?)
+    data class Adivina(val code: String, val mode: String, val isHost: Boolean, val version: Int, val ended: Boolean, val phase: String,
+                       val round: Int, val rounds: Int, val leftMs: Long, val options: List<String>, val correct: Int?, val song: String?,
+                       val clip: String?, val mine: AdivinaAnswer?, val joined: Boolean, val players: List<AdivinaPlayer>)
+
+    private fun advAnswer(o: JSONObject?) = o?.let { AdivinaAnswer(it.optInt("choice"), it.optInt("points"), it.optBoolean("ok")) }
+    private fun adivina(o: JSONObject): Adivina {
+        val ps = o.optJSONArray("players") ?: JSONArray()
+        return Adivina(o.optString("code"), o.optString("mode"), o.optBoolean("isHost"), o.optInt("version"), o.optBoolean("ended"),
+            o.optString("phase"), o.optInt("round", -1), o.optInt("rounds"), o.optLong("leftMs"), o.optJSONArray("options").strings(),
+            if (o.isNull("correct") || !o.has("correct")) null else o.optInt("correct"), o.str("song"), o.str("clip"),
+            advAnswer(o.optJSONObject("mine")), o.optBoolean("joined"),
+            (0 until ps.length()).map { i -> ps.getJSONObject(i).let { p -> AdivinaPlayer(p.optString("userId"), p.optString("name"), p.optInt("score"), p.optBoolean("answered"), advAnswer(p.optJSONObject("last"))) } })
+    }
+    suspend fun adivinaCreate(mode: String, rounds: Int, from: String, plays: Boolean): Adivina =
+        adivina(JSONObject(request("/api/adivina", "POST", JSONObject().put("modo", mode).put("rondas", rounds).put("de", from).put("juega", plays))))
+    /** Con [version]: espera hasta 25 s a que cambie algo. */
+    suspend fun adivina(code: String, version: Int? = null): Adivina = adivina(getJson("/api/adivina/$code" + (version?.let { "?v=$it" } ?: "")))
+    suspend fun adivinaAction(code: String, action: String, body: JSONObject = JSONObject()): Adivina =
+        adivina(JSONObject(request("/api/adivina/$code/$action", "POST", body)))
+    suspend fun adivinaLeave(code: String) { runCatching { request("/api/adivina/$code/salir", "POST", JSONObject()) } }
+    fun adivinaClipUrl(path: String) = withToken(baseUrl + path)
+
+    // ---------- Last.fm y ListenBrainz ----------
+
+    data class ScrobbleStatus(val lastfmAvailable: Boolean, val lastfmConnected: Boolean, val lastfmName: String?, val lastfmWaiting: Boolean,
+                              val lbConnected: Boolean, val lbName: String?, val sent: Int)
+    private fun scrobble(o: JSONObject): ScrobbleStatus {
+        val l = o.optJSONObject("lastfm") ?: JSONObject()
+        val b = o.optJSONObject("listenbrainz") ?: JSONObject()
+        return ScrobbleStatus(l.optBoolean("available"), l.optBoolean("connected"), l.str("name"), l.optBoolean("waiting"),
+            b.optBoolean("connected"), b.str("name"), o.optInt("sent"))
+    }
+    suspend fun scrobble(): ScrobbleStatus = scrobble(getJson("/api/me/scrobble"))
+    suspend fun lastfmConnect(): String = JSONObject(request("/api/me/scrobble/lastfm/conectar", "POST", JSONObject())).getString("url")
+    suspend fun lastfmDone(): ScrobbleStatus = scrobble(JSONObject(request("/api/me/scrobble/lastfm/listo", "POST", JSONObject())))
+    suspend fun listenbrainzSet(token: String): ScrobbleStatus = scrobble(JSONObject(request("/api/me/scrobble/listenbrainz", "PUT", JSONObject().put("token", token))))
+    suspend fun scrobbleDisconnect(service: String): ScrobbleStatus = scrobble(JSONObject(request("/api/me/scrobble/$service", "DELETE")))
 
     /** Mezclas «Para ti» que arma el servidor (Mezcla diaria, Descubrimiento semanal, En repetición…). */
     data class Mix(val id: String, val kind: String?, val name: String, val subtitle: String?, val songs: List<String>, val cover: List<String>)
@@ -609,7 +711,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     /** Una línea de la letra: t = cuándo empieza (ms); words = tiempo de cada palabra si el .lrc lo trae. */
     data class LyricLine(val t: Long, val text: String, val words: List<Pair<Long, String>>? = null)
-    data class Lyrics(val synced: List<LyricLine>, val plain: String?, val source: String?)
+    /** wordsFrom: de dónde salen los tiempos de cada palabra: archivo (.lrc mejorado), whisper o estimado (por el servidor). */
+    data class Lyrics(val synced: List<LyricLine>, val plain: String?, val source: String?, val wordsFrom: String? = null)
 
     /** Letra de una canción: el .lrc de su carpeta o LRCLIB (lo busca el servidor). null = no tiene. */
     suspend fun lyrics(id: String): Lyrics? {
@@ -622,7 +725,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
             LyricLine(o.optLong("t"), o.optString("text"),
                 w?.let { (0 until it.length()).map { k -> it.getJSONObject(k).let { x -> x.optLong("t") to x.optString("w") } } })
         }
-        return Lyrics(lines, j.str("plain"), j.str("source"))
+        return Lyrics(lines, j.str("plain"), j.str("source"), j.str("wordsFrom"))
     }
 
     // ---------- Karaoke (bajar la voz, como Apple Music Sing) ----------

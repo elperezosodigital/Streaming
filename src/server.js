@@ -76,6 +76,11 @@ const { Musica } = require('./musica');
 const { Traducciones } = require('./traducir');
 const { Fiestas } = require('./fiesta');
 const { createRutasMusica, publicMusicAllowed } = require('./rutas-musica');
+const { Aparatos } = require('./aparatos');
+const { Adivina } = require('./adivina');
+const { Scrobble } = require('./scrobble');
+const { Palabras } = require('./palabras');
+const dj = require('./dj');
 const zlib = require('zlib');
 
 // ---------- Configuración ----------
@@ -215,6 +220,15 @@ const embeddedSubs = new EmbeddedSubs({ dataDir: config.dataDir, meta });
 const acoustid = new AcoustId(config);
 const audioAnalysis = new AudioAnalysis({ dataDir: config.dataDir, acoustid });
 const diskHistory = new DiskHistory(config);
+// Mis aparatos (controlar lo que suena en otro, pasar la música) y grupos que suenan juntos en varios cuartos.
+const aparatos = new Aparatos({ dataDir: config.dataDir });
+// Adivina la canción (solo o en grupo con código).
+const adivina = new Adivina();
+// Enviar lo escuchado a Last.fm y ListenBrainz.
+const scrobble = new Scrobble({ dataDir: config.dataDir });
+// Letras palabra por palabra (estimadas, o con whisper.cpp de madrugada).
+const palabras = new Palabras({ dataDir: config.dataDir, dialogo, karaoke, lyrics });
+palabras.playsOf = (id) => personal.everyone().reduce((n, u) => n + (((u.plays || {})[id] || {}).n || 0), 0);
 {
   const admin = users.list().find((u) => u.admin);
   if (admin) meta.migrateProgress(admin.id);
@@ -252,6 +266,7 @@ library.onScanned = (lib) => {
       try { boletin.observe(lib); } catch (err) { console.error('[boletín]', err); }
       // Series: dónde está la intro y los créditos. Videos: subtítulos internos y miniaturas al adelantar.
       marcas.start(lib); embeddedSubs.start(lib); trickplay.start(lib);
+      palabras.start(lib); // letras palabra por palabra con whisper.cpp (de madrugada, si está instalado)
     });
 };
 // El análisis espera mientras se convierte video (ver, preparar versiones livianas o descargas).
@@ -269,7 +284,7 @@ fondo.busy = () => {
   if (Date.now() - activity.videoLast < 90000) return 'alguien está viendo video';
   return null;
 };
-audioAnalysis.fondo = marcas.fondo = trickplay.fondo = embeddedSubs.fondo = revision.fondo = fondo;
+audioAnalysis.fondo = marcas.fondo = trickplay.fondo = embeddedSubs.fondo = revision.fondo = palabras.fondo = fondo;
 revision.hasFfmpeg = () => ffmpegAvailable;
 // Señales para la casa: el panel «Ahora mismo» dice cuándo empieza y termina cada reproducción.
 function playInfo(s) {
@@ -1102,6 +1117,12 @@ function publicAllowed(req, p) {
   if (p === '/api/me/resumen') return m === 'GET'; // Tu año en TicoVibes (por internet, solo la música)
   if (p === '/api/me/mixes' || p === '/api/me/autoplay') return m === 'GET'; // mezclas «Para ti» y autoplay (solo música)
   if (p === '/api/jam' || /^\/api\/jam\/\d{4}(\/(join|leave|state|add))?$/.test(p)) return true; // Escuchar juntos
+  // Mis aparatos, grupos de varios cuartos y la hora del server (solo música).
+  if (p === '/api/hora' || p === '/api/aparatos' || p === '/api/aparatos/estado' || p === '/api/aparatos/pasar' || /^\/api\/aparatos\/[A-Za-z0-9_-]{6,40}\/(orden|retraso)$/.test(p)) return true;
+  if (p === '/api/grupos' || /^\/api\/grupos\/[a-f0-9]{10}(\/orden)?$/.test(p)) return true;
+  // Adivina la canción (solo música) y Last.fm / ListenBrainz de cada persona.
+  if (p === '/api/adivina' || /^\/api\/adivina\/\d{4}(\/(unirse|empezar|responder|siguiente|salir|fragmento\/\d{1,2}))?$/.test(p)) return true;
+  if (p === '/api/me/scrobble' || /^\/api\/me\/scrobble\/(lastfm|listenbrainz|lastfm\/conectar|lastfm\/listo)$/.test(p)) return true;
   const played = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
   if (played) { const it = library.items.get(played[1]); return !!it && it.kind === 'audio'; }
   // Traducción y pronunciación de la letra; calificar una canción (para las playlists inteligentes).
@@ -1671,7 +1692,31 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
 
   // Reproductores (web, Fire TV, Android) escuchan aquí las órdenes de Siri y Alexa.
-  if (p === '/api/remote/events' && req.method === 'GET') return voice.events(req, res, url, user);
+  // Con ?aparato=<id> también recibe las órdenes de «Mis aparatos» (otro celular, la compu) y de los grupos.
+  // Sin ?device (sin nombre para Siri) el aparato no aparece en la lista de Siri y Alexa.
+  if (p === '/api/remote/events' && req.method === 'GET') {
+    const ap = url.searchParams.get('aparato');
+    const opts = { name: url.searchParams.get('nombre') || url.searchParams.get('device') || '', kind: url.searchParams.get('tipo') || '' };
+    if (ap && !url.searchParams.get('device')) { if (aparatos.attach(user, ap, res, req, { ...opts, own: true })) return; }
+    voice.events(req, res, url, user);
+    if (ap) aparatos.attach(user, ap, res, req, opts);
+    return;
+  }
+  if (await aparatos.route(req, res, url, user, { sendJSON, readBody })) return;
+  if (await scrobble.route(req, res, url, user, { sendJSON, readBody })) return;
+  if (await adivina.route(req, res, url, user, {
+    sendJSON, readBody,
+    itemOf: (id) => library.items.get(id),
+    // La música de la familia (toda la de la casa) o solo la de su biblioteca. Los perfiles infantiles, lo que les toca.
+    songsFor: (u, de) => {
+      let songs = [...library.items.values()].filter((i) => i.kind === 'audio');
+      if (de === 'mia') { const mine = new Set(personal.of(u.id).songs || []); const only = songs.filter((i) => mine.has(i.id)); if (only.length >= 4) songs = only; }
+      const age = ninos.kidAge(u);
+      return age ? songs.filter((i) => ninos.allowedItem(i, (id) => library.shows.get(id), age)) : songs;
+    },
+    sendClip: (item, start, seconds, rq, rs) => sendClip(item, start, seconds, rq, rs),
+  })) return;
+  if (p === '/api/admin/letras' && req.method === 'GET') return sendJSON(res, 200, palabras.info());
 
   if (p === '/api/library' && req.method === 'GET') {
     const all = withFamilyRatings(library.toJSON(), user);
@@ -2217,7 +2262,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (m && req.method === 'GET') {
     const item = library.items.get(m[1]);
     if (!item || item.kind !== 'audio') return sendJSON(res, 404, { error: 'No existe' });
-    const l = await lyrics.get(item).catch(() => null);
+    const l = palabras.enhance(item, await lyrics.get(item).catch(() => null));
     // canTranslate: si hay un traductor configurado (para mostrar el botón «Traducir»).
     const canTranslate = online.lyricsTranslator !== 'off';
     return sendJSON(res, 200, l ? { found: true, ...l, canTranslate } : { found: false, synced: [], plain: null, canTranslate });
@@ -2305,6 +2350,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     escuchas.seed(user.id, personal.of(user.id).plays, library.items); // lo de antes, una sola vez y antes de sumar esta
     personal.played(user.id, m[1]);
     if (item.kind === 'audio') escuchas.song(user.id, item, { seconds: body && body.seconds });
+    if (item.kind === 'audio') scrobble.started(user.id, item); // Last.fm / ListenBrainz, si la persona los conectó
     return sendJSON(res, 200, { ok: true });
   }
   // Tu año en TicoVibes: el resumen de lo que escuchó (y vio, si está en casa) en un año.
@@ -2401,7 +2447,16 @@ async function handle(req, res, { publicMode = false } = {}) {
     const snoozed = musica.snoozed(user.id);
     const audio = [...library.items.values()].filter((i) => i.kind === 'audio' && !snoozed.has(i.id) && permisos.canSeeItem(i, libsOk));
     const size = Math.min(50, Math.max(1, Number(url.searchParams.get('size')) || 25));
-    return sendJSON(res, 200, { songs: mixes.autoplay({ seeds: ids('seed', 5), exclude: ids('exclude', 300), audio, mine: personal.of(user.id), size }) });
+    let songs = mixes.autoplay({ seeds: ids('seed', 5), exclude: ids('exclude', 300), audio, mine: personal.of(user.id), size });
+    // Modo DJ: en orden de tono y tempo compatibles, con el cruce de cada paso (segundos y dónde empieza).
+    if (url.searchParams.get('dj') === '1') {
+      const from = library.items.get(ids('seed', 1)[0]);
+      const items = dj.djOrder(from, songs.map((id) => library.items.get(id)).filter(Boolean));
+      songs = items.map((i) => i.id);
+      const mix = [from, ...items].slice(0, -1).map((a, i) => ({ from: a ? a.id : null, to: items[i].id, ...dj.transition(a, items[i]) }));
+      return sendJSON(res, 200, { songs, mix });
+    }
+    return sendJSON(res, 200, { songs });
   }
   if (p === '/api/explore' && req.method === 'GET') {
     let items = [...library.items.values()].filter((i) => Library.isMain(i) && permisos.canSeeItem(i, libsOk));
@@ -2846,6 +2901,20 @@ function publicItem(it) {
   for (const [k, v] of Object.entries(it)) if (!['file', 'dir', 'imageFile', 'subFiles', 'trailerFile', 'backdropFile', 'tmdbRecs', 'onlineImage'].includes(k)) out[k] = v;
   return out;
 }
+// Pedacito de una canción en MP3 (Adivina la canción): sin el nombre del archivo ni el id, para no soplar la respuesta.
+function sendClip(item, start, seconds, req, res) {
+  if (!ffmpegAvailable) return sendJSON(res, 503, { error: 'Falta ffmpeg en el server' });
+  res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
+  if (req.method === 'HEAD') return res.end();
+  const fadeOut = Math.max(0, seconds - 0.8);
+  const child = require('child_process').spawn(process.env.FFMPEG_PATH || 'ffmpeg', ['-hide_banner', '-loglevel', 'error',
+    '-ss', String(start), '-t', String(seconds), '-i', item.file, '-vn', '-ac', '2',
+    '-af', `afade=t=in:d=0.4,afade=t=out:st=${fadeOut}:d=0.8`, '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', 'pipe:1'],
+  { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  child.stdout.pipe(res);
+  child.on('error', () => res.end());
+  res.on('close', () => child.kill('SIGKILL'));
+}
 
 async function streamItem(item, req, res, url) {
   // ?q=1080|720|480 pide una versión más liviana, convertida al vuelo.
@@ -3026,6 +3095,7 @@ async function main() {
   setInterval(revisarDiscos, 3600 * 1000).unref();
   androidUpdates.start(); // App de Android: revisa GitHub cada minuto y baja la versión nueva
   respaldo.start(); // respaldo de la configuración una vez al día (3 a. m. por defecto)
+  if ((scrobble.store.get('queue') || []).length) scrobble.scheduleRetry(60000); // Last.fm: lo que quedó sin enviar
   charts.start(); // Top 100: revisa una vez al día, después de las 6 a. m. (hora de Costa Rica)
   boletin.start(() => ({ library, users: users.list(), url: resetBase() })); // correo semanal con lo nuevo (domingos)
   revision.start(() => library); // revisión de archivos dañados, de madrugada

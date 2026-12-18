@@ -64,13 +64,19 @@ struct MediaItem: Codable, Identifiable, Hashable {
     /// Volumen parejo (EBU R128): cuánto bajar esta canción y todo su álbum, en dB (lo mide el servidor).
     var gainDb: Double? = nil
     var albumGainDb: Double? = nil
+    /// Música: tempo, tono (rueda Camelot, p. ej. «8A») y el segundo donde baja el volumen al final
+    /// (lo mide el servidor al analizar). Para el modo DJ.
+    var bpm: Double? = nil
+    var camelot: String? = nil
+    var fadeAt: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
              season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
              audioCodec, channels, atmos, size, intro, credits, audioTracks, age, trailerKey, trailerExt, cast, director,
              versions, versionLabel, extras, extraType, badges, familia, collectionId, collectionName, chapters,
-             gainDb, albumGainDb
+             gainDb, albumGainDb,
+             bpm, camelot, fadeAt
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -127,6 +133,9 @@ struct MediaItem: Codable, Identifiable, Hashable {
         collectionId = c.int(.collectionId)
         collectionName = c.lenient(.collectionName)
         chapters = c.lenient(.chapters)
+        bpm = c.number(.bpm)
+        camelot = c.lenient(.camelot)
+        fadeAt = c.number(.fadeAt)
     }
 
     /// Nombre del capítulo en ese segundo (si el archivo trae capítulos con nombre).

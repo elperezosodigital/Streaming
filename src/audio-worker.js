@@ -6,7 +6,7 @@
 const { parentPort } = require('worker_threads');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
-const { Analyzer, fakeVerdict } = require('./audio-dsp');
+const { Analyzer, fakeVerdict, fadeFrom, powerDb } = require('./audio-dsp');
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
@@ -131,8 +131,37 @@ function fmt(s) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-parentPort.on('message', async ({ job, file }) => {
+// Solo el final de la canción (últimos 45 s, mono a 8 kHz): para las ya analizadas antes de que existiera
+// la mezcla tipo DJ. Es rápido: no decodifica la canción entera.
+const TAIL = 45;
+function fadeOnly(file, seconds) {
+  return new Promise((resolve) => {
+    const from = seconds && seconds > TAIL ? seconds - TAIL : 0;
+    const args = ['-hide_banner', '-nostats', '-loglevel', 'error', ...(from ? ['-ss', String(from)] : []), '-i', file,
+      '-vn', '-ac', '1', '-ar', '8000', '-f', 'f32le', 'pipe:1'];
+    const child = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    lowPriority(child);
+    const levels = [];
+    let sum = 0; let n = 0;
+    let rest = Buffer.alloc(0);
+    child.stdout.on('data', (chunk) => {
+      const data = rest.length ? Buffer.concat([rest, chunk]) : chunk;
+      const usable = data.length - (data.length % 4);
+      for (let i = 0; i < usable; i += 4) {
+        const x = data.readFloatLE(i);
+        sum += x * x;
+        if (++n === 8000) { levels.push(powerDb(sum / n)); sum = 0; n = 0; }
+      }
+      rest = Buffer.from(data.subarray(usable));
+    });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 120000);
+    child.on('error', () => { clearTimeout(timer); resolve({ fadeAt: null }); });
+    child.on('close', () => { clearTimeout(timer); resolve({ fadeAt: fadeFrom(levels, { offset: from }) }); });
+  });
+}
+
+parentPort.on('message', async ({ job, file, mode, seconds }) => {
   let result;
-  try { result = await analyze(file); } catch (err) { result = { error: err.message }; }
+  try { result = mode === 'fade' ? await fadeOnly(file, seconds) : await analyze(file); } catch (err) { result = { error: err.message }; }
   parentPort.postMessage({ job, result });
 });

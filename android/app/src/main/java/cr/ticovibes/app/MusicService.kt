@@ -85,6 +85,7 @@ class MusicService : MediaLibraryService() {
         fun player(context: Context): ExoPlayer {
             instance?.let { return it }
             val app = context.applicationContext
+            appCtx = app
             val factory = DefaultHttpDataSource.Factory().setUserAgent("TicoVibes-Android").setAllowCrossProtocolRedirects(true)
             http = factory
             refreshAuth(app)
@@ -106,6 +107,9 @@ class MusicService : MediaLibraryService() {
                     Crossfade.attach(app, p)
                     Widgets.watch(app, p) // widget «Reproduciendo» de la pantalla de inicio
                     Listen.attach(app, p) // podcasts y audiolibros: velocidad, seguir donde quedó y guardar el avance
+                    p.volume = Loudness.factor(app, p.currentMediaItem?.mediaId) // volumen parejo y volumen de TicoVibes (lo puede cambiar otro aparato)
+                    p.addListener(Aparatos.Listener(app)) // grupos de varios cuartos: avisar al terminar la canción
+                    EqOutputs.start(app) // ecualizador por audífono o parlante
                 }
         }
 
@@ -130,6 +134,10 @@ class MusicService : MediaLibraryService() {
         }
 
         fun pause() { instance?.pause() }
+
+        @Volatile private var appCtx: Context? = null
+        /** Volumen de TicoVibes guardado (0 a 1). */
+        fun appVolume(): Float = appCtx?.let { SoundPrefs.volume(it) } ?: 1f
 
         /**
          * Aleatorio "sin fin" de Mi biblioteca (como en el iPhone): al acabarse la fila se mezcla otra tanda

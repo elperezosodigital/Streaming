@@ -209,6 +209,7 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
             // Calificar, posponer o excluir la canción; en libros y podcasts, un marcador con nota.
             if (!radio) NowPlayingMore(player, api, id, listen)
             if (!radio && !listen) JamButton()
+            if (!radio && !listen) AparatosButton()
             if (!radio && !listen && !Device.isTv) CastButton()
             if (!radio && !listen) Box(Modifier.size(48.dp).tvFocusable(CircleShape, grow = 1.12f) { showSound = true }, Alignment.Center) {
                 Icon(Icons.Filled.Tune, "Sonido", Modifier.size(26.dp), tint = CR.Texto2)

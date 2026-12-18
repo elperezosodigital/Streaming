@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
@@ -323,7 +324,9 @@ fun Modifier.clickable0(onClick: () -> Unit): Modifier = this.then(Modifier.tvFo
 /** Barra de abajo con lo que está sonando; tocarla abre "Reproduciendo". */
 @Composable
 fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    if (player == null) return
+    // Suena música en otro aparato mío (y aquí no): «Sonando en <aparato>» (Mis aparatos, como Spotify Connect).
+    val elsewhere = cr.ticovibes.app.Aparatos.playingElsewhere(androidx.compose.ui.platform.LocalContext.current)
+    if (player == null) { elsewhere?.let { SonandoEnBar(it, modifier) }; return }
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(player) { while (true) { tick++; kotlinx.coroutines.delay(1000) } }
     val id = remember(tick) { player.currentMediaItem?.mediaId }
@@ -333,9 +336,11 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
     val atmos = remember(tick) { player.mediaMetadata.extras?.getBoolean("atmos") == true }
     val radio = remember(tick) { player.isRadio() }
     val station = remember(tick) { player.currentMediaItem?.mediaMetadata }
-    if (id == null) return
+    if (id == null) { elsewhere?.let { SonandoEnBar(it, modifier) }; return }
+    Column(modifier) {
+    if (!playing && elsewhere != null) SonandoEnBar(elsewhere)
     Row(
-        modifier.fillMaxWidth().padding(8.dp)
+        Modifier.fillMaxWidth().padding(8.dp)
             .tvFocusable(RoundedCornerShape(8.dp), grow = 1.01f, onClick = onOpen)
             .background(CR.AzulPanel)
             .padding(8.dp),
@@ -357,6 +362,7 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
         Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { player.seekToNext(); tick++ }.padding(8.dp)) {
             Icon(Icons.Filled.SkipNext, "Siguiente", Modifier.size(30.dp))
         }
+    }
     }
 }
 
@@ -636,6 +642,8 @@ val PHONE_MUSIC = listOf(
     Triple("semana", "Mi semana", Icons.Filled.CalendarViewWeek),
     Triple("mes", "Mi mes", Icons.Filled.CalendarMonth),
     Triple("hoy", "Un día como hoy", Icons.Filled.Cake),
+    Triple("adivina", "Adivina la canción", Icons.Filled.Quiz),
+    Triple("aparatos", "Mis aparatos", Icons.Filled.Speaker),
     Triple("pedidos", "Hacer un pedido", Icons.AutoMirrored.Filled.PlaylistAdd),
 )
 
@@ -720,6 +728,8 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
             "pedidos" -> RequestsView(api, isAdmin)
             "podcasts" -> PodcastsSection(api)
             "audiolibros" -> AudiobooksSection(api, isAdmin)
+            "adivina" -> AdivinaScreen(api)
+            "aparatos" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) { AparatosPanel() }
             "playlists" -> PlaylistsList(library, api, nav, onSection)
             "atmos" -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             "descargadas" -> if (songs.isEmpty()) EmptyMusic("Nada descargado todavía", "Toque Descargar en un álbum, una playlist o una canción para escucharla sin internet.")

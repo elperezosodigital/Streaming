@@ -69,6 +69,11 @@ data class MediaItem(
     /** Volumen parejo (EBU R128): cuánto bajar esta canción y todo su álbum, en dB (lo mide el servidor). */
     val gainDb: Double? = null,
     val albumGainDb: Double? = null,
+    /** Música: tempo, tono (rueda Camelot, p. ej. «8A») y el segundo donde baja el volumen al final
+     *  (lo mide el servidor al analizar). Para el modo DJ. */
+    val bpm: Double? = null,
+    val camelot: String? = null,
+    val fadeAt: Double? = null,
 ) {
     val isVideo get() = kind == "video"
     /** La misma clave de álbum que usa la web (para los fijados, que se comparten entre aparatos). */
@@ -94,6 +99,7 @@ data class MediaItem(
         audioLang?.let { put("audioLang", it) }
         put("genres", org.json.JSONArray(genres)); rating?.let { put("rating", it) }
         gainDb?.let { put("gainDb", it) }; albumGainDb?.let { put("albumGainDb", it) }
+        bpm?.let { put("bpm", it) }; camelot?.let { put("camelot", it) }; fadeAt?.let { put("fadeAt", it) }
     }
 
     companion object {
@@ -190,6 +196,9 @@ data class MediaItem(
                 } ?: emptyList(),
                 gainDb = o.optDouble("gainDb").takeIf { !it.isNaN() },
                 albumGainDb = o.optDouble("albumGainDb").takeIf { !it.isNaN() },
+                bpm = o.optDouble("bpm").takeIf { !it.isNaN() && it > 0 },
+                camelot = o.optStringOrNull("camelot"),
+                fadeAt = o.optDouble("fadeAt").takeIf { !it.isNaN() && it > 0 },
             )
         }
     }

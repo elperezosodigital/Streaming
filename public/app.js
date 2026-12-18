@@ -530,7 +530,7 @@ function continueWatching() {
 
 // ---------- Vistas ----------
 // Fuera de casa (dominio público) solo hay música y radio: películas y series no aparecen.
-const PUBLIC_VIEWS = ['musica', 'radio', 'perfil', 'explorar', 'biblioteca', 'resumen'];
+const PUBLIC_VIEWS = ['musica', 'radio', 'perfil', 'explorar', 'biblioteca', 'resumen', 'adivina'];
 const LIBRARY_VIEWS = ['biblioteca', 'peliculas', 'series', 'musica', 'sagas'];
 function route() {
   const [, view = 'explorar', a, b] = location.hash.split('/');
@@ -557,6 +557,7 @@ function render() {
   if (view === 'perfil') renderProfile(main);
   else if (view === 'resumen' && ['semana', 'mes', 'hoy'].includes(arg)) renderPeriodo(main, arg);
   else if (view === 'resumen') renderResumen(main, arg);
+  else if (view === 'adivina' && typeof renderAdivina === 'function') renderAdivina(main, arg); // musica-extra.js
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'estadisticas' && state.me && state.me.isAdmin) return renderStats(main);
   else if (view === 'recursos' && state.me && state.me.isAdmin) return renderRecursos(main);
@@ -974,6 +975,8 @@ function renderMusic(main, q, sub, arg) {
     link.addEventListener('click', () => { if (state.query) { state.query = ''; $('#search').value = ''; if (location.hash === link.getAttribute('href')) render(); } });
     side.append(link);
   }
+  // Juego: Adivina la canción (musica-extra.js).
+  side.append(el('a', { class: 'side-link', href: '#/adivina' }, el('span', { class: 'side-icon' }, '🎯'), 'Adivina la canción'));
   const body = el('section', { class: 'music-body' });
   wrap.append(side, body);
   main.append(wrap);
@@ -2210,6 +2213,7 @@ function renderProfile(main) {
   main.append(el('div', { class: 'form' }, el('label', {}, 'Volumen parejo: ', levelSelect()),
     el('p', { class: 'card-sub' }, 'Baja un poco las canciones que vienen muy fuertes, para que todas suenen parecido seguidas. «Por álbum» baja todo el disco por igual. Se guarda en este aparato.')));
   renderAlexaLink(main);
+  if (typeof renderScrobble === 'function') renderScrobble(main); // Last.fm y ListenBrainz (musica-extra.js)
 }
 
 // Correo para recuperar la contraseña si se le olvida.
@@ -3764,6 +3768,20 @@ let autoplayAsked = null;
 const recentPlayed = [];
 function crossfadeSecs() { return Math.max(0, Math.min(12, Number(localStorage.getItem('crossfade') || 0))); }
 function autoplayOn() { return localStorage.getItem('autoplay') !== '0'; }
+// Modo DJ: el autoplay sigue con canciones de tono y tempo compatibles, y el cruce dura 16 tiempos y empieza
+// donde la canción que sale baja de volumen (lo mide el server al analizar). La misma cuenta que src/dj.js.
+function djOn() { return localStorage.getItem('dj') === '1'; }
+function djTransition(a, b, fallback) {
+  const tempo = a.bpm && b.bpm ? (a.bpm + b.bpm) / 2 : (a.bpm || b.bpm || 0);
+  let seconds = Math.min(12, Math.max(4, tempo ? 960 / tempo : fallback));
+  const dur = a.duration;
+  let startAt = dur - seconds;
+  if (a.fadeAt != null) {
+    const tail = dur - a.fadeAt;
+    if (tail >= 2 && tail <= 40) { seconds = Math.max(2, Math.min(seconds, tail)); startAt = a.fadeAt; }
+  }
+  return { seconds, startAt };
+}
 function rememberPlayed(id) {
   const i = recentPlayed.indexOf(id);
   if (i >= 0) recentPlayed.splice(i, 1);
@@ -3849,11 +3867,11 @@ function startCrossfade(secs) {
 // Autoplay: canciones parecidas a las últimas que sonaron. `now`: la fila ya se acabó, poner a sonar ya.
 async function autoplayMore(now) {
   const cur = state.current;
-  if (!cur || cur.kind !== 'audio' || !autoplayOn() || repeat !== 'off') { if (now) { audio.pause(); audio.currentTime = 0; } return; }
+  if (!cur || cur.kind !== 'audio' || !autoplayOn() || repeat !== 'off' || (window.ticoEnGrupo && window.ticoEnGrupo())) { if (now) { audio.pause(); audio.currentTime = 0; } return; }
   if (autoplayAsked === cur && !now) return;
   autoplayAsked = cur;
   const exclude = state.queue.slice(-300).map((x) => x.id);
-  const r = await fetch(`/api/me/autoplay?seed=${recentPlayed.join(',')}&exclude=${exclude.join(',')}`).then((x) => x.json()).catch(() => null);
+  const r = await fetch(`/api/me/autoplay?seed=${recentPlayed.join(',')}&exclude=${exclude.join(',')}${djOn() ? '&dj=1' : ''}`).then((x) => x.json()).catch(() => null);
   const songs = ((r && r.songs) || []).map((id) => state.byId.get(id)).filter((x) => x && x.kind === 'audio');
   if (state.current !== cur) return;
   if (!songs.length) { if (now) { audio.pause(); audio.currentTime = 0; } return; }
@@ -3869,12 +3887,17 @@ async function autoplayMore(now) {
 onAudio('timeupdate', () => {
   const it = state.current;
   if (!it || it.kind !== 'audio' || it.needsTranscode || repeat === 'one' || !isFinite(audio.duration)) return;
+  if (window.ticoEnGrupo && window.ticoEnGrupo()) return; // en un grupo de varios cuartos manda el grupo (musica-extra.js)
   const left = audio.duration - audio.currentTime;
   if (left < 30 && !nextAudioItem() && !(sleepTimer && sleepTimer.endOfSong)) autoplayMore(false);
   if (sleepTimer && sleepTimer.endOfSong) return;
   const xf = crossfadeSecs();
-  if (left <= xf + 15) preloadNext();
-  if (xf > 0 && left <= xf && left > 0.3 && preloaded && preloaded.item === nextAudioItem() && !fadingFrom && preloaded.el.readyState >= 3) startCrossfade(left);
+  const n = nextAudioItem();
+  const mix = djOn() && n && n.kind === 'audio' ? djTransition({ ...it, duration: audio.duration }, n, xf || 6) : null;
+  if (left <= (mix ? audio.duration - mix.startAt : xf) + 15) preloadNext();
+  const ready = preloaded && preloaded.item === n && !fadingFrom && preloaded.el.readyState >= 3 && left > 0.3;
+  if (mix) { if (ready && audio.currentTime >= mix.startAt) startCrossfade(Math.min(mix.seconds, left)); }
+  else if (xf > 0 && left <= xf && ready) startCrossfade(left);
 });
 onAudio('playing', () => { if (state.current && state.current.autoplay) $('#mini-artist').textContent = `Autoplay · ${$('#mini-artist').textContent.replace(/^Autoplay · /, '')}`; });
 
@@ -3898,6 +3921,12 @@ const EQ_PRESETS = {
   Rock: [5, 4, 3, 1, -1, -1, 1, 3, 4, 5],
   'Noche (volumen bajo)': [5, 4, 3, 1, 0, 0, 1, 2, 3, 4],
 };
+// Guarda el ajuste (y lo recuerda para la salida de audio actual: audífonos, parlante…, ver musica-extra.js).
+function setEqGains(g) {
+  localStorage.setItem('eq', JSON.stringify(g));
+  if (typeof eqRememberForOutput === 'function') eqRememberForOutput(g);
+  applyEq();
+}
 function eqGains() { try { const g = JSON.parse(localStorage.getItem('eq')); if (Array.isArray(g) && g.length === 10) return g.map(Number); } catch {} return EQ_PRESETS.Plano.slice(); }
 let audioCtx = null;
 let eqFilters = [];
@@ -3998,6 +4027,8 @@ function openSoundDialog() {
     oninput: (e) => { localStorage.setItem('crossfade', e.target.value); showXf(e.target.value); } });
   showXf(crossfadeSecs());
   const ap = el('input', { type: 'checkbox', checked: autoplayOn(), onchange: (e) => localStorage.setItem('autoplay', e.target.checked ? '1' : '0') });
+  const djBox = el('input', { type: 'checkbox', checked: djOn(), onchange: (e) => localStorage.setItem('dj', e.target.checked ? '1' : '0') });
+  const out = typeof eqOutputName === 'function' ? eqOutputName() : '';
   const sliders = el('div', { class: 'eq-bands' });
   const preset = el('select', { 'aria-label': 'Ajuste del ecualizador' });
   const fill = () => {
@@ -4006,11 +4037,11 @@ function openSoundDialog() {
     preset.replaceChildren(...[...Object.keys(EQ_PRESETS), ...(name === 'Personalizado' ? ['Personalizado'] : [])].map((k) => el('option', { value: k, selected: k === name }, k)));
     sliders.replaceChildren(...EQ_BANDS.map((f, i) => el('label', { class: 'eq-band' },
       el('input', { type: 'range', min: -12, max: 12, step: 1, value: g[i], orient: 'vertical', 'aria-label': `${f} Hz`,
-        oninput: (e) => { const x = eqGains(); x[i] = Number(e.target.value); localStorage.setItem('eq', JSON.stringify(x)); applyEq(); },
+        oninput: (e) => { const x = eqGains(); x[i] = Number(e.target.value); setEqGains(x); },
         onchange: fill }),
       el('span', {}, f >= 1000 ? `${f / 1000}k` : String(f)))));
   };
-  preset.addEventListener('change', () => { if (EQ_PRESETS[preset.value]) { localStorage.setItem('eq', JSON.stringify(EQ_PRESETS[preset.value])); applyEq(); fill(); } });
+  preset.addEventListener('change', () => { if (EQ_PRESETS[preset.value]) { setEqGains(EQ_PRESETS[preset.value]); fill(); } });
   fill();
   dlg.append(el('h3', {}, 'Sonido'),
     el('label', { class: 'sound-row' }, el('strong', {}, 'Crossfade'), xf, xfLabel),
@@ -4019,8 +4050,11 @@ function openSoundDialog() {
     el('p', { class: 'card-sub' }, 'Al terminar un álbum o una playlist, sigue sonando música parecida.'),
     el('label', { class: 'sound-row' }, el('strong', {}, 'Volumen parejo'), levelSelect()),
     el('p', { class: 'card-sub' }, 'Que todas las canciones suenen igual de fuerte (EBU R128). «Por álbum» baja todo el disco por igual y respeta las canciones suaves.'),
+    el('label', { class: 'sound-row' }, djBox, el('strong', {}, 'Modo DJ')),
+    el('p', { class: 'card-sub' }, 'Como un DJ: lo que sigue en el autoplay pega en tono y ritmo con lo que suena, y el cruce dura 4 compases y empieza cuando la canción baja de volumen.'),
     el('div', { class: 'sound-row' }, el('strong', {}, 'Ecualizador'), preset), sliders,
-    el('p', { class: 'card-sub' }, 'El ecualizador se guarda en este aparato. Con el ecualizador, el Dolby Atmos suena en estéreo.'),
+    el('p', { class: 'card-sub' }, out ? `Salida: ${out}. El ajuste se guarda para esta salida (audífonos, parlante…) y se pone solo al conectarla. Con el ecualizador, el Dolby Atmos suena en estéreo.`
+      : 'El ecualizador se guarda en este aparato. Con el ecualizador, el Dolby Atmos suena en estéreo.'),
     el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Listo')));
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   document.body.append(dlg);

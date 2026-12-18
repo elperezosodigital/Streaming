@@ -73,6 +73,8 @@ class AudioAnalysis {
     if (r.key) { item.key = r.key; item.camelot = r.camelot; } else { delete item.key; delete item.camelot; }
     const g = gainFor(r);
     if (g != null) item.gainDb = g; else delete item.gainDb;
+    // Mezcla tipo DJ: segundo donde el final empieza a bajar de volumen (ahí empieza el cruce).
+    if (r.fadeAt != null && (!item.duration || r.fadeAt < item.duration)) item.fadeAt = r.fadeAt; else delete item.fadeAt;
   }
 
   applyAll(library) {
@@ -106,7 +108,7 @@ class AudioAnalysis {
       if (it.kind !== 'audio') continue;
       const r = this.store.get(it.id);
       if (!this.fresh(it, r)) pending.push(it.id);
-      else if (this.needsAcoustid(r)) pending.push(it.id);
+      else if (this.needsAcoustid(r) || this.needsFade(r)) pending.push(it.id);
     }
     this.queue = pending;
     this.status.total = pending.length;
@@ -118,6 +120,11 @@ class AudioAnalysis {
     return !!(this.acoustid && this.acoustid.enabled && this.acoustid.tool && r && !r.error && !r.acoustid && !this.status.acoustidError);
   }
 
+  // Analizadas antes de la mezcla tipo DJ: falta saber dónde baja el final (se mide solo el final, rápido).
+  needsFade(r) {
+    return !!(r && !r.error && !('fadeAt' in r));
+  }
+
   // Olvida resultados para volver a analizar (todo, o solo unas canciones).
   forget(ids = null) {
     if (!ids) { for (const k of Object.keys(this.store.all())) this.store.delete(k); }
@@ -125,7 +132,7 @@ class AudioAnalysis {
     this.store.saveNow();
   }
 
-  analyzeFile(file) {
+  analyzeFile(file, extra = {}) {
     if (!this.worker) {
       this.worker = new Worker(path.join(__dirname, 'audio-worker.js'));
       this.worker.unref();
@@ -142,7 +149,7 @@ class AudioAnalysis {
       });
     }
     const job = ++this.jobId;
-    return new Promise((resolve) => { this.jobs.set(job, resolve); this.worker.postMessage({ job, file }); });
+    return new Promise((resolve) => { this.jobs.set(job, resolve); this.worker.postMessage({ job, file, ...extra }); });
   }
 
   async run() {
@@ -169,6 +176,10 @@ class AudioAnalysis {
           r = { v: VERSION, size: item.size, mtime: item.mtime, at: Date.now(), ...result };
           spent += Date.now() - t0; count++;
           this.status.msPerSong = Math.round(spent / count);
+        }
+        if (this.needsFade(r)) {
+          const f = await this.analyzeFile(item.file, { mode: 'fade', seconds: r.headerSeconds || r.decodedSeconds || item.duration });
+          r = { ...r, fadeAt: f && f.fadeAt != null ? f.fadeAt : null };
         }
         if (this.needsAcoustid(r)) {
           try { r = { ...r, acoustid: await this.acoustid.check(item, r.headerSeconds || r.decodedSeconds) }; } catch (err) {

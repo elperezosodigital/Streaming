@@ -112,6 +112,8 @@ struct ProfileView: View {
 
             AlexaSection().listRowBackground(pal.panel)
 
+            ScrobbleSection().listRowBackground(pal.panel)
+
             Section {
                 Button("Cerrar sesión") { app.signOut() }
                 Button("Cambiar de servidor") { app.changeServer() }
@@ -453,6 +455,74 @@ struct TvApproveSection: View {
                 message = (error as? ApiError)?.errorDescription ?? error.localizedDescription
             }
             busy = false
+        }
+    }
+}
+
+/// Last.fm y ListenBrainz: enviar lo que escucha esta persona (scrobbling). Igual en Android y la web.
+struct ScrobbleSection: View {
+    @State private var st: Api.ScrobbleStatus?
+    @State private var lbToken = ""
+    @State private var error: String?
+    @State private var busy = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        Section {
+            if let st {
+                // Last.fm
+                if st.lastfm.connected {
+                    Label("Last.fm: conectado como \(st.lastfm.name ?? "")", systemImage: "checkmark.circle.fill")
+                    Button("Desconectar Last.fm", role: .destructive) { run { try await AppModel.shared.api.scrobbleDisconnect("lastfm") } }
+                } else if st.lastfm.available == true {
+                    Button("Conectar con Last.fm") {
+                        Task {
+                            do { if let u = try await AppModel.shared.api.lastfmConnect() { openURL(u) }; await load() }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }
+                    .foregroundStyle(pal.accent)
+                    if st.lastfm.waiting == true {
+                        Text("Toque «Permitir» en Last.fm y después vuelva aquí.").font(.footnote).foregroundStyle(pal.muted)
+                        Button("Ya lo autoricé") { run { try await AppModel.shared.api.lastfmDone() } }.foregroundStyle(pal.accent)
+                    }
+                } else {
+                    Text("Last.fm: el administrador todavía no puso la clave de Last.fm en la web (Ajustes).").font(.footnote).foregroundStyle(pal.muted)
+                }
+                // ListenBrainz
+                if st.listenbrainz.connected {
+                    Label("ListenBrainz: conectado como \(st.listenbrainz.name ?? "")", systemImage: "checkmark.circle.fill")
+                    Button("Desconectar ListenBrainz", role: .destructive) { run { try await AppModel.shared.api.scrobbleDisconnect("listenbrainz") } }
+                } else {
+                    TextField("Token de ListenBrainz", text: $lbToken).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Conectar ListenBrainz") { run { try await AppModel.shared.api.listenbrainzSet(lbToken) } }
+                        .foregroundStyle(pal.accent).disabled(lbToken.count < 20 || busy)
+                }
+                if let n = st.sent, n > 0 { Text("Canciones enviadas: \(n)").font(.footnote).foregroundStyle(pal.muted) }
+            } else if error == nil {
+                Text("Revisando…").font(.callout).foregroundStyle(pal.muted)
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(Color(hex: 0xFF6B6B)) }
+        } header: {
+            Text("Last.fm y ListenBrainz")
+        } footer: {
+            Text("Lo que escuche en TicoVibes (web, iPhone, Android o la tele) se anota en su perfil. El token de ListenBrainz está en listenbrainz.org → su perfil → «User token».")
+        }
+        .foregroundStyle(pal.fg)
+        .task { await load() }
+    }
+
+    private func load() async {
+        do { st = try await AppModel.shared.api.scrobble(); error = nil }
+        catch { self.error = "No se pudo revisar Last.fm: \(error.localizedDescription)" }
+    }
+
+    private func run(_ f: @escaping () async throws -> Api.ScrobbleStatus) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do { st = try await f(); error = nil; lbToken = "" } catch { self.error = error.localizedDescription }
         }
     }
 }

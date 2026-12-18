@@ -64,6 +64,8 @@ struct MusicHomeView: View {
                         listenLink(pal, "Mi semana", "calendar") { PeriodView(kind: "semana") }
                         listenLink(pal, "Mi mes", "calendar.badge.clock") { PeriodView(kind: "mes") }
                         listenLink(pal, "Un día como hoy", "gift") { OnThisDayView() }
+                        listenLink(pal, "Adivina la canción", "questionmark.circle") { AdivinaView() }
+                        listenLink(pal, "Mis aparatos", "hifispeaker.2") { AparatosSheet() }
                         requestsLink(pal, lib)
 
                         // Debajo de la lista va todo lo que era Explorar (pedido de Hernan, 2026-12-12).
@@ -390,6 +392,18 @@ struct AlbumView: View {
 struct MiniPlayer: View {
     var body: some View {
         let player = AudioPlayer.shared
+        VStack(spacing: 0) {
+            // Suena música en otro aparato mío (y aquí no): «Sonando en <aparato>».
+            if !player.isPlaying, let other = Aparatos.shared.playingElsewhere {
+                SonandoEnBar(device: other)
+            }
+            player0
+        }
+    }
+
+    @ViewBuilder
+    private var player0: some View {
+        let player = AudioPlayer.shared
         let pal = AppModel.shared.palette
         if let song = player.current {
             HStack(spacing: 12) {
@@ -452,6 +466,7 @@ struct NowPlayingView: View {
                     HStack {
                         SleepTimerMenu()
                         if !player.isRadio && !player.isListen { JamButton() }
+                        if !player.isRadio && !player.isListen { AparatosButton() }
                         Spacer()
                         // Calificar, posponer o excluir la canción; en libros y podcasts, un marcador con nota.
                         if !player.isRadio { NowPlayingMoreMenu() }

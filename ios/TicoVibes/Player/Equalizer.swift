@@ -43,6 +43,39 @@ enum Equalizer {
         return presets.first { $0.gains == g }?.name ?? "Personalizado"
     }
 
+    // MARK: Un ajuste por audífono o parlante
+    /// Cada salida de audio (audífonos Bluetooth, AirPlay, el parlante del iPhone) recuerda su ajuste.
+    /// Al conectar una, el ecualizador cambia solo al que tenía guardado.
+    private static let perOutputKey = "eqPorSalida"
+
+    /// Nombre de la salida que suena ahora (como lo muestra iOS: «AirPods de Ana», «Sala», «Parlante»).
+    static var outputName: String {
+        AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "Este aparato"
+    }
+    private static var outputKey: String {
+        guard let o = AVAudioSession.sharedInstance().currentRoute.outputs.first else { return "interno" }
+        return o.portType.rawValue + ":" + o.portName
+    }
+    private static var perOutput: [String: [Double]] {
+        get { UserDefaults.standard.dictionary(forKey: perOutputKey) as? [String: [Double]] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: perOutputKey) }
+    }
+    /// Guarda el ajuste para la salida que suena ahora.
+    static func rememberForOutput(_ g: [Double]) {
+        var all = perOutput
+        all[outputKey] = g
+        perOutput = all
+    }
+    /// Cambió la salida: si esa salida tiene un ajuste guardado, se pone. Devuelve true si cambió algo.
+    @discardableResult
+    static func applyForCurrentOutput() -> Bool {
+        guard let g = perOutput[outputKey], g.count == bands.count, g != gains else { return false }
+        gains = g
+        return true
+    }
+    /// Si la salida que suena tiene su propio ajuste guardado.
+    static var outputHasOwn: Bool { perOutput[outputKey] != nil }
+
     /// Lo que leen los filtros mientras suena (se lee desde el hilo de audio).
     static let shared = EQSettings(gains: gains)
 
