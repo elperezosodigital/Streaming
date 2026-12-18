@@ -53,6 +53,52 @@ final class VideoModel {
     @ObservationIgnored weak var pip: AVPictureInPictureController?
     var prefs: VideoPrefs { AppModel.shared.videoPrefs }
 
+    // MARK: Extras con IA (capítulos, ¿qué ha pasado?, quién sale y versión mejorada). Igual que Android.
+    private(set) var ia: IaVideoInfo?
+    /// Viendo la versión «Mejorada» (se recuerda para el próximo video que la tenga).
+    private(set) var mejorada = false
+    private(set) var caras: [IaPersona]?
+    private(set) var carasMsg: String?
+    var capitulos: [IaCapitulo] { ia?.capitulos ?? [] }
+
+    private func loadIa() {
+        ia = nil; caras = nil; carasMsg = nil; mejorada = false
+        let id = item.id
+        guard LocalFiles.shared.file(for: id) == nil, !AppModel.shared.away else { return }
+        Task {
+            guard let x = try? await AppModel.shared.api.iaVideo(id), self.item.id == id else { return }
+            self.ia = x
+            if x.mejorada == true, UserDefaults.standard.bool(forKey: "calidadMejorada"), !self.mejorada {
+                self.mejorada = true
+                self.load(at: self.position)
+            }
+        }
+    }
+
+    func setMejorada(_ on: Bool) {
+        guard on != mejorada else { return }
+        mejorada = on
+        UserDefaults.standard.set(on, forKey: "calidadMejorada")
+        if !updating { load(at: position) }
+    }
+
+    /// Al pausar: quién sale en pantalla en ese momento (si el server ya revisó el video).
+    func buscarCaras() {
+        guard ia?.caras == true else { return }
+        let id = item.id, t = position
+        carasMsg = "Buscando quién sale…"
+        caras = nil
+        Task {
+            do {
+                let r = try await AppModel.shared.api.iaCaras(id, t: t)
+                guard self.item.id == id else { return }
+                self.caras = r.personas
+                self.carasMsg = !r.revisado ? "Este video todavía no se ha revisado (se hace de noche)."
+                    : r.personas.isEmpty ? "No se reconoce a nadie del reparto en esta parte." : nil
+            } catch { self.carasMsg = nil }
+        }
+    }
+
     var nextEpisode: MediaItem? {
         guard let sid = item.showId, let show = AppModel.shared.library.show(sid),
               let i = show.episodes.firstIndex(of: item), i + 1 < show.episodes.count else { return nil }
@@ -116,6 +162,7 @@ final class VideoModel {
         if !prefs.audioLang.isEmpty, LocalFiles.shared.file(for: item.id) == nil,
            let t = item.audioTracks?.first(where: { $0.lang == prefs.audioLang }) { audioPick = t.n }
         selectSubtitle(defaultSubtitle())
+        loadIa()
         nextUpLeft = nil; nextUpShown = false; nextUpTask?.cancel()
         trick = nil; sheets = [:]; loadingSheets = []
         let id = item.id
@@ -321,10 +368,11 @@ final class VideoModel {
         let item = self.item, quality = self.quality
         let api = AppModel.shared.api
         let liviana = AppModel.shared.library.livianaReady.contains(item.id)
+        let mejor = mejorada && ia?.mejorada == true
         Task {
             let audio = self.audioPick
-            let (url, note) = await api.playbackURL(item, quality: quality, livianaReady: liviana, audio: audio)
-            guard self.item.id == item.id, self.quality == quality, self.audioPick == audio else { return }
+            let (url, note) = await api.playbackURL(item, quality: quality, livianaReady: liviana, audio: audio, mejorada: mejor)
+            guard self.item.id == item.id, self.quality == quality, self.audioPick == audio, self.mejorada == mejor || !mejor else { return }
             self.sourceNote = note
             self.play(url, at: seconds)
         }
@@ -403,8 +451,9 @@ final class VideoModel {
 
     func change(quality asked: VideoQuality) {
         let q = asked.capped(AppModel.shared.maxQuality)
-        guard q != quality else { return }
+        guard q != quality || mejorada else { return }
         quality = q
+        if mejorada { mejorada = false; UserDefaults.standard.set(false, forKey: "calidadMejorada") }
         if updating { return } // al volver el servidor se carga con la calidad nueva
         load(at: position)
     }
@@ -536,6 +585,7 @@ struct VideoPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var scrubbing: Double?
     @State private var verJuntos = false
+    @State private var resumenEn: Double?
 
     init(item: MediaItem, quality: VideoQuality? = nil) {
         _model = State(initialValue: VideoModel(item: item, quality: (quality ?? NetworkQuality.suggested()).capped(AppModel.shared.maxQuality)))
@@ -641,6 +691,10 @@ struct VideoPlayerView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear { model.start() }
         .onDisappear { model.close() }
+        .onChange(of: model.isPlaying) { _, playing in if !playing && !model.finished { model.buscarCaras() } }
+        .sheet(isPresented: Binding(get: { resumenEn != nil }, set: { if !$0 { resumenEn = nil } })) {
+            IaResumenSheet(id: model.item.id, t: resumenEn, titulo: model.item.showName.map { "\($0) · \(model.item.episodeLabel)" } ?? model.item.title)
+        }
         .sheet(isPresented: $verJuntos) {
             NavigationStack {
                 VerJuntosSheet(model: model)
@@ -699,6 +753,8 @@ struct VideoPlayerView: View {
                 }
                 .padding(.horizontal, 20).padding(.top, 8)
 
+                if !model.isPlaying && !model.finished && !model.buffering { iaPausa(pal) }
+
                 Spacer()
 
                 HStack(spacing: 56) {
@@ -727,6 +783,7 @@ struct VideoPlayerView: View {
                         if !editing, let s = scrubbing { model.seek(to: s); scrubbing = nil; model.scheduleHide() }
                     }
                     .tint(pal.accent)
+                    .overlay { chapterMarks }
                     .overlay(alignment: .bottomLeading) { scrubThumbnail }
                     HStack {
                         Text(formatTime(scrubbing ?? model.position))
@@ -752,7 +809,12 @@ struct VideoPlayerView: View {
                     Button {
                         model.change(quality: q)
                     } label: {
-                        if q == model.quality { Label(qualityLabel(q), systemImage: "checkmark") } else { Text(qualityLabel(q)) }
+                        if q == model.quality && !model.mejorada { Label(qualityLabel(q), systemImage: "checkmark") } else { Text(qualityLabel(q)) }
+                    }
+                }
+                if model.ia?.mejorada == true {
+                    Button { model.setMejorada(true) } label: {
+                        if model.mejorada { Label("Mejorada con IA", systemImage: "checkmark") } else { Text("Mejorada con IA") }
                     }
                 }
             }
@@ -773,6 +835,13 @@ struct VideoPlayerView: View {
                     }
                 }
             }
+            if !model.capitulos.isEmpty {
+                Section("Capítulos") {
+                    ForEach(model.capitulos, id: \.self) { c in
+                        Button { model.touched(); model.seek(to: c.t) } label: { Text("\(formatTime(c.t)) · \(c.titulo)") }
+                    }
+                }
+            }
             if let subs = model.item.subtitles, !subs.isEmpty {
                 Section("Subtítulos") {
                     Button { model.selectSubtitle(nil) } label: {
@@ -788,6 +857,53 @@ struct VideoPlayerView: View {
             }
         } label: {
             Image(systemName: "gearshape").font(.title3)
+        }
+    }
+
+    /// Rayitas sobre la barra donde empieza cada capítulo.
+    @ViewBuilder private var chapterMarks: some View {
+        if model.capitulos.count > 1, model.duration > 0 {
+            GeometryReader { geo in
+                ForEach(model.capitulos.dropFirst(), id: \.self) { c in
+                    Rectangle().fill(.white.opacity(0.85)).frame(width: 2, height: 10)
+                        .position(x: geo.size.width * c.t / model.duration, y: geo.size.height / 2)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    /// En pausa: «¿Qué ha pasado hasta aquí?», quién sale en pantalla y el capítulo en que va.
+    @ViewBuilder private func iaPausa(_ pal: TicoPalette) -> some View {
+        let ia = model.ia
+        if ia?.resumen == true || ia?.caras == true || !model.capitulos.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if let c = model.capitulos.last(where: { $0.t <= model.position }) {
+                    Text("Capítulo: \(c.titulo)").font(.caption.weight(.semibold)).opacity(0.85)
+                }
+                if ia?.resumen == true {
+                    Button { resumenEn = model.position } label: { Label("¿Qué ha pasado hasta aquí?", systemImage: "text.bubble") }
+                        .buttonStyle(TicoButtonStyle(palette: pal))
+                        .frame(maxWidth: 300)
+                }
+                if ia?.caras == true {
+                    if let msg = model.carasMsg { Text(msg).font(.caption).opacity(0.8) }
+                    ForEach(model.caras ?? []) { p in
+                        HStack(spacing: 8) {
+                            ServerImage(url: p.foto.map { AppModel.shared.api.url($0) }, title: p.nombre, icon: "person")
+                                .frame(width: 36, height: 36).clipShape(RoundedRectangle(cornerRadius: 4))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(p.nombre).font(.subheadline.weight(.semibold))
+                                if let r = p.personaje, !r.isEmpty { Text(r).font(.caption).opacity(0.8) }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20).padding(.top, 6)
         }
     }
 

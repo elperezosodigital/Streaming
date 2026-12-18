@@ -180,7 +180,7 @@ class Caras extends TrabajoNocturno {
     for (const c of s.reparto || []) {
       const tr = (s.tramos || {})[c.id];
       if (tr && tr.some(([a, b]) => t >= a - tol && t <= b + tol)) {
-        out.push({ id: c.id, nombre: c.nombre, personaje: c.personaje, foto: personas[c.id] && personas[c.id].foto ? `/api/servicios-ia/caras/foto/${c.id}` : null });
+        out.push({ id: String(c.id), nombre: c.nombre, personaje: c.personaje, foto: personas[c.id] && personas[c.id].foto ? `/api/servicios-ia/caras/foto/${c.id}` : null });
       }
     }
     return out;

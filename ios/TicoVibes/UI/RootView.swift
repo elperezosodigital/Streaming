@@ -60,6 +60,17 @@ struct MainTabs: View {
             }
         }
         .task { await app.refresh() }
+        // Extras con IA: el asistente, las fotos y la ficha de la serie que abrió el asistente.
+        .task { await IaExtras.shared.refresh() }
+        .sheet(isPresented: Binding(get: { IaExtras.shared.showChat }, set: { IaExtras.shared.showChat = $0 })) { IaChatView() }
+        .fullScreenCover(isPresented: Binding(get: { IaExtras.shared.showFotos }, set: { IaExtras.shared.showFotos = $0 })) { FotosView() }
+        .sheet(item: Binding(get: { IaExtras.shared.abrirSerie }, set: { IaExtras.shared.abrirSerie = $0 })) { show in
+            NavigationStack {
+                ShowDetailView(show: show)
+                    .mediaDestinations()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { IaExtras.shared.abrirSerie = nil } } }
+            }
+        }
         #if DEBUG
         .task { await ScreenshotMode.route(tab: $tab, path: $libPath, tvPath: $tvPath) }
         #endif
@@ -116,11 +127,13 @@ extension View {
     func profileButton() -> some View {
         if #available(iOS 26.0, *) {
             toolbar {
+                ToolbarItem(placement: .topBarTrailing) { IaChatButton() }
                 ToolbarItem(placement: .topBarTrailing) { ProfileAvatarButton(size: 44) }
                     .sharedBackgroundVisibility(.hidden)
             }
         } else {
             toolbar {
+                ToolbarItem(placement: .topBarTrailing) { IaChatButton() }
                 ToolbarItem(placement: .topBarTrailing) { ProfileAvatarButton(size: 34) }
             }
         }
