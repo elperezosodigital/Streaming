@@ -1,0 +1,16 @@
+title=TicoVibes
+subtitle=Tus películas, series y música de casa
+major_version=1
+minor_version=0
+build_version=1
+mm_icon_focus_fhd=pkg:/images/icon_fhd.png
+mm_icon_focus_hd=pkg:/images/icon_hd.png
+mm_icon_focus_sd=pkg:/images/icon_sd.png
+splash_screen_fhd=pkg:/images/splash_fhd.jpg
+splash_screen_hd=pkg:/images/splash_hd.jpg
+splash_screen_sd=pkg:/images/splash_sd.jpg
+splash_color=#FBF7EE
+splash_min_time=1000
+ui_resolutions=fhd
+supports_input_launch=1
+rsg_version=1.2

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DetailScreen" extends="Group">
+    <interface>
+        <field id="item" type="node" onChange="onItem" />
+        <field id="tree" type="node" onChange="onItem" />
+        <field id="action" type="assocarray" alwaysNotify="true" />
+        <field id="inMyList" type="boolean" onChange="paintButtons" />
+        <field id="refresh" type="boolean" alwaysNotify="true" onChange="onItem" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/util.brs" />
+    <script type="text/brightscript" uri="DetailScreen.brs" />
+    <script type="text/brightscript" uri="pkg:/source/bslib.brs" />
+    <children>
+        <Rectangle width="1920" height="1080" color="0x0B0D12FF" />
+        <Poster id="backdrop" width="1920" height="1080" loadDisplayMode="scaleToZoom" loadWidth="1280" loadHeight="720" />
+        <Poster id="side" loadDisplayMode="scaleToFit" visible="false" width="300" height="450" translation="[1520, 90]" />
+        <Poster uri="pkg:/images/fade_left.png" width="1500" height="1080" />
+        <Poster uri="pkg:/images/fade_bottom.png" width="1920" height="760" translation="[0, 320]" />
+        <Group translation="[96, 90]">
+            <TvLabel id="title" width="1150" maxLines="2" wrap="true" color="0xFFFFFFFF" size="66" bold="true" />
+            <TvLabel id="meta" width="1150" color="0xD0D4DEFF" maxLines="1" size="27" />
+            <TvLabel id="tagline" width="1100" color="0xF2C94CFF" maxLines="1" size="26" />
+            <TvLabel id="plot" width="1000" color="0xC8CCD6FF" maxLines="4" wrap="true" lineSpacing="4" size="26" />
+            <TvLabel id="extra" width="1100" color="0x8E93A3FF" maxLines="2" wrap="true" size="22" />
+        </Group>
+        <LabelList id="buttons" translation="[96, 560]" itemSize="[520, 64]" itemSpacing="[0, 6]" color="0xE8EAF0FF" focusedColor="0x0B0D12FF" focusBitmapUri="pkg:/images/button_focus.9.png" numRows="5" vertFocusAnimationStyle="floatingFocus" />
+        <LabelList id="seasons" translation="[96, 790]" itemSize="[300, 52]" itemSpacing="[0, 4]" visible="false" color="0x8E93A3FF" focusedColor="0x0B0D12FF" focusBitmapUri="pkg:/images/button_focus.9.png" numRows="5" vertFocusAnimationStyle="floatingFocus" />
+        <MarkupList id="episodes" translation="[440, 560]" itemComponentName="EpisodeItem" itemSize="[1400, 200]" itemSpacing="[0, 16]" numRows="2" visible="false" vertFocusAnimationStyle="floatingFocus" focusBitmapUri="pkg:/images/focus.9.png" drawFocusFeedback="true" />
+    </children>
+</component>

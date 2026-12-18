@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="TrackItem" extends="Group">
+    <interface>
+        <field id="itemContent" type="node" onChange="onContent" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/util.brs" />
+    <script type="text/brightscript" uri="TrackItem.brs" />
+    <script type="text/brightscript" uri="pkg:/source/bslib.brs" />
+    <children>
+        <TvLabel id="num" width="60" height="74" translation="[16, 0]" vertAlign="center" horizAlign="right" color="0x8E93A3FF" size="24" />
+        <TvLabel id="title" width="680" height="74" translation="[100, 0]" vertAlign="center" color="0xFFFFFFFF" maxLines="1" size="28" />
+        <TvLabel id="badge" width="200" height="74" translation="[800, 0]" vertAlign="center" color="0xF2C94CFF" size="20" bold="true" />
+        <TvLabel id="dur" width="100" height="74" translation="[1010, 0]" vertAlign="center" horizAlign="right" color="0x8E93A3FF" size="24" />
+    </children>
+</component>

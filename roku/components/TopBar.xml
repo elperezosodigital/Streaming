@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Barra de arriba tipo Netflix: logo, pestañas y perfil. Izquierda/derecha cambian de pestaña. -->
+<component name="TopBar" extends="Group">
+  <interface>
+    <field id="tabs" type="array" onChange="build" />
+    <field id="index" type="integer" value="0" onChange="paint" />
+    <!-- Se pone al apretar OK sobre una pestaña (Buscar y Perfil abren algo). -->
+    <field id="selected" type="integer" alwaysNotify="true" />
+    <field id="nowPlaying" type="string" onChange="onNowPlaying" />
+  </interface>
+  <script type="text/brightscript" uri="TopBar.brs" />
+  <children>
+    <Poster id="logo" uri="pkg:/images/logo_bar.png" width="72" height="72" translation="[80, 30]" />
+    <Group id="labels" translation="[190, 44]" />
+    <Rectangle id="line" color="0xCE1126FF" height="5" />
+    <TvLabel id="np" color="0xB8BCC8FF" horizAlign="right" width="600" translation="[1240, 52]" maxLines="1" size="24" />
+  </children>
+</component>

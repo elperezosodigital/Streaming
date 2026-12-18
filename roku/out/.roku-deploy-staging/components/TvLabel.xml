@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="TvLabel" extends="Label">
+    <interface>
+        <field id="size" type="integer" value="26" onChange="applyFont" />
+        <field id="bold" type="boolean" value="false" onChange="applyFont" />
+    </interface>
+    <script type="text/brightscript" uri="TvLabel.brs" />
+    <script type="text/brightscript" uri="pkg:/source/bslib.brs" />
+</component>

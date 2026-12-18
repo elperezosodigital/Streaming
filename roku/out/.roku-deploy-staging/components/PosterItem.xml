@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="PosterItem" extends="Group">
+    <interface>
+        <field id="itemContent" type="node" onChange="onContent" />
+        <field id="width" type="float" onChange="layout" />
+        <field id="height" type="float" onChange="layout" />
+        <field id="focusPercent" type="float" onChange="onFocus" />
+        <field id="rowListHasFocus" type="boolean" onChange="onFocus" />
+    </interface>
+    <script type="text/brightscript" uri="PosterItem.brs" />
+    <script type="text/brightscript" uri="pkg:/source/bslib.brs" />
+    <children>
+        <Rectangle id="bg" color="0x1C2130FF" />
+        <TvLabel id="fallback" color="0xE8EAF0FF" horizAlign="center" vertAlign="center" wrap="true" maxLines="4" size="26" bold="true" />
+        <Poster id="poster" loadDisplayMode="scaleToZoom" />
+        <Rectangle id="progBg" color="0x00000099" visible="false" />
+        <Rectangle id="prog" color="0xCE1126FF" visible="false" />
+        <TvLabel id="caption" color="0xD8DBE4FF" horizAlign="left" maxLines="1" visible="false" size="22" />
+        <TvLabel id="caption2" color="0x8E93A3FF" horizAlign="left" maxLines="1" visible="false" size="19" />
+    </children>
+</component>

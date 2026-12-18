@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="EpisodeItem" extends="Group">
+    <interface>
+        <field id="itemContent" type="node" onChange="onContent" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/util.brs" />
+    <script type="text/brightscript" uri="EpisodeItem.brs" />
+    <script type="text/brightscript" uri="pkg:/source/bslib.brs" />
+    <children>
+        <Rectangle width="320" height="180" translation="[10, 10]" color="0x1C2130FF" />
+        <Poster id="thumb" width="320" height="180" translation="[10, 10]" loadWidth="320" loadHeight="180" loadDisplayMode="scaleToZoom" />
+        <Rectangle id="progBg" width="296" height="6" translation="[22, 172]" color="0x00000099" visible="false" />
+        <Rectangle id="prog" height="6" translation="[22, 172]" color="0xCE1126FF" visible="false" />
+        <TvLabel id="title" width="1000" translation="[360, 18]" color="0xFFFFFFFF" maxLines="1" size="28" bold="true" />
+        <TvLabel id="dur" width="1000" translation="[360, 58]" color="0x8E93A3FF" maxLines="1" size="22" />
+        <TvLabel id="plot" width="1000" translation="[360, 92]" color="0xC8CCD6FF" maxLines="3" wrap="true" size="22" />
+    </children>
+</component>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Label con la letra del sistema a cualquier tamaño (el uri de Font solo acepta archivos propios). -->
+<component name="TvLabel" extends="Label">
+  <interface>
+    <field id="size" type="integer" value="26" onChange="applyFont" />
+    <field id="bold" type="boolean" value="false" onChange="applyFont" />
+  </interface>
+  <script type="text/brightscript" uri="TvLabel.brs" />
+</component>

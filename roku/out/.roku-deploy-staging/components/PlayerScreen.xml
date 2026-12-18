@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="PlayerScreen" extends="Group">
+    <interface>
+        <field id="base" type="string" />
+        <field id="token" type="string" />
+        <field id="quality" type="string" value="auto" />
+        <field id="from" type="float" />
+        <field id="nextItem" type="node" />
+        <field id="live" type="assocarray" onChange="onLive" />
+        <field id="item" type="node" onChange="onItem" />
+        <field id="action" type="assocarray" alwaysNotify="true" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/util.brs" />
+    <script type="text/brightscript" uri="PlayerScreen.brs" />
+    <script type="text/brightscript" uri="pkg:/source/bslib.brs" />
+    <children>
+        <Rectangle width="1920" height="1080" color="0x000000FF" />
+        <Video id="video" width="1920" height="1080" enableUI="true" />
+        <Group id="skip" visible="false" translation="[1460, 860]">
+            <Rectangle id="skipBg" width="380" height="80" color="0xFFFFFFFF" />
+            <TvLabel id="skipText" width="380" height="80" horizAlign="center" vertAlign="center" color="0x0B0D12FF" size="30" bold="true" />
+        </Group>
+        <Timer id="save" duration="10" repeat="true" />
+    </children>
+</component>

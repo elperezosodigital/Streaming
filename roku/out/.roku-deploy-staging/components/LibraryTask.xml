@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="LibraryTask" extends="Task">
+    <interface>
+        <field id="base" type="string" />
+        <field id="token" type="string" />
+        <field id="me" type="assocarray" />
+        <field id="heroes" type="node" />
+        <field id="homeRows" type="node" />
+        <field id="movieRows" type="node" />
+        <field id="showRows" type="node" />
+        <field id="musicRows" type="node" />
+        <field id="liveRows" type="node" />
+        <field id="showsIndex" type="node" />
+        <field id="albumsIndex" type="node" />
+        <field id="moviesIndex" type="node" />
+        <field id="failCode" type="integer" />
+        <field id="result" type="string" alwaysNotify="true" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/util.brs" />
+    <script type="text/brightscript" uri="pkg:/components/http.brs" />
+    <script type="text/brightscript" uri="LibraryTask.brs" />
+    <script type="text/brightscript" uri="pkg:/source/bslib.brs" />
+</component>

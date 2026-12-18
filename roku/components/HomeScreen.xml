@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Inicio tipo Netflix: barra arriba, portada con el título enfocado y filas de pósters. -->
+<component name="HomeScreen" extends="Group">
+  <interface>
+    <!-- [{ name, rows (ContentNode) }] -->
+    <field id="sections" type="array" onChange="onSections" />
+    <field id="heroes" type="node" />
+    <field id="nowPlaying" type="string" alias="bar.nowPlaying" />
+    <!-- Lo que la escena tiene que hacer: { type: "open"|"play"|"search"|"profile", item } -->
+    <field id="action" type="assocarray" alwaysNotify="true" />
+    <field id="extraTabs" type="array" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/util.brs" />
+  <script type="text/brightscript" uri="HomeScreen.brs" />
+  <children>
+    <Rectangle width="1920" height="1080" color="0x0B0D12FF" />
+    <Poster id="backdrop" width="1920" height="1080" loadDisplayMode="scaleToZoom" loadWidth="1280" loadHeight="720" opacity="0.9" />
+    <Poster id="side" loadDisplayMode="scaleToFit" visible="false" />
+    <Poster uri="pkg:/images/fade_left.png" width="1400" height="1080" />
+    <Poster uri="pkg:/images/fade_bottom.png" width="1920" height="700" translation="[0, 380]" />
+    <Poster uri="pkg:/images/fade_top.png" width="1920" height="200" />
+    <Group id="info" translation="[96, 170]">
+      <TvLabel id="title" width="1100" maxLines="2" wrap="true" color="0xFFFFFFFF" size="68" bold="true" />
+      <TvLabel id="meta" width="1100" color="0xD0D4DEFF" maxLines="1" size="27" />
+      <TvLabel id="tagline" width="1000" color="0xF2C94CFF" maxLines="1" size="26" />
+      <TvLabel id="plot" width="900" color="0xC8CCD6FF" maxLines="3" wrap="true" lineSpacing="4" size="26" />
+    </Group>
+    <TvLabel id="empty" visible="false" width="1720" translation="[100, 700]" color="0xB8BCC8FF" wrap="true" horizAlign="center" size="30" />
+    <RowList id="rows" translation="[96, 590]" itemComponentName="PosterItem"
+      itemSize="[1824, 420]" rowItemSize="[[230, 345]]" rowItemSpacing="[[22, 0]]" itemSpacing="[0, 72]"
+      numRows="3" rowFocusAnimationStyle="floatingFocus" vertFocusAnimationStyle="fixedFocus"
+      showRowLabel="[true]" rowLabelOffset="[[0, 14]]" rowLabelColor="0xE8EAF0FF"
+      focusBitmapUri="pkg:/images/focus.9.png" focusXOffset="[0]" drawFocusFeedback="true" />
+    <TopBar id="bar" />
+    <Timer id="rotate" duration="9" repeat="true" />
+    <Timer id="settle" duration="0.25" />
+  </children>
+</component>
