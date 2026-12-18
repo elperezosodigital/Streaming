@@ -769,6 +769,51 @@ class Api(serverUrl: String, private val password: String, private val token: St
         request("/api/applog", "POST", JSONObject().put("device", device).put("version", version).put("text", text))
     }
 
+    // ---------- Inteligencia artificial (docs/inteligencia-artificial.md). Igual que Api.swift del iPhone. ----------
+    /** Una frase dicha en una película o episodio, con el segundo donde se dice. */
+    data class FraseHit(val id: String, val title: String, val sub: String, val showId: String?, val line: String, val t: Long)
+    /** Una película (type "movie") o serie ("show") encontrada por lo que trata, o parecida a otra. */
+    data class TitleHit(val type: String, val id: String, val title: String, val year: Int?)
+    data class TitleHits(val mode: String, val results: List<TitleHit>)
+    data class AntesEp(val id: String, val code: String, val title: String, val plot: String?)
+    data class CastMember(val name: String, val character: String?, val photo: String?)
+    /** Cómo va el ajuste automático de un subtítulo: nada, esperando, trabajando, listo o error. */
+    data class SyncInfo(val state: String, val offset: Double, val scale: Double, val changed: Boolean, val error: String?)
+    data class SoundSong(val id: String, val title: String, val artist: String, val why: String?)
+    data class SoundList(val mode: String, val note: String?, val name: String?, val songs: List<SoundSong>, val playlistId: String?)
+
+    private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
+    private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
+    private fun titleHits(o: JSONObject) = TitleHits(o.optString("mode"), o.optJSONArray("results").objects().map {
+        TitleHit(it.optString("type"), it.optString("id"), it.optString("title"), it.optIntOrNull("year"))
+    })
+    private fun syncInfo(o: JSONObject) = SyncInfo(o.optString("state", "nada"), o.optDouble("offset", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+        o.optDouble("scale", 1.0).takeIf { !it.isNaN() } ?: 1.0, o.optBoolean("changed"), o.optStringOrNull("error"))
+    private fun soundList(o: JSONObject) = SoundList(o.optString("mode"), o.optStringOrNull("note"), o.optStringOrNull("name"),
+        o.optJSONArray("songs").objects().map { SoundSong(it.optString("id"), it.optString("title"), it.optString("artist"), it.optStringOrNull("why")) },
+        o.optStringOrNull("playlistId"))
+
+    suspend fun frases(q: String): List<FraseHit> = getJson("/api/frases?q=" + enc(q)).optJSONArray("results").objects().map {
+        FraseHit(it.optString("id"), it.optString("title"), it.optString("sub"), it.optStringOrNull("showId"), it.optString("line"), it.optLong("t"))
+    }
+    suspend fun significado(q: String): TitleHits = titleHits(getJson("/api/significado?q=" + enc(q)))
+    suspend fun parecidos(id: String): TitleHits = titleHits(getJson("/api/parecidos/$id"))
+    suspend fun antes(id: String): List<AntesEp> = getJson("/api/antes/$id").optJSONArray("episodes").objects().map {
+        AntesEp(it.optString("id"), it.optString("code"), it.optString("title"), it.optStringOrNull("plot"))
+    }
+    /** Reparto del episodio o la película; la foto ya viene como dirección completa. */
+    suspend fun reparto(id: String): List<CastMember> = getJson("/api/reparto/$id").optJSONArray("cast").objects().map {
+        CastMember(it.optString("name"), it.optStringOrNull("character"), it.optStringOrNull("photo")?.let { p -> baseUrl + p })
+    }
+    suspend fun adjustSubs(id: String, n: Int): SyncInfo = syncInfo(JSONObject(request("/api/subs/$id/$n/ajustar", "POST", JSONObject())))
+    suspend fun syncInfo(id: String, n: Int): SyncInfo = syncInfo(getJson("/api/subs/$id/$n/ajustar"))
+    suspend fun similarSongs(id: String): SoundList = soundList(getJson("/api/sonido/parecidas/$id"))
+    suspend fun songRadio(id: String): SoundList = soundList(getJson("/api/sonido/radio/$id"))
+    suspend fun songPath(from: String, to: String): SoundList = soundList(getJson("/api/sonido/camino?de=$from&a=$to"))
+    /** Playlist por descripción; con save=true queda guardada en sus playlists. */
+    suspend fun describePlaylist(text: String, save: Boolean): SoundList =
+        soundList(JSONObject(request("/api/me/playlist-ia", "POST", JSONObject().put("text", text).put("save", save))))
+
     private suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
 
     private suspend fun request(path: String, method: String, body: JSONObject? = null, auth: Boolean = true): String = withContext(Dispatchers.IO) {

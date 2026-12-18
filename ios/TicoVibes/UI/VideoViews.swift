@@ -81,6 +81,7 @@ struct MovieDetailView: View {
                     if let d = item.director { Text("Dirigida por \(d)").font(.caption).foregroundStyle(pal.muted) }
                 }
                 .padding(.horizontal)
+                MoreLikeThis(id: item.id) // IaViews.swift
             }
         }
         .ignoresSafeArea(edges: .top)
@@ -155,6 +156,7 @@ struct ShowDetailView: View {
                             .contextMenu { downloadMenu(ep) }
                     }
                 }
+                MoreLikeThis(id: show.id).padding(.horizontal, -16) // IaViews.swift (la fila trae su propio margen)
             }
             .padding()
         }

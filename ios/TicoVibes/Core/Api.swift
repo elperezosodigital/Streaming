@@ -630,6 +630,50 @@ struct Api {
         try await get("/api/download/\(id)/status?q=\(quality)")
     }
 
+    // MARK: Inteligencia artificial (docs/inteligencia-artificial.md). Igual que Api.kt de Android.
+
+    /// Una frase dicha en una película o episodio, con el segundo donde se dice.
+    struct FraseHit: Codable, Hashable { let id: String; let title: String; var sub: String? = nil; var showId: String? = nil; let line: String; let t: Double }
+    /// Una película (type "movie") o serie ("show") encontrada por lo que trata, o parecida a otra.
+    struct TitleHit: Codable, Hashable { let type: String; let id: String; let title: String; var year: Int? = nil }
+    struct TitleHits: Codable { var mode: String? = nil; var results: [TitleHit] = [] }
+    struct AntesEp: Codable, Hashable, Identifiable { let id: String; let code: String; let title: String; var plot: String? = nil }
+    struct CastMember: Codable, Hashable { let name: String; var character: String? = nil; var photo: String? = nil }
+    /// Cómo va el ajuste automático de un subtítulo: nada, esperando, trabajando, listo o error.
+    struct SyncInfo: Codable { var state: String? = nil; var offset: Double? = nil; var scale: Double? = nil; var changed: Bool? = nil; var error: String? = nil }
+    struct SoundSong: Codable, Hashable { let id: String; let title: String; var artist: String? = nil; var why: String? = nil }
+    struct SoundList: Codable { var mode: String? = nil; var note: String? = nil; var name: String? = nil; var songs: [SoundSong] = []; var playlistId: String? = nil }
+
+    /// Texto para ?q=: todo lo que no sea letra o número ASCII va codificado (tildes, &, +, espacios).
+    private func q(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~")) ?? ""
+    }
+    func frases(_ text: String) async throws -> [FraseHit] {
+        struct R: Codable { let results: [FraseHit] }
+        return (try await get("/api/frases?q=\(q(text))") as R).results
+    }
+    func significado(_ text: String) async throws -> TitleHits { try await get("/api/significado?q=\(q(text))") }
+    func parecidos(_ id: String) async throws -> TitleHits { try await get("/api/parecidos/\(id)") }
+    func antes(_ id: String) async throws -> [AntesEp] {
+        struct R: Codable { let episodes: [AntesEp] }
+        return (try await get("/api/antes/\(id)") as R).episodes
+    }
+    func reparto(_ id: String) async throws -> [CastMember] {
+        struct R: Codable { let cast: [CastMember] }
+        return (try await get("/api/reparto/\(id)") as R).cast
+    }
+    /// Foto del reparto (la dirección viene del servidor: /api/reparto/foto/…).
+    func castPhotoURL(_ path: String?) -> URL? { path.map { url($0) } }
+    func adjustSubs(_ id: String, _ n: Int) async throws -> SyncInfo { try await send("/api/subs/\(id)/\(n)/ajustar", method: "POST", body: [:]) }
+    func syncInfo(_ id: String, _ n: Int) async throws -> SyncInfo { try await get("/api/subs/\(id)/\(n)/ajustar") }
+    func similarSongs(_ id: String) async throws -> SoundList { try await get("/api/sonido/parecidas/\(id)") }
+    func songRadio(_ id: String) async throws -> SoundList { try await get("/api/sonido/radio/\(id)") }
+    func songPath(from: String, to: String) async throws -> SoundList { try await get("/api/sonido/camino?de=\(from)&a=\(to)") }
+    /// Playlist por descripción; con save = true queda guardada en sus playlists.
+    func describePlaylist(_ text: String, save: Bool) async throws -> SoundList {
+        try await send("/api/me/playlist-ia", method: "POST", body: ["text": text, "save": save])
+    }
+
     // MARK: Direcciones (con ?token= porque AVPlayer e imágenes no mandan cabeceras)
 
     func url(_ path: String, _ query: [URLQueryItem] = []) -> URL {
@@ -715,7 +759,7 @@ struct Api {
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
         if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
-        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/me/podcasts") || path.hasPrefix("/api/podcasts") ? 40 : path.hasPrefix("/api/identify") ? 30 : path.hasPrefix("/api/jam/") && path.contains("?v=") ? 40 : 12)
+        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/me/podcasts") || path.hasPrefix("/api/podcasts") ? 40 : path.hasPrefix("/api/identify") ? 30 : path.hasPrefix("/api/jam/") && path.contains("?v=") ? 40 : path.hasPrefix("/api/me/playlist-ia") ? 120 : path.hasPrefix("/api/significado") || path.hasPrefix("/api/sonido") || path.hasPrefix("/api/reparto") ? 30 : 12)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

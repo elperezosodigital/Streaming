@@ -43,6 +43,8 @@ struct TVTabView: View {
     @State private var identifying = false
     @State private var explore: Api.Explore?
     @State private var verJuntos = false
+    /// Por lo que trata y frases dichas (IaViews.swift), debajo de lo que coincide por nombre. Igual que Android.
+    @State private var ia: IaFound?
 
     var body: some View {
         let app = AppModel.shared
@@ -55,13 +57,15 @@ struct TVTabView: View {
                 ConnectionBanner()
                 if !q.isEmpty {
                     let found = all.filter { $0.name.localizedStandardContains(q) }.sorted { $0.name < $1.name }
-                    if found.isEmpty {
+                    let skip = Set(found.map(\.key))
+                    if found.isEmpty && !(ia?.has(skip: skip) ?? false) {
                         Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding(.horizontal)
                         Button { identifying = true } label: { Label("Pedir “\(q)”", systemImage: "magnifyingglass") }
                             .foregroundStyle(pal.accent).padding(.horizontal)
                     } else {
                         grid(found)
                     }
+                    IaSearchSection(found: ia, skip: skip)
                 } else {
                     tabs
                     if all.isEmpty {
@@ -83,6 +87,7 @@ struct TVTabView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar películas y series")
         .refreshable { await app.refresh() }
         .task { explore = try? await app.api.explore() }
+        .task(id: q) { ia = nil; ia = await IaFound.load(q) }
         .hidesMiniPlayerAtBottom()
         .navigationTitle("TV")
         .sheet(isPresented: $identifying) { IdentifySheet(type: "pelicula", query: query) }

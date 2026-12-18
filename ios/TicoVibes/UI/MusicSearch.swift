@@ -309,6 +309,10 @@ func songMenu(_ s: MediaItem, onAlbum: ((Album) -> Void)? = nil, onArtist: ((Str
         Button { onArtist(s.artistName) } label: { Label("Ir al artista", systemImage: "music.mic") }
     }
     Button { app.startStation(from: s) } label: { Label("Crear estación", systemImage: "dot.radiowaves.left.and.right") }
+    // Por cómo suena (IaViews.swift): las parecidas, una radio que va cambiando poco a poco y el camino hasta otra canción.
+    Button { app.soundPick = SoundPick(kind: "parecidas", song: s) } label: { Label("Canciones parecidas", systemImage: "waveform") }
+    Button { app.soundPick = SoundPick(kind: "radio", song: s) } label: { Label("Radio de esta canción", systemImage: "wave.3.right") }
+    Button { app.soundPick = SoundPick(kind: "camino", song: s) } label: { Label("Camino hacia otra canción…", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
     ShareLink(item: shareText(s.title, s.songArtist)) { Label("Compartir canción", systemImage: "square.and.arrow.up") }
 }
 

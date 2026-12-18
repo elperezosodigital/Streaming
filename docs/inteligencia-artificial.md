@@ -13,7 +13,7 @@ el server es un mini PC sin tarjeta gráfica. Se configura en la web: **⚙ Bibl
 | Lo que pasó antes | Episodios (todas) | Sinopsis de TMDB de los 2-3 episodios anteriores | — |
 | Reparto al pausar | Reproductor (todas) | Créditos de TMDB con foto (los del episodio incluyen invitados) | — |
 | Canciones parecidas, radio de una canción y camino entre dos | Web, iPhone, Android, Fire TV | «Huella» de sonido del análisis de la música (bandas, brillo, golpes, BPM, tono) | AudioMuse-AI al lado |
-| Playlists por descripción, con el porqué de cada canción | Web, iPhone, Android | Géneros, ánimo, actividad, BPM, energía y década | Modelo de lenguaje (Ollama u OpenAI) |
+| Playlists por descripción, con el porqué de cada canción | Web, iPhone, Android, Fire TV | Géneros, ánimo, actividad, BPM, energía y década | Modelo de lenguaje (Ollama u OpenAI) |
 
 ## Instalar (opcional)
 

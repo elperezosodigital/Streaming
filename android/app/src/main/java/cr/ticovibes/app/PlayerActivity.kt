@@ -67,6 +67,8 @@ class PlayerActivity : ComponentActivity() {
     private var togetherButton: android.widget.TextView? = null
     /** Omitir intro, siguiente episodio, miniaturas, idiomas (VideoExtras.kt). */
     private var extras: VideoExtras? = null
+    /** Lo que pasó antes, reparto al pausar y ajustar subtítulos (IaPlayer.kt). */
+    private var ia: IaPlayer? = null
     private var isTvDevice = false
 
     /** Lo mínimo de cada archivo que el reproductor necesita. */
@@ -307,6 +309,7 @@ class PlayerActivity : ComponentActivity() {
         setContentView(root)
         isTvDevice = isTv
         extras = VideoExtras(this, player, view!!, root, queue, prefs, isTv).also { it.attach() }
+        ia = IaPlayer(this, player, root, queue, prefs) { label -> reloadSubtitles(label) }.also { it.attach() }
         // Android 12 o más nuevo: entra solo a imagen en imagen al salir mientras se ve algo.
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -583,6 +586,21 @@ class PlayerActivity : ComponentActivity() {
 
     private var fallbackStart = 0L
 
+    /** Los subtítulos se ajustaron en el server: se vuelve a cargar el video en el mismo minuto, con esa pista elegida. */
+    private fun reloadSubtitles(label: String) {
+        if (musicMode || !::player.isInitialized || updating) return
+        val idx = player.currentMediaItemIndex
+        val e = queue.getOrNull(idx) ?: return
+        val pos = player.currentPosition
+        val startMs = if (e.id in fellBack) pos + fallbackStart * 1000 else pos
+        fellBack.remove(e.id)
+        extras?.preferSubtitle(e.id, label)
+        player.replaceMediaItem(idx, mediaItemFor(e, direct = true))
+        player.seekTo(idx, startMs)
+        player.prepare()
+        player.play()
+    }
+
     private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem =
         buildItem(this, prefs, e, direct, startSeconds, quality, if (e.audio) 0 else extras?.startAudio(e) ?: 0)
 
@@ -597,6 +615,9 @@ class PlayerActivity : ComponentActivity() {
             val cur = e.audioTracks.firstOrNull { it.n == (extras?.audioPick?.get(e.id) ?: 0) }?.label ?: e.audioTracks.first().label
             actions += "Audio: $cur" to { showAudioDialog(e) }
         }
+        val iaPlayer = ia
+        if (iaPlayer != null && e.isEpisode && !local) actions += "Lo que pasó antes" to { iaPlayer.showBefore() }
+        if (iaPlayer != null && e.subs.isNotEmpty() && !local) actions += "Ajustar subtítulos automáticamente" to { iaPlayer.adjustSubtitles() }
         if (canPip()) actions += "Imagen en imagen (ver en una ventanita)" to { enterPip() }
         Cast.init(this)
         if (Cast.available && !local) actions += "Ver en la tele (Chromecast)" to { showCastDialog() }
@@ -734,6 +755,7 @@ class PlayerActivity : ComponentActivity() {
         if (RemoteControl.playerActivity === this) { RemoteControl.player = null; RemoteControl.playerActivity = null }
         session?.release()
         extras?.release()
+        ia?.release()
         // La música no se detiene al cerrar la pantalla: el servicio la sigue tocando.
         if (::player.isInitialized && !musicMode) player.release()
         io.shutdown()

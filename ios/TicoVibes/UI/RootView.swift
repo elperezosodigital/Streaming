@@ -50,6 +50,13 @@ struct MainTabs: View {
         .sheet(item: Binding(get: { app.playlistPick }, set: { app.playlistPick = $0 })) { pick in
             PlaylistPickerSheet(songs: pick.songs)
         }
+        // Inteligencia artificial (IaViews.swift): canciones parecidas, radio, camino y playlist por descripción.
+        .sheet(item: Binding(get: { app.soundPick }, set: { app.soundPick = $0 })) { pick in
+            SoundSheet(pick: pick)
+        }
+        .sheet(isPresented: Binding(get: { app.describing }, set: { app.describing = $0 })) {
+            DescribePlaylistSheet()
+        }
         .sheet(isPresented: Binding(get: { app.needsCompletion }, set: { app.needsCompletion = $0 })) {
             CompleteAccountView().interactiveDismissDisabled()
         }

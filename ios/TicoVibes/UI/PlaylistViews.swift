@@ -91,6 +91,7 @@ struct PlaylistsView: View {
                     }
                 }
                 .listRowBackground(pal.bg)
+                DescribePlaylistRow().listRowBackground(pal.bg) // IaViews.swift
             }
             ForEach(list) { p in
                 NavigationLink(value: PlaylistRef(id: p.id)) {

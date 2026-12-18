@@ -631,6 +631,12 @@ private fun TvSearch(library: Library?, lib: Library, api: Api, prefs: Prefs, na
     val videos = if (n.isEmpty()) emptyList() else all.filter { it.name.lowercase().contains(n) }
     val albums = if (n.isEmpty() || library == null) emptyList() else library.albums.entries.filter { (f, t) -> (albumTitle(f, t) + " " + t.first().artistName()).lowercase().contains(n) }.take(20)
     val songs = if (n.isEmpty() || library == null) emptyList() else library.music.filter { it.title.lowercase().contains(n) }.take(12)
+    // Por lo que trata y por frases dichas (IaUi.kt): la frase abre el video en ese minuto.
+    val ia = rememberIaSearch(q, api, lib)
+    val videoKeys = videos.map { it.key }.toSet()
+    val iaTitles = ia?.titles.orEmpty().filter { it.key !in videoKeys }
+    val frases = ia?.frases.orEmpty()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
         item {
             Column(Modifier.padding(horizontal = 30.dp)) {
@@ -655,10 +661,19 @@ private fun TvSearch(library: Library?, lib: Library, api: Api, prefs: Prefs, na
             }
         }
         if (n.isEmpty()) row("Lo más nuevo") { items(all.sortedByDescending { it.added }.take(12), key = { "x" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
-        if (n.isNotEmpty() && videos.isEmpty() && albums.isEmpty() && songs.isEmpty()) item {
+        if (n.isNotEmpty() && videos.isEmpty() && albums.isEmpty() && songs.isEmpty() && iaTitles.isEmpty() && frases.isEmpty()) item {
             Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(30.dp))
         }
         if (videos.isNotEmpty()) row("Películas y series") { items(videos, key = { "v" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
+        if (iaTitles.isNotEmpty()) row(if (ia?.mode == "ia") "Por lo que trata (con IA)" else "Por lo que trata") {
+            items(iaTitles, key = { "ia" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) }
+        }
+        if (frases.isNotEmpty()) {
+            item { Text("Frases dichas", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 30.dp, top = 22.dp, bottom = 6.dp)) }
+            items(frases.size, key = { i -> "f$i" }) { i -> val h = frases[i]
+                Box(Modifier.padding(horizontal = 24.dp).widthIn(max = 900.dp)) { FraseRow(h) { openFrase(ctx, h) } }
+            }
+        }
         if (albums.isNotEmpty()) row("Álbumes") {
             items(albums, key = { "a" + it.key }) { (folder, tracks) ->
                 MediaCard(albumTitle(folder, tracks), tracks.first().artistName(), api.posterUrl(tracks.first()), api, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }

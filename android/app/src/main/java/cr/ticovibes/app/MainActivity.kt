@@ -192,6 +192,9 @@ class MainActivity : ComponentActivity() {
                             UpdateDialog(u.versionName, updateProgress, updateError, onInstall = ::installUpdate, onLater = { update = null })
                         }
                         MyMusic.pick?.let { ids -> PlaylistPickerDialog(ids, api) }
+                        // Inteligencia artificial (ui/IaUi.kt): canciones parecidas, radio, camino y playlist por descripción.
+                        cr.ticovibes.app.ui.Ia.sound?.let { pick -> cr.ticovibes.app.ui.SoundDialog(pick, api, nav) }
+                        if (cr.ticovibes.app.ui.Ia.describe) cr.ticovibes.app.ui.DescribePlaylistDialog(api, nav)
                         completeFor?.let { me -> if (stack.last() == Screen.Home) CompleteAccountDialog(me, api) { completeFor = null } }
                         askQuality?.let { items ->
                             QualityDialog(items.size, prefs.downloadQuality, onPick = { q ->

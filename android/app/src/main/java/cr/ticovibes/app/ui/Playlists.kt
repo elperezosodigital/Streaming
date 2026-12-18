@@ -186,6 +186,7 @@ fun PlaylistsList(library: Library, api: Api, nav: Nav) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         item { NewPlaylistRow(60.dp) { askName = true } }
         item { ImportPlaylistRow(60.dp) { importing = true } }
+        item { DescribePlaylistRow { Ia.describe = true } } // IaUi.kt
         if (lists.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Todavía no tiene playlists", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)

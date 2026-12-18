@@ -609,12 +609,13 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
             ReportButton(item.id, item.title, api)
             if (item.cast.isNotEmpty()) Text("Con ${item.cast.take(4).joinToString(", ")}", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             item.director?.let { Text("Dirigida por $it", color = CR.Texto2, style = MaterialTheme.typography.bodySmall) }
+            MoreLikeThis(item.id, api, nav) // IaUi.kt
         }
         if (wide) Row {
             Poster(item.title, api.posterUrl(item), api, Modifier.width(220.dp).aspectRatio(2f / 3f).background(Color.Black, RoundedCornerShape(12.dp)))
             Spacer(Modifier.width(28.dp))
-            Column(content = info)
-        } else Column {
+            Column(Modifier.verticalScroll(rememberScrollState()), content = info)
+        } else Column(Modifier.verticalScroll(rememberScrollState())) {
             Poster(item.title, api.posterUrl(item), api, Modifier.fillMaxWidth().height(220.dp))
             Spacer(Modifier.height(16.dp))
             info()
@@ -676,6 +677,7 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
                 nav.play(episodes, episodes.indexOf(ep), true)
             }
         }
+        item { MoreLikeThis(show.id, api, nav) } // IaUi.kt
     }
 }
 
