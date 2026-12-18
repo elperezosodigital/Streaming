@@ -134,9 +134,11 @@ final class VideoModel {
         let app = AppModel.shared
         let resume = app.position(of: item.id)
         canal = app.watchingCanal
-        let forced = app.watchingStart
+        // Canal 24/7 o una frase encontrada en el buscador (IaViews.swift): empieza en ese segundo.
+        let forced = app.watchingStart ?? app.watchStart
         app.watchingCanal = nil
         app.watchingStart = nil
+        app.watchStart = nil
         prepareExtras()
         let at = forced ?? (resume > 15 ? resume : 0)
         // Modo cine: antes de una película (desde el principio) pasan tráilers de otras películas de la biblioteca.
@@ -154,6 +156,7 @@ final class VideoModel {
         }
         scheduleHide()
         watchServer()
+        watchIa()
         VerJuntos.shared.attach(self)
     }
 
@@ -604,9 +607,126 @@ final class VideoModel {
 
     @ObservationIgnored private var closed = false
 
+    // MARK: Inteligencia artificial (IaViews.swift). Igual que IaPlayer.kt de Android.
+    /// Reparto que se ve a la izquierda mientras el video está en pausa.
+    private(set) var castShown: [Api.CastMember]?
+    /// Botón «Lo que pasó antes» (primeros 40 segundos de un episodio que tiene anteriores).
+    private(set) var beforeAvailable = false
+    private(set) var beforeEpisodes: [Api.AntesEp] = []
+    var beforeOpen = false
+    @ObservationIgnored private var castCache: [String: [Api.CastMember]] = [:]
+    @ObservationIgnored private var castLoading: Set<String> = []
+    @ObservationIgnored private var beforeFor: String?
+    @ObservationIgnored private var beforeHiddenFor: String?
+    @ObservationIgnored private var pausedSince: Date?
+    @ObservationIgnored private var iaTask: Task<Void, Never>?
+
+    private func watchIa() {
+        iaTask?.cancel()
+        iaTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !self.closed else { return }
+                self.checkIa()
+            }
+        }
+    }
+
+    private func checkIa() {
+        let it = item
+        let local = LocalFiles.shared.file(for: it.id) != nil
+        if it.isEpisode && !local && position < 40 && beforeHiddenFor != it.id && !updating {
+            if beforeFor != it.id {
+                beforeFor = it.id
+                beforeAvailable = false
+                beforeEpisodes = []
+                Task {
+                    let eps = (try? await AppModel.shared.api.antes(it.id)) ?? []
+                    if self.item.id == it.id && !eps.isEmpty { self.beforeEpisodes = eps; self.beforeAvailable = self.beforeHiddenFor != it.id }
+                }
+            }
+        } else if beforeAvailable {
+            beforeAvailable = false
+        }
+        // Reparto: en pausa (sin estar cargando) por casi un segundo.
+        let paused = !isPlaying && !buffering && failed == nil && !finished && !stillWatching && !updating && duration > 0 && !local
+        if !paused {
+            pausedSince = nil
+            if castShown != nil { castShown = nil }
+            return
+        }
+        if pausedSince == nil { pausedSince = Date() }
+        guard castShown == nil, let since = pausedSince, Date().timeIntervalSince(since) > 0.9 else { return }
+        if let c = castCache[it.id] {
+            if !c.isEmpty { castShown = c }
+            return
+        }
+        guard !castLoading.contains(it.id) else { return }
+        castLoading.insert(it.id)
+        Task {
+            let c = (try? await AppModel.shared.api.reparto(it.id)) ?? []
+            self.castCache[it.id] = Array(c.prefix(8))
+            self.castLoading.remove(it.id)
+        }
+    }
+
+    /// «Lo que pasó antes»: pausa y muestra las sinopsis de los episodios anteriores.
+    func openBefore() {
+        let id = item.id
+        Task {
+            if self.beforeFor != id || self.beforeEpisodes.isEmpty {
+                self.beforeFor = id
+                self.beforeEpisodes = (try? await AppModel.shared.api.antes(id)) ?? []
+            }
+            guard self.item.id == id else { return }
+            if self.beforeEpisodes.isEmpty { self.sourceNote = "Este es el primer episodio: no hay nada antes."; return }
+            self.player.pause()
+            self.beforeHiddenFor = id
+            self.beforeAvailable = false
+            self.beforeOpen = true
+        }
+    }
+
+    /// El server escucha el audio y corre los subtítulos que se están viendo; al terminar se vuelven a cargar.
+    func adjustSubtitles() {
+        guard let n = subtitleIndex else { sourceNote = "Primero elija los subtítulos que se ven desfasados."; return }
+        let id = item.id
+        sourceNote = "El server está escuchando el audio para ajustar los subtítulos. Tarda unos minutos."
+        Task {
+            let api = AppModel.shared.api
+            do {
+                var info = try await api.adjustSubs(id, n)
+                var waited = 0
+                // Se pregunta cada 4 segundos hasta que termine (máximo 15 minutos).
+                while (info.state == "esperando" || info.state == "trabajando") && waited < 900 {
+                    try? await Task.sleep(for: .seconds(4))
+                    waited += 4
+                    if self.closed { return }
+                    if let i = try? await api.syncInfo(id, n) { info = i }
+                }
+                guard self.item.id == id else { return }
+                switch info.state {
+                case "error": self.sourceNote = info.error ?? "No se pudo ajustar"
+                case "listo":
+                    if info.changed == true {
+                        let o = info.offset ?? 0
+                        self.sourceNote = "Subtítulos ajustados (\(o > 0 ? "+" : "")\(String(format: "%.1f", o)) s)."
+                        if self.subtitleIndex == n { self.selectSubtitle(n) }
+                    } else {
+                        self.sourceNote = "Los subtítulos ya estaban a tiempo."
+                    }
+                default: self.sourceNote = "El ajuste sigue en la PC; vuelva a abrir el video en un rato."
+                }
+            } catch {
+                self.sourceNote = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
     func close() {
         guard !closed else { return }
         closed = true
+        iaTask?.cancel()
         VerJuntos.shared.detach(self)
         save()
         player.pause()
@@ -739,6 +859,26 @@ struct VideoPlayerView: View {
             .animation(.easeInOut(duration: 0.2), value: model.inIntro)
             .animation(.easeInOut(duration: 0.2), value: model.nextUpShown)
 
+            // «Lo que pasó antes», abajo a la izquierda en los primeros 40 segundos de un episodio.
+            if model.beforeAvailable && !model.updating {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Button { model.openBefore() } label: {
+                            Text("Lo que pasó antes").font(.headline)
+                                .padding(.horizontal, 18).padding(.vertical, 11)
+                                .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white.opacity(0.8), lineWidth: 1))
+                        }
+                        .foregroundStyle(.white)
+                        Spacer()
+                    }
+                    .padding(.leading, 24)
+                    .padding(.bottom, model.showControls ? 96 : 28)
+                }
+                .transition(.opacity)
+            }
+
             if model.stillWatching {
                 VStack(spacing: 16) {
                     Text("¿Sigues viendo?").font(.title2.weight(.bold))
@@ -820,6 +960,15 @@ struct VideoPlayerView: View {
                 }
                 .padding(.leading, 20).padding(.bottom, model.showControls ? 110 : 30)
             }
+
+            // Reparto al pausar (tipo X-Ray): quién sale en el episodio o la película.
+            if let cast = model.castShown {
+                CastPanel(cast: cast, isEpisode: model.item.isEpisode)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.top, 72).padding(.leading, 20)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
         .statusBarHidden(!model.showControls)
         .persistentSystemOverlays(.hidden)
@@ -830,6 +979,10 @@ struct VideoPlayerView: View {
                 NavigationStack { SceneSaveSheet(itemId: model.item.id, start: sc.0, end: sc.1) { model.pendingScene = nil; model.player.play() } }
                     .presentationDetents([.medium, .large])
             }
+        }
+        .sheet(isPresented: Binding(get: { model.beforeOpen }, set: { model.beforeOpen = $0 })) {
+            BeforeSheet(episodes: model.beforeEpisodes) { model.beforeOpen = false; model.player.play() }
+                .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $verJuntos) {
             NavigationStack {
@@ -996,6 +1149,16 @@ struct VideoPlayerView: View {
                 Section("Para que no se trabe") {
                     Button { model.prepareOriginal() } label: {
                         Label("Preparar el original en la PC (usa espacio en disco)", systemImage: "wand.and.stars")
+                    }
+                }
+            }
+            if LocalFiles.shared.file(for: model.item.id) == nil && (model.item.isEpisode || !(model.item.subtitles ?? []).isEmpty) {
+                Section("Inteligencia artificial") {
+                    if model.item.isEpisode {
+                        Button { model.openBefore() } label: { Label("Lo que pasó antes", systemImage: "clock.arrow.circlepath") }
+                    }
+                    if !(model.item.subtitles ?? []).isEmpty {
+                        Button { model.adjustSubtitles() } label: { Label("Ajustar subtítulos automáticamente", systemImage: "wand.and.rays") }
                     }
                 }
             }

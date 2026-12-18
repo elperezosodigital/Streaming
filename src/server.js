@@ -59,6 +59,16 @@ const { recommend } = require('./recomendar');
 const ninos = require('./ninos');
 const { EmbeddedSubs } = require('./subtitulos');
 const { Fondo } = require('./fondo');
+// Inteligencia artificial (docs/inteligencia-artificial.md): todo funciona sin modelos instalados.
+const { Ia } = require('./ia');
+const { Frases } = require('./frases');
+const { Significado } = require('./significado');
+const { SubGen } = require('./subgen');
+const { Sincronizar } = require('./sincronizar');
+const { previously } = require('./antes');
+const { Reparto } = require('./reparto');
+const { Sonido } = require('./sonido');
+const { Describir } = require('./describir');
 const recursos = require('./recursos');
 const { Respaldo } = require('./respaldo');
 const { SaludDiscos } = require('./discos');
@@ -219,6 +229,18 @@ const trickplay = new Trickplay({ dataDir: config.dataDir });
 const embeddedSubs = new EmbeddedSubs({ dataDir: config.dataDir, meta });
 const acoustid = new AcoustId(config);
 const audioAnalysis = new AudioAnalysis({ dataDir: config.dataDir, acoustid });
+// IA: proveedor configurable, buscador de frases, búsqueda por significado, subtítulos generados y ajustados,
+// reparto al pausar, canciones parecidas por sonido y playlists por descripción.
+const ia = new Ia({ dataDir: config.dataDir });
+const frases = new Frases({ dataDir: config.dataDir });
+const significado = new Significado({ dataDir: config.dataDir, ia, online });
+const subgen = new SubGen({ dataDir: config.dataDir, dialogo });
+const sincronizar = new Sincronizar({ dataDir: config.dataDir });
+const reparto = new Reparto({ dataDir: config.dataDir, online });
+const sonido = new Sonido({ audioAnalysis, ia });
+const describir = new Describir({ ia, audioAnalysis });
+meta.subShift = frases.shift = (item, n) => sincronizar.get(item, n);
+subgen.onDone = () => frases.start(library);
 const diskHistory = new DiskHistory(config);
 // Mis aparatos (controlar lo que suena en otro, pasar la música) y grupos que suenan juntos en varios cuartos.
 const aparatos = new Aparatos({ dataDir: config.dataDir });
@@ -259,7 +281,7 @@ library.onScanned = (lib) => {
   meta.enrich(lib)
     .catch((err) => console.error('[etiquetas]', err))
     // Con la resolución ya leída, la versión principal de cada título es la de mejor calidad.
-    .then(() => { lib.regroup(); audioAnalysis.applyAll(lib); marcas.apply(lib); embeddedSubs.apply(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
+    .then(() => { lib.regroup(); audioAnalysis.applyAll(lib); marcas.apply(lib); embeddedSubs.apply(lib); subgen.apply(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
     .catch((err) => console.error('[internet]', err))
     .finally(() => {
       arrived(lib); newEpisodes(lib); optimizer.next(); audioAnalysis.start(lib);
@@ -267,6 +289,8 @@ library.onScanned = (lib) => {
       // Series: dónde está la intro y los créditos. Videos: subtítulos internos y miniaturas al adelantar.
       marcas.start(lib); embeddedSubs.start(lib); trickplay.start(lib);
       palabras.start(lib); // letras palabra por palabra con whisper.cpp (de madrugada, si está instalado)
+      // IA: índice de frases, fichas para buscar por significado y subtítulos generados (de noche).
+      frases.start(lib); significado.build(lib); significado.start(lib); subgen.start(lib);
     });
 };
 // El análisis espera mientras se convierte video (ver, preparar versiones livianas o descargas).
@@ -284,7 +308,7 @@ fondo.busy = () => {
   if (Date.now() - activity.videoLast < 90000) return 'alguien está viendo video';
   return null;
 };
-audioAnalysis.fondo = marcas.fondo = trickplay.fondo = embeddedSubs.fondo = revision.fondo = palabras.fondo = fondo;
+audioAnalysis.fondo = marcas.fondo = trickplay.fondo = embeddedSubs.fondo = revision.fondo = palabras.fondo = significado.fondo = subgen.fondo = fondo;
 revision.hasFfmpeg = () => ffmpegAvailable;
 // Señales para la casa: el panel «Ahora mismo» dice cuándo empieza y termina cada reproducción.
 function playInfo(s) {
@@ -307,6 +331,11 @@ function watchedMap() {
   return out;
 }
 const limpiezaCtx = () => ({ lastWatched: watchedMap(), ratings: users.list().map((u) => personal.ratings(u.id) || {}) });
+// Los subtítulos internos salen de a poco y los generados de noche: el buscador de frases se pone al día cada
+// 20 minutos (solo lee lo que cambió). Los subtítulos de IA revisan cada 10 minutos si ya es de noche.
+setInterval(() => { if (library.items.size) frases.start(library); }, 20 * 60 * 1000).unref();
+setInterval(() => { if (library.items.size) subgen.start(library); }, 10 * 60 * 1000).unref();
+setInterval(() => { if (library.items.size) significado.start(library); }, 6 * 3600 * 1000).unref();
 // Respaldo nocturno de la configuración, usuarios y progreso (src/respaldo.js, docs/respaldos.md).
 const respaldo = new Respaldo({
   root: path.join(__dirname, '..'), dataDir: config.dataDir,
@@ -1116,6 +1145,9 @@ function publicAllowed(req, p) {
   if (p === '/api/applog') return m === 'POST'; // registro de fallas de la app (para revisarlo desde ⚙)
   if (p === '/api/me/resumen') return m === 'GET'; // Tu año en TicoVibes (por internet, solo la música)
   if (p === '/api/me/mixes' || p === '/api/me/autoplay') return m === 'GET'; // mezclas «Para ti» y autoplay (solo música)
+  // Canciones parecidas por sonido, radio de una canción, camino entre dos y playlists por descripción (solo música).
+  if (/^\/api\/sonido\/(parecidas|radio)\/[a-f0-9]{16}$/.test(p) || p === '/api/sonido/camino') return m === 'GET';
+  if (p === '/api/me/playlist-ia') return m === 'POST';
   if (p === '/api/jam' || /^\/api\/jam\/\d{4}(\/(join|leave|state|add))?$/.test(p)) return true; // Escuchar juntos
   // Mis aparatos, grupos de varios cuartos y la hora del server (solo música).
   if (p === '/api/hora' || p === '/api/aparatos' || p === '/api/aparatos/estado' || p === '/api/aparatos/pasar' || /^\/api\/aparatos\/[A-Za-z0-9_-]{6,40}\/(orden|retraso)$/.test(p)) return true;
@@ -2009,6 +2041,132 @@ async function handle(req, res, { publicMode = false } = {}) {
     return res.end(vtt);
   }
 
+  // ----- Inteligencia artificial (docs/inteligencia-artificial.md) -----
+  const showOf = (id) => library.shows.get(id);
+  const canSee = (it) => !kidAge || ninos.allowedItem(it, showOf, kidAge);
+  // Ajustar los subtítulos automáticamente: pedir (POST), ver cómo va (GET) o deshacer (DELETE).
+  m = /^\/api\/subs\/([a-f0-9]{16})\/(\d+)\/ajustar$/.exec(p);
+  if (m) {
+    const item = library.items.get(m[1]);
+    if (!item || item.kind !== 'video' || !(item.subFiles || [])[Number(m[2])]) return sendJSON(res, 404, { error: 'Ese video no tiene esos subtítulos' });
+    if (req.method === 'POST') {
+      if (!ffmpegAvailable) return sendJSON(res, 409, { error: 'Falta ffmpeg en el server para escuchar el audio' });
+      try { return sendJSON(res, 200, sincronizar.request(item, Number(m[2]))[0]); } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+    }
+    if (req.method === 'DELETE') { sincronizar.reset(item, Number(m[2])); return sendJSON(res, 200, { state: 'nada' }); }
+    return sendJSON(res, 200, sincronizar.info(item, Number(m[2])));
+  }
+  // Buscar por frase de diálogo: película o episodio, la línea y el minuto.
+  if (p === '/api/frases' && req.method === 'GET') {
+    const q = String(url.searchParams.get('q') || '').slice(0, 200);
+    return sendJSON(res, 200, { results: frases.search(q, { allowed: canSee }), status: frases.status() });
+  }
+  // Buscar por significado («la del robot que se enamora»).
+  if (p === '/api/significado' && req.method === 'GET') {
+    const q = String(url.searchParams.get('q') || '').slice(0, 300);
+    const r = await significado.search(q, { allowed: (t) => !kidAge || ninos.allowedTitle(t.ref, kidAge) });
+    return sendJSON(res, 200, { ...r, ia: ia.embedReady });
+  }
+  // «Más como esto» de una película o una serie (o de la serie de un episodio).
+  m = /^\/api\/parecidos\/([a-f0-9]{12,16})$/.exec(p);
+  if (m && req.method === 'GET') {
+    const ep = library.items.get(m[1]);
+    const id = ep && ep.showId ? ep.showId : m[1];
+    const t = library.shows.get(id) || library.items.get(id);
+    if (!t || (kidAge && !ninos.allowedTitle(t, kidAge))) return sendJSON(res, 404, { error: 'No existe' });
+    const r = significado.similar(id, { allowed: (x) => !kidAge || ninos.allowedTitle(x.ref, kidAge) });
+    return r ? sendJSON(res, 200, r) : sendJSON(res, 404, { error: 'No existe' });
+  }
+  // «Lo que pasó antes»: sinopsis de los episodios anteriores.
+  m = /^\/api\/antes\/([a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'GET') {
+    const item = library.items.get(m[1]);
+    if (!item || !item.showId || !canSee(item)) return sendJSON(res, 404, { error: 'No es un episodio' });
+    return sendJSON(res, 200, previously(library, item));
+  }
+  // Reparto al pausar, con foto.
+  m = /^\/api\/reparto\/foto\/(p[a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'GET') {
+    const file = reparto.photoFile(m[1]);
+    if (!file) return sendJSON(res, 404, { error: 'Sin foto' });
+    return serveFile(file, req, res, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=2592000' });
+  }
+  m = /^\/api\/reparto\/([a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'GET') {
+    const item = library.items.get(m[1]);
+    if (!item || item.kind !== 'video' || !canSee(item)) return sendJSON(res, 404, { error: 'No existe' });
+    const r = await reparto.of(item, item.showId ? showOf(item.showId) : null);
+    return sendJSON(res, 200, { cast: r.cast.map((c) => ({ ...c, photo: c.photo ? `/api/reparto/foto/${c.photo}` : null })), source: r.source });
+  }
+  // Canciones parecidas por sonido, radio de una canción y camino entre dos.
+  m = /^\/api\/sonido\/(parecidas|radio)\/([a-f0-9]{16})$/.exec(p);
+  if (m && req.method === 'GET') {
+    sonido.ensure(library);
+    const size = Math.min(100, Math.max(5, Number(url.searchParams.get('size')) || (m[1] === 'radio' ? 50 : 25)));
+    const r = m[1] === 'radio' ? await sonido.radio(m[2], { size, allowed: canSee }) : await sonido.similar(m[2], { size, allowed: canSee });
+    return r ? sendJSON(res, 200, r) : sendJSON(res, 404, { error: 'No es una canción' });
+  }
+  if (p === '/api/sonido/camino' && req.method === 'GET') {
+    sonido.ensure(library);
+    const r = await sonido.path(String(url.searchParams.get('de') || ''), String(url.searchParams.get('a') || ''),
+      { steps: Number(url.searchParams.get('n')) || 12, allowed: canSee });
+    return r ? sendJSON(res, 200, r) : sendJSON(res, 404, { error: 'Elige dos canciones' });
+  }
+  // Playlist por descripción, con una razón por canción. save: true la guarda en sus playlists.
+  if (p === '/api/me/playlist-ia' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    try {
+      const songs = [...library.items.values()].filter((i) => i.kind === 'audio' && canSee(i));
+      const r = await describir.make(body.text, songs, { size: body.size });
+      if (body.save) {
+        const pl = personal.createPlaylist(user.id, { name: r.name, songs: r.songs.map((x) => x.id) }, crypto.randomBytes(6).toString('hex'));
+        r.playlistId = pl.id;
+      }
+      return sendJSON(res, 200, r);
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  // Qué hay de IA (para que las apps muestren o escondan botones).
+  if (p === '/api/ia' && req.method === 'GET') {
+    return sendJSON(res, 200, { frases: frases.status().indexed > 0, significado: significado.useIa ? 'ia' : 'palabras', chat: ia.chatReady,
+      ajustar: ffmpegAvailable, sonido: sonido.vecs.size > 0 || !!ia.audiomuseUrl });
+  }
+  // ----- Administrador: ⚙ Inteligencia artificial -----
+  if (p === '/api/admin/ia' && req.method === 'GET') {
+    await dialogo.ensure().catch(() => {});
+    return sendJSON(res, 200, { settings: ia.publicSettings(), subgen: subgen.status(), frases: frases.status(), significado: significado.status(),
+      sonido: sonido.status(library), ffmpeg: ffmpegAvailable, ajustes: Object.keys(sincronizar.store.all()).filter((k) => !k.startsWith('voz:')).length });
+  }
+  if (p === '/api/admin/ia' && req.method === 'PUT') {
+    const body = await readBody(req).catch(() => ({}));
+    try {
+      const settings = ia.saveSettings(body);
+      if (body.subgen) subgen.saveSettings(body.subgen);
+      significado.loadVecs(); significado.start(library);
+      control.note('ajustes', { userId: user.id, who: user.name, detail: 'Inteligencia artificial' });
+      return sendJSON(res, 200, { settings, subgen: subgen.status() });
+    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  if (p === '/api/admin/ia/probar' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    return sendJSON(res, 200, await ia.test(body.which === 'chat' ? 'chat' : 'embed'));
+  }
+  m = /^\/api\/admin\/subs-ia\/([a-f0-9]{16})$/.exec(p);
+  if (m && (req.method === 'POST' || req.method === 'DELETE')) {
+    const item = library.items.get(m[1]);
+    if (!item || item.kind !== 'video') return sendJSON(res, 404, { error: 'No existe' });
+    if (req.method === 'DELETE') { subgen.remove(item); frases.start(library); return sendJSON(res, 200, { ok: true }); }
+    try { return sendJSON(res, 200, subgen.request(item)); } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
+  // Desde un reporte de subtítulos: ajustar todas las pistas de ese video.
+  m = /^\/api\/admin\/reportes\/([a-f0-9]{12})\/ajustar$/.exec(p);
+  if (m && req.method === 'POST') {
+    const r = control.reportList().find((x) => x.id === m[1]);
+    const item = r && library.items.get(r.itemId);
+    if (!item || item.kind !== 'video') return sendJSON(res, 404, { error: 'Ese reporte no es de un video que exista' });
+    if (!ffmpegAvailable) return sendJSON(res, 409, { error: 'Falta ffmpeg en el server para escuchar el audio' });
+    try { return sendJSON(res, 200, { tracks: sincronizar.request(item, 'all'), labels: (item.subtitles || []).map((x) => x.label) }); }
+    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
+  }
   // Minuto donde quedaste, guardado en el servidor para seguir en otro dispositivo.
   // ----- Descargas para ver sin conexión -----
   // Las películas pesan mucho: solo se descargan en la casa o por Tailscale, no por Cloudflare.
@@ -2303,6 +2461,9 @@ async function handle(req, res, { publicMode = false } = {}) {
         { key: 'marcas', name: 'Intro y créditos de las series', pending: Math.max(0, marcas.status.total - marcas.status.done), current: marcas.status.running ? 'revisando' : null },
         { key: 'miniaturas', name: 'Miniaturas al adelantar', ...trickplay.status() },
         { key: 'subtitulos', name: 'Subtítulos internos', ...embeddedSubs.status() },
+        { key: 'subtitulos-ia', name: 'Subtítulos generados por IA (de noche)', pending: subgen.lib ? subgen.pendingList().length : 0,
+          current: subgen.current ? `${subgen.current.title} (${subgen.current.done}/${subgen.current.total})` : null },
+        { key: 'significado', name: 'Búsqueda por significado (IA)', pending: Math.max(0, significado.status_.total - significado.status_.done), current: significado.status_.running ? 'calculando' : null },
         { key: 'karaoke', name: 'Karaoke (pedido con el micrófono)', pending: k.queue, current: k.current ? k.current.title : null, urgent: true },
         { key: 'livianas', name: 'Versiones livianas', pending: Object.values(optimizer.all()).filter((j) => j.status === 'queued').length, current: optimizer.current ? (library.items.get(optimizer.current.id) || {}).title || null : null, urgent: true },
         { key: 'descargas', name: 'Descargas para ver sin internet', pending: Object.values(downloads.jobs.all()).filter((j) => j.status === 'queued').length, current: downloads.current ? 'preparando' : null, urgent: true },

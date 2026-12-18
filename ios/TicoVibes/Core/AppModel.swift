@@ -68,6 +68,12 @@ final class AppModel {
     /// Canal propio 24/7: desde qué segundo empieza lo que se abre (y de qué canal es, para seguir con lo que toca).
     var watchingStart: Double?
     var watchingCanal: String?
+    /// Segundo donde debe empezar el próximo video que se abra (frase encontrada en el buscador). Se usa una vez.
+    var watchStart: Double?
+    /// Canción elegida para «Parecidas», «Radio» o «Camino» (abre SoundSheet, IaViews.swift).
+    var soundPick: SoundPick?
+    /// Abre la hoja «Playlist por descripción».
+    var describing = false
     /// Pantalla grande de "Reproduciendo" (música).
     var showNowPlaying = false
     /// La página que se está viendo llegó al fondo: el mini reproductor se esconde para no tapar la última fila.

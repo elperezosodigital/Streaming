@@ -245,6 +245,7 @@ class Analyzer {
     this.silenceStart = -1; this.silences = []; this.loudWindows = 0;
     // Volumen de cada segundo (dB), para saber dónde empieza a bajar el final (mezcla tipo DJ).
     this.levels = []; this.secSum = 0; this.secN = 0;
+    this.winDbs = []; // volumen de cada ventana con sonido (para la «huella» de sonido)
   }
 
   push(samples) {
@@ -276,6 +277,7 @@ class Analyzer {
     if (db < -60) { if (this.silenceStart < 0) this.silenceStart = t; }
     else {
       this.loudWindows++;
+      this.winDbs.push(db);
       if (this.silenceStart >= 0) this.silences.push([this.silenceStart, t]);
       this.silenceStart = -1;
     }
@@ -351,7 +353,47 @@ class Analyzer {
     }
     Object.assign(out, tempoFromOnsets(this.onsets, this.sr / this.hop1) || {});
     out.fadeAt = fadeFrom(this.levels);
+    const sound = this.soundPrint();
+    if (sound) out.sound = sound;
     return out;
+  }
+
+  // «Huella» del sonido para buscar canciones parecidas (src/sonido.js): cómo se reparte la energía en 8 bandas
+  // (timbre), brillo, golpes (qué tan percusiva), volumen y qué tanto cambia, y las notas más usadas.
+  soundPrint() {
+    if (!this.specFrames || this.winDbs.length < 20) return null;
+    const binHz = this.sr / this.n2;
+    const edges = [40, 120, 250, 500, 1000, 2000, 4000, 8000, 16000];
+    const bands = [];
+    let cNum = 0; let cDen = 0;
+    for (let k = 1; k < this.avgPow.length; k++) { const f = k * binHz; if (f > 16000) break; cNum += f * this.avgPow[k]; cDen += this.avgPow[k]; }
+    for (let b = 0; b < edges.length - 1; b++) {
+      const k0 = Math.max(1, Math.ceil(edges[b] / binHz));
+      const k1 = Math.min(this.avgPow.length - 1, Math.floor(edges[b + 1] / binHz));
+      let e = 0; let n = 0;
+      for (let k = k0; k <= k1; k++) { e += this.avgPow[k]; n++; }
+      bands.push(n ? 10 * Math.log10(e / n / this.specFrames + 1e-30) : -200);
+    }
+    const mean = bands.reduce((a, b) => a + b, 0) / bands.length;
+    const r1 = (x) => Math.round(x * 10) / 10;
+    const r3 = (x) => Math.round(x * 1000) / 1000;
+    let fm = 0;
+    for (const x of this.onsets) fm += x;
+    fm /= this.onsets.length || 1;
+    let fv = 0;
+    for (const x of this.onsets) fv += (x - fm) ** 2;
+    fv = Math.sqrt(fv / (this.onsets.length || 1));
+    const dbs = this.winDbs;
+    const loud = dbs.reduce((a, b) => a + b, 0) / dbs.length;
+    const dyn = Math.sqrt(dbs.reduce((a, b) => a + (b - loud) ** 2, 0) / dbs.length);
+    const cs = Array.from(this.chroma);
+    const ct = cs.reduce((a, b) => a + b, 0) || 1;
+    return {
+      bands: bands.map((x) => r1(Math.max(-60, x - mean))),
+      centroid: cDen ? Math.round(cNum / cDen) : null,
+      flux: r3(fm), fluxVar: r3(fv), loud: r1(loud), dyn: r1(dyn),
+      chroma: cs.map((x) => r3(x / ct)),
+    };
   }
 }
 

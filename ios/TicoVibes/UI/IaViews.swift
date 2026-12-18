@@ -1,0 +1,406 @@
+import SwiftUI
+
+/*
+ Inteligencia artificial en el iPhone y el iPad (docs/inteligencia-artificial.md). Igual que IaUi.kt de Android:
+ - Buscar por lo que trata una película («la del robot que se enamora») y por frases dichas (abre en ese minuto).
+ - «Más como esto» en el detalle de una película o serie.
+ - Canciones parecidas por sonido, radio de una canción y camino entre dos canciones (menú «…» de una canción).
+ - Playlist por descripción, con una razón por canción.
+ El reproductor de video tiene lo suyo en VideoPlayerView.swift (Lo que pasó antes, reparto al pausar y ajustar subtítulos).
+ */
+
+/// «parecidas», «radio» o «camino», para la canción elegida en el menú «…».
+struct SoundPick: Identifiable { let id = UUID(); let kind: String; let song: MediaItem }
+
+/// Abre el reproductor en un segundo dado (frase encontrada).
+@MainActor func playVideo(_ item: MediaItem, at seconds: Double) {
+    AppModel.shared.watchStart = max(1, seconds)
+    AppModel.shared.watching = item
+}
+
+/// «12:34» o «1:02:03».
+func minuteLabel(_ t: Double) -> String {
+    let s = Int(max(0, t)), h = s / 3600, m = (s % 3600) / 60, r = s % 60
+    return h > 0 ? String(format: "%d:%02d:%02d", h, m, r) : String(format: "%d:%02d", m, r)
+}
+
+/// Una película o serie del servidor convertida a lo que muestran las filas de TV.
+@MainActor func tvTitle(_ h: Api.TitleHit, _ lib: Library) -> TVTitle? {
+    if h.type == "show" { return lib.show(h.id).map { TVTitle(movie: nil, show: $0) } }
+    guard let m = lib.item(h.id), m.isVideo, !m.isEpisode else { return nil }
+    return TVTitle(movie: m, show: nil)
+}
+
+/// Lo que encuentra la IA para lo escrito en el buscador de películas y series.
+struct IaFound {
+    var titles: [TVTitle]
+    var mode: String
+    var frases: [Api.FraseHit]
+
+    /// Busca por significado y por frases (después de una pausa corta mientras se escribe). nil si no hay qué buscar.
+    @MainActor static func load(_ text: String) async -> IaFound? {
+        let q = text.trimmingCharacters(in: .whitespaces)
+        let app = AppModel.shared
+        guard q.count >= 3, !app.away else { return nil }
+        try? await Task.sleep(for: .milliseconds(450))
+        if Task.isCancelled { return nil }
+        let meaning = try? await app.api.significado(q)
+        let frases = (try? await app.api.frases(q)) ?? []
+        if Task.isCancelled { return nil }
+        let lib = app.videoLibrary
+        return IaFound(titles: (meaning?.results ?? []).compactMap { tvTitle($0, lib) }, mode: meaning?.mode ?? "palabras",
+                       frases: Array(frases.prefix(20)))
+    }
+
+    func has(skip: Set<String>) -> Bool { titles.contains { !skip.contains($0.key) } || !frases.isEmpty }
+}
+
+/// Las dos filas debajo de lo que coincide por nombre.
+struct IaSearchSection: View {
+    let found: IaFound?
+    var skip: Set<String> = []
+
+    var body: some View {
+        let app = AppModel.shared
+        if let f = found {
+            let titles = f.titles.filter { !skip.contains($0.key) }
+            VStack(alignment: .leading, spacing: 18) {
+                if !titles.isEmpty {
+                    Row(title: f.mode == "ia" ? "Por lo que trata (con IA)" : "Por lo que trata") {
+                        ForEach(titles) { t in
+                            TitleLink(title: t) {
+                                PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 110)
+                            }
+                        }
+                    }
+                }
+                if !f.frases.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        SectionTitle(text: "Frases dichas")
+                        ForEach(Array(f.frases.enumerated()), id: \.offset) { _, h in FraseRow(hit: h) }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+        }
+    }
+}
+
+/// Una frase encontrada: la línea, de qué película o episodio es y el minuto. Toque = ver desde ahí.
+struct FraseRow: View {
+    let hit: Api.FraseHit
+    var body: some View {
+        let pal = AppModel.shared.palette
+        Button {
+            if let item = AppModel.shared.library.item(hit.id) { playVideo(item, at: hit.t - 3) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "quote.opening").foregroundStyle(pal.accent).frame(width: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("«\(hit.line)»").italic().foregroundStyle(pal.fg).lineLimit(3).multilineTextAlignment(.leading)
+                    Text([hit.title, hit.sub ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") + " · min \(minuteLabel(hit.t))")
+                        .font(.caption).foregroundStyle(pal.muted).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "play.fill").foregroundStyle(pal.muted).accessibilityLabel("Ver desde ahí")
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// «Más como esto» en el detalle de una película o serie (id de la película o de la serie).
+struct MoreLikeThis: View {
+    let id: String
+    @State private var list: [TVTitle] = []
+    var body: some View {
+        let app = AppModel.shared
+        // Un VStack (no un Group): así .task corre aunque todavía no haya nada que mostrar.
+        VStack(alignment: .leading, spacing: 0) {
+            if list.isEmpty {
+                Color.clear.frame(height: 1)
+            } else {
+                Row(title: "Más como esto") {
+                    ForEach(list) { t in
+                        TitleLink(title: t) {
+                            PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 110)
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: id) {
+            guard !app.away, let r = try? await app.api.parecidos(id) else { return }
+            let lib = app.videoLibrary
+            list = r.results.compactMap { tvTitle($0, lib) }
+        }
+    }
+}
+
+// MARK: Música: parecidas, radio y camino
+
+private func modeText(_ l: Api.SoundList) -> String {
+    switch l.mode {
+    case "sonido": return "Por cómo suenan (el server escuchó cada canción)."
+    case "audiomuse": return "Por cómo suenan (AudioMuse-AI)."
+    case "ia": return "Armada con IA."
+    default: return "Por artista, género y época: el sonido de estas canciones todavía no se ha analizado."
+    }
+}
+
+@MainActor private func songsOf(_ l: Api.SoundList) -> [MediaItem] {
+    let lib = AppModel.shared.library
+    return l.songs.compactMap { s in lib.item(s.id).flatMap { $0.isAudio ? $0 : nil } }
+}
+
+/// Una canción de la lista con su porqué.
+private struct SoundRow: View {
+    let title: String
+    let artist: String?
+    let why: String?
+    let action: () -> Void
+    var body: some View {
+        let pal = AppModel.shared.palette
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.semibold)).foregroundStyle(pal.fg).lineLimit(1)
+                if let a = artist, !a.isEmpty { Text(a).font(.caption).foregroundStyle(pal.muted).lineLimit(1) }
+                if let w = why, !w.isEmpty { Text(w).font(.caption).foregroundStyle(pal.accent).lineLimit(2) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(pal.bg)
+    }
+}
+
+/// Hoja de «Canciones parecidas», «Radio» o «Camino hacia otra canción».
+struct SoundSheet: View {
+    let pick: SoundPick
+    @Environment(\.dismiss) private var dismiss
+    @State private var target: MediaItem?
+    @State private var result: Api.SoundList?
+    @State private var error: String?
+    @State private var query = ""
+
+    private var title: String {
+        switch pick.kind {
+        case "radio": return "Radio de «\(pick.song.title)»"
+        case "camino": return target.map { "De «\(pick.song.title)» a «\($0.title)»" } ?? "Camino desde «\(pick.song.title)» hasta…"
+        default: return "Parecidas a «\(pick.song.title)»"
+        }
+    }
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        NavigationStack {
+            List {
+                if pick.kind == "camino" && target == nil {
+                    TextField("¿Hasta qué canción?", text: $query).textInputAutocapitalization(.never).listRowBackground(pal.panel)
+                    let n = query.trimmingCharacters(in: .whitespaces)
+                    let found: [MediaItem] = n.count < 2 ? [] : Array(app.library.music.filter {
+                        $0.id != pick.song.id && ($0.title.localizedStandardContains(n) || $0.songArtist.localizedStandardContains(n))
+                    }.prefix(30))
+                    ForEach(found) { s in SoundRow(title: s.title, artist: s.songArtist, why: nil) { target = s } }
+                } else if let error {
+                    Text(error).foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                } else if let r = result {
+                    let songs = songsOf(r)
+                    Text(([modeText(r)] + [r.note].compactMap { $0 }).joined(separator: " ")).font(.caption).foregroundStyle(pal.muted)
+                        .listRowBackground(pal.bg)
+                    if songs.isEmpty {
+                        Text("No encontré canciones para esto.").foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                    } else {
+                        Button { dismiss(); AudioPlayer.shared.play(songs) } label: { Label("Reproducir todo", systemImage: "play.fill") }
+                            .buttonStyle(TicoButtonStyle(palette: pal)).listRowBackground(pal.bg)
+                        ForEach(Array(r.songs.enumerated()), id: \.offset) { _, s in
+                            SoundRow(title: s.title, artist: s.artist, why: s.why) {
+                                if let i = songs.firstIndex(where: { $0.id == s.id }) { dismiss(); AudioPlayer.shared.play(songs, startAt: i) }
+                            }
+                        }
+                    }
+                } else {
+                    HStack { Spacer(); ProgressView(); Spacer() }.listRowBackground(pal.bg)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(pal.bg)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } } }
+        }
+        .task(id: target?.id ?? "") { await load() }
+    }
+
+    private func load() async {
+        if pick.kind == "camino" && target == nil { return }
+        result = nil; error = nil
+        let api = AppModel.shared.api
+        do {
+            switch pick.kind {
+            case "radio": result = try await api.songRadio(pick.song.id)
+            case "camino": result = try await api.songPath(from: pick.song.id, to: target!.id)
+            default: result = try await api.similarSongs(pick.song.id)
+            }
+        } catch {
+            self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+}
+
+// MARK: Playlist por descripción
+
+private let describeExamples = ["música para cocinar un domingo", "algo tranquilo para estudiar", "fiesta de los 80"]
+
+struct DescribePlaylistSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var busy = false
+    @State private var result: Api.SoundList?
+    @State private var error: String?
+    @State private var saved: String?
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        NavigationStack {
+            List {
+                if let r = result {
+                    let songs = songsOf(r)
+                    Text(([r.mode == "ia" ? "Armada con IA." : "Armada con las etiquetas, géneros y el sonido de su música."] + [r.note].compactMap { $0 }).joined(separator: " "))
+                        .font(.caption).foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                    if songs.isEmpty {
+                        Text("No encontré canciones para esto. Pruebe con otras palabras.").foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                    } else {
+                        HStack(spacing: 10) {
+                            Button { dismiss(); AudioPlayer.shared.play(songs) } label: { Label("Reproducir", systemImage: "play.fill") }
+                                .buttonStyle(TicoButtonStyle(palette: pal))
+                            Button {
+                                Task {
+                                    let p = await app.createPlaylist(name: r.name ?? text, songs: songs.map(\.id))
+                                    saved = p != nil ? "Guardada en sus playlists" : "No se pudo guardar"
+                                }
+                            } label: { Label("Guardar", systemImage: "text.badge.plus") }
+                            .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                        }
+                        .listRowBackground(pal.bg)
+                        if let saved { Text(saved).font(.caption).foregroundStyle(pal.accent).listRowBackground(pal.bg) }
+                        ForEach(Array(r.songs.enumerated()), id: \.offset) { _, s in
+                            SoundRow(title: s.title, artist: s.artist, why: s.why) {
+                                if let i = songs.firstIndex(where: { $0.id == s.id }) { dismiss(); AudioPlayer.shared.play(songs, startAt: i) }
+                            }
+                        }
+                    }
+                } else {
+                    Text("Escriba lo que quiere escuchar y TicoVibes arma la lista con su música, con el porqué de cada canción.")
+                        .font(.caption).foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                    TextField(describeExamples[0], text: $text, axis: .vertical).lineLimit(1...3).listRowBackground(pal.panel)
+                    ForEach(describeExamples, id: \.self) { ex in
+                        Button { text = ex } label: { Text("«\(ex)»").foregroundStyle(pal.accent) }.listRowBackground(pal.bg)
+                    }
+                    if busy { HStack { Spacer(); ProgressView(); Spacer() }.listRowBackground(pal.bg) }
+                    if let error { Text(error).foregroundStyle(pal.muted).listRowBackground(pal.bg) }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(pal.bg)
+            .navigationTitle(result?.name ?? "Playlist por descripción")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    if result == nil {
+                        Button("Armar") { Task { await make() } }.disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+                    } else {
+                        Button("Otra") { result = nil; saved = nil }
+                    }
+                }
+            }
+        }
+    }
+
+    private func make() async {
+        busy = true; error = nil
+        do { result = try await AppModel.shared.api.describePlaylist(text.trimmingCharacters(in: .whitespaces), save: false) }
+        catch { self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
+        busy = false
+    }
+}
+
+/// Fila «Playlist por descripción…» en Playlists (junto a Nueva e Importar).
+struct DescribePlaylistRow: View {
+    var body: some View {
+        let pal = AppModel.shared.palette
+        Button { AppModel.shared.describing = true } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pal.panel)
+                    Image(systemName: "sparkles").font(.title2.weight(.semibold)).foregroundStyle(pal.accent)
+                }
+                .frame(width: 60, height: 60)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Playlist por descripción…").font(.headline).foregroundStyle(pal.accent)
+                    Text("«música para cocinar un domingo»").font(.caption).foregroundStyle(pal.muted)
+                }
+            }
+        }
+    }
+}
+
+// MARK: Reproductor: reparto al pausar y Lo que pasó antes
+
+/// Reparto del episodio o la película, a la izquierda mientras el video está en pausa.
+struct CastPanel: View {
+    let cast: [Api.CastMember]
+    let isEpisode: Bool
+    var body: some View {
+        let api = AppModel.shared.api
+        VStack(alignment: .leading, spacing: 8) {
+            Text(isEpisode ? "EN ESTE EPISODIO" : "EN ESTA PELÍCULA").font(.caption.weight(.bold)).opacity(0.85)
+            ForEach(Array(cast.prefix(8).enumerated()), id: \.offset) { _, c in
+                HStack(spacing: 10) {
+                    ServerImage(url: api.castPhotoURL(c.photo), title: "", icon: "person.fill")
+                        .frame(width: 40, height: 52).clipShape(RoundedRectangle(cornerRadius: 4))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(c.name).font(.subheadline.weight(.bold)).lineLimit(1)
+                        if let ch = c.character, !ch.isEmpty { Text(ch).font(.caption).opacity(0.75).lineLimit(1) }
+                    }
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(12)
+        .frame(width: 280, alignment: .leading)
+        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// «Lo que pasó antes»: las sinopsis de los episodios anteriores.
+struct BeforeSheet: View {
+    let episodes: [Api.AntesEp]
+    let onClose: () -> Void
+    var body: some View {
+        let pal = AppModel.shared.palette
+        NavigationStack {
+            List(episodes) { ep in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(ep.code) · \(ep.title)").font(.headline).foregroundStyle(pal.fg)
+                    Text(ep.plot ?? "(sin resumen)").font(.callout).foregroundStyle(pal.fg.opacity(0.85))
+                }
+                .listRowBackground(pal.bg)
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(pal.bg)
+            .navigationTitle("Lo que pasó antes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Seguir viendo") { onClose() } } }
+        }
+    }
+}

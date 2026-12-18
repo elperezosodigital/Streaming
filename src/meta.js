@@ -148,7 +148,8 @@ class Meta {
     } catch {
       text = new TextDecoder('windows-1252').decode(buf); // típico en .srt en español
     }
-    const vtt = toVtt(text, offset);
+    // Ajuste automático (src/sincronizar.js): corrimiento y escala guardados para esta pista.
+    const vtt = toVtt(text, offset, this.subShift ? this.subShift(item, index) : null);
     return dialog ? soloDialogos(vtt) : vtt;
   }
 
@@ -232,7 +233,8 @@ function fmtTime(sec) {
   return `${p(h)}:${p(m)}:${p(s)}.${p(Math.min(ms, 999), 3)}`;
 }
 
-function toVtt(text, offset = 0) {
+function toVtt(text, offset = 0, adj = null) {
+  const map = (t) => (adj ? t * (adj.scale || 1) + (adj.offset || 0) : t);
   const lines = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
   const out = ['WEBVTT', ''];
   let skipCue = false;
@@ -241,9 +243,10 @@ function toVtt(text, offset = 0) {
     if (i === 0 && line.startsWith('WEBVTT')) continue;
     const m = /^\s*(\S+)\s+-->\s+(\S+)(.*)$/.exec(line);
     if (m) {
-      const a = parseTime(m[1]);
-      const b = parseTime(m[2]);
+      let a = parseTime(m[1]);
+      let b = parseTime(m[2]);
       if (a == null || b == null) { out.push(line); continue; }
+      a = map(a); b = map(b);
       skipCue = b - offset <= 0;
       if (skipCue) {
         if (/^\d+$/.test(out[out.length - 1] || '')) out.pop(); // número de la línea saltada

@@ -93,6 +93,7 @@ struct PlaylistsView: View {
                     }
                 }
                 .listRowBackground(pal.bg)
+                DescribePlaylistRow().listRowBackground(pal.bg) // IaViews.swift
             }
             // Carpetas de playlists y playlists inteligentes (con reglas, se actualizan solas).
             PlaylistFolderRows()

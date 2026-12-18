@@ -567,6 +567,7 @@ function render() {
   else if (view === 'envivo-admin' && state.me && state.me.isAdmin) return renderEnVivoAdmin(main);
   else if (view === 'trivia' && !state.publicMode) return renderTrivia(main, arg);
   else if (view === 'clips' && !state.publicMode) return renderClips(main);
+  else if (view === 'ia' && state.me && state.me.isAdmin) return renderIaAdmin(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -800,6 +801,7 @@ function renderMovies(main, q) {
   main.append(grid);
   if (!movies.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay películas. Agrega una biblioteca de Películas en ⚙ Bibliotecas.';
   if (!movies.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('pelicula', q) }, `🔎 Pedir «${q}»`));
+  if (q) iaSearch(main, q, 'movie'); // por lo que trata y por frases de diálogo (ia.js)
 }
 
 function renderShows(main, q) {
@@ -831,6 +833,7 @@ function renderShows(main, q) {
   main.append(grid);
   if (!shows.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay series. Agrega una biblioteca de Series en ⚙ Bibliotecas.';
   if (!shows.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('serie', q) }, `🔎 Pedir «${q}»`));
+  if (q) iaSearch(main, q, 'show'); // por lo que trata y por frases de diálogo (ia.js)
 }
 
 function renderShow(main, showId) {
@@ -884,6 +887,7 @@ function renderShow(main, showId) {
   drawSeason();
   // Extras de la serie (detrás de cámaras, entrevistas…), si hay.
   if (show.extras && show.extras.length) main.append(extrasSection(show.extras));
+  const more = el('div'); main.append(more); moreLikeThis(more, show.id); // ia.js
 }
 
 function nextEpisode(eps) {
@@ -1796,7 +1800,8 @@ function songTable(songs, { numbered = false, showAlbum = false, onRemove = null
         onRemove ? el('button', { class: 'song-more', title: 'Quitar de la playlist', 'aria-label': 'Quitar de la playlist',
           onclick: (e) => { e.stopPropagation(); onRemove(s); }, onkeydown: (e) => e.stopPropagation() }, '−')
           : el('button', { class: 'song-more', title: 'Agregar a una playlist', 'aria-label': 'Agregar a una playlist',
-            onclick: (e) => { e.stopPropagation(); openAddToPlaylist([s.id]); }, onkeydown: (e) => e.stopPropagation() }, '+'))),
+            onclick: (e) => { e.stopPropagation(); openAddToPlaylist([s.id]); }, onkeydown: (e) => e.stopPropagation() }, '+'),
+        soundButton(s))), // radio, parecidas por sonido y camino (ia.js)
     () => playItem(s, songs)));
   });
   return table;
@@ -1847,7 +1852,8 @@ function renderPlaylists(body, q) {
       if (pl) location.hash = `#/musica/playlist/${pl.id}`;
     } }, '+ Nueva playlist'),
     el('button', { class: 'secondary', title: 'Spotify, Apple Music, YouTube Music, Amazon Music, TIDAL, Deezer, SoundCloud, Pandora, Qobuz o Audiomack',
-      onclick: openImportPlaylist }, '⇩ Importar playlist'))));
+      onclick: openImportPlaylist }, '⇩ Importar playlist'),
+    el('button', { class: 'secondary', title: 'Escribe qué quieres oír y se arma la lista, con el porqué de cada canción', onclick: openDescribePlaylist }, '✨ Playlist por descripción'))));
   const list = (state.playlists || []).filter((pl) => !q || matches(q, pl.name));
   const shared = (state.sharedPlaylists || []).filter((pl) => !q || matches(q, pl.name));
   renderSmartRow(body, q); // playlists inteligentes (con reglas, se actualizan solas)
@@ -2461,6 +2467,7 @@ async function renderLibraries(main) {
     el('button', { title: 'Copia de la configuración, usuarios y progreso cada noche', onclick: () => { location.hash = '#/respaldos'; } }, 'Respaldos'),
     el('button', { title: 'Quién está viendo ahora, reportes de problemas, límites por persona, aparatos, historial y correo semanal', onclick: () => { location.hash = '#/control'; } }, 'Panel de control'),
     el('button', { title: 'Guía de programación, canales 24/7, grabaciones, filas de Inicio y Trakt', onclick: () => { location.hash = '#/envivo-admin'; } }, 'TV, canales y filas de Inicio'),
+    el('button', { title: 'Buscar por frases y por significado, subtítulos con IA, canciones parecidas y playlists por descripción', onclick: () => { location.hash = '#/ia'; } }, 'Inteligencia artificial'),
     el('span', { class: 'scan-status' }, statusText)));
   if (data.relocation) main.append(relocationNotice(data.relocation));
   if (data.vigilar && data.vigilar.active && data.libraries.length) {
@@ -3533,7 +3540,8 @@ function setSource(it, start) {
   m.play().catch(() => {});
 }
 
-async function playItem(it, queue) {
+// opts.start: segundo donde empezar (por ejemplo, la escena de una frase buscada).
+async function playItem(it, queue, opts = {}) {
   // Varias versiones (4K, 1080p, doblada): la que la persona eligió la última vez para ese título (fichas.js).
   if (it && it.kind === 'video') it = preferredVersion(it);
   // Para Explorar (lo más escuchado) y para Escuchadas recientemente en la radio.
@@ -3616,11 +3624,12 @@ async function playItem(it, queue) {
   const p = isVideo ? state.progress[it.id] : null;
   // Canal 24/7 (video-tv.js): entra en el minuto que toca según la hora.
   const forced = isVideo && typeof takeForcedStart === 'function' ? takeForcedStart(it) : null;
-  const start = forced != null ? forced : p && !p.finished && p.t > 5 ? p.t : 0;
+  const start = opts.start != null ? opts.start : forced != null ? forced : p && !p.finished && p.t > 5 ? p.t : 0;
   $('#restart').hidden = !start;
   activeQuality = isVideo ? startQuality(it) : 'original';
   audioPick = isVideo ? startAudioFor(it) : 0;
   videoStarted(it);
+  if (typeof iaVideoStarted === 'function') iaVideoStarted(it); // ia.js
   setSource(it, start);
   if (isVideo) window.scrollTo({ top: 0, behavior: 'smooth' });
 

@@ -190,6 +190,7 @@ fun PlaylistsList(library: Library, api: Api, nav: Nav, onSection: ((String?) ->
         item { ImportPlaylistRow(60.dp) { importing = true } }
         // Carpetas de playlists y playlists inteligentes (con reglas, se actualizan solas).
         if (onSection != null) item { PlaylistExtrasRows(library, api, onSection) }
+        item { DescribePlaylistRow { Ia.describe = true } } // IaUi.kt
         if (lists.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Todavía no tiene playlists", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)

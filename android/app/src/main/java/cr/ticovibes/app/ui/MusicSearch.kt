@@ -275,6 +275,11 @@ fun songActions(ctx: Context, t: MediaItem, nav: Nav?, scope: CoroutineScope): L
         nav?.let { n -> SongAction("Ir al álbum", Icons.Filled.Album) { n.openAlbum(t.folder) } },
         nav?.let { n -> SongAction("Ir al artista", Icons.Filled.Person) { n.openArtist(t.artistName()) } },
         SongAction("Crear estación", Icons.Filled.Radio) { startStation(ctx, t, nav, scope) },
+        // Por cómo suena (IaUi.kt): las parecidas, una radio que va cambiando poco a poco y el camino hasta otra canción.
+        // Abren SoundDialog, que necesita poder abrir el reproductor (nav).
+        nav?.let { SongAction("Canciones parecidas", Icons.Filled.GraphicEq) { Ia.sound = SoundPick("parecidas", t) } },
+        nav?.let { SongAction("Radio de esta canción", Icons.Filled.Waves) { Ia.sound = SoundPick("radio", t) } },
+        nav?.let { SongAction("Camino hacia otra canción…", Icons.Filled.Timeline) { Ia.sound = SoundPick("camino", t) } },
         SongAction("Compartir canción", Icons.Filled.Share) { share(ctx, t.title, t.artistName()) },
     )
 }

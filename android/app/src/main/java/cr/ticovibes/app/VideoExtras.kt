@@ -59,6 +59,10 @@ class VideoExtras(
     /** Pista de audio elegida por video (número que se le pide al servidor). */
     val audioPick = mutableMapOf<String, Int>()
     private var tracksAppliedFor: String? = null
+    /** Pista de subtítulos elegida a mano que hay que mantener al recargar el video (por id del video). */
+    private val keepSub = mutableMapOf<String, String>()
+
+    fun preferSubtitle(id: String, label: String) { keepSub[id] = label; tracksAppliedFor = null }
     private var skippedIntroFor: String? = null
     private var nextDismissedFor: String? = null
     private var nextLeft = -1
@@ -291,7 +295,7 @@ class VideoExtras(
         // Subtítulos: «auto» = en español si el audio no es español (si lo es, solo los forzados).
         val want = subtitleFor(e)
         val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-        val label = want?.let { e.subs.getOrNull(it)?.second }
+        val label = keepSub[e.id] ?: want?.let { e.subs.getOrNull(it)?.second }
         val group = label?.let { l -> textGroups.lastOrNull { g -> g.mediaTrackGroup.getFormat(0).label == l } }
         if (group != null) {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))

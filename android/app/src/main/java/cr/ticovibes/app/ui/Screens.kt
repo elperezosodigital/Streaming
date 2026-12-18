@@ -626,6 +626,7 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
             item.director?.let { Text("Dirigida por $it", color = CR.Texto2, style = MaterialTheme.typography.bodySmall) }
             ExtrasSection(item.extras, prefs, nav)
             SagaSection(item, lib, api, nav)
+            MoreLikeThis(item.id, api, nav) // IaUi.kt
             Spacer(Modifier.height(24.dp))
         }
         if (wide) Row {
@@ -699,6 +700,7 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
             }
         }
         if (show.extras.isNotEmpty()) item { ExtrasSection(show.extras, prefs, nav) }
+        item { MoreLikeThis(show.id, api, nav) } // IaUi.kt
     }
 }
 

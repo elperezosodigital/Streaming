@@ -108,7 +108,16 @@ function reportsBody(d, redraw) {
         if (a === null) return;
         await jsend('PUT', `/api/admin/reportes/${r.id}`, { status: 'resuelto', answer: a }).catch((e) => alert(e.message)); redraw();
       } }, 'Resuelto'),
-      el('button', { onclick: async () => { await jsend('PUT', `/api/admin/reportes/${r.id}`, { status: 'descartado' }).catch(() => {}); redraw(); } }, 'Descartar'))
+      el('button', { onclick: async () => { await jsend('PUT', `/api/admin/reportes/${r.id}`, { status: 'descartado' }).catch(() => {}); redraw(); } }, 'Descartar'),
+      // Subtítulos desfasados: se escucha el audio y se corren solos (src/sincronizar.js).
+      r.kind === 'subtitulos' ? el('button', { title: 'Escucha el audio del video y corre sus subtítulos hasta que coincidan con la voz', onclick: async (e) => {
+        const b = e.currentTarget;
+        try {
+          const d = await jsend('POST', `/api/admin/reportes/${r.id}/ajustar`);
+          b.disabled = true; b.textContent = 'Ajustando…';
+          showToast(`Ajustando ${d.tracks.length === 1 ? 'los subtítulos' : `${d.tracks.length} pistas de subtítulos`}. Tarda unos minutos; después marca el reporte como resuelto.`);
+        } catch (err) { alert(err.message); }
+      } }, 'Ajustar automáticamente') : null)
       : el('button', { onclick: async () => { await jsend('DELETE', `/api/admin/reportes/${r.id}`).catch(() => {}); redraw(); } }, 'Borrar'));
   return el('div', {}, open.length ? el('div', { class: 'ctl-list' }, ...open.map(row)) : el('p', { class: 'card-sub' }, 'No hay reportes pendientes.'),
     done.length ? el('details', {}, el('summary', {}, `Ya atendidos (${done.length})`), el('div', { class: 'ctl-list' }, ...done.map(row))) : null);

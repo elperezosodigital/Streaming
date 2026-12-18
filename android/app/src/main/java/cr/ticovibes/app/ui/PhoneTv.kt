@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -63,11 +64,15 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
             trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
             shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).tvTypeOnClick())
         val n = q.trim().lowercase()
+        // Por lo que trata y por frases dichas (IaUi.kt), debajo de lo que coincide por nombre. Igual que el iPhone.
+        val ia = rememberIaSearch(q, api, lib)
         if (n.isNotEmpty()) {
             val found = all.filter { it.name.lowercase().contains(n) || (it.show?.episodes?.any { e -> e.title.lowercase().contains(n) } == true) }
                 .sortedBy { it.name.lowercase() }
-            if (found.isEmpty()) Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
-            else TitleGrid(found, api, nav)
+            val skip = found.map { it.key }.toSet()
+            val hasIa = ia != null && (ia.titles.any { it.key !in skip } || ia.frases.isNotEmpty())
+            if (found.isEmpty() && !hasIa) Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
+            else TitleGrid(found, api, nav) { IaSearchSection(ia, api, nav, skip) }
             return@Column
         }
         Row(Modifier.padding(start = 2.dp, bottom = 4.dp).horizontalScroll(rememberScrollState())) {
@@ -96,9 +101,10 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
 }
 
 @Composable
-private fun TitleGrid(list: List<Title>, api: Api, nav: Nav) {
+private fun TitleGrid(list: List<Title>, api: Api, nav: Nav, footer: (@Composable () -> Unit)? = null) {
     LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         items(list.size) { i -> val t = list[i]; MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 140.dp, badges = t.badges) { t.open(nav) } }
+        if (footer != null) item(span = { GridItemSpan(maxLineSpan) }) { footer() }
     }
 }
 

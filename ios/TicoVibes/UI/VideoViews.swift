@@ -89,6 +89,7 @@ struct MovieDetailView: View {
                     SagaSection(item: item)
                 }
                 .padding(.horizontal)
+                MoreLikeThis(id: item.id) // IaViews.swift
             }
         }
         .ignoresSafeArea(edges: .top)
@@ -170,6 +171,7 @@ struct ShowDetailView: View {
                     }
                 }
                 ExtrasSection(extras: show.extras)
+                MoreLikeThis(id: show.id).padding(.horizontal, -16) // IaViews.swift (la fila trae su propio margen)
             }
             .padding()
         }
