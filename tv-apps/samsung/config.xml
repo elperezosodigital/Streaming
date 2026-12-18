@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- App de TicoVibes para teles Samsung (Tizen). Solo trae el lanzador (comun/index.html):
+     la app de verdad la sirve el server en /tele/, por eso hay que permitir navegar a cualquier dirección. -->
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="http://ticovibes.app/samsung" version="1.0.0" viewmodes="maximized">
+    <tizen:application id="TicoVibes1.TicoVibes" package="TicoVibes1" required_version="4.0"/>
+    <content src="index.html"/>
+    <feature name="http://tizen.org/feature/screen.size.normal.1080.1920"/>
+    <icon src="icon.png"/>
+    <name>TicoVibes</name>
+    <description>Tus películas, series, música, radio y TV en vivo de TicoVibes en la tele.</description>
+    <author>TicoVibes</author>
+    <access origin="*" subdomains="true"/>
+    <tizen:allow-navigation>*</tizen:allow-navigation>
+    <tizen:privilege name="http://tizen.org/privilege/internet"/>
+    <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+    <tizen:profile name="tv-samsung"/>
+    <tizen:setting screen-orientation="landscape" context-menu="enable" background-support="disable" encryption="disable" install-location="auto" hwkey-event="enable"/>
+</widget>

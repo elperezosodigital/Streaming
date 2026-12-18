@@ -1,0 +1,16 @@
+{
+  "id": "com.ticovibes.tele",
+  "version": "1.0.0",
+  "vendor": "TicoVibes",
+  "type": "web",
+  "main": "index.html",
+  "title": "TicoVibes",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "splashBackground": "splash.jpg",
+  "iconColor": "#0a1328",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "requiredMemory": 200,
+  "requiredACG": []
+}
