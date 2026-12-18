@@ -142,7 +142,10 @@ class Mejorar extends TrabajoNocturno {
         const tools = await this.ia.detect();
         const modelo = this.ia.cfg().escalador.modelo || 'realesr-animevideov3';
         const rr = await new Promise((resolve) => {
-          const c = spawn(tools.realesrgan, ['-i', inDir, '-o', outDir, '-n', modelo, '-s', '2', '-f', 'png'], { stdio: 'ignore', windowsHide: true });
+          // Los modelos van en la carpeta «models» junto al programa (así lo deja scripts\windows\instalar-ia.ps1).
+          const modelos = path.join(path.dirname(tools.realesrgan), 'models');
+          const extra = fs.existsSync(modelos) ? ['-m', modelos] : [];
+          const c = spawn(tools.realesrgan, ['-i', inDir, '-o', outDir, '-n', modelo, '-s', '2', '-f', 'png', ...extra], { stdio: 'ignore', windowsHide: true });
           lowPriority(c);
           c.on('error', () => resolve(false));
           c.on('close', (code) => resolve(code === 0));
