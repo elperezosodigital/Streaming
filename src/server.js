@@ -63,6 +63,7 @@ const recursos = require('./recursos');
 const { Respaldo } = require('./respaldo');
 const { SaludDiscos } = require('./discos');
 const { Vigilante } = require('./vigilar');
+const { TvCodes } = require('./codigo-tele');
 const zlib = require('zlib');
 
 // ---------- Configuración ----------
@@ -150,6 +151,10 @@ const limpieza = new Limpieza({ dataDir: config.dataDir });
 const revision = new Revision({ dataDir: config.dataDir, mail, users, publicUrl: config.publicUrl });
 // Verificación en dos pasos (código de la app autenticadora) y llaves de acceso.
 const dosPasos = new DosPasos({ users });
+// Insignia «Nuevo» en los pósters: cuándo entró cada archivo (lo anota el correo semanal en cada escaneo).
+library.addedAt = (id) => (boletin.seen || {})[id] || null;
+// «Entrar en una tele» con un código que se aprueba desde el celular.
+const tvCodes = new TvCodes();
 const requests = new Requests(path.join(config.dataDir, 'requests.json'));
 const listas = new Listas({ url: config.listasUrl, requests });
 const identify = new Identify({ online, library });
@@ -205,7 +210,8 @@ library.onScanned = (lib) => {
   escuchar.scanLibraries(lib.libraries).catch((err) => console.error('[audiolibros]', err));
   meta.enrich(lib)
     .catch((err) => console.error('[etiquetas]', err))
-    .then(() => { audioAnalysis.applyAll(lib); marcas.apply(lib); embeddedSubs.apply(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
+    // Con la resolución ya leída, la versión principal de cada título es la de mejor calidad.
+    .then(() => { lib.regroup(); audioAnalysis.applyAll(lib); marcas.apply(lib); embeddedSubs.apply(lib); online.apply(lib); arrived(lib); return online.fetchAll(lib); })
     .catch((err) => console.error('[internet]', err))
     .finally(() => {
       arrived(lib); newEpisodes(lib); optimizer.next(); audioAnalysis.start(lib);
@@ -675,6 +681,23 @@ async function handlePublic(req, res, url, publicMode = false) {
     const info = androidApp();
     return info ? sendJSON(res, 200, info) : sendJSON(res, 404, { error: 'No hay versión publicada' }), true;
   }
+  // ----- «Entrar en una tele» con un código: la tele lo pide y pregunta si ya lo aprobaron -----
+  // Solo en la casa o por Tailscale (desde internet no hay video, así que tampoco teles).
+  if (p === '/api/tele/codigo' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const r = tvCodes.create({ device: body.device || deviceName(req), ip: clientKey(req, publicMode) });
+    return sendJSON(res, r.error ? 429 : 200, r), true;
+  }
+  if (p === '/api/tele/codigo/estado' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const r = tvCodes.status(body.secret);
+    if (r.status !== 'aprobado') return sendJSON(res, 200, r), true;
+    const user = users.get(r.userId);
+    if (!user) return sendJSON(res, 200, { status: 'vencido' }), true;
+    control.note('entrada', { userId: user.id, who: user.name, ip: clientKey(req, publicMode), detail: 'con código en una tele' });
+    res.setHeader('Set-Cookie', sessionCookie(r.token, req));
+    return sendJSON(res, 200, { status: 'aprobado', token: r.token, user: users.private(user) }), true;
+  }
   // Página de descarga de las apps y atajo corto para escribir en el control del Fire TV (app Downloader).
   if ((p === '/apps' || p === '/apps/') && req.method === 'GET') return serveStatic('/apps.html', res), true;
   // /tv (lo que se escribe en Downloader) va directo a la versión más nueva publicada en GitHub, así nunca
@@ -1024,6 +1047,7 @@ function publicAllowed(req, p) {
   if (p === '/api/podcasts/buscar' || /^\/podcast\/[a-f0-9]{12}\/[a-f0-9]{12}$/.test(p) || /^\/api\/podcasts\/[a-f0-9]{12}$/.test(p)) return m === 'GET' || m === 'HEAD';
   if (p === '/api/me/podcasts' || /^\/api\/me\/podcasts\/[a-f0-9]{12}$/.test(p) || p === '/api/me/escuchar') return true;
   if (p === '/api/me/completar') return m === 'POST'; // poner el correo que falta
+  if (p === '/api/tele/aprobar') return m === 'POST'; // aprobar el código de una tele desde el celular
   if (p === '/api/me/mensaje') return m === 'GET'; // mensaje del administrador
   if (p === '/api/me/boletin') return m === 'PUT'; // apagar o encender el correo semanal
   if (p === '/api/me/sesiones' || /^\/api\/me\/sesiones\/[a-f0-9]{16}$/.test(p)) return m === 'GET' || m === 'DELETE'; // mis aparatos
@@ -1107,7 +1131,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     const km = /^\/(?:stream|hls|download|art|trailer|trickplay|api\/info|api\/subs|api\/download|api\/trickplay|api\/me\/ratings)\/([a-f0-9]{16})(?:\/|$)/.exec(p);
     if (km) {
       const it = library.items.get(km[1]);
-      const ok = it ? ninos.allowedItem(it, (id) => library.shows.get(id), kidAge) : ninos.allowedTitle(library.shows.get(km[1]), kidAge);
+      const ok = it ? ninos.allowedItem(it, (id) => library.get(id), kidAge) : ninos.allowedTitle(library.shows.get(km[1]), kidAge);
       if (!ok) return sendJSON(res, 404, { error: 'No existe' });
     }
     // La TV en vivo no trae clasificación por edad: los perfiles infantiles no la ven.
@@ -1150,6 +1174,14 @@ async function handle(req, res, { publicMode = false } = {}) {
     return sendJSON(res, 200, { boletin: !boletin.isOff(user.id) });
   }
   // Mis aparatos: dónde tengo la sesión abierta, y cerrarla a distancia.
+  // Aprobar desde el celular el código que muestra una tele: la tele queda con la sesión de esta persona.
+  if (p === '/api/tele/aprobar' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    const r = tvCodes.approve(body.code, user, (id, device) => users.startSession(id, device));
+    if (r.error) return sendJSON(res, 404, { error: r.error });
+    control.note('tele aprobada', { userId: user.id, who: user.name, ip: clientKey(req, publicMode), detail: r.device });
+    return sendJSON(res, 200, r);
+  }
   if (p === '/api/me/sesiones' && req.method === 'GET') return sendJSON(res, 200, { sessions: users.sessionsOf(user.id, tokenOf(req, url)) });
   let sx = /^\/api\/me\/sesiones\/([a-f0-9]{16})$/.exec(p);
   if (sx && req.method === 'DELETE') {
@@ -1584,7 +1616,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (p === '/api/remote/events' && req.method === 'GET') return voice.events(req, res, url, user);
 
   if (p === '/api/library' && req.method === 'GET') {
-    const all = library.toJSON();
+    const all = withFamilyRatings(library.toJSON(), user);
     const mineLibs = permisos.filterLibrary(all, libsOk);
     const seen = kidAge ? ninos.filterLibrary(mineLibs, kidAge) : mineLibs;
     // «Se va pronto»: lo que el administrador marcó en la limpieza, solo lo que esta persona puede ver.
@@ -1862,7 +1894,13 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (m) {
     const item = library.items.get(m[1]);
     if (!item) return sendJSON(res, 404, { error: 'No existe' });
-    const vtt = meta.subtitle(item, Number(m[2]), Math.max(0, Number(url.searchParams.get('offset')) || 0));
+    // offset: segundos que ya pasaron en un video convertido a mitad. retraso: el ajuste de la persona
+    // (+ = los subtítulos salen después). dialogos=1/0 manda sobre la preferencia «solo diálogos» del perfil.
+    const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+    const retraso = Math.max(-600, Math.min(600, Number(url.searchParams.get('retraso')) || 0));
+    const d = url.searchParams.get('dialogos');
+    const soloDialogos = d != null ? d === '1' : !!users.private(user).video.soloDialogos;
+    const vtt = meta.subtitle(item, Number(m[2]), offset - retraso, { soloDialogos });
     if (vtt == null) return sendJSON(res, 404, { error: 'No existe' });
     res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
     return res.end(vtt);
@@ -2266,9 +2304,9 @@ async function handle(req, res, { publicMode = false } = {}) {
     catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }
   if (p === '/api/me/recommendations' && req.method === 'GET') {
-    let { items, shows } = permisos.filterLibrary({ items: [...library.items.values()], shows: [...library.shows.values()] }, libsOk);
+    let { items, shows } = permisos.filterLibrary({ items: [...library.items.values()].filter(Library.isMain), shows: [...library.shows.values()] }, libsOk);
     if (kidAge) ({ items, shows } = ninos.filterLibrary({ items, shows }, kidAge));
-    return sendJSON(res, 200, { rows: recommend({ items, shows, progress: meta.progressFor(user.id), ratings: personal.ratings(user.id) }) });
+    return sendJSON(res, 200, { rows: recommend({ items, shows, progress: progressView(user.id), ratings: personal.ratings(user.id) }) });
   }
   // Tráiler propio de una película (archivo «-trailer» junto a ella o en su carpeta «trailers»).
   const tm = /^\/trailer\/([a-f0-9]{16})$/.exec(p);
@@ -2295,9 +2333,9 @@ async function handle(req, res, { publicMode = false } = {}) {
     return sendJSON(res, 200, { songs: mixes.autoplay({ seeds: ids('seed', 5), exclude: ids('exclude', 300), audio, mine: personal.of(user.id), size }) });
   }
   if (p === '/api/explore' && req.method === 'GET') {
-    let items = [...library.items.values()].filter((i) => permisos.canSeeItem(i, libsOk));
+    let items = [...library.items.values()].filter((i) => Library.isMain(i) && permisos.canSeeItem(i, libsOk));
     if (publicMode) items = items.filter((i) => i.kind === 'audio');
-    if (kidAge) items = items.filter((i) => ninos.allowedItem(i, (id) => library.shows.get(id), kidAge));
+    if (kidAge) items = items.filter((i) => ninos.allowedItem(i, (id) => library.get(id), kidAge));
     // Explorar solo mezcla lo de la persona y sus amigos (lo más escuchado, lo que ven, sus bibliotecas).
     const circle = circleOf(user.id);
     const list = users.list().filter((u) => circle.has(u.id)).map((u) => ({ id: u.id, name: u.name }));
@@ -2390,12 +2428,16 @@ async function handle(req, res, { publicMode = false } = {}) {
   m = /^\/radio\/([a-f0-9]{12})$/.exec(p);
   if (m) return radio.stream(m[1], req, res);
 
-  if (p === '/api/progress' && req.method === 'GET') return sendJSON(res, 200, meta.progressFor(user.id));
+  if (p === '/api/progress' && req.method === 'GET') return sendJSON(res, 200, progressView(user.id));
   m = /^\/api\/progress\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
     if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
     const body = await readBody(req);
-    if (body.reset) meta.resetProgress(user.id, m[1]);
+    // Las versiones de un título (4K, 1080p, doblada) comparten un solo progreso.
+    const ids = library.versionsOf(m[1]).map((i) => i.id);
+    if (body.reset) meta.resetProgress(user.id, ids);
+    // «Quitar de Continuar viendo»: se esconde, pero el minuto se guarda.
+    else if (body.hide) meta.hideProgress(user.id, ids);
     else meta.saveProgress(user.id, m[1], Number(body.t), Number(body.duration), Number(body.updatedAt) || null);
     // Señales para la casa (pausa, seguir y créditos). Lo guardado sin conexión y mandado después no cuenta.
     if (!body.reset && !(Number(body.updatedAt) > 0 && Date.now() - Number(body.updatedAt) > 60000)) {
@@ -2408,6 +2450,27 @@ async function handle(req, res, { publicMode = false } = {}) {
       } catch (err) { console.error('[casa]', err.message); }
     }
     return sendJSON(res, 200, { ok: true });
+  }
+
+  // ----- Sagas (colecciones de TMDB) y las películas que faltan -----
+  if (p === '/api/sagas' && req.method === 'GET') {
+    const visible = (it) => !kidAge || ninos.allowedItem(it, (id) => library.get(id), kidAge);
+    const mine = requests.visibleTo(user);
+    const sagas = online.sagas(library, visible).map((sg) => ({
+      ...sg,
+      // Los perfiles infantiles no ven ni piden lo que falta (no se sabe la edad de esas películas).
+      missing: kidAge ? [] : sg.missing.map((x) => {
+        const r = mine.find((q) => q.extId === `tmdb:movie:${x.tmdbId}`);
+        return r ? { ...x, request: { id: r.id, status: r.status } } : x;
+      }),
+    }));
+    return sendJSON(res, 200, { sagas });
+  }
+  m = /^\/api\/sagas\/(\d{1,10})\/poster$/.exec(p);
+  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+    const file = online.sagaImage(Number(m[1]), url.searchParams.get('type'));
+    if (!file || !fs.existsSync(file)) return sendJSON(res, 404, { error: 'Sin imagen' });
+    return serveFile(file, req, res, { 'Cache-Control': 'private, max-age=86400' });
   }
 
   // HLS para la app de iPhone: /hls/:id/:calidad/index.m3u8 y /hls/:id/:calidad/seg-N.ts
@@ -2445,6 +2508,31 @@ async function handle(req, res, { publicMode = false } = {}) {
   }
 
   sendJSON(res, 404, { error: 'No encontrado' });
+}
+
+// Progreso de una persona como lo ven las apps: un solo progreso por título aunque haya varias versiones.
+function progressView(userId) {
+  const groups = [];
+  for (const it of library.items.values()) if (it.versionIds) groups.push(it.versionIds);
+  return meta.progressView(userId, groups);
+}
+
+// Dos calificaciones a la vez: la de TMDB (rating) y la de la familia (familia: { pct, n }), que sale de los
+// 👍/👎 de la persona y de sus amigos (nunca de quien no es su amigo, y sin decir quién votó qué).
+function withFamilyRatings(all, user) {
+  const circle = circleOf(user.id);
+  const votes = new Map(); // id -> [a favor, total]
+  for (const u of personal.everyone()) {
+    if (!circle.has(u.userId)) continue;
+    for (const [id, v] of Object.entries(u.ratings || {})) {
+      const c = votes.get(id) || [0, 0];
+      c[1]++; if (v > 0) c[0]++;
+      votes.set(id, c);
+    }
+  }
+  if (!votes.size) return all;
+  const add = (x) => { const c = votes.get(x.id); return c ? { ...x, familia: { pct: Math.round((c[0] / c[1]) * 100), n: c[1] } } : x; };
+  return { ...all, items: all.items.map((it) => (it.kind === 'video' ? add(it) : it)), shows: all.shows.map(add) };
 }
 
 async function streamItem(item, req, res, url) {

@@ -267,6 +267,27 @@ class Prefs(context: Context) {
             e.putLong("pos_$id", positionMs).putLong("seen_$id", System.currentTimeMillis())
             if (durationMs > 0) e.putLong("dur_$id", durationMs)
         }
+        e.remove("hid_$id") // si lo vuelve a ver, regresa a «Continuar viendo»
+        e.apply()
+    }
+
+    // ----- Versión elegida de un título (4K, doblada…): por película o por serie -----
+    fun versionKey(it: MediaItem): String = "ver_" + (it.seriesKey ?: it.id)
+    fun versionPref(key: String): String? = ps.getString(key, null)
+    fun setVersionPref(key: String, label: String?) {
+        if (label == null) ps.edit().remove(key).apply() else ps.edit().putString(key, label).apply()
+    }
+    /** La versión que se toca: la elegida, o la mejor (la primera). Si ya es una versión suelta, esa misma. */
+    fun preferredVersion(it: MediaItem): MediaItem {
+        if (it.versions.size < 2) return it
+        val label = versionPref(versionKey(it))
+        return it.versions.firstOrNull { v -> v.versionLabel == label } ?: it.versions.first()
+    }
+
+    /** «Quitar de Continuar viendo»: se esconde de la fila, pero el minuto se guarda. */
+    fun hideFromContinue(ids: List<String>) {
+        val e = ps.edit()
+        ids.forEach { e.putBoolean("hid_$it", true) }
         e.apply()
     }
 
@@ -276,6 +297,7 @@ class Prefs(context: Context) {
         for ((id, p) in server) {
             val localWhen = maxOf(ps.getLong("seen_$id", 0L), ps.getLong("doneAt_$id", 0L))
             if (p.updatedAt <= localWhen) continue
+            if (p.hidden) e.putBoolean("hid_$id", true) else e.remove("hid_$id")
             if (p.finished) {
                 e.remove("pos_$id").remove("dur_$id").remove("seen_$id").putBoolean("done_$id", true).putLong("doneAt_$id", p.updatedAt)
             } else if (p.t > 0) {
@@ -305,5 +327,6 @@ class Prefs(context: Context) {
     fun continueWatching(): List<String> =
         ps.all.keys.filter { it.startsWith("seen_") }
             .map { it.removePrefix("seen_") }
+            .filter { !ps.getBoolean("hid_$it", false) }
             .sortedByDescending { ps.getLong("seen_$it", 0L) }
 }

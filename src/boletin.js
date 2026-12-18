@@ -56,6 +56,8 @@ class Boletin {
     const movies = []; const shows = new Map(); const albums = new Map();
     for (const it of library.items.values()) {
       if (!(seen[it.id] > since)) continue;
+      // Otra versión de algo que ya estaba (4K, doblada) o un extra: no es una película nueva.
+      if (it.versionOf || it.category === 'extra') continue;
       if (it.kind === 'video' && it.showId) {
         const s = shows.get(it.showId) || { name: it.showName || 'Serie', count: 0 };
         s.count++; shows.set(it.showId, s);

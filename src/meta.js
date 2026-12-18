@@ -30,6 +30,9 @@ class Meta {
     item.channels = info.channels || null;
     item.atmos = !!info.atmos;
     if (item.kind === 'video') {
+      item.dovi = !!info.dovi || undefined;
+      // Capítulos con nombre (para verlos al adelantar). Solo si el archivo los trae.
+      item.chapters = info.chapters && info.chapters.length ? info.chapters : undefined;
       // Idiomas del audio para elegir mientras se ve (solo si hay más de uno).
       const tracks = info.audioTracks || [];
       // Idioma del audio principal (para decidir si hacen falta subtítulos).
@@ -63,7 +66,8 @@ class Meta {
       const cached = this.tags.get(item.id);
       // v5: también guarda el género de la música; lo leído con versiones anteriores se vuelve a leer.
       // v6 (solo videos): además las pistas de audio y subtítulos con su idioma.
-      const want = item.kind === 'video' ? 6 : 5;
+      // v7 (solo videos): además los capítulos y si es Dolby Vision.
+      const want = item.kind === 'video' ? 7 : 5;
       if (cached && cached.v >= want && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
       else pending.push(item);
     }
@@ -74,9 +78,10 @@ class Meta {
       const info = await probe(item.file);
       this.status.done++;
       if (!info) return;
-      const { duration, hasEmbeddedArt, tags, width, height, hdr, video, audio, audioProfile, channels, atmos, audioTracks, subStreams } = info;
-      this.tags.set(item.id, { v: 6, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video,
-        audio, audioProfile, channels, atmos, audioTracks, subStreams });
+      const { duration, hasEmbeddedArt, tags, width, height, hdr, video, audio, audioProfile, channels, atmos, audioTracks, subStreams,
+        dovi, chapters } = info;
+      this.tags.set(item.id, { v: item.kind === 'video' ? 7 : 6, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video,
+        audio, audioProfile, channels, atmos, audioTracks, subStreams, dovi, chapters });
       this.apply(item, info);
     }));
     this.status.running = false;
@@ -131,7 +136,8 @@ class Meta {
   // ---------- Subtítulos ----------
   // Convierte .srt a WebVTT (lo que entiende el navegador). offset: segundos a restar,
   // para videos convertidos que empezaron a mitad.
-  subtitle(item, index, offset = 0) {
+  // soloDialogos: quita las descripciones de sonidos ([música], (risas), ♪…), como la opción de Netflix.
+  subtitle(item, index, offset = 0, { soloDialogos: dialog = false } = {}) {
     const file = item.subFiles[index];
     if (!file) return null;
     const buf = fs.readFileSync(file);
@@ -141,7 +147,8 @@ class Meta {
     } catch {
       text = new TextDecoder('windows-1252').decode(buf); // típico en .srt en español
     }
-    return toVtt(text, offset);
+    const vtt = toVtt(text, offset);
+    return dialog ? soloDialogos(vtt) : vtt;
   }
 
   // ---------- Progreso ----------
@@ -165,9 +172,35 @@ class Meta {
     return true;
   }
 
+  // «Quitar de Continuar viendo»: se esconde de la fila pero se guarda el minuto. Si la persona lo vuelve a
+  // ver, saveProgress lo trae de vuelta solo.
+  hideProgress(userId, ids) {
+    const mine = { ...this.progressFor(userId) };
+    let changed = false;
+    for (const id of [].concat(ids)) {
+      if (!mine[id]) continue;
+      mine[id] = { ...mine[id], hidden: true };
+      changed = true;
+    }
+    if (changed) this.progress.set(`u:${userId}`, mine);
+    return changed;
+  }
+
+  // Progreso como lo ven las apps: las versiones de un mismo título (4K, 1080p, doblada) comparten uno solo,
+  // el más reciente de todas, y aparece con el id de cada una. versionsOf(id) -> [ids] (o nada).
+  progressView(userId, groups = []) {
+    const mine = { ...this.progressFor(userId) };
+    for (const ids of groups) {
+      let best = null;
+      for (const id of ids) if (mine[id] && (!best || (mine[id].updatedAt || 0) > (best.updatedAt || 0))) best = mine[id];
+      if (best) for (const id of ids) mine[id] = best;
+    }
+    return mine;
+  }
+
   resetProgress(userId, id) {
     const mine = { ...this.progressFor(userId) };
-    delete mine[id];
+    for (const x of [].concat(id)) delete mine[x];
     this.progress.set(`u:${userId}`, mine);
   }
 
@@ -224,4 +257,38 @@ function toVtt(text, offset = 0) {
   return out.join('\n');
 }
 
-module.exports = { Meta, toVtt };
+// ---------- Subtítulos «solo diálogos» ----------
+// Quita de los subtítulos para sordos lo que no es diálogo: [MÚSICA], (risas), ♪ letras de canciones ♪ y
+// los nombres de quien habla («JUAN: hola» -> «hola»). Si una línea queda vacía se quita, y si el subtítulo
+// entero queda vacío, desaparece.
+function cleanDialogLine(line) {
+  if (/[♪♫]/.test(line)) return '';
+  let t = line
+    .replace(/\[[^\]]{0,80}\]/g, '')
+    .replace(/\([^)]{0,80}\)/g, '')
+    .replace(/\{[^}]{0,80}\}/g, (m) => (/^\{\\/.test(m) ? m : '')) // {risas} sí; {\an8} (posición) se deja
+    // Nombre en mayúsculas de quien habla al inicio: «JUAN:», «- DR. PÉREZ:».
+    .replace(/^(\s*(?:<[^>]+>)*\s*-?\s*)[A-ZÁÉÍÓÚÑÜ][A-ZÁÉÍÓÚÑÜ0-9 .'-]{0,30}:\s+/, '$1')
+    .replace(/\s{2,}/g, ' ');
+  // Solo quedaron etiquetas, guiones o puntos: la línea no tenía diálogo.
+  const bare = t.replace(/<[^>]*>/g, '').replace(/[-–—\s.,:;]+/g, '');
+  return bare ? t.trim() : '';
+}
+
+function soloDialogos(vtt) {
+  const blocks = vtt.split(/\n{2,}/);
+  const out = [];
+  for (const block of blocks) {
+    const lines = block.split('\n');
+    const ti = lines.findIndex((l) => l.includes('-->'));
+    if (ti < 0) { out.push(block); continue; } // encabezado WEBVTT, notas, estilos
+    const text = lines.slice(ti + 1).map(cleanDialogLine).filter(Boolean);
+    if (!text.length) continue;
+    // Si de un diálogo entre dos queda uno solo, sin el guion del principio.
+    if (text.length === 1) text[0] = text[0].replace(/^((?:<[^>]+>)*)\s*[-–—]\s*/, '$1');
+    out.push([...lines.slice(0, ti + 1), ...text].join('\n'));
+  }
+  return out.join('\n\n') + '\n';
+}
+
+module.exports = { Meta, toVtt, soloDialogos };

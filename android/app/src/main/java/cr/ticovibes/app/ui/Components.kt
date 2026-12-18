@@ -109,11 +109,20 @@ fun MediaCard(
     width: Dp = 150.dp,
     icon: ImageVector? = null,
     aspect: Float = 2f / 3f, // 1f para carátulas de álbum
+    /** Insignias arriba del póster (4K, HDR, Dolby Vision, Atmos, Nuevo). */
+    badges: List<String> = emptyList(),
+    /** Botón ✕ (p. ej. «Quitar de Continuar viendo»). */
+    onRemove: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Column(Modifier.width(width).padding(6.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(aspect).tvFocusable(RoundedCornerShape(8.dp), onClick = onClick)) {
             Poster(title, imageUrl, api, Modifier.fillMaxSize(), icon)
+            BadgeStrip(badges, Modifier.align(Alignment.BottomStart).padding(start = 5.dp, bottom = 8.dp))
+            if (onRemove != null) Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp)
+                .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(4.dp)).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {
+                Text("✕", color = Color.White, fontWeight = FontWeight.Bold)
+            }
             if (progress > 0f) {
                 LinearProgressIndicator(
                     progress = { progress },

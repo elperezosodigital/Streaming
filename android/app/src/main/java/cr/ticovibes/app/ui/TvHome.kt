@@ -100,6 +100,9 @@ class Title(val movie: MediaItem?, val show: Show?) {
     val tagline get() = if (show != null) show.tagline else movie!!.tagline
     val backdropPath get() = if (show != null) show.backdrop else movie!!.backdrop
     val added get() = if (show != null) show.episodes.maxOfOrNull { it.mtime } ?: 0L else movie!!.mtime
+    /** Insignias del póster (4K, HDR, Dolby Vision, Atmos, Nuevo) y las dos calificaciones. */
+    val badges get() = if (show != null) show.badges else movie!!.badges
+    val ratings get() = if (show != null) ratingsText(show.rating, show.familyPct) else ratingsText(movie!!.rating, movie!!.familyPct)
     fun image(api: Api): String? = api.absolute(backdropPath) ?: if (show != null) api.showPosterUrl(show.id) else api.posterUrl(movie!!)
     fun poster(api: Api): String? = if (show != null) api.showPosterUrl(show.id) else api.posterUrl(movie!!)
     fun meta(): String {
@@ -107,7 +110,7 @@ class Title(val movie: MediaItem?, val show: Show?) {
             val n = show.episodes.mapNotNull { it.season }.distinct().size.coerceAtLeast(1)
             if (n > 1) "$n temporadas" else "${show.episodes.size} episodios"
         } else movie!!.durationSec.takeIf { it > 0 }?.let { s -> val m = s / 60; if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min" }
-        return listOfNotNull(year?.toString(), ageLabel(age), len, genres.take(2).joinToString(", ").ifBlank { null }).joinToString("  ·  ")
+        return listOfNotNull(year?.toString(), ageLabel(age), len, ratings, genres.take(2).joinToString(", ").ifBlank { null }).joinToString("  ·  ")
     }
     fun open(nav: Nav) { if (show != null) nav.openSeries(show.id) else nav.openMovie(movie!!) }
 }
@@ -313,7 +316,8 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         heroIdx = (heroIdx + 1) % heroes.size
         wake() // el título nuevo se muestra con sus letras, como en el Fire TV
     }
-    val continuing = remember(lib, refreshTick, which) {
+    var hideTick by remember { mutableIntStateOf(0) }
+    val continuing = remember(lib, refreshTick, which, hideTick) {
         prefs.continueWatching().mapNotNull { lib.byId(it) }.filter { which == null || it.isEpisode == which }.distinctBy { it.seriesKey ?: it.id }.take(20)
     }
     val mine = myList.mapNotNull { byKey[it] }
@@ -365,8 +369,14 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
             items(continuing, key = { "c" + it.id }) { item ->
                 val t = titleOfItem(item.id) ?: return@items
+                // Botón ☰ del control: quitarlo de esta fila (el minuto se guarda).
+                val ctx = androidx.compose.ui.platform.LocalContext.current
                 NfCard(t, api, nav, tag = if (which == null) kindTag(t) else null, progress = prefs.progress(item.id),
-                    sub = item.episodeLabel()?.let { "$it · ${item.title}" } ?: "Seguir viendo") {
+                    sub = (item.episodeLabel()?.let { "$it · ${item.title}" } ?: "Seguir viendo") + "  ·  ☰ quitar",
+                    onMenu = {
+                        scope.launch { hideFromContinue(item, lib, prefs, api); hideTick++ }
+                        android.widget.Toast.makeText(ctx, "Quitado de Continuar viendo (el minuto se guarda)", android.widget.Toast.LENGTH_SHORT).show()
+                    }) {
                     val q = queueFor(lib, item); nav.play(q, q.indexOf(item).coerceAtLeast(0), true)
                 }
             }
@@ -578,7 +588,7 @@ private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav
  */
 @Composable
 private fun NfCard(t: Title, api: Api, nav: Nav, tag: String? = null, progress: Float = 0f, sub: String? = null,
-                   grow: Boolean = true, onClick: (() -> Unit)? = null) {
+                   grow: Boolean = true, onMenu: (() -> Unit)? = null, onClick: (() -> Unit)? = null) {
     var focused by remember { mutableStateOf(false) }
     // En la portada de Inicio/Series/Películas la ficha va arriba (como el Fire TV): la tarjeta no crece.
     val report = LocalCardFocus.current
@@ -586,8 +596,15 @@ private fun NfCard(t: Title, api: Api, nav: Nav, tag: String? = null, progress: 
     val w by animateDpAsState(if (focused && grows) 420.dp else 300.dp, label = "ancho")
     Column(Modifier.then(if (grow) Modifier.width(w) else Modifier.fillMaxWidth()).padding(7.dp).animateContentSize()) {
         Box(Modifier.fillMaxWidth().height(162.dp).onFocusChanged { focused = it.hasFocus; if (it.hasFocus) report?.invoke(t) }
+            .then(if (onMenu == null) Modifier else Modifier.onPreviewKeyEvent { e ->
+                val k = e.nativeKeyEvent.keyCode
+                if (k != android.view.KeyEvent.KEYCODE_MENU) return@onPreviewKeyEvent false
+                if (e.nativeKeyEvent.action == android.view.KeyEvent.ACTION_UP) onMenu()
+                true
+            })
             .tvFocusable(RoundedCornerShape(8.dp), grow = 1f) { onClick?.invoke() ?: t.open(nav) }) {
             Poster(t.name, t.image(api), api, Modifier.fillMaxSize())
+            BadgeStrip(t.badges, Modifier.align(Alignment.TopEnd).padding(8.dp))
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.75f))))
             if (tag != null) Text(tag, fontSize = 10.sp, fontWeight = FontWeight.Black, color = if (tag.startsWith("N") || tag.startsWith("E")) CR.OnAcento else Color.White,
                 modifier = Modifier.padding(8.dp).background(if (tag.startsWith("N") || tag.startsWith("E")) CR.Rojo else Color.Black.copy(alpha = 0.65f), RoundedCornerShape(3.dp))

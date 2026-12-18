@@ -180,8 +180,8 @@ class MainActivity : ComponentActivity() {
                                 mySongs = mySongs,
                                 onMyMusic = { a, r -> changeMyMusic(a, r) },
                             )
-                            is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav) }
-                            is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav) }
+                            is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav, library) }
+                            is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav, library) }
                             is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
                             is Screen.Playlist -> library?.let { PlaylistScreen(s.id, it, api, nav) { stack.removeAt(stack.lastIndex) } }

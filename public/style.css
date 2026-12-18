@@ -690,3 +690,31 @@ code.secret { font-size: 15px; letter-spacing: 1px; }
 .report-dialog label { display: block; margin: 10px 0 4px; }
 .report-dialog select, .report-dialog textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; z-index: 50; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+
+/* ---------- Versiones, insignias, extras, sagas y código para la tele ---------- */
+#version, #speed { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; max-width: 200px; }
+.sub-delay { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+.sub-delay button { padding: 4px 9px; border-radius: 4px; }
+.pbadges { position: absolute; top: 6px; left: 6px; display: flex; flex-wrap: wrap; gap: 3px; max-width: calc(100% - 12px); pointer-events: none; }
+.pbadges.inline { position: static; margin: 6px 0; max-width: none; }
+.pbadge { background: rgba(0,0,0,.78); color: #fff; border-radius: 3px; padding: 1px 5px; font-size: 10px; font-weight: 700; letter-spacing: .03em; line-height: 1.5; }
+.pbadges.inline .pbadge { font-size: 12px; padding: 2px 7px; }
+.pbadge.b-4k { background: #f2a541; color: #111; }
+.pbadge.b-hdr { background: #1d4e9e; }
+.pbadge.b-dv { background: #111; border: 1px solid #ddd; }
+.pbadge.b-atmos { background: #0b1e3f; border: 1px solid #5aa9ff; }
+.pbadge.b-new { background: #ce1126; }
+.cw-remove { position: absolute; top: 6px; right: 6px; z-index: 2; padding: 2px 7px; border-radius: 4px; border: 0; background: rgba(0,0,0,.7); color: #fff; font-size: 13px; opacity: 0; cursor: pointer; }
+.card:hover .cw-remove, .card:focus-within .cw-remove, .cw-remove:focus { opacity: 1; }
+@media (hover: none) { .cw-remove { opacity: 1; } }
+.ratings { margin: 4px 0; font-weight: 600; }
+.tagline { font-style: italic; color: var(--muted); margin-bottom: 4px; }
+.version-pick { display: inline-flex; align-items: center; gap: 8px; margin: 6px 0 10px; color: var(--muted); font-size: 14px; }
+.version-select { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 14px; }
+.saga-link { display: inline-block; margin-top: 8px; color: var(--accent); font-weight: 600; text-decoration: none; }
+.extras-type { margin: 10px 0 4px; font-size: 15px; color: var(--muted); }
+.extra-card .thumb { aspect-ratio: 16 / 9; }
+.missing-card .thumb { filter: grayscale(.6); opacity: .8; }
+.missing-card button { margin-top: 6px; }
+.tv-code { font-size: 44px; font-weight: 800; letter-spacing: .15em; text-align: center; padding: 10px 0; font-variant-numeric: tabular-nums; }
+.tv-code-input { text-transform: uppercase; letter-spacing: .2em; font-size: 20px; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 220px; }

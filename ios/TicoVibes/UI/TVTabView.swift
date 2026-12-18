@@ -13,6 +13,9 @@ struct TVTitle: Identifiable, Hashable {
     var isShow: Bool { show != nil }
     var added: Double { show.map { $0.episodes.map { $0.mtime ?? 0 }.max() ?? 0 } ?? movie!.mtime ?? 0 }
     var hasBackdrop: Bool { show != nil || movie!.backdrop != nil }
+    /// Insignias (4K, HDR, Dolby Vision, Atmos, Nuevo) y las dos calificaciones (TMDB y la familia).
+    var badges: [String] { show.map { $0.badges } ?? movie!.badges ?? [] }
+    var ratings: String? { show.map { ratingsText($0.rating, $0.familia) } ?? ratingsText(movie!.rating, movie!.familia) }
     func poster(_ api: Api) -> URL { api.artURL(show?.id ?? movie!.id) }
     func wide(_ api: Api) -> URL {
         if let s = show { return api.backdropURL(s.id) }
@@ -174,6 +177,7 @@ struct TVTabView: View {
                             PosterCard(item: item, title: item.showName ?? item.title, subtitle: item.isEpisode ? item.episodeLabel : "Seguir viendo",
                                        url: app.api.artURL(item.id), width: 220, progress: app.fraction(of: item.id), aspect: 16.0 / 9.0)
                         }
+                        .contextMenu { Button("Quitar de Continuar viendo", systemImage: "xmark") { app.hideFromContinue(item) } }
                     }
                 }
             }
@@ -268,8 +272,9 @@ struct TVTabView: View {
                 Row(title: title) {
                     ForEach(list) { t in
                         TitleLink(title: t) {
-                            PosterCard(item: t.movie, title: t.name, subtitle: subtitles[t.key] ?? t.year.map(String.init), url: t.poster(app.api), width: 116,
-                                       progress: t.movie.map { app.fraction(of: $0.id) } ?? 0)
+                            PosterCard(item: t.movie, title: t.name, subtitle: subtitles[t.key] ?? [t.year.map(String.init), t.ratings].compactMap { $0 }.joined(separator: " · "),
+                                       url: t.poster(app.api), width: 116,
+                                       progress: t.movie.map { app.fraction(of: $0.id) } ?? 0, badges: t.badges)
                                 .overlay(alignment: .topLeading) {
                                     if tags {
                                         Text(t.newTag).font(.system(size: 9, weight: .black)).foregroundStyle(pal.onAccent).lineLimit(1)
@@ -309,7 +314,7 @@ struct TVTabView: View {
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
             ForEach(list) { t in
                 TitleLink(title: t) {
-                    PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 105)
+                    PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 105, badges: t.badges)
                 }
                 .buttonStyle(.plain)
             }

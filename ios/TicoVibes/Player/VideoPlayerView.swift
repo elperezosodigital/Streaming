@@ -54,9 +54,46 @@ final class VideoModel {
     var prefs: VideoPrefs { AppModel.shared.videoPrefs }
 
     var nextEpisode: MediaItem? {
-        guard let sid = item.showId, let show = AppModel.shared.library.show(sid),
-              let i = show.episodes.firstIndex(of: item), i + 1 < show.episodes.count else { return nil }
-        return show.episodes[i + 1]
+        let lib = AppModel.shared.library
+        let cur = lib.main(of: item) // si se ve otra versión (doblada, 4K…), se busca el episodio principal
+        guard let sid = item.showId, let show = lib.show(sid),
+              let i = show.episodes.firstIndex(where: { $0.id == cur.id }), i + 1 < show.episodes.count else { return nil }
+        return AppModel.shared.preferredVersion(show.episodes[i + 1])
+    }
+
+    // MARK: Velocidad, retraso de subtítulos y versión
+    private(set) var speed: Float = 1
+    /// Retraso de los subtítulos en segundos (+ = salen después).
+    private(set) var subDelay: Double = 0
+
+    func setSpeed(_ s: Float) {
+        touched()
+        speed = s
+        player.defaultRate = s
+        if isPlaying { player.rate = s }
+    }
+
+    func setSubDelay(_ d: Double) {
+        touched()
+        subDelay = d
+        subtitleText = cues.isEmpty ? nil : WebVTT.cue(at: position - subDelay, in: cues)
+    }
+
+    /// Otras versiones del mismo título (4K, doblada…); comparten un solo progreso.
+    var versions: [MediaItem] { AppModel.shared.library.main(of: item).versions ?? [] }
+
+    /// Cambiar de versión desde el mismo segundo.
+    func switchVersion(_ v: MediaItem) {
+        guard v.id != item.id, !updating else { return }
+        touched()
+        save(force: true)
+        let app = AppModel.shared
+        app.setVersionPref(app.versionKey(item), v.versionLabel)
+        let at = position
+        item = v
+        duration = v.seconds
+        prepareExtras()
+        load(at: at)
     }
 
     init(item: MediaItem, quality: VideoQuality) {
@@ -177,7 +214,8 @@ final class VideoModel {
         }
         guard nextEpisode != nil, isPlaying else { return }
         if t >= creditsAt, !nextUpShown, nextUpDismissedFor != item.id {
-            if autoNexts >= 3 && Date().timeIntervalSince(lastTouch) > 90 * 60 { askStillWatching(); return }
+            // Tres episodios seguidos sin tocar nada: «¿Sigues viendo?» (igual que en la web y Android).
+            if autoNexts >= 3 { askStillWatching(); return }
             showNextUp()
         } else if t < creditsAt - 2, nextUpShown {
             cancelNextUp()
@@ -371,7 +409,7 @@ final class VideoModel {
     private func tick(_ t: Double) {
         guard t.isFinite, !updating else { return }
         position = t
-        subtitleText = cues.isEmpty ? nil : WebVTT.cue(at: t, in: cues)
+        subtitleText = cues.isEmpty ? nil : WebVTT.cue(at: t - subDelay, in: cues)
         if abs(t - lastSaved) >= 10 { save() }
         checkMarkers(t)
     }
@@ -543,7 +581,8 @@ struct VideoPlayerView: View {
     @State private var verJuntos = false
 
     init(item: MediaItem, quality: VideoQuality? = nil) {
-        _model = State(initialValue: VideoModel(item: item, quality: (quality ?? NetworkQuality.suggested()).capped(AppModel.shared.maxQuality)))
+        // Si el título tiene varias versiones (4K, doblada…), se toca la elegida o la mejor.
+        _model = State(initialValue: VideoModel(item: AppModel.shared.preferredVersion(item), quality: (quality ?? NetworkQuality.suggested()).capped(AppModel.shared.maxQuality)))
     }
 
     var body: some View {
@@ -762,6 +801,24 @@ struct VideoPlayerView: View {
                 }
             }
             }
+            if model.versions.count > 1 {
+                Section("Versión") {
+                    ForEach(model.versions, id: \.id) { v in
+                        Button { model.switchVersion(v) } label: {
+                            let name = v.versionLabel ?? v.title
+                            if v.id == model.item.id { Label(name, systemImage: "checkmark") } else { Text(name) }
+                        }
+                    }
+                }
+            }
+            Section("Velocidad") {
+                ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2], id: \.self) { r in
+                    Button { model.setSpeed(r) } label: {
+                        let name = r == 1 ? "Normal" : String(format: "%g×", Double(r)).replacingOccurrences(of: ".", with: ",")
+                        if model.speed == r { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+            }
             if let tracks = model.item.audioTracks, tracks.count > 1, LocalFiles.shared.file(for: model.item.id) == nil {
                 Section("Audio") {
                     ForEach(tracks, id: \.n) { t in
@@ -790,17 +847,34 @@ struct VideoPlayerView: View {
                         }
                     }
                 }
+                if model.subtitleIndex != nil {
+                    Menu("Retraso de los subtítulos: \(delayLabel(model.subDelay))") {
+                        ForEach([-3.0, -2, -1, -0.5, 0, 0.5, 1, 2, 3], id: \.self) { d in
+                            Button { model.setSubDelay(d) } label: {
+                                let name = (d > 0 ? "Después " : d < 0 ? "Antes " : "") + delayLabel(d)
+                                if model.subDelay == d { Label(name, systemImage: "checkmark") } else { Text(name) }
+                            }
+                        }
+                    }
+                }
             }
         } label: {
             Image(systemName: "gearshape").font(.title3)
         }
     }
 
-    /// Foto del minuto al que se mueve la barra.
+    private func delayLabel(_ d: Double) -> String {
+        if d == 0 { return "Sin retraso" }
+        return (d > 0 ? "+" : "−") + String(format: "%g", abs(d)).replacingOccurrences(of: ".", with: ",") + " s"
+    }
+
+    /// Foto del minuto al que se mueve la barra (y el nombre del capítulo, si el archivo los trae).
     @ViewBuilder private var scrubThumbnail: some View {
         if let s = scrubbing {
             GeometryReader { geo in
                 let _ = model.sheetsVersion
+                let chapter = model.item.chapter(at: s)
+                let label = chapter.map { "\(formatTime(s)) · \($0)" } ?? formatTime(s)
                 if let img = model.thumbnail(at: s) {
                     let w: CGFloat = 176, h = w * img.size.height / max(1, img.size.width)
                     let x = min(max(0, geo.size.width * s / max(1, model.duration) - w / 2), max(0, geo.size.width - w))
@@ -808,9 +882,17 @@ struct VideoPlayerView: View {
                         Image(uiImage: img).resizable().frame(width: w, height: h)
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.7), lineWidth: 1))
-                        Text(formatTime(s)).font(.caption.monospacedDigit().weight(.semibold))
+                        Text(label).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(1).frame(maxWidth: 220)
                     }
                     .offset(x: x, y: -h - 26)
+                } else if chapter != nil {
+                    let w: CGFloat = 220
+                    let x = min(max(0, geo.size.width * s / max(1, model.duration) - w / 2), max(0, geo.size.width - w))
+                    Text(label).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 4))
+                        .frame(width: w)
+                        .offset(x: x, y: -40)
                 }
             }
             .allowsHitTesting(false)

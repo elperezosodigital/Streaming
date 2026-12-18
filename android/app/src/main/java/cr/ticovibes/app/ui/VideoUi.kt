@@ -80,6 +80,14 @@ fun VideoSettings(api: Api, prefs: Prefs) {
             }
             Switch(p.autoSkipIntro, { save(p.copy(autoSkipIntro = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = CR.Blanco, checkedTrackColor = CR.Rojo))
         }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Subtítulos solo diálogos", fontWeight = FontWeight.Bold)
+                Text("Quita lo que describe sonidos: [música], (risas), ♪…", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+            }
+            Switch(p.soloDialogos, { save(p.copy(soloDialogos = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = CR.Blanco, checkedTrackColor = CR.Rojo))
+        }
         Text("Se guarda en tu perfil: vale igual en la web, el iPhone y la Fire TV.", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
     }
 }

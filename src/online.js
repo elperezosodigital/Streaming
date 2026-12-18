@@ -179,7 +179,15 @@ class Online {
   // ---------- Búsquedas ----------
   async fetchMovie(item) {
     const key = `movie:${item.id}`;
-    if (this.fresh(key)) return;
+    if (this.fresh(key)) {
+      // Lo buscado antes de las sagas no sabe a cuál pertenece: una consulta corta, una sola vez.
+      const e = this.store.get(key);
+      if (e && !e.notFound && e.tmdbId && e.collection === undefined) {
+        const d = await this.tmdb(`/movie/${e.tmdbId}`).catch(() => null);
+        if (d) this.store.set(key, { ...e, collection: collectionOf(d) });
+      }
+      return;
+    }
     const query = item.parsedTitle || item.title;
     let found = (await this.tmdb('/search/movie', { query, year: item.year })).results || [];
     if (!found.length && item.year) found = (await this.tmdb('/search/movie', { query })).results || [];
@@ -200,10 +208,72 @@ class Online {
       genres: (details.genres || []).map((g) => g.name),
       rating: details.vote_average ? Math.round(details.vote_average * 10) / 10 : null,
       runtime: details.runtime || null,
+      collection: collectionOf(details), // saga (TMDB «belongs_to_collection»)
       poster: await this.download(hit.poster_path && `${TMDB_IMG}/w500${hit.poster_path}`, `m${hit.id}-poster`),
       backdrop: await this.download(hit.backdrop_path && `${TMDB_IMG}/w1280${hit.backdrop_path}`, `m${hit.id}-backdrop`),
       fetchedAt: Date.now(),
     });
+  }
+
+  // Una saga de TMDB: nombre, póster y todas sus películas (para «Te faltan»). Se refresca cada mes.
+  async fetchCollection(id) {
+    const key = `coll:${id}`;
+    const e = this.store.get(key);
+    if (!this.forcing && e && Date.now() - e.fetchedAt < RETRY_MISSES_AFTER) return;
+    const d = await this.tmdb(`/collection/${id}`);
+    this.store.set(key, {
+      id,
+      name: d.name || (e && e.name) || 'Saga',
+      overview: d.overview || null,
+      poster: await this.download(d.poster_path && `${TMDB_IMG}/w500${d.poster_path}`, `c${id}-poster`),
+      backdrop: await this.download(d.backdrop_path && `${TMDB_IMG}/w1280${d.backdrop_path}`, `c${id}-backdrop`),
+      parts: (d.parts || []).filter((x) => x && x.id).map((x) => ({
+        tmdbId: x.id,
+        title: x.title || x.original_title || '',
+        year: Number(String(x.release_date || '').slice(0, 4)) || null,
+        // Las que aún no se estrenan no se ofrecen para pedir.
+        released: !!x.release_date && x.release_date <= new Date().toISOString().slice(0, 10),
+        image: x.poster_path ? `${TMDB_IMG}/w342${x.poster_path}` : null,
+      })).sort((a, b) => (a.year || 9999) - (b.year || 9999)),
+      fetchedAt: Date.now(),
+    });
+  }
+
+  // Sagas con al menos una película en la biblioteca. visible(it): lo que esa persona puede ver.
+  // Cada una: sus películas que hay (ids, en orden) y las que faltan (para pedirlas).
+  sagas(library, visible = () => true) {
+    const byColl = new Map();
+    for (const it of library.items.values()) {
+      if (it.category !== 'movie' || it.versionOf || !it.collectionId || !visible(it)) continue;
+      if (!byColl.has(it.collectionId)) byColl.set(it.collectionId, []);
+      byColl.get(it.collectionId).push(it);
+    }
+    const out = [];
+    for (const [id, movies] of byColl) {
+      const c = this.store.get(`coll:${id}`);
+      const have = new Set(movies.map((m) => m.tmdbId));
+      const parts = c ? c.parts : [];
+      // Una saga de una sola película (y sin datos de las demás) no vale la pena.
+      if (movies.length < 2 && parts.length < 2) continue;
+      movies.sort((a, b) => (a.year || 9999) - (b.year || 9999) || String(a.title).localeCompare(String(b.title), 'es'));
+      out.push({
+        id,
+        name: (c && c.name) || movies[0].collectionName || 'Saga',
+        overview: c ? c.overview : null,
+        poster: c && c.poster ? `/api/sagas/${id}/poster` : null,
+        backdrop: c && c.backdrop ? `/api/sagas/${id}/poster?type=backdrop` : null,
+        items: movies.map((m) => m.id),
+        total: Math.max(parts.length, movies.length),
+        missing: parts.filter((x) => !have.has(x.tmdbId) && x.released)
+          .map(({ tmdbId, title, year, image }) => ({ tmdbId, title, year, image })),
+      });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  }
+
+  sagaImage(id, type) {
+    const c = this.store.get(`coll:${id}`);
+    return c ? (type === 'backdrop' ? c.backdrop : c.poster) || null : null;
   }
 
   async fetchShow(show, episodes) {
@@ -329,8 +399,20 @@ class Online {
     const tasks = [];
     if (this.tmdbKey) {
       for (const it of library.items.values()) {
-        if (it.category === 'movie' && inLib(it)) tasks.push(() => this.fetchMovie(it));
+        // Las otras versiones de una película no se buscan aparte: se muestran dentro de la principal.
+        if (it.category === 'movie' && !it.versionOf && inLib(it)) tasks.push(() => this.fetchMovie(it));
       }
+      // Al final, las sagas de las películas (después de saber a cuál pertenece cada una).
+      tasks.push(async () => {
+        const ids = new Set();
+        for (const it of library.items.values()) {
+          const m = it.category === 'movie' && !it.versionOf && inLib(it) ? this.store.get(`movie:${it.id}`) : null;
+          if (m && m.collection) ids.add(m.collection.id);
+        }
+        for (const id of ids) {
+          try { await this.fetchCollection(id); } catch (err) { if (err.fatal) throw err; console.warn(`[internet] saga ${id}: ${err.message}`); }
+        }
+      });
       for (const sh of library.shows.values()) {
         if (!inLib(sh)) continue;
         const eps = [...library.items.values()].filter((i) => i.showId === sh.id);
@@ -392,6 +474,8 @@ class Online {
         it.cast = m.cast && m.cast.length ? m.cast : undefined;
         it.director = m.director || undefined;
         it.tmdbRecs = m.recs; // privado: para «Porque viste…»
+        it.collectionId = m.collection ? m.collection.id : undefined;
+        it.collectionName = m.collection ? m.collection.name : undefined;
       }
       if (it.category === 'show' && m && !m.notFound) {
         if (!it.fromNfo) {
@@ -423,6 +507,11 @@ class Online {
       for (const it of library.items.values()) if (it.showId === sh.id) it.showName = sh.name;
     }
   }
+}
+
+function collectionOf(details) {
+  const c = details && details.belongs_to_collection;
+  return c && c.id ? { id: c.id, name: c.name || null } : null;
 }
 
 // ---------- Edad recomendada, tráiler, reparto y recomendaciones (de la misma consulta de TMDB) ----------

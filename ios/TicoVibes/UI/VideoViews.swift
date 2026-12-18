@@ -56,9 +56,11 @@ struct MovieDetailView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(item.title).font(.title.weight(.bold)).foregroundStyle(pal.fg)
                     Text([item.year.map(String.init), ageLabel(item.age), durationText(item.seconds), item.resolutionLabel,
-                          item.rating.map { String(format: "★ %.1f", $0) }].compactMap { $0 }.joined(separator: " · "))
+                          ratingsText(item.rating, item.familia)].compactMap { $0 }.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(pal.muted)
+                    BadgeStrip(badges: item.badges ?? [], short: false)
                     if let g = item.genres, !g.isEmpty { Text(g.joined(separator: ", ")).font(.caption).foregroundStyle(pal.muted) }
+                    MovieVersionPicker(item: item)
 
                     Button { app.watching = item } label: {
                         Label(resume > 15 ? "Seguir desde \(formatTime(resume))" : "Reproducir", systemImage: "play.fill")
@@ -71,6 +73,10 @@ struct MovieDetailView: View {
                         } label: { Label("Desde el principio", systemImage: "arrow.counterclockwise") }
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     }
+                    if resume > 15, app.continueWatching.contains(where: { $0.id == item.id }) {
+                        Button { app.hideFromContinue(item) } label: { Label("Quitar de Continuar viendo", systemImage: "xmark") }
+                            .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                    }
                     DownloadButton(item: item)
                     MyListButton(key: "m:" + item.id)
                     TrailerButton(trailer: TrailerRef(movie: item))
@@ -79,6 +85,8 @@ struct MovieDetailView: View {
                     if let plot = item.plot { Text(plot).foregroundStyle(pal.fg.opacity(0.9)) }
                     if let c = item.cast, !c.isEmpty { Text("Con \(c.prefix(4).joined(separator: ", "))").font(.caption).foregroundStyle(pal.muted) }
                     if let d = item.director { Text("Dirigida por \(d)").font(.caption).foregroundStyle(pal.muted) }
+                    ExtrasSection(extras: item.extras ?? [])
+                    SagaSection(item: item)
                 }
                 .padding(.horizontal)
             }
@@ -106,8 +114,9 @@ struct ShowDetailView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 6) {
                         Text(show.name).font(.title2.weight(.bold)).foregroundStyle(pal.fg)
-                        Text([show.year.map(String.init), ageLabel(show.age), "\(show.episodes.count) episodios"].compactMap { $0 }.joined(separator: " · "))
+                        Text([show.year.map(String.init), ageLabel(show.age), ratingsText(show.rating, show.familia), "\(show.episodes.count) episodios"].compactMap { $0 }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(pal.muted)
+                        BadgeStrip(badges: show.badges, short: false)
                         if !show.genres.isEmpty { Text(show.genres.joined(separator: ", ")).font(.caption).foregroundStyle(pal.muted) }
                     }
                 }
@@ -117,6 +126,11 @@ struct ShowDetailView: View {
                         Label(resume > 15 ? "Seguir \(next.episodeLabel)" : "Ver \(next.episodeLabel)", systemImage: "play.fill")
                     }
                     .buttonStyle(TicoButtonStyle(palette: pal))
+                }
+                EpisodeVersionPicker(episodes: show.episodes)
+                if app.continueWatching.contains(where: { $0.showId == show.id }), let next = app.nextEpisode(of: show) {
+                    Button { app.hideFromContinue(next) } label: { Label("Quitar de Continuar viendo", systemImage: "xmark") }
+                        .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                 }
                 MyListButton(key: "s:" + show.id)
                 TrailerButton(trailer: TrailerRef(show: show))
@@ -155,6 +169,7 @@ struct ShowDetailView: View {
                             .contextMenu { downloadMenu(ep) }
                     }
                 }
+                ExtrasSection(extras: show.extras)
             }
             .padding()
         }
@@ -193,6 +208,168 @@ struct EpisodeRow: View {
             }
             Spacer(minLength: 0)
             DownloadIcon(item: episode)
+        }
+    }
+}
+
+// MARK: Versiones, extras y sagas (igual que en la web y Android)
+
+/// Selector de versión de una película (4K, doblada, edición del director…). Botones rectangulares, la elegida llena.
+struct MovieVersionPicker: View {
+    let item: MediaItem
+    @State private var chosen: String?
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        if let vs = item.versions, vs.count > 1 {
+            let cur = chosen ?? app.preferredVersion(item).id
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Versión").font(.caption).foregroundStyle(pal.muted)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(vs, id: \.id) { v in
+                            Button {
+                                chosen = v.id
+                                app.setVersionPref(app.versionKey(item), v.versionLabel)
+                            } label: {
+                                Text([v.versionLabel ?? "Original", v.size.map { formatBytes($0) }].compactMap { $0 }.joined(separator: " · "))
+                                    .fixedSize()
+                            }
+                            .buttonStyle(TicoButtonStyle(palette: pal, filled: v.id == cur))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Selector de versión de una serie: vale para todos los episodios que la tengan.
+struct EpisodeVersionPicker: View {
+    let episodes: [MediaItem]
+    @State private var chosen: String??
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let labels = episodes.flatMap { ($0.versions ?? []).compactMap(\.versionLabel) }.reduce(into: [String]()) { r, l in if !r.contains(l) { r.append(l) } }
+        if labels.count > 1, let first = episodes.first {
+            let key = app.versionKey(first)
+            let cur: String? = chosen ?? app.versionPref(key)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Versión de los episodios").font(.caption).foregroundStyle(pal.muted)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach([String?.none] + labels.map { Optional($0) }, id: \.self) { l in
+                            Button {
+                                chosen = .some(l)
+                                app.setVersionPref(key, l)
+                            } label: { Text(l ?? "La mejor que haya").fixedSize() }
+                            .buttonStyle(TicoButtonStyle(palette: pal, filled: l == cur))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private func formatBytes(_ b: Double) -> String {
+    b >= 1e9 ? String(format: "%.1f GB", b / 1e9).replacingOccurrences(of: ".", with: ",") : "\(max(1, Int(b / 1e6))) MB"
+}
+
+/// Extras de la ficha: escenas eliminadas, detrás de cámaras, entrevistas, cortos.
+struct ExtrasSection: View {
+    let extras: [MediaItem]
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        if !extras.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Extras").font(.headline).foregroundStyle(pal.fg)
+                ForEach(extras) { x in
+                    Button { app.watching = x } label: {
+                        HStack(spacing: 12) {
+                            ServerImage(url: app.api.artURL(x.id), title: x.title, icon: "play.rectangle")
+                                .frame(width: 120, height: 68).clipShape(RoundedRectangle(cornerRadius: 6))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(x.title).font(.subheadline.weight(.semibold)).foregroundStyle(pal.fg).lineLimit(2)
+                                Text([x.extraType, durationText(x.seconds)].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.caption).foregroundStyle(pal.muted)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 6)
+        }
+    }
+}
+
+/// La saga de una película (colección de TMDB): las que hay y las que faltan, con botón para pedirlas.
+struct SagaSection: View {
+    let item: MediaItem
+    @State private var saga: Api.Saga?
+    @State private var asked: [Int: String] = [:]
+    @State private var message: String?
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        Group {
+            if let sg = saga {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("\(sg.name) · tienes \(sg.items.count) de \(sg.total)").font(.headline).foregroundStyle(pal.fg)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(sg.items.compactMap { app.library.item($0) }, id: \.id) { m in
+                                NavigationLink(value: m) {
+                                    PosterCard(item: m, title: m.title, subtitle: m.year.map(String.init), url: app.api.artURL(m.id), width: 105)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            ForEach(sg.missing) { x in
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ServerImage(url: x.image.flatMap(URL.init(string:)), title: x.title)
+                                        .frame(width: 105, height: 157).clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .overlay(alignment: .topLeading) {
+                                            Text("TE FALTA").font(.system(size: 10, weight: .black)).foregroundStyle(.white)
+                                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                                .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 3)).padding(5)
+                                        }
+                                    Text(x.title).font(.subheadline.weight(.medium)).lineLimit(2).foregroundStyle(pal.fg)
+                                    if let st = asked[x.tmdbId] ?? x.request?.status {
+                                        Text(st == "agregado" ? "Ya está agregada" : "Pedida").font(.caption).foregroundStyle(pal.accent)
+                                    } else {
+                                        Button("Pedir") { pedir(x, sg) }
+                                            .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                                    }
+                                }
+                                .frame(width: 105)
+                            }
+                        }
+                    }
+                    if let message { Text(message).font(.caption).foregroundStyle(pal.muted) }
+                }
+                .padding(.top, 6)
+            }
+        }
+        .task(id: item.collectionId) {
+            guard let cid = item.collectionId, !app.away else { return }
+            saga = (try? await app.api.sagas())?.first { $0.id == cid }
+        }
+    }
+
+    private func pedir(_ x: Api.SagaMissing, _ sg: Api.Saga) {
+        let api = AppModel.shared.api
+        Task {
+            do {
+                _ = try await api.createRequest(kind: "pelicula", artist: "", title: x.title, note: "Falta de la saga «\(sg.name)»",
+                                                year: x.year.map(String.init), image: x.image, extId: "tmdb:movie:\(x.tmdbId)")
+                asked[x.tmdbId] = "pendiente"
+            } catch {
+                message = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 }

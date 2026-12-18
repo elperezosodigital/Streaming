@@ -62,6 +62,8 @@ struct PosterCard: View {
     var width: CGFloat = 120
     var progress: Double = 0
     var aspect: CGFloat = 2.0 / 3.0
+    /// Insignias (4K, HDR, Dolby Vision, Atmos, Nuevo); si no se dan, las del elemento.
+    var badges: [String]? = nil
 
     var body: some View {
         let pal = AppModel.shared.palette
@@ -69,6 +71,9 @@ struct PosterCard: View {
             ServerImage(url: url, title: title)
                 .frame(width: width, height: width / aspect)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(alignment: .bottomLeading) {
+                    BadgeStrip(badges: badges ?? item?.badges ?? []).padding(.leading, 5).padding(.bottom, 12)
+                }
                 .overlay(alignment: .bottom) {
                     if progress > 0 {
                         GeometryReader { g in
@@ -86,6 +91,34 @@ struct PosterCard: View {
             if let subtitle { Text(subtitle).font(.caption).foregroundStyle(pal.muted).lineLimit(1) }
         }
         .frame(width: width)
+    }
+}
+
+/// Insignias del póster: rectángulos pequeños (sin forma de pastilla), igual que en la web y Android.
+struct BadgeStrip: View {
+    let badges: [String]
+    var short = true
+    var body: some View {
+        if !badges.isEmpty {
+            HStack(spacing: 3) {
+                ForEach(badges, id: \.self) { b in
+                    Text(short && b == "Dolby Vision" ? "DV" : b)
+                        .font(.system(size: 10, weight: .black)).foregroundStyle(.white).lineLimit(1)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(BadgeStrip.color(b), in: RoundedRectangle(cornerRadius: 3))
+                }
+            }
+        }
+    }
+    static func color(_ b: String) -> Color {
+        switch b {
+        case "4K": return Color(red: 0.12, green: 0.35, blue: 0.66)
+        case "HDR": return Color(red: 0.54, green: 0.35, blue: 0)
+        case "Dolby Vision": return Color(red: 0.36, green: 0.18, blue: 0.55)
+        case "Atmos": return Color(red: 0.05, green: 0.42, blue: 0.36)
+        case "Nuevo": return Color(red: 0.8, green: 0.1, blue: 0.15)
+        default: return .black.opacity(0.7)
+        }
     }
 }
 

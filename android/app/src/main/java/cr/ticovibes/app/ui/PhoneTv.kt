@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.Prefs
+import kotlinx.coroutines.launch
 
 /**
  * Pestaña TV del celular y la tablet (pedido de Hernan, 2026-12-12): películas y series juntas y a la vez
@@ -97,7 +98,7 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
 @Composable
 private fun TitleGrid(list: List<Title>, api: Api, nav: Nav) {
     LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-        items(list.size) { i -> val t = list[i]; MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 140.dp) { t.open(nav) } }
+        items(list.size) { i -> val t = list[i]; MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 140.dp, badges = t.badges) { t.open(nav) } }
     }
 }
 
@@ -124,7 +125,9 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
         }
         val day = (System.currentTimeMillis() / 86_400_000L).toInt()
         val hero = remember(all, day) { all.filter { it.backdropPath != null }.ifEmpty { all }.let { it[day % it.size] } }
-        val continuing = remember(lib, refreshTick, which) {
+        var hideTick by remember { mutableIntStateOf(0) }
+        val scope = rememberCoroutineScope()
+        val continuing = remember(lib, refreshTick, which, hideTick) {
             prefs.continueWatching().mapNotNull { lib.byId(it) }.filter { which == null || it.isEpisode == which }.distinctBy { it.seriesKey ?: it.id }.take(20)
         }
         val mine = myList.mapNotNull { byKey[it] }
@@ -144,8 +147,9 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                 SectionTitle("Continuar viendo")
                 LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
                     items(continuing, key = { "c" + it.id }) { item ->
+                        // ✕: quitar de esta fila sin perder el minuto.
                         MediaCard(item.series ?: item.title, item.episodeLabel() ?: "Seguir viendo", api.posterUrl(item), api,
-                            progress = prefs.progress(item.id)) { val q = queueFor(lib, item); nav.play(q, q.indexOf(item).coerceAtLeast(0), true) }
+                            progress = prefs.progress(item.id), onRemove = { scope.launch { hideFromContinue(item, lib, prefs, api); hideTick++ } }) { val q = queueFor(lib, item); nav.play(q, q.indexOf(item).coerceAtLeast(0), true) }
                     }
                 }
             }
@@ -181,7 +185,7 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                 items(az.chunked(cols), key = { "az" + it.first().key }) { row ->
                     Row(Modifier.fillMaxWidth()) {
                         row.forEach { t ->
-                            Box(Modifier.weight(1f)) { MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 124.dp) { t.open(nav) } }
+                            Box(Modifier.weight(1f)) { MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 124.dp, badges = t.badges) { t.open(nav) } }
                         }
                         repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                     }
@@ -198,7 +202,7 @@ private fun LazyListScope.posterRow(title: String, list: List<Title>, api: Api, 
         LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
             items(list, key = { "p$title" + it.key }) { t ->
                 Box {
-                    MediaCard(t.name, subtitles[t.key] ?: t.year?.toString(), t.poster(api), api, width = 124.dp) { t.open(nav) }
+                    MediaCard(t.name, subtitles[t.key] ?: listOfNotNull(t.year?.toString(), t.ratings).joinToString(" · ").ifBlank { null }, t.poster(api), api, width = 124.dp, badges = t.badges) { t.open(nav) }
                     if (tags) Text(newTag(t), fontSize = 9.sp, fontWeight = FontWeight.Black, color = CR.OnAcento, maxLines = 1,
                         modifier = Modifier.padding(start = 6.dp, top = 6.dp).width(112.dp).background(CR.Rojo).padding(vertical = 2.dp),
                         textAlign = TextAlign.Center)
