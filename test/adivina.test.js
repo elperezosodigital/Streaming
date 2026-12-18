@@ -56,11 +56,12 @@ test('partida en grupo: unirse, contestar, no se sopla la respuesta, siguiente y
   now += 2000;
   v = g.answer(ana, v0.code, { ronda: 0, opcion: real.correct });
   assert.equal(v.mine.ok, true);
-  assert.equal(v.phase, 'sonando', 'falta Beto y la tele');
+  assert.equal(v.phase, 'sonando', 'falta Beto (la tele no juega)');
+  assert.equal(g.view(g.get(v0.code), tele.id).players.length, 2);
   now += 8000;
-  g.answer(beto, v0.code, { ronda: 0, opcion: (real.correct + 1) % 4 });
   assert.throws(() => g.answer({ id: 'dddddddddddd', name: 'X' }, v0.code, { ronda: 0, opcion: 0 }), /No está/);
-  v = g.next(tele, v0.code); // la tele cierra la ronda (no contesta)
+  g.answer(beto, v0.code, { ronda: 0, opcion: (real.correct + 1) % 4 });
+  v = g.view(g.get(v0.code), tele.id); // contestaron todos: se cierra sola
   assert.equal(v.phase, 'resultado');
   assert.equal(v.correct, real.correct);
   assert.equal(v.song, real.id);
@@ -70,7 +71,8 @@ test('partida en grupo: unirse, contestar, no se sopla la respuesta, siguiente y
   assert.throws(() => g.answer(beto, v0.code, { ronda: 0, opcion: real.correct }), /se cerró/);
 
   g.next(tele, v0.code); g.next(tele, v0.code); g.next(tele, v0.code);
-  v = g.next(tele, v0.code);
+  v = g.next(tele, v0.code); g.next(tele, v0.code);
+  v = g.view(g.get(v0.code), tele.id);
   assert.equal(v.round, 2);
   assert.equal(v.phase, 'final');
   assert.equal(g.leave(tele, v0.code).ended, true);

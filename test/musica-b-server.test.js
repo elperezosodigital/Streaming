@@ -126,7 +126,7 @@ test('servidor: aparatos, grupos, DJ, adivina, letras y Last.fm', async () => {
   // Adivina la canción: la tele crea, Ana se une, empieza y suena el fragmento.
   const game = (await call('POST', '/api/adivina', { token: admin, body: { modo: 'grupo', rondas: 3 } })).data;
   assert.match(game.code, /^\d{4}$/);
-  assert.equal((await call('POST', `/api/adivina/${game.code}/unirse`, { token: ana })).data.players.length, 2);
+  assert.equal((await call('POST', `/api/adivina/${game.code}/unirse`, { token: ana })).data.players.length, 1, 'la tele no juega');
   assert.equal((await call('POST', `/api/adivina/${game.code}/empezar`, { token: ana })).status, 403);
   const started = (await call('POST', `/api/adivina/${game.code}/empezar`, { token: admin })).data;
   assert.equal(started.phase, 'sonando');

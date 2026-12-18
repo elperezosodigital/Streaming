@@ -79,7 +79,7 @@ class Adivina {
     for (const [c, g] of this.games) if (t - g.touchedAt > IDLE_MS) { this.games.delete(c); clearTimeout(g.timer); }
   }
 
-  create(user, { modo = 'grupo', rondas = 10 } = {}, songs = []) {
+  create(user, { modo = 'grupo', rondas = 10, juega = false } = {}, songs = []) {
     this.clean();
     const n = Math.max(3, Math.min(20, Number(rondas) || 10));
     const code = this.newCode();
@@ -87,7 +87,8 @@ class Adivina {
     const g = {
       code, mode: modo === 'solo' ? 'solo' : 'grupo', hostId: user.id, hostName: user.name, createdAt: t, touchedAt: t, version: 0,
       rounds: buildRounds(songs, n, this.rand), round: -1, phase: 'lobby', roundAt: 0, timer: null,
-      players: new Map([[user.id, { userId: user.id, name: user.name, score: 0, answers: {} }]]),
+      // En grupo, quien la crea suele ser la tele (muestra el juego y no contesta); puede unirse si quiere jugar.
+      players: new Map(modo === 'solo' || juega ? [[user.id, { userId: user.id, name: user.name, score: 0, answers: {} }]] : []),
     };
     this.games.set(code, g);
     if (g.mode === 'solo') this.startGame(user, code);
@@ -159,7 +160,7 @@ class Adivina {
     const pts = points(ok, ms);
     p.answers[g.round] = { choice, ms, points: pts, ok };
     p.score += pts;
-    if ([...g.players.values()].every((x) => x.answers[g.round])) this.closeRound(g);
+    if ([...g.players.values()].every((x) => x.answers[g.round])) this.closeRound(g); // ya contestaron todos
     this.bump(g);
     return this.view(g, user.id);
   }
@@ -215,7 +216,7 @@ class Adivina {
   // La canción y el segundo del fragmento (solo de rondas que ya empezaron: no se adelanta nada).
   clip(user, code, n) {
     const g = this.get(code);
-    if (!g.players.has(user.id)) throw err(403, 'No está en esta partida');
+    if (!g.players.has(user.id) && g.hostId !== user.id) throw err(403, 'No está en esta partida');
     if (!Number.isInteger(n) || n < 0 || n > g.round) throw err(404, 'Esa ronda todavía no empieza');
     const r = g.rounds[n];
     return { id: r.id, start: r.start, seconds: CLIP_S };
@@ -233,7 +234,7 @@ Adivina.prototype.route = async function route(req, res, url, user, deps) {
   try {
     if (p === '/api/adivina' && m === 'POST') {
       const b = await body();
-      sendJSON(res, 201, this.create(user, { modo: b.modo, rondas: b.rondas }, deps.songsFor(user, b.de === 'mia' ? 'mia' : 'familia')));
+      sendJSON(res, 201, this.create(user, { modo: b.modo, rondas: b.rondas, juega: !!b.juega }, deps.songsFor(user, b.de === 'mia' ? 'mia' : 'familia')));
       return true;
     }
     const x = /^\/api\/adivina\/(\d{4})(?:\/(unirse|empezar|responder|siguiente|salir|fragmento\/(\d{1,2})))?$/.exec(p);
