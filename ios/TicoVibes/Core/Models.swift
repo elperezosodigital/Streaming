@@ -190,7 +190,9 @@ struct VideoPrefs: Codable, Equatable {
 }
 
 /// Lo de la persona que viene con la biblioteca.
-struct MeInfo: Codable { let video: VideoPrefs?; let kids: Int?; var needsEmail: Bool? = nil; var needsPin: Bool? = nil }
+struct MeInfo: Codable { let video: VideoPrefs?; let kids: Int?; var needsEmail: Bool? = nil; var needsPin: Bool? = nil
+    /// Calidad máxima fuera de casa que puso el administrador ("1080", "720", "480") o nil.
+    var calidadMaxima: String? = nil }
 
 /// Filas de recomendaciones del servidor: «Recomendado para ti» y «Porque viste…».
 struct RecRow: Codable, Hashable {

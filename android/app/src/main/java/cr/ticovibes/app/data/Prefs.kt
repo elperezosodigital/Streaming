@@ -210,6 +210,11 @@ class Prefs(context: Context) {
         get() = sp.getString("downloadQuality", "720") ?: "720"
         set(v) = sp.edit().putString("downloadQuality", v).apply()
 
+    /** Calidad máxima fuera de casa que puso el administrador ("" = sin tope). Se refresca al abrir la app. */
+    var maxQuality: String
+        get() = sp.getString("maxQuality", "") ?: ""
+        set(v) = sp.edit().putString("maxQuality", v).apply()
+
     /** Calidad al reproducir video: original | 1080 | 720 | 480 (se recuerda la última elegida). */
     var playQuality: String
         get() = sp.getString("playQuality", "original") ?: "original"

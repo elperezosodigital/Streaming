@@ -306,6 +306,10 @@ internal fun SettingsTab(
             SectionTitle("Avisos")
             Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { AvisosSettings(api) }
         }
+        if (prefs.isLoggedIn && !Route.away) {
+            SectionTitle("Mis aparatos")
+            Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { DevicesSettings(api) }
+        }
         SectionTitle("Sonido")
         Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { SoundSettings() }
         SectionTitle("Siri y Alexa")
@@ -601,6 +605,8 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
             TrailerRef.of(item)?.let { tr -> Spacer(Modifier.height(10.dp)); TvButton("Tráiler", TrailerIcon, primary = false) { openTrailer(tr) } }
             Spacer(Modifier.height(10.dp))
             RateButtons(item.id, api)
+            Spacer(Modifier.height(10.dp))
+            ReportButton(item.id, item.title, api)
             if (item.cast.isNotEmpty()) Text("Con ${item.cast.take(4).joinToString(", ")}", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             item.director?.let { Text("Dirigida por $it", color = CR.Texto2, style = MaterialTheme.typography.bodySmall) }
         }
@@ -647,6 +653,8 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
             TrailerRef.of(show)?.let { tr -> Spacer(Modifier.height(10.dp)); TvButton("Tráiler", TrailerIcon, primary = false) { openTrailer(tr) } }
             Spacer(Modifier.height(10.dp))
             RateButtons(show.id, api)
+            Spacer(Modifier.height(10.dp))
+            ReportButton(show.id, show.name, api)
             if (show.cast.isNotEmpty()) Text("Con ${show.cast.take(4).joinToString(", ")}", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             if (seasons.size > 1) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 14.dp)) {

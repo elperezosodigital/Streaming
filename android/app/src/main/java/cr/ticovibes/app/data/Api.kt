@@ -22,12 +22,14 @@ data class UserProfile(
     // Al entrar: le falta el correo o el PIN (sale la ventana para ponerlos). Solo viene en el usuario propio.
     val needsEmail: Boolean = false,
     val needsPin: Boolean = false,
+    // Calidad máxima fuera de casa que puso el administrador ("1080", "720", "480") o null.
+    val maxQuality: String? = null,
 ) {
     companion object {
         fun fromJson(o: JSONObject) = UserProfile(
             o.getString("id"), o.optString("name"), o.optStringOrNull("color"), o.optStringOrNull("theme"),
             o.optBoolean("isAdmin"), o.optBoolean("hasPin"), o.optStringOrNull("avatar"), o.optInt("kids", 0),
-            o.optBoolean("needsEmail"), o.optBoolean("needsPin"),
+            o.optBoolean("needsEmail"), o.optBoolean("needsPin"), o.optStringOrNull("calidadMaxima"),
         )
     }
 }
@@ -137,6 +139,23 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun saveTheme(theme: String) { request("/api/me", "PUT", JSONObject().put("theme", theme)) }
 
     suspend fun saveVideoPrefs(p: VideoPrefs) { request("/api/me", "PUT", JSONObject().put("video", p.toJson())) }
+
+    // ----- Reportar un problema, mis aparatos y correo semanal -----
+    data class DeviceSession(val id: String, val device: String, val lastSeen: Long, val current: Boolean)
+    data class MeExtras(val hasEmail: Boolean, val boletin: Boolean)
+    suspend fun report(itemId: String, kind: String, note: String) {
+        request("/api/reportes", "POST", JSONObject().put("itemId", itemId).put("kind", kind).put("note", note))
+    }
+    suspend fun sessions(): List<DeviceSession> {
+        val a = getJson("/api/me/sesiones").optJSONArray("sessions") ?: return emptyList()
+        return (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            DeviceSession(o.getString("id"), o.optString("device", "Aparato"), o.optLong("lastSeen"), o.optBoolean("current"))
+        }
+    }
+    suspend fun closeSession(id: String) { request("/api/me/sesiones/$id", "DELETE") }
+    suspend fun meExtras(): MeExtras = getJson("/api/me").let { MeExtras(!it.isNull("email") && it.optString("email").isNotEmpty(), it.optBoolean("boletin", true)) }
+    suspend fun setBoletin(on: Boolean) { request("/api/me/boletin", "PUT", JSONObject().put("on", on)) }
 
     // ----- Me gusta, recomendaciones y tráileres (Netflix 2/3) -----
     suspend fun ratings(): Map<String, Int> = getJson("/api/me/ratings").let { o -> o.keys().asSequence().associateWith { o.optInt(it) } }

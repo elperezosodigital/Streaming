@@ -75,6 +75,7 @@ struct MovieDetailView: View {
                     MyListButton(key: "m:" + item.id)
                     TrailerButton(trailer: TrailerRef(movie: item))
                     if !app.away { RateButtons(id: item.id) }
+                    if !app.away { ReportButton(id: item.id, title: item.title) }
                     if let plot = item.plot { Text(plot).foregroundStyle(pal.fg.opacity(0.9)) }
                     if let c = item.cast, !c.isEmpty { Text("Con \(c.prefix(4).joined(separator: ", "))").font(.caption).foregroundStyle(pal.muted) }
                     if let d = item.director { Text("Dirigida por \(d)").font(.caption).foregroundStyle(pal.muted) }
@@ -120,6 +121,7 @@ struct ShowDetailView: View {
                 MyListButton(key: "s:" + show.id)
                 TrailerButton(trailer: TrailerRef(show: show))
                 if !app.away { RateButtons(id: show.id) }
+                if !app.away { ReportButton(id: show.id, title: show.name) }
                 if let plot = show.plot { Text(plot).foregroundStyle(pal.fg.opacity(0.9)).font(.callout) }
                 if !show.cast.isEmpty { Text("Con \(show.cast.prefix(4).joined(separator: ", "))").font(.caption).foregroundStyle(pal.muted) }
 

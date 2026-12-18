@@ -365,6 +365,7 @@ async function load() {
     fetch('/api/progress').then((r) => r.json()).catch(() => ({})),
   ]);
   state.me = lib.me;
+  state.cap = (lib.me && lib.me.calidadMaxima) || null;
   applyTheme(lib.me.theme);
   showUserChip();
   // Quien no tiene correo (o PIN) tiene que ponerlo antes de seguir.
@@ -536,6 +537,7 @@ function render() {
   else if (view === 'estadisticas' && state.me && state.me.isAdmin) return renderStats(main);
   else if (view === 'recursos' && state.me && state.me.isAdmin) return renderRecursos(main);
   else if (view === 'respaldos' && state.me && state.me.isAdmin) return renderRespaldos(main);
+  else if (view === 'control' && state.me && state.me.isAdmin) return renderControl(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -576,7 +578,7 @@ function renderFeatured(main, list, open) {
       el('div', { class: 'card-sub' }, [it.year, it.age != null ? (it.age ? `${it.age}+` : 'Todo público') : '', (it.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · ')),
       it.plot ? el('p', {}, it.plot.length > 220 ? it.plot.slice(0, 217) + '…' : it.plot) : null,
       el('div', { class: 'featured-actions' }, el('button', { class: 'primary', onclick: (e) => { e.stopPropagation(); open(it); } }, '▶ Ver'),
-        trailerButton(it), rateButtons(it.id)))),
+        trailerButton(it), rateButtons(it.id), reportButton(it.id, it.title)))),
   () => open(it));
   main.append(box);
   heroTrailer(box, it);
@@ -800,7 +802,7 @@ function renderShow(main, showId) {
       el('div', { class: 'featured-actions' },
         nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
           `${state.progress[nextUp.id] && !state.progress[nextUp.id].finished ? 'Continuar' : 'Ver'} ${epCode(nextUp)}`) : null,
-        trailerButton({ ...show, title: show.name }), rateButtons(show.id)),
+        trailerButton({ ...show, title: show.name }), rateButtons(show.id), reportButton(show.id, show.name)),
       show.cast && show.cast.length ? el('div', { class: 'card-sub' }, `Con ${show.cast.slice(0, 4).join(', ')}`) : null));
   main.append(head);
 
@@ -2094,6 +2096,7 @@ function renderProfile(main) {
       photoMsg)));
   main.append(resumenBanner());
   main.append(el('h2', { class: 'row-title' }, 'Elige tu tema'));
+  setTimeout(() => { if (route().view === 'perfil') main.append(profileExtras()); }, 0);
   const grid = el('div', { class: 'themes' });
   for (const [id, label, colors] of THEMES) {
     grid.append(activate(el('div', { class: 'theme-card' + (me.theme === id ? ' on' : ''), 'data-id': id },
@@ -2377,6 +2380,7 @@ async function renderLibraries(main) {
     data.libraries.some((l) => l.type === 'music') ? el('button', { title: 'FLAC falsos, archivos dañados, calidad por artista, álbumes incompletos y espacio', onclick: () => { location.hash = '#/estadisticas'; } }, 'Análisis y estadísticas de música') : null,
     el('button', { title: 'Procesador, memoria, discos y lo que TicoVibes hace en segundo plano', onclick: () => { location.hash = '#/recursos'; } }, 'Recursos del server'),
     el('button', { title: 'Copia de la configuración, usuarios y progreso cada noche', onclick: () => { location.hash = '#/respaldos'; } }, 'Respaldos'),
+    el('button', { title: 'Quién está viendo ahora, reportes de problemas, límites por persona, aparatos, historial y correo semanal', onclick: () => { location.hash = '#/control'; } }, 'Panel de control'),
     el('span', { class: 'scan-status' }, statusText)));
   if (data.relocation) main.append(relocationNotice(data.relocation));
   if (data.vigilar && data.vigilar.active && data.libraries.length) {
@@ -3298,7 +3302,17 @@ function availableQualities(it) {
   return QUALITIES.filter(([, w]) => !it.width || it.width > w * 1.05);
 }
 const isReady = (it) => (state.optimized[it.id] || {}).status === 'done';
-function startQuality(it) {
+// Fuera de casa el administrador puede poner una calidad máxima por persona (state.cap, viene del servidor).
+function capped(it, q) {
+  const cap = state.cap;
+  if (!cap || it.kind !== 'video') return q;
+  const order = ['480', '720', '1080', '2160'];
+  if (q === 'liviana') return order.indexOf(cap) >= 2 ? q : cap;
+  if (q === 'original') return !it.width || it.width > { 480: 854, 720: 1280, 1080: 1920, 2160: 3840 }[cap] ? cap : q;
+  return order.indexOf(q) > order.indexOf(cap) ? cap : q;
+}
+function startQuality(it) { return capped(it, startQualityFree(it)); }
+function startQualityFree(it) {
   const pref = localStorage.getItem('quality') || 'auto';
   if (pref === 'liviana' && !isReady(it)) return 'original';
   if (pref !== 'auto') return pref;
@@ -3327,7 +3341,7 @@ function fillQualityMenu(it) {
 $('#quality').addEventListener('change', (e) => {
   localStorage.setItem('quality', e.target.value);
   if (e.target.value === 'auto') localStorage.removeItem('autoQuality');
-  activeQuality = e.target.value === 'auto' ? startQuality(state.current) : e.target.value;
+  activeQuality = e.target.value === 'auto' ? startQuality(state.current) : capped(state.current, e.target.value);
   setSource(state.current, position());
 });
 

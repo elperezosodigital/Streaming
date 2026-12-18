@@ -104,6 +104,8 @@ struct ProfileView: View {
 
             AvisosSection().listRowBackground(pal.panel)
 
+            DevicesSection().listRowBackground(pal.panel)
+
             AlexaSection().listRowBackground(pal.panel)
 
             Section {

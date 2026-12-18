@@ -280,7 +280,7 @@ class MainActivity : ComponentActivity() {
                 library?.meVideo?.let { prefs.videoPrefs = cr.ticovibes.app.data.VideoPrefs.fromJson(it) }
                 runCatching { mySongs = api.myMusic(); MyMusic.loaded = true }
                 // Quien entró antes de que se pidiera el correo también ve la ventana para ponerlo.
-                if (prefs.isLoggedIn) runCatching { api.me() }.onSuccess { me -> completeFor = me.takeIf { it.needsEmail || it.needsPin } }
+                if (prefs.isLoggedIn) runCatching { api.me() }.onSuccess { me -> prefs.maxQuality = me.maxQuality ?: ""; completeFor = me.takeIf { it.needsEmail || it.needsPin } }
                 MyMusic.reload(api)
                 Jam.resume(this@MainActivity)
                 offline = false

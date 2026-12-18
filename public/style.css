@@ -666,3 +666,18 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 .friends .friend-row .toolbar { margin: 0; }
 .complete-dialog { max-width: 420px; }
 .complete-dialog .complete-form h3 { margin-top: 0; }
+
+/* Panel de control del administrador, mis aparatos y reportar un problema */
+.ctl-list { display: grid; gap: 8px; margin: 8px 0 16px; }
+.ctl-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+.ctl-row .toolbar { margin: 0; }
+.ctl-check { display: block; margin: 10px 0; }
+.ctl-chart { display: flex; align-items: flex-end; gap: 6px; height: 140px; margin: 8px 0 26px; }
+.ctl-bar { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; position: relative; }
+.ctl-bar i { display: block; min-height: 0; }
+.ctl-bar i.a { background: var(--muted); border-radius: 4px 4px 0 0; }
+.ctl-bar i.v { background: var(--accent); }
+.ctl-bar span { position: absolute; bottom: -20px; left: 0; right: 0; text-align: center; font-size: 11px; color: var(--muted); }
+.report-dialog label { display: block; margin: 10px 0 4px; }
+.report-dialog select, .report-dialog textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; z-index: 50; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
