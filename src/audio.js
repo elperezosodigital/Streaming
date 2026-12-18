@@ -73,13 +73,16 @@ class AudioAnalysis {
       if (it.kind !== 'audio') continue;
       const r = this.store.get(it.id);
       if (!this.fresh(it, r)) pending.push(it.id);
-      else if (this.needsAcoustid(r)) pending.push(it.id);
+      else if (this.needsAcoustid(r) || this.needsSound(r)) pending.push(it.id);
     }
     this.queue = pending;
     this.status.total = pending.length;
     this.status.done = 0;
     if (pending.length && !this.loop) this.loop = this.run().finally(() => { this.loop = null; });
   }
+
+  // Las analizadas antes de la «huella» de sonido (canciones parecidas, src/sonido.js) se vuelven a analizar una vez.
+  needsSound(r) { return !!(r && !r.error && !r.sound && !r.silent && !r.noSound); }
 
   needsAcoustid(r) {
     return !!(this.acoustid && this.acoustid.enabled && this.acoustid.tool && r && !r.error && !r.acoustid && !this.status.acoustidError);
@@ -131,9 +134,10 @@ class AudioAnalysis {
         this.status.current = item.title;
         const t0 = Date.now();
         let r = this.store.get(id);
-        if (!this.fresh(item, r)) {
+        if (!this.fresh(item, r) || this.needsSound(r)) {
           const result = await this.analyzeFile(item.file);
-          r = { v: VERSION, size: item.size, mtime: item.mtime, at: Date.now(), ...result };
+          r = { v: VERSION, size: item.size, mtime: item.mtime, at: Date.now(), ...(r && r.acoustid && this.fresh(item, r) ? { acoustid: r.acoustid } : {}), ...result };
+          if (!r.error && !r.sound) r.noSound = true; // muy corta: no se vuelve a intentar
           spent += Date.now() - t0; count++;
           this.status.msPerSong = Math.round(spent / count);
         }
