@@ -20,15 +20,15 @@ enum MusicList: String, Hashable, CaseIterable {
 
 enum MusicScope: String, Hashable, CaseIterable { case all = "TicoVibes", mine = "Mi biblioteca" }
 
-/// Música: Artistas, Álbumes y Canciones muestran toda la música del servidor, o solo «Mi biblioteca»
-/// (lo agregado con "Agregar a mi biblioteca") con el selector de arriba de cada lista. El buscador busca
-/// en todo TicoVibes o en "Mi biblioteca", como en Apple Music.
+/// Música: Artistas, Álbumes y Canciones muestran SOLO la biblioteca de cada usuario
+/// (se agrega con "Agregar a mi biblioteca" en cada álbum). El buscador busca en todo TicoVibes
+/// o en "Mi biblioteca", como en Apple Music.
 struct MusicHomeView: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         let lib = app.library
-        let mine = app.listLibrary
+        let mine = app.myLibrary
         // El buscador (y sus resultados) es el mismo en Música y en cada sección: MusicSearch.swift.
         MusicSearchHost(prompt: "Artistas, álbumes o canciones", scope: .all) {
             ScrollView {
@@ -119,18 +119,6 @@ struct MusicHomeView: View {
     }
 }
 
-/// Selector «Toda la música / Mi biblioteca» arriba de Artistas, Álbumes, Canciones y Dolby Atmos.
-struct MusicScopePicker: View {
-    var body: some View {
-        let app = AppModel.shared
-        Picker("Mostrar", selection: Binding(get: { app.musicListsAll }, set: { app.musicListsAll = $0 })) {
-            Text("Toda la música").tag(true)
-            Text("Mi biblioteca").tag(false)
-        }
-        .pickerStyle(.segmented)
-    }
-}
-
 /// Lo que se ve cuando el usuario todavía no agregó nada a su biblioteca.
 struct EmptyMyLibrary: View {
     var body: some View {
@@ -187,20 +175,16 @@ struct AlbumsView: View {
     var allAlbums: [Album] = []
     var root = true
     var mine = false
-    /// Álbumes y Dolby Atmos de Música: llevan el selector «Toda la música / Mi biblioteca» y el índice A–Z.
-    var scoped = false
     var body: some View {
-        let onlyMine = scoped ? !AppModel.shared.musicListsAll : mine
         let v = MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
           ScrollViewReader { proxy in
             ScrollView {
-                if scoped { MusicScopePicker().padding(.horizontal).padding(.top, 8) }
-                if onlyMine && albums.isEmpty { EmptyMyLibrary().padding().frame(maxWidth: .infinity) }
+                if mine && albums.isEmpty { EmptyMyLibrary().padding().frame(maxWidth: .infinity) }
                 else {
                     VStack(alignment: .leading) {
-                        if mine || scoped { SectionButtons(items: albums.flatMap(\.tracks)).padding(.horizontal) }
+                        if mine { SectionButtons(items: albums.flatMap(\.tracks)).padding(.horizontal) }
                         // Cada álbum completo y en su orden, con los álbumes en desorden.
-                        Button { Task { await playAlbumShuffle(mine: onlyMine) } } label: { Label("Álbumes completos al azar", systemImage: "square.stack") }
+                        Button { Task { await playAlbumShuffle(mine: mine) } } label: { Label("Álbumes completos al azar", systemImage: "square.stack") }
                             .buttonStyle(TicoButtonStyle(palette: AppModel.shared.palette, filled: false))
                             .padding(.horizontal)
                         AlbumGrid(albums: albums)
@@ -209,7 +193,7 @@ struct AlbumsView: View {
                 }
             }
             // Índice A–Z al costado, como en Apple Music (solo en las listas de Música).
-            .alphabetIndex(mine || scoped ? IndexLetters.targets(albums, name: { $0.title }, id: { $0.id }) : [:], count: mine || scoped ? albums.count : 0, proxy: proxy)
+            .alphabetIndex(mine ? IndexLetters.targets(albums, name: { $0.title }, id: { $0.id }) : [:], count: mine ? albums.count : 0, proxy: proxy)
           }
         }
             .navigationTitle(title)
@@ -222,11 +206,10 @@ struct ArtistsView: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let mine = app.listLibrary
+        let mine = app.myLibrary
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
           ScrollViewReader { proxy in
             List {
-                MusicScopePicker().listRowBackground(pal.bg)
                 if !mine.music.isEmpty { SectionButtons(items: mine.music).listRowBackground(pal.bg) }
                 ForEach(mine.artists, id: \.self) { name in
                     NavigationLink(value: ArtistRef(name: name)) {
@@ -242,7 +225,7 @@ struct ArtistsView: View {
                 }
             }
             .listStyle(.plain)
-            .overlay { if mine.artists.isEmpty && !app.musicListsAll { EmptyMyLibrary().padding() } }
+            .overlay { if mine.artists.isEmpty { EmptyMyLibrary().padding() } }
             .alphabetIndex(IndexLetters.targets(mine.artists, name: { $0 }, id: { $0 }), count: mine.artists.count, proxy: proxy)
           }
         }
@@ -285,11 +268,10 @@ struct SongsView: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let songs = app.listLibrary.songs
+        let songs = app.myLibrary.songs
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
           ScrollViewReader { proxy in
             List {
-                MusicScopePicker().listRowBackground(pal.bg)
                 if !songs.isEmpty { SectionButtons(items: songs).listRowBackground(pal.bg) }
                 ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
                     Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
@@ -298,7 +280,7 @@ struct SongsView: View {
                 }
             }
             .listStyle(.plain)
-            .overlay { if songs.isEmpty && !app.musicListsAll { EmptyMyLibrary().padding() } }
+            .overlay { if songs.isEmpty { EmptyMyLibrary().padding() } }
             .alphabetIndex(IndexLetters.targets(songs, name: { $0.title }, id: { $0.id }), count: songs.count, proxy: proxy)
           }
         }

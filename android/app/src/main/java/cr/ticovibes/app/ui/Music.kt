@@ -660,8 +660,6 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                mySongs: Set<String>, onMyMusic: (add: List<String>, remove: List<String>) -> Unit,
                section: String?, onSection: (String?) -> Unit) {
     val myLib = remember(library, mySongs) { library.copy(items = library.items.filter { it.isAudio && mySongs.contains(it.id) }) }
-    // Artistas, Álbumes, Canciones y Dolby Atmos muestran toda la música, o solo «Mi biblioteca» con el selector de arriba.
-    var allMusic by remember { mutableStateOf(prefs.musicListsAll) }
     if (section == null) {
         var q by rememberSaveable { mutableStateOf("") }
         Column(Modifier.fillMaxSize()) {
@@ -704,15 +702,14 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
     var sectionQ by rememberSaveable(section) { mutableStateOf("") }
     val searchable = section == "playlists" || section == "artistas" || section == "albumes" || section == "canciones"
     val searching = searchable && sectionQ.isNotBlank()
-    val scoped = section == "artistas" || section == "albumes" || section == "canciones" || section == "atmos"
-    val src = if (allMusic) library else myLib
+    val src = myLib
     val downloaded = remember(cr.ticovibes.app.Downloads.list.size, prefs.userId) {
         cr.ticovibes.app.Downloads.offlineLibrary(prefs.userId).music.map { d -> library.byId(d.id) ?: d }
     }
     val songs: List<MediaItem> = when (section) {
         "playlists" -> cr.ticovibes.app.MyMusic.playlists.flatMap { it.songs }.distinct().mapNotNull { library.byId(it) }
-        "artistas", "albumes", "canciones" -> src.music
-        "atmos" -> src.music.filter { it.atmos }
+        "artistas", "albumes", "canciones" -> myLib.music
+        "atmos" -> library.music.filter { it.atmos }
         "descargadas" -> downloaded
         else -> emptyList()
     }
@@ -726,12 +723,8 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
         }
         // Al buscar dentro de una sección salen los mismos resultados que en Música (MusicSearch.kt).
         if (searching) {
-            MusicSearchArea(library, myLib, api, nav, sectionQ, startMine = !allMusic)
+            MusicSearchArea(library, myLib, api, nav, sectionQ, startMine = true)
             return@Column
-        }
-        if (scoped) Row(Modifier.padding(start = 4.dp, bottom = 4.dp)) {
-            UnderlineTab("Toda la música", allMusic) { allMusic = true; prefs.musicListsAll = true }
-            UnderlineTab("Mi biblioteca", !allMusic) { allMusic = false; prefs.musicListsAll = false }
         }
         if (!searching && songs.isNotEmpty()) SectionButtons(songs, nav, canDownload = section != "descargadas")
         when (section) {
@@ -741,15 +734,13 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
             "adivina" -> AdivinaScreen(api)
             "aparatos" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) { AparatosPanel() }
             "playlists" -> PlaylistsList(library, api, nav, onSection)
-            "atmos" -> if (!allMusic && songs.isEmpty()) EmptyMusic("Su biblioteca está vacía", "Busque música en TicoVibes y, en cada álbum, toque \"Agregar a mi biblioteca\".")
-                else AlbumGrid(src.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
+            "atmos" -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             "descargadas" -> if (songs.isEmpty()) EmptyMusic("Nada descargado todavía", "Toque Descargar en un álbum, una playlist o una canción para escucharla sin internet.")
                 else LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
                     itemsIndexed(songs, key = { _, it -> it.id }) { i, t -> SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(songs, i, false) } }
                 }
             else -> {
-                if (!searching && src.music.isEmpty()) {
-                    if (allMusic) { EmptyMusic("Todavía no hay música", "Cuando agregues una biblioteca de música en la PC, aparecerá aquí."); return@Column }
+                if (!searching && myLib.music.isEmpty()) {
                     EmptyMusic("Su biblioteca está vacía", "Busque música en TicoVibes y, en cada álbum, toque \"Agregar a mi biblioteca\".")
                     return@Column
                 }
@@ -762,7 +753,7 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                         }
                         if (albums.isEmpty()) NoMatch(sectionQ) else Column {
                             // Cada álbum completo y en su orden, con los álbumes en desorden.
-                            AlbumShuffleButton(api, nav, mine = !allMusic, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
+                            AlbumShuffleButton(api, nav, mine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
                             // Índice A–Z al costado, como en Apple Music y el iPhone.
                             val grid = rememberLazyGridState()
                             val targets = remember(albums) { IndexLetters.targets(albums) { (folder, t) -> albumTitle(folder, t) } }
