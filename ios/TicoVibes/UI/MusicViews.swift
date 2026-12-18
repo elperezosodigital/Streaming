@@ -177,6 +177,7 @@ struct AlbumsView: View {
     var mine = false
     var body: some View {
         let v = MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
+          ScrollViewReader { proxy in
             ScrollView {
                 if mine && albums.isEmpty { EmptyMyLibrary().padding().frame(maxWidth: .infinity) }
                 else {
@@ -191,6 +192,9 @@ struct AlbumsView: View {
                     .padding(.vertical)
                 }
             }
+            // Índice A–Z al costado, como en Apple Music (solo en las listas de Música).
+            .alphabetIndex(mine ? IndexLetters.targets(albums, name: { $0.title }, id: { $0.id }) : [:], count: mine ? albums.count : 0, proxy: proxy)
+          }
         }
             .navigationTitle(title)
             .ticoScreen()
@@ -204,6 +208,7 @@ struct ArtistsView: View {
         let pal = app.palette
         let mine = app.myLibrary
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
+          ScrollViewReader { proxy in
             List {
                 if !mine.music.isEmpty { SectionButtons(items: mine.music).listRowBackground(pal.bg) }
                 ForEach(mine.artists, id: \.self) { name in
@@ -221,6 +226,8 @@ struct ArtistsView: View {
             }
             .listStyle(.plain)
             .overlay { if mine.artists.isEmpty { EmptyMyLibrary().padding() } }
+            .alphabetIndex(IndexLetters.targets(mine.artists, name: { $0 }, id: { $0 }), count: mine.artists.count, proxy: proxy)
+          }
         }
         .navigationTitle("Artistas")
         .ticoScreen()
@@ -263,6 +270,7 @@ struct SongsView: View {
         let pal = app.palette
         let songs = app.myLibrary.songs
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
+          ScrollViewReader { proxy in
             List {
                 if !songs.isEmpty { SectionButtons(items: songs).listRowBackground(pal.bg) }
                 ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
@@ -273,6 +281,8 @@ struct SongsView: View {
             }
             .listStyle(.plain)
             .overlay { if songs.isEmpty { EmptyMyLibrary().padding() } }
+            .alphabetIndex(IndexLetters.targets(songs, name: { $0.title }, id: { $0.id }), count: songs.count, proxy: proxy)
+          }
         }
         .navigationTitle("Canciones")
         .ticoScreen()

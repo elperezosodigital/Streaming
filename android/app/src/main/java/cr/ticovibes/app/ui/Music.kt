@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
@@ -180,8 +182,9 @@ private fun ArtistRow(name: String, nav: Nav) {
 }
 
 @Composable
-private fun AlbumGrid(albums: List<Map.Entry<String, List<MediaItem>>>, api: Api, nav: Nav) {
-    LazyVerticalGrid(GridCells.Adaptive(160.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+private fun AlbumGrid(albums: List<Map.Entry<String, List<MediaItem>>>, api: Api, nav: Nav,
+                      state: androidx.compose.foundation.lazy.grid.LazyGridState = rememberLazyGridState()) {
+    LazyVerticalGrid(GridCells.Adaptive(160.dp), Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 110.dp)) {
         items(albums, key = { it.key }) { (folder, tracks) ->
             MediaCard(albumTitle(folder, tracks), tracks.first().artistName(), api.posterUrl(tracks.first()), api,
                 width = 180.dp, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }
@@ -751,7 +754,13 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                         if (albums.isEmpty()) NoMatch(sectionQ) else Column {
                             // Cada álbum completo y en su orden, con los álbumes en desorden.
                             AlbumShuffleButton(api, nav, mine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
-                            AlbumGrid(albums, api, nav)
+                            // Índice A–Z al costado, como en Apple Music y el iPhone.
+                            val grid = rememberLazyGridState()
+                            val targets = remember(albums) { IndexLetters.targets(albums) { (folder, t) -> albumTitle(folder, t) } }
+                            Box(Modifier.fillMaxSize()) {
+                                AlbumGrid(albums, api, nav, grid)
+                                AlphabetIndex(targets, albums.size) { grid.scrollToItem(it) }
+                            }
                         }
                     }
                     "artistas" -> {
@@ -759,7 +768,14 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                             src.music.map { it.artistName() }.distinct().filter { n.isEmpty() || plain(it).contains(n) }.sortedWith(String.CASE_INSENSITIVE_ORDER)
                         }
                         if (names.isEmpty()) NoMatch(sectionQ)
-                        else LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) { itemsIndexed(names, key = { _, it -> it }) { _, name -> ArtistRow(name, nav) } }
+                        else {
+                            val listState = rememberLazyListState()
+                            val targets = remember(names) { IndexLetters.targets(names) { it } }
+                            Box(Modifier.fillMaxSize()) {
+                                LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 110.dp)) { itemsIndexed(names, key = { _, it -> it }) { _, name -> ArtistRow(name, nav) } }
+                                AlphabetIndex(targets, names.size) { listState.scrollToItem(it) }
+                            }
+                        }
                     }
                     else -> {
                         val list = remember(src, n) {
@@ -767,8 +783,15 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                                 .sortedBy { it.title.lowercase() }
                         }
                         if (list.isEmpty()) NoMatch(sectionQ)
-                        else LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
-                            itemsIndexed(list, key = { _, it -> it.id }) { i, t -> SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(list, i, false) } }
+                        else {
+                            val listState = rememberLazyListState()
+                            val targets = remember(list) { IndexLetters.targets(list) { it.title } }
+                            Box(Modifier.fillMaxSize()) {
+                                LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 110.dp)) {
+                                    itemsIndexed(list, key = { _, it -> it.id }) { i, t -> SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(list, i, false) } }
+                                }
+                                AlphabetIndex(targets, list.size) { listState.scrollToItem(it) }
+                            }
                         }
                     }
                 }

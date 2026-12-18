@@ -20,6 +20,7 @@ const { Online } = require('./online');
 const { Users, THEMES } = require('./users');
 const { Requests } = require('./requests');
 const { markArrived } = require('./llegados');
+const { SanarBiblioteca } = require('./sanar-biblioteca');
 const { Identify } = require('./identify');
 const { Dialogo } = require('./dialogo');
 const { Shazam } = require('./shazam');
@@ -207,6 +208,7 @@ const grabador = new Grabador({ dataDir: config.dataDir, tv });
 // Trakt y Letterboxd (src/trakt.js).
 const trakt = new Trakt({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
+const sanarBiblioteca = new SanarBiblioteca({ dataDir: config.dataDir, personal, meta });
 // Podcasts y audiolibros (con progreso y velocidad de cada usuario).
 const escuchar = new Escuchar({ dataDir: config.dataDir, personal });
 // Importar playlists de Spotify, Apple Music, YouTube Music, Deezer, etc. (lo que falta va a Pedidos).
@@ -265,6 +267,8 @@ optimizer.onIdle = () => downloads.next();
 // Los pedidos pendientes que ya están en la biblioteca pasan solos a «Agregado» (con etiquetas leídas y otra
 // vez con los nombres de TMDB, que pueden cambiar el título de una película).
 const arrived = (lib) => {
+  // Canciones de «Mi biblioteca» y de las playlists que cambiaron de nombre o de carpeta: pasan a su id nuevo.
+  try { sanarBiblioteca.run(lib); } catch (err) { console.error('[mi biblioteca]', err); }
   try { avisos.requestsArrived(markArrived({ requests, library: lib, listas })); } catch (err) { console.error('[pedidos]', err); }
   // Canciones que faltaban en playlists importadas y ya llegaron: entran solas a su playlist.
   try { const n = importer.fillPending(); if (n) console.log(`[importar] ${n} canciones nuevas entraron a playlists importadas`); } catch (err) { console.error('[importar]', err); }
