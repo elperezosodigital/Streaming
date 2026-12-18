@@ -45,11 +45,28 @@ struct MediaItem: Codable, Identifiable, Hashable {
     let trailerExt: String?
     let cast: [String]?
     let director: String?
+    /// Otras versiones del mismo título (4K, 1080p, doblada…), la principal primero; comparten un solo progreso.
+    var versions: [MediaItem]? = nil
+    /// Nombre de esta versión («4K», «Doblada», «Edición del director»).
+    var versionLabel: String? = nil
+    /// Extras para ver desde la ficha (escenas eliminadas, detrás de cámaras…) y su tipo.
+    var extras: [MediaItem]? = nil
+    var extraType: String? = nil
+    /// Insignias del póster: 4K, HDR, Dolby Vision, Atmos, Nuevo.
+    var badges: [String]? = nil
+    /// Calificación de la familia (la persona y sus amigos): % de 👍 y cuántos votaron.
+    var familia: Familia? = nil
+    /// Saga de TMDB a la que pertenece.
+    var collectionId: Int? = nil
+    var collectionName: String? = nil
+    /// Capítulos con nombre (se ven al adelantar).
+    var chapters: [Chapter]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
              season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
-             audioCodec, channels, atmos, size, intro, credits, audioTracks, age, trailerKey, trailerExt, cast, director
+             audioCodec, channels, atmos, size, intro, credits, audioTracks, age, trailerKey, trailerExt, cast, director,
+             versions, versionLabel, extras, extraType, badges, familia, collectionId, collectionName, chapters
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -95,6 +112,20 @@ struct MediaItem: Codable, Identifiable, Hashable {
         trailerExt = c.lenient(.trailerExt)
         cast = c.lenient(.cast)
         director = c.lenient(.director)
+        versions = c.lenient(.versions)
+        versionLabel = c.lenient(.versionLabel)
+        extras = c.lenient(.extras)
+        extraType = c.lenient(.extraType)
+        badges = c.lenient(.badges)
+        familia = c.lenient(.familia)
+        collectionId = c.int(.collectionId)
+        collectionName = c.lenient(.collectionName)
+        chapters = c.lenient(.chapters)
+    }
+
+    /// Nombre del capítulo en ese segundo (si el archivo trae capítulos con nombre).
+    func chapter(at seconds: Double) -> String? {
+        chapters?.last(where: { $0.start <= seconds + 0.5 })?.title
     }
 
     /// La intro, si el servidor sabe dónde está.
@@ -143,6 +174,19 @@ struct MediaItem: Codable, Identifiable, Hashable {
     }
 }
 
+/// Calificación de la familia: % de 👍 entre la persona y sus amigos, y cuántos votaron.
+struct Familia: Codable, Hashable { let pct: Int; let n: Int }
+
+/// Un capítulo del archivo: desde qué segundo y su nombre.
+struct Chapter: Codable, Hashable { let start: Double; let title: String }
+
+/// «★ 7,8 TMDB · 👍 90 % familia»: las dos calificaciones, si existen.
+func ratingsText(_ rating: Double?, _ familia: Familia?) -> String? {
+    let parts = [rating.map { "★ " + String(format: "%.1f", $0).replacingOccurrences(of: ".", with: ",") + " TMDB" },
+                 familia.map { "👍 \($0.pct) % familia" }].compactMap { $0 }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+}
+
 struct SubtitleInfo: Codable, Hashable {
     let lang: String?
     let label: String?
@@ -169,6 +213,8 @@ struct VideoPrefs: Codable, Equatable {
     var subBg: String = "shadow"      // none | shadow | box
     var autoNext: Bool = true
     var autoSkipIntro: Bool = false
+    /// Subtítulos sin descripciones de sonidos ([música], (risas), ♪…): los limpia el servidor.
+    var soloDialogos: Bool = false
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -181,11 +227,12 @@ struct VideoPrefs: Codable, Equatable {
         subBg = (try? c.decodeIfPresent(String.self, forKey: .subBg)) ?? d.subBg
         autoNext = (try? c.decodeIfPresent(Bool.self, forKey: .autoNext)) ?? d.autoNext
         autoSkipIntro = (try? c.decodeIfPresent(Bool.self, forKey: .autoSkipIntro)) ?? d.autoSkipIntro
+        soloDialogos = (try? c.decodeIfPresent(Bool.self, forKey: .soloDialogos)) ?? d.soloDialogos
     }
 
     var dict: [String: Any] {
         ["audioLang": audioLang, "subLang": subLang, "subSize": subSize, "subColor": subColor, "subBg": subBg,
-         "autoNext": autoNext, "autoSkipIntro": autoSkipIntro]
+         "autoNext": autoNext, "autoSkipIntro": autoSkipIntro, "soloDialogos": soloDialogos]
     }
 }
 
@@ -226,8 +273,12 @@ struct ShowInfo: Codable, Identifiable, Hashable {
     let age: Int?
     let trailerKey: String?
     let cast: [String]?
+    var badges: [String]? = nil
+    var familia: Familia? = nil
+    /// Extras de la serie (detrás de cámaras, entrevistas…).
+    var extras: [MediaItem]? = nil
 
-    enum CodingKeys: String, CodingKey { case id, name, year, plot, genres, rating, backdrop, age, trailerKey, cast }
+    enum CodingKeys: String, CodingKey { case id, name, year, plot, genres, rating, backdrop, age, trailerKey, cast, badges, familia, extras }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -241,6 +292,9 @@ struct ShowInfo: Codable, Identifiable, Hashable {
         age = c.int(.age)
         trailerKey = c.lenient(.trailerKey)
         cast = c.lenient(.cast)
+        badges = c.lenient(.badges)
+        familia = c.lenient(.familia)
+        extras = c.lenient(.extras)
     }
 }
 
@@ -392,6 +446,9 @@ struct Show: Identifiable, Hashable {
     var trailerKey: String? = nil
     var cast: [String] = []
     let episodes: [MediaItem]
+    var badges: [String] = []
+    var familia: Familia? = nil
+    var extras: [MediaItem] = []
 
     var seasons: [Int] { Array(Set(episodes.compactMap { $0.season })).sorted() }
     func episodes(in season: Int) -> [MediaItem] { episodes.filter { ($0.season ?? 0) == season } }
@@ -423,6 +480,8 @@ struct Library {
     let requestsPending: Int
     let livianaReady: Set<String>
     private let byId: [String: MediaItem]
+    /// Id de cualquier versión (4K, doblada…) -> el título principal.
+    private let versionMain: [String: MediaItem]
     private let source: LibraryResponse
 
     static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil, me: nil))
@@ -434,6 +493,7 @@ struct Library {
         requestsPending = r.requestsPending ?? 0
         livianaReady = Set((r.optimized ?? [:]).filter { $0.value.status == "done" }.keys)
         byId = Dictionary(r.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        versionMain = Dictionary(r.items.flatMap { m in (m.versions ?? []).map { ($0.id, m) } }, uniquingKeysWith: { a, _ in a })
         let videos = r.items.filter { $0.isVideo }
         movies = videos.filter { !$0.isEpisode }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         recentMovies = Array(videos.filter { !$0.isEpisode }.sorted { ($0.mtime ?? 0) > ($1.mtime ?? 0) }.prefix(20))
@@ -444,7 +504,8 @@ struct Library {
                 let i = info[id]
                 return Show(id: id, name: i?.name ?? eps[0].showName ?? "Serie", year: i?.year, plot: i?.plot,
                             genres: i?.genres ?? [], rating: i?.rating, age: i?.age, trailerKey: i?.trailerKey, cast: i?.cast ?? [],
-                            episodes: eps.sorted { (($0.season ?? 0), ($0.episode ?? 0)) < (($1.season ?? 0), ($1.episode ?? 0)) })
+                            episodes: eps.sorted { (($0.season ?? 0), ($0.episode ?? 0)) < (($1.season ?? 0), ($1.episode ?? 0)) },
+                            badges: i?.badges ?? [], familia: i?.familia, extras: i?.extras ?? [])
             }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
@@ -461,7 +522,15 @@ struct Library {
         recentAlbums = Array(albums.sorted { ($0.tracks.map { $0.mtime ?? 0 }.max() ?? 0) > ($1.tracks.map { $0.mtime ?? 0 }.max() ?? 0) }.prefix(12))
     }
 
-    func item(_ id: String) -> MediaItem? { byId[id] }
+    /// Busca por id; el id de otra versión del título lleva al título principal.
+    func item(_ id: String) -> MediaItem? { byId[id] ?? versionMain[id] }
+    /// El título principal de una versión (o el mismo).
+    func main(of it: MediaItem) -> MediaItem { versionMain[it.id] ?? byId[it.id] ?? it }
+    /// Ids de todas las versiones de un título (comparten un solo progreso).
+    func versionIds(_ id: String) -> [String] {
+        let ids = (item(id)?.versions ?? []).map(\.id)
+        return ids.isEmpty ? [id] : ids
+    }
     /// La misma biblioteca con solo algunos elementos (p. ej. la música de "Mi biblioteca").
     func filtered(_ keep: (MediaItem) -> Bool) -> Library {
         Library(response: LibraryResponse(scannedAt: source.scannedAt, items: items.filter(keep), shows: source.shows,
@@ -506,6 +575,8 @@ struct ServerProgress: Codable {
     let duration: Double?
     let finished: Bool?
     let updatedAt: Double?
+    /// Quitado de «Continuar viendo» (el minuto se guarda).
+    var hidden: Bool? = nil
 }
 
 /// Playlist de un usuario: nombre y canciones en orden (ids). Cada persona tiene las suyas.

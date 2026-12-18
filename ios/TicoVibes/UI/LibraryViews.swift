@@ -190,6 +190,7 @@ struct MoviesView: View {
                                                subtitle: durationText(item.seconds - app.position(of: item.id)).map { "Quedan \($0)" },
                                                url: app.api.artURL(item.id), width: 220, progress: app.fraction(of: item.id), aspect: 16.0 / 9.0)
                                 }
+                                .contextMenu { Button("Quitar de Continuar viendo", systemImage: "xmark") { app.hideFromContinue(item) } }
                             }
                         }
                     }
@@ -265,6 +266,7 @@ struct ShowsView: View {
                                     PosterCard(item: item, title: item.showName ?? item.title, subtitle: item.episodeLabel,
                                                url: app.api.artURL(item.id), width: 220, progress: app.fraction(of: item.id), aspect: 16.0 / 9.0)
                                 }
+                                .contextMenu { Button("Quitar de Continuar viendo", systemImage: "xmark") { app.hideFromContinue(item) } }
                             }
                         }
                     }

@@ -224,6 +224,46 @@ struct Api {
         }
     }
 
+    /// «Quitar de Continuar viendo»: el servidor lo esconde en todas las versiones, pero el minuto se guarda.
+    func hideProgress(id: String) async {
+        struct Ok: Codable {}
+        let _: Ok? = try? await send("/api/progress/\(id)", method: "POST", body: ["hide": true])
+    }
+
+    // MARK: Entrar en una tele con un código
+    /// Aprobar desde el celular el código de 6 letras que muestra la tele. Devuelve el nombre de la tele.
+    func approveTvCode(_ code: String) async throws -> String {
+        struct R: Codable { var device: String? = nil }
+        let r: R = try await send("/api/tele/aprobar", method: "POST", body: ["code": code])
+        return r.device ?? "la tele"
+    }
+
+    // MARK: Sagas (colecciones de TMDB) y las películas que faltan
+    struct SagaMissing: Codable, Hashable, Identifiable {
+        struct Req: Codable, Hashable { var id: String? = nil; var status: String? = nil }
+        let tmdbId: Int
+        let title: String
+        var year: Int? = nil
+        var image: String? = nil
+        var request: Req? = nil
+        var id: Int { tmdbId }
+    }
+    struct Saga: Codable, Hashable, Identifiable {
+        let id: Int
+        let name: String
+        var overview: String? = nil
+        var poster: String? = nil
+        var backdrop: String? = nil
+        var items: [String] = []
+        var total: Int = 0
+        var missing: [SagaMissing] = []
+    }
+    func sagas() async throws -> [Saga] {
+        struct R: Codable { let sagas: [Saga] }
+        let r: R = try await get("/api/sagas")
+        return r.sagas
+    }
+
     // MARK: TV en vivo (canales de Costa Rica)
 
     /// Canales con su señal oficial. Vacío (404) si la TV está apagada o el perfil es infantil.

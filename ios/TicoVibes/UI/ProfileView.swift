@@ -56,6 +56,8 @@ struct ProfileView: View {
 
             VideoPrefsSection().listRowBackground(pal.panel).foregroundStyle(pal.fg)
 
+            if app.user != nil && !app.away { TvApproveSection().listRowBackground(pal.panel).foregroundStyle(pal.fg) }
+
             Section {
                 HStack {
                     Text("Nombre").foregroundStyle(pal.fg)
@@ -401,10 +403,54 @@ struct VideoPrefsSection: View {
                                            startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 8))
             Toggle("Siguiente episodio solo", isOn: bind(\.autoNext)).tint(pal.accent)
             Toggle("Saltar las intros solo", isOn: bind(\.autoSkipIntro)).tint(pal.accent)
+            Toggle("Subtítulos solo diálogos (sin [música], (risas), ♪…)", isOn: bind(\.soloDialogos)).tint(pal.accent)
         } header: {
             Text("Películas y series")
         } footer: {
             Text("En los créditos sale el siguiente episodio con una cuenta de 10 segundos. Se guarda en tu perfil: vale para la web, Android y la Fire TV.")
+        }
+    }
+}
+
+/// Perfil → «Entrar en una tele»: se escribe el código de 6 letras que muestra la Fire TV (o la web en la tele)
+/// y la tele queda con la sesión de esta persona. Igual que en Android y la web.
+struct TvApproveSection: View {
+    @State private var code = ""
+    @State private var message: String?
+    @State private var busy = false
+    var body: some View {
+        let pal = AppModel.shared.palette
+        Section {
+            TextField("Código de la tele (ABC123)", text: Binding(get: { code }, set: {
+                code = String($0.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(6))
+            }))
+            .textInputAutocapitalization(.characters)
+            .autocorrectionDisabled()
+            Button(busy ? "Aprobando…" : "Aprobar") { approve() }
+                .buttonStyle(TicoButtonStyle(palette: pal))
+                .disabled(busy || code.count < 6)
+            if let message { Text(message).font(.caption).foregroundStyle(pal.muted) }
+        } header: {
+            Text("Entrar en una tele")
+        } footer: {
+            Text("En la tele toque «Entrar con un código» y escriba aquí las 6 letras que salen. El código vence a los 10 minutos.")
+        }
+    }
+
+    private func approve() {
+        busy = true
+        let api = AppModel.shared.api, c = code
+        Task {
+            do {
+                let device = try await api.approveTvCode(c)
+                message = "Listo: \(device) quedó con su sesión."
+                code = ""
+            } catch ApiError.notFound {
+                message = "Ese código no existe o ya venció"
+            } catch {
+                message = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+            }
+            busy = false
         }
     }
 }
