@@ -699,23 +699,23 @@ struct Api {
 
     // MARK: Red
 
-    private func get<T: Decodable>(_ path: String, auth: Bool = true) async throws -> T {
+    func get<T: Decodable>(_ path: String, auth: Bool = true) async throws -> T {
         try JSONDecoder().decode(T.self, from: try await raw(path, auth: auth))
     }
 
-    private func send<T: Decodable>(_ path: String, method: String, body: [String: Any], auth: Bool = true) async throws -> T {
+    func send<T: Decodable>(_ path: String, method: String, body: [String: Any], auth: Bool = true) async throws -> T {
         let data = try await raw(path, method: method, body: try JSONSerialization.data(withJSONObject: body), auth: auth)
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
 
-    private func raw(_ path: String, method: String = "GET", body: Data? = nil, auth: Bool = true,
+    func raw(_ path: String, method: String = "GET", body: Data? = nil, auth: Bool = true,
                      contentType: String = "application/json") async throws -> Data {
         var c = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
         let parts = path.split(separator: "?", maxSplits: 1).map(String.init)
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
         if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
-        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/me/podcasts") || path.hasPrefix("/api/podcasts") ? 40 : path.hasPrefix("/api/identify") ? 30 : path.hasPrefix("/api/jam/") && path.contains("?v=") ? 40 : 12)
+        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/me/podcasts") || path.hasPrefix("/api/podcasts") ? 40 : path.hasPrefix("/api/identify") ? 30 : (path.hasPrefix("/api/jam/") || path.hasPrefix("/api/fiesta/")) && path.contains("?v=") ? 40 : 12)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

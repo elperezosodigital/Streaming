@@ -72,7 +72,8 @@ struct LyricsView: View {
                         ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
                             LyricLineView(line: line, next: lines[safe: i + 1]?.t, ms: ms,
                                           state: !started ? .future : i == cur ? .current : i < cur ? .past : .future,
-                                          distance: abs(i - cur))
+                                          distance: abs(i - cur),
+                                          sub: LyricsExtras.shared.sub(songId, i, original: line.text))
                                 .id(i)
                                 .onTapGesture { player.seek(to: line.t / 1000 + 0.01) }
                         }
@@ -101,9 +102,21 @@ struct LyricsView: View {
 
     private func plain(_ text: String, source: String?) -> some View {
         let pal = AppModel.shared.palette
+        let extras = LyricsExtras.shared
+        let lines = text.components(separatedBy: "\n")
         return ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
-                Text(text).font(.system(size: 26, weight: .bold)).foregroundStyle(pal.fg.opacity(0.85))
+                if extras.mode == nil {
+                    Text(text).font(.system(size: 26, weight: .bold)).foregroundStyle(pal.fg.opacity(0.85))
+                } else {
+                    // Con traducción o pronunciación: cada línea con lo suyo debajo.
+                    ForEach(Array(lines.enumerated()), id: \.offset) { i, l in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l).font(.system(size: 24, weight: .bold)).foregroundStyle(pal.fg.opacity(0.85))
+                            if let sub = extras.sub(songId, i, original: l) { Text(sub).font(.system(size: 17, weight: .semibold)).foregroundStyle(pal.accent) }
+                        }
+                    }
+                }
                 Text("Letra sin tiempos · \(source ?? "")").font(.caption).foregroundStyle(pal.fg.opacity(0.45))
             }
             .padding(.vertical, 24)
@@ -119,9 +132,12 @@ private struct LyricLineView: View {
     let ms: Double
     let state: Phase
     let distance: Int
+    /// La traducción o la pronunciación de la línea (si se pidió).
+    var sub: String? = nil
 
     var body: some View {
         let fg = AppModel.shared.palette.fg
+        VStack(alignment: .leading, spacing: 4) {
         Group {
             if line.text.trimmingCharacters(in: .whitespaces).isEmpty {
                 // Parte sin canto (solo música): tres puntos que se van llenando.
@@ -141,6 +157,8 @@ private struct LyricLineView: View {
         }
         .font(.system(size: 30, weight: .heavy))
         .lineSpacing(2)
+        if let sub { Text(sub).font(.system(size: 19, weight: .semibold)).foregroundStyle(AppModel.shared.palette.accent.opacity(state == .current ? 1 : 0.6)) }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .blur(radius: state == .current ? 0 : min(2.2, Double(distance) * 0.6))
         .scaleEffect(state == .current ? 1 : 0.97, anchor: .leading)
