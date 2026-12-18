@@ -418,10 +418,174 @@ struct Api {
     }
 
     /// Autoplay: canciones parecidas a las últimas que sonaron (`seeds`, la más reciente primero).
-    func autoplay(seeds: [String], exclude: [String]) async throws -> [String] {
+    /// `dj`: modo DJ: el servidor las ordena por tono y tempo compatibles (rueda Camelot).
+    func autoplay(seeds: [String], exclude: [String], dj: Bool = false) async throws -> [String] {
         struct R: Codable { let songs: [String] }
-        let r: R = try await get("/api/me/autoplay?seed=\(seeds.prefix(5).joined(separator: ","))&exclude=\(exclude.suffix(300).joined(separator: ","))")
+        let r: R = try await get("/api/me/autoplay?seed=\(seeds.prefix(5).joined(separator: ","))&exclude=\(exclude.suffix(300).joined(separator: ","))\(dj ? "&dj=1" : "")")
         return r.songs
+    }
+
+    // MARK: Mis aparatos (como Spotify Connect) y grupos de varios cuartos
+
+    struct DeviceState: Codable, Hashable {
+        let id: String?
+        let title: String?
+        let artist: String?
+        let position: Double?
+        let duration: Double?
+        let playing: Bool?
+        let volume: Double?
+        let queue: [String]?
+        let index: Int?
+        let group: String?
+    }
+    struct Aparato: Codable, Hashable, Identifiable {
+        let id: String
+        let name: String
+        let kind: String?
+        let me: Bool?
+        let live: Bool?
+        let delayMs: Double?
+        let state: DeviceState?
+    }
+    struct Anchor: Codable, Hashable { let pos: Double; let at: Double }
+    struct GroupMember: Codable, Hashable { let id: String; let name: String; let online: Bool?; let delayMs: Double? }
+    struct Grupo: Codable, Hashable, Identifiable {
+        let id: String
+        let name: String
+        let version: Int?
+        let queue: [String]
+        let index: Int
+        let current: String?
+        let playing: Bool
+        let anchor: Anchor
+        let position: Double?
+        let members: [GroupMember]
+    }
+    struct AparatosList: Codable { let devices: [Aparato]; let groups: [Grupo]; let serverTime: Double? }
+    /// Una orden que llega a este aparato (por la conexión en vivo o en la respuesta del reporte).
+    struct Orden: Codable {
+        let action: String
+        var id: String? = nil
+        var item: String? = nil
+        var t: Double? = nil
+        var queue: [String]? = nil
+        var index: Int? = nil
+        var v: Double? = nil
+        var volume: Double? = nil
+        var ids: [String]? = nil
+        var next: Bool? = nil
+        var from: String? = nil
+        var to: String? = nil
+        var group: Grupo? = nil
+        var left: String? = nil
+        var aparato: String? = nil
+    }
+    struct ReportAnswer: Codable { let orders: [Orden]; let delayMs: Double?; let serverTime: Double? }
+
+    func aparatos(me: String) async throws -> AparatosList { try await get("/api/aparatos?yo=\(me)") }
+    func reportDevice(_ body: [String: Any]) async throws -> ReportAnswer { try await send("/api/aparatos/estado", method: "POST", body: body) }
+    func deviceCommand(_ id: String, _ body: [String: Any]) async throws {
+        let _: Okay = try await send("/api/aparatos/\(id)/orden", method: "POST", body: body)
+    }
+    func transfer(from: String, to: String) async throws {
+        let _: Okay = try await send("/api/aparatos/pasar", method: "POST", body: ["from": from, "to": to])
+    }
+    func setDelay(_ id: String, ms: Int) async throws {
+        struct R: Codable { let delayMs: Double }
+        let _: R = try await send("/api/aparatos/\(id)/retraso", method: "PUT", body: ["ms": ms])
+    }
+    func createGroup(name: String, members: [String]) async throws -> Grupo { try await send("/api/grupos", method: "POST", body: ["name": name, "members": members]) }
+    func updateGroup(_ id: String, name: String? = nil, members: [String]? = nil) async throws -> Grupo {
+        var b: [String: Any] = [:]
+        if let name { b["name"] = name }
+        if let members { b["members"] = members }
+        return try await send("/api/grupos/\(id)", method: "PUT", body: b)
+    }
+    func deleteGroup(_ id: String) async throws { _ = try await raw("/api/grupos/\(id)", method: "DELETE") }
+    func group(_ id: String) async throws -> Grupo { try await get("/api/grupos/\(id)") }
+    func groupCommand(_ id: String, _ body: [String: Any]) async throws -> Grupo { try await send("/api/grupos/\(id)/orden", method: "POST", body: body) }
+
+    /// Hora del server en ms y cuánto tardó la ida y vuelta (para el reloj común de los grupos).
+    func serverClock() async -> (offset: Double, rtt: Double)? {
+        struct H: Codable { let t: Double }
+        let t0 = Date().timeIntervalSince1970 * 1000
+        guard let h: H = try? await get("/api/hora") else { return nil }
+        let t1 = Date().timeIntervalSince1970 * 1000
+        return (h.t - (t0 + t1) / 2, t1 - t0)
+    }
+
+    /// Conexión en vivo para recibir órdenes (la misma de Siri y Alexa).
+    func eventsRequest(aparato: String, name: String, kind: String) -> URLRequest {
+        var req = URLRequest(url: url("/api/remote/events", [URLQueryItem(name: "aparato", value: aparato),
+                                                               URLQueryItem(name: "nombre", value: name),
+                                                               URLQueryItem(name: "tipo", value: kind)]), timeoutInterval: 90)
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return req
+    }
+
+    // MARK: Adivina la canción
+
+    struct AdivinaPlayer: Codable, Hashable {
+        struct Answer: Codable, Hashable { let choice: Int; let ms: Double; let points: Int; let ok: Bool }
+        let userId: String
+        let name: String
+        let score: Int
+        let answered: Bool?
+        let last: Answer?
+    }
+    struct Adivina: Codable {
+        let code: String
+        var mode: String? = nil
+        var hostName: String? = nil
+        var isHost: Bool? = nil
+        var version: Int? = nil
+        var ended: Bool? = nil
+        var phase: String? = nil
+        var round: Int? = nil
+        var rounds: Int? = nil
+        var leftMs: Double? = nil
+        var options: [String]? = nil
+        var correct: Int? = nil
+        var song: String? = nil
+        var clip: String? = nil
+        var mine: AdivinaPlayer.Answer? = nil
+        var myScore: Int? = nil
+        var joined: Bool? = nil
+        var players: [AdivinaPlayer]? = nil
+    }
+    func adivinaCreate(mode: String, rounds: Int, from: String, plays: Bool) async throws -> Adivina {
+        try await send("/api/adivina", method: "POST", body: ["modo": mode, "rondas": rounds, "de": from, "juega": plays])
+    }
+    func adivina(_ code: String, version: Int? = nil) async throws -> Adivina {
+        try await get("/api/adivina/\(code)\(version.map { "?v=\($0)" } ?? "")")
+    }
+    func adivinaAction(_ code: String, _ action: String, body: [String: Any] = [:]) async throws -> Adivina {
+        try await send("/api/adivina/\(code)/\(action)", method: "POST", body: body)
+    }
+    func adivinaLeave(_ code: String) async { let _: Okay? = try? await send("/api/adivina/\(code)/salir", method: "POST", body: [:]) }
+    func adivinaClip(_ path: String) -> URL { url(path) }
+
+    // MARK: Last.fm y ListenBrainz
+
+    struct ScrobbleStatus: Codable {
+        struct LastFm: Codable { let available: Bool?; let connected: Bool; let name: String?; let waiting: Bool? }
+        struct LB: Codable { let connected: Bool; let name: String? }
+        let lastfm: LastFm
+        let listenbrainz: LB
+        let sent: Int?
+    }
+    func scrobble() async throws -> ScrobbleStatus { try await get("/api/me/scrobble") }
+    func lastfmConnect() async throws -> URL? {
+        struct R: Codable { let url: String }
+        let r: R = try await send("/api/me/scrobble/lastfm/conectar", method: "POST", body: [:])
+        return URL(string: r.url)
+    }
+    func lastfmDone() async throws -> ScrobbleStatus { try await send("/api/me/scrobble/lastfm/listo", method: "POST", body: [:]) }
+    func listenbrainzSet(_ token: String) async throws -> ScrobbleStatus { try await send("/api/me/scrobble/listenbrainz", method: "PUT", body: ["token": token]) }
+    func scrobbleDisconnect(_ service: String) async throws -> ScrobbleStatus {
+        try JSONDecoder().decode(ScrobbleStatus.self, from: try await raw("/api/me/scrobble/\(service)", method: "DELETE"))
     }
 
     // MARK: Letras (estilo Apple Music)
@@ -438,6 +602,8 @@ struct Api {
         let synced: [LyricLine]
         let plain: String?
         let source: String?
+        /// De dónde salen los tiempos de cada palabra: archivo (.lrc mejorado), whisper o estimado (repartido por el servidor).
+        var wordsFrom: String? = nil
     }
 
     /// Letra de una canción: el .lrc de su carpeta o LRCLIB (lo busca el servidor). nil = no tiene.
@@ -715,7 +881,7 @@ struct Api {
         c.path = (c.path == "/" ? "" : c.path) + parts[0]
         if parts.count > 1 { c.percentEncodedQuery = parts[1] }
         guard let u = c.url else { throw ApiError.badURL }
-        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/me/podcasts") || path.hasPrefix("/api/podcasts") ? 40 : path.hasPrefix("/api/identify") ? 30 : path.hasPrefix("/api/jam/") && path.contains("?v=") ? 40 : 12)
+        var req = URLRequest(url: u, timeoutInterval: method == "GET" && path == "/api/library" ? 60 : path.hasPrefix("/api/identify/audio") ? 240 : path.hasPrefix("/api/me/playlists/import") ? 120 : path.hasPrefix("/api/me/podcasts") || path.hasPrefix("/api/podcasts") ? 40 : path.hasPrefix("/api/identify") ? 30 : (path.hasPrefix("/api/jam/") || path.hasPrefix("/api/adivina/")) && path.contains("?v=") ? 40 : 12)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth && !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

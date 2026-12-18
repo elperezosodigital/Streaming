@@ -45,11 +45,17 @@ struct MediaItem: Codable, Identifiable, Hashable {
     let trailerExt: String?
     let cast: [String]?
     let director: String?
+    /// Música: tempo, tono (rueda Camelot, p. ej. «8A») y el segundo donde baja el volumen al final
+    /// (lo mide el servidor al analizar). Para el modo DJ.
+    var bpm: Double? = nil
+    var camelot: String? = nil
+    var fadeAt: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
              season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
-             audioCodec, channels, atmos, size, intro, credits, audioTracks, age, trailerKey, trailerExt, cast, director
+             audioCodec, channels, atmos, size, intro, credits, audioTracks, age, trailerKey, trailerExt, cast, director,
+             bpm, camelot, fadeAt
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -95,6 +101,9 @@ struct MediaItem: Codable, Identifiable, Hashable {
         trailerExt = c.lenient(.trailerExt)
         cast = c.lenient(.cast)
         director = c.lenient(.director)
+        bpm = c.number(.bpm)
+        camelot = c.lenient(.camelot)
+        fadeAt = c.number(.fadeAt)
     }
 
     /// La intro, si el servidor sabe dónde está.

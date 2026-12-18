@@ -76,7 +76,8 @@ struct LyricsView: View {
                                 .id(i)
                                 .onTapGesture { player.seek(to: line.t / 1000 + 0.01) }
                         }
-                        Text(l.source == "archivo" ? "Letra de su archivo .lrc" : "Letra: \(l.source ?? "")")
+                        Text((l.source == "archivo" ? "Letra de su archivo .lrc" : "Letra: \(l.source ?? "")")
+                             + (l.wordsFrom == "estimado" ? " · palabras con tiempo aproximado" : l.wordsFrom == "whisper" ? " · palabras medidas con whisper" : ""))
                             .font(.caption).foregroundStyle(AppModel.shared.palette.fg.opacity(0.45))
                             .padding(.top, 20)
                     }

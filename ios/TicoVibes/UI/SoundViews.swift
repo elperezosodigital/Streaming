@@ -4,6 +4,7 @@ import SwiftUI
 struct SoundSettingsView: View {
     @AppStorage("crossfade") private var crossfade: Double = 0
     @AppStorage("autoplay") private var autoplay = true
+    @AppStorage("dj") private var dj = false
     @State private var gains = Equalizer.gains
 
     var body: some View {
@@ -19,8 +20,9 @@ struct SoundSettingsView: View {
                     Slider(value: $crossfade, in: 0...12, step: 1).tint(pal.accent)
                 }
                 Toggle("Autoplay", isOn: $autoplay).tint(pal.accent)
+                Toggle("Modo DJ", isOn: $dj).tint(pal.accent)
             } footer: {
-                Text("Crossfade funde el final de una canción con el principio de la siguiente; en 0 van seguidas, sin pausa. Autoplay sigue con música parecida cuando se acaba un álbum o una playlist.")
+                Text("Crossfade funde el final de una canción con el principio de la siguiente; en 0 van seguidas, sin pausa. Autoplay sigue con música parecida cuando se acaba un álbum o una playlist. Modo DJ: el autoplay elige canciones de tono y tempo compatibles, el cruce dura según el ritmo y empieza cuando la canción que sale baja de volumen.")
             }
             .listRowBackground(pal.panel)
 
@@ -48,18 +50,21 @@ struct SoundSettingsView: View {
             } header: {
                 Text("Ecualizador")
             } footer: {
-                Text("Con el ecualizador prendido, el Dolby Atmos suena en estéreo. En «Plano» la música va tal cual.")
+                Text("Se guarda para «\(AudioPlayer.shared.outputName)»: cada audífono o parlante recuerda su ajuste y cambia solo al conectarlo. Con el ecualizador prendido, el Dolby Atmos suena en estéreo. En «Plano» la música va tal cual.")
             }
             .listRowBackground(pal.panel)
         }
         .foregroundStyle(pal.fg)
         .navigationTitle("Sonido")
         .ticoScreen()
+        // Se conectó otra salida con la pantalla abierta: se ve su ajuste.
+        .onChange(of: AudioPlayer.shared.outputName) { _, _ in gains = Equalizer.gains }
     }
 
     private func setGains(_ g: [Double]) {
         gains = g
         Equalizer.gains = g
+        Equalizer.rememberForOutput(g)
         AudioPlayer.shared.equalizerChanged()
     }
 
