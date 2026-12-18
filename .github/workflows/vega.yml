@@ -1,0 +1,42 @@
+name: Vega (Fire TV con Vega OS)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'vega/**'
+      - '.github/workflows/vega.yml'
+  pull_request:
+    paths:
+      - 'vega/**'
+      - '.github/workflows/vega.yml'
+
+jobs:
+  probe:
+    runs-on: ubuntu-22.04
+    env:
+      NONINTERACTIVE: 'true'
+      SKIP_VVD_INSTALL: 'true'
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Dependencias del sistema
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq jq lz4 gawk binutils
+      - name: Instalar el SDK de Vega
+        run: |
+          curl -fsSL https://sdk-installer.vega.labcollab.net/get_vvm.sh -o get_vvm.sh
+          bash get_vvm.sh
+          echo "$HOME/vega/bin" >> $GITHUB_PATH
+      - name: Ver plantillas
+        run: |
+          source ~/vega/env || true
+          vega --version
+          vega project list-templates || true
+          mkdir -p /tmp/t && cd /tmp/t
+          for t in vegaWebview helloWorld; do
+            vega project generate --template $t --name tv$t --packageId cr.ticovibes.$(echo $t | tr A-Z a-z) --outputDir $t || true
+            echo "=================== $t"
+            find $t -type f -not -path '*/node_modules/*' | sort
+            for f in $(find $t -type f -not -path '*/node_modules/*' -not -name '*.png' -not -name '*.jpg' -not -name 'package-lock.json'); do echo "----- $f"; cat "$f"; echo; done
+          done
