@@ -167,7 +167,8 @@ private fun SyncedLyrics(player: Player, l: Api.Lyrics) {
             }
         }
         item(key = "fuente") {
-            Text(if (l.source == "archivo") "Letra de su archivo .lrc" else "Letra: ${l.source ?: ""}",
+            Text((if (l.source == "archivo") "Letra de su archivo .lrc" else "Letra: ${l.source ?: ""}") +
+                when (l.wordsFrom) { "estimado" -> " · palabras con tiempo aproximado"; "whisper" -> " · palabras medidas con whisper"; else -> "" },
                 fontSize = 12.sp, color = Color.White.copy(alpha = 0.45f), modifier = Modifier.padding(top = 20.dp))
         }
     }

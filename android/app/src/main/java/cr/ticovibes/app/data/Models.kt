@@ -49,6 +49,11 @@ data class MediaItem(
     val trailerExt: String? = null,
     val cast: List<String> = emptyList(),
     val director: String? = null,
+    /** Música: tempo, tono (rueda Camelot, p. ej. «8A») y el segundo donde baja el volumen al final
+     *  (lo mide el servidor al analizar). Para el modo DJ. */
+    val bpm: Double? = null,
+    val camelot: String? = null,
+    val fadeAt: Double? = null,
 ) {
     val isVideo get() = kind == "video"
     val isAudio get() = kind == "audio"
@@ -71,6 +76,7 @@ data class MediaItem(
         credits?.let { put("credits", it) }
         audioLang?.let { put("audioLang", it) }
         put("genres", org.json.JSONArray(genres)); rating?.let { put("rating", it) }
+        bpm?.let { put("bpm", it) }; camelot?.let { put("camelot", it) }; fadeAt?.let { put("fadeAt", it) }
     }
 
     companion object {
@@ -152,6 +158,9 @@ data class MediaItem(
                 trailerExt = o.optStringOrNull("trailerExt"),
                 cast = o.strings("cast"),
                 director = o.optStringOrNull("director"),
+                bpm = o.optDouble("bpm").takeIf { !it.isNaN() && it > 0 },
+                camelot = o.optStringOrNull("camelot"),
+                fadeAt = o.optDouble("fadeAt").takeIf { !it.isNaN() && it > 0 },
             )
         }
     }

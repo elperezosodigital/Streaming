@@ -312,6 +312,10 @@ internal fun SettingsTab(
         }
         SectionTitle("Sonido")
         Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { SoundSettings() }
+        if (prefs.isLoggedIn) {
+            SectionTitle("Last.fm y ListenBrainz")
+            Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { ScrobbleSettings(api) }
+        }
         SectionTitle("Siri y Alexa")
         if (prefs.isLoggedIn) AlexaLink(api)
         Text("Ponle un nombre a este aparato (por ejemplo Sala o Cuarto) y di: \"Alexa, pídele a tico vibes que ponga Shrek en la Sala\".", color = CR.Texto2)

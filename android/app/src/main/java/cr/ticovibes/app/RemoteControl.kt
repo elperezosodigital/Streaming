@@ -12,12 +12,12 @@ import cr.ticovibes.app.ui.queueFor
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 
 /**
- * Recibe órdenes de Siri y Alexa ("pon Shrek en la Sala") desde el servidor.
- * El servidor manda Server-Sent Events en GET /api/remote/events?device=<Nombre>:
- *   {action:"hello"}, {action:"play", id, title, t}, {action:"pause"|"resume"|"stop"|"next"|"previous"}
+ * Recibe órdenes de Siri y Alexa ("pon Shrek en la Sala") y de mis otros aparatos (Aparatos.kt) desde el servidor.
+ * El servidor manda Server-Sent Events en GET /api/remote/events?aparato=<id>&nombre=<Nombre>[&device=<Nombre para Siri>]:
+ *   {action:"hello"}, {action:"play", id, title, t, queue?}, {action:"pause"|"resume"|"stop"|"next"|"previous"},
+ *   y de Mis aparatos: seek, volume, jump, add, grupo.
  * Funciona mientras la app está abierta (o en segundo plano, si el sistema no la cierra).
  */
 object RemoteControl {
@@ -39,7 +39,9 @@ object RemoteControl {
         val prefs = Prefs(app)
         val name = prefs.deviceName.trim()
         stop()
-        if (name.isEmpty() || !prefs.isConfigured) return
+        // Siempre se conecta (Mis aparatos); con nombre, además lo ven Siri y Alexa.
+        if (!prefs.isConfigured) return
+        Aparatos.start(app)
         val gen = ++generation
         thread = Thread({ loop(app, prefs, name, gen) }, "ticovibes-remote").apply { isDaemon = true; start() }
     }
@@ -56,7 +58,7 @@ object RemoteControl {
         while (gen == generation) {
             try {
                 val api = prefs.api()
-                val c = URL("${api.baseUrl}/api/remote/events?device=" + URLEncoder.encode(name, "UTF-8"))
+                val c = URL(api.eventsUrl(Aparatos.id(app), Aparatos.name(app), Aparatos.kind(), name.ifEmpty { null }))
                     .openConnection() as HttpURLConnection
                 conn = c
                 c.connectTimeout = 8_000
@@ -94,6 +96,8 @@ object RemoteControl {
     private fun handle(app: Context, json: String) {
         val msg = runCatching { JSONObject(json) }.getOrNull() ?: return
         main.post {
+            // Primero Mis aparatos y los grupos; lo demás (Siri y Alexa) como siempre.
+            if (Aparatos.handle(app, msg)) return@post
             val p = player ?: MusicService.instance
             when (msg.optString("action")) {
                 "play" -> play(app, msg.optString("id"), msg.optLong("t", 0L))

@@ -101,8 +101,11 @@ struct AparatosSheet: View {
             .listRowBackground(pal.panel)
 
             Section {
-                TextField("Nombre de este aparato", text: $editingName)
-                    .onSubmit { saveName() }
+                HStack {
+                    TextField("Nombre de este aparato", text: $editingName)
+                        .onSubmit { saveName() }
+                    Button("Guardar") { saveName() }.foregroundStyle(pal.accent)
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("Retraso")
@@ -113,6 +116,11 @@ struct AparatosSheet: View {
                         if !editing { Task { await ap.setDelay(Int(delay)) } }
                     })
                     .tint(pal.accent)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Volumen de TicoVibes aquí")
+                    Slider(value: Binding(get: { AudioPlayer.shared.appVolume }, set: { AudioPlayer.shared.setAppVolume($0) }), in: 0...1)
+                        .tint(pal.accent)
                 }
             } header: { Text("Este aparato") } footer: {
                 Text("Si en un grupo este aparato se oye atrasado (pasa con parlantes Bluetooth), súbale el retraso hasta que suene parejo con los demás.")

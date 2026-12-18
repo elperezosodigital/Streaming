@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cr.ticovibes.app.Eq
+import cr.ticovibes.app.EqOutputs
 import cr.ticovibes.app.SleepTimer
 import cr.ticovibes.app.SoundPrefs
 import kotlinx.coroutines.delay
@@ -27,9 +28,12 @@ fun SoundSettings() {
     val ctx = LocalContext.current
     var crossfade by remember { mutableIntStateOf(SoundPrefs.crossfade(ctx)) }
     var autoplay by remember { mutableStateOf(SoundPrefs.autoplay(ctx)) }
-    var gains by remember { mutableStateOf(SoundPrefs.eq(ctx)) }
+    var dj by remember { mutableStateOf(SoundPrefs.dj(ctx)) }
+    val output = EqOutputs.current
+    // Se conectó otra salida con la ventana abierta: se ve su ajuste.
+    var gains by remember(output) { mutableStateOf(SoundPrefs.eq(ctx)) }
     val sliderColors = SliderDefaults.colors(thumbColor = CR.Rojo, activeTrackColor = CR.Rojo, inactiveTrackColor = CR.Texto2.copy(alpha = 0.35f))
-    fun setGains(g: List<Int>) { gains = g; SoundPrefs.setEq(ctx, g) }
+    fun setGains(g: List<Int>) { gains = g; SoundPrefs.setEq(ctx, g); SoundPrefs.rememberEqFor(ctx, output, g) }
 
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -46,6 +50,16 @@ fun SoundSettings() {
                 Text("Al terminar un álbum o una playlist, sigue con música parecida.", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
             }
             Switch(autoplay, { autoplay = it; SoundPrefs.setAutoplay(ctx, it) },
+                colors = SwitchDefaults.colors(checkedThumbColor = CR.Blanco, checkedTrackColor = CR.Rojo))
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Modo DJ", fontWeight = FontWeight.Bold)
+                Text("El autoplay elige canciones de tono y tempo compatibles, el cruce dura según el ritmo y empieza cuando la canción que sale baja de volumen.",
+                    style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+            }
+            Switch(dj, { dj = it; SoundPrefs.setDj(ctx, it) },
                 colors = SwitchDefaults.colors(checkedThumbColor = CR.Blanco, checkedTrackColor = CR.Rojo))
         }
         Spacer(Modifier.height(14.dp))
@@ -73,7 +87,8 @@ fun SoundSettings() {
                 Text((if (gains[i] > 0) "+" else "") + gains[i], Modifier.width(36.dp), color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Text("Con el ecualizador prendido, el Dolby Atmos suena en estéreo. En «Plano» la música va tal cual.",
+        Text("Se guarda para «$output»: cada audífono o parlante recuerda su ajuste y cambia solo al conectarlo. " +
+            "Con el ecualizador prendido, el Dolby Atmos suena en estéreo. En «Plano» la música va tal cual.",
             style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
     }
 }
