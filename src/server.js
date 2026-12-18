@@ -1835,7 +1835,9 @@ async function handle(req, res, { publicMode = false } = {}) {
     const item = library.items.get(m[1]);
     if (!item || item.kind !== 'audio') return sendJSON(res, 404, { error: 'No existe' });
     const l = await lyrics.get(item).catch(() => null);
-    return sendJSON(res, 200, l ? { found: true, ...l } : { found: false, synced: [], plain: null });
+    // canTranslate: si hay un traductor configurado (para mostrar el botón «Traducir»).
+    const canTranslate = online.lyricsTranslator !== 'off';
+    return sendJSON(res, 200, l ? { found: true, ...l, canTranslate } : { found: false, synced: [], plain: null, canTranslate });
   }
   // Karaoke: GET dice si la canción ya tiene la voz separada (o cuánto falta); POST pide separarla ya.
   m = /^\/api\/karaoke\/([a-f0-9]{16})$/.exec(p);
@@ -1980,8 +1982,9 @@ async function handle(req, res, { publicMode = false } = {}) {
   const rm = /^\/api\/me\/ratings\/([a-f0-9]{16})$/.exec(p);
   if (rm && (req.method === 'PUT' || req.method === 'DELETE')) {
     const it = library.items.get(rm[1]);
-    const title = library.shows.get(rm[1]) || (it && it.kind === 'video' && it.category === 'movie' ? it : null);
-    if (!title) return sendJSON(res, 404, { error: 'Solo se califican películas y series' });
+    // Películas, series y canciones (las canciones: para «me gusta» y las playlists inteligentes).
+    const title = library.shows.get(rm[1]) || (it && ((it.kind === 'video' && it.category === 'movie') || it.kind === 'audio') ? it : null);
+    if (!title) return sendJSON(res, 404, { error: 'Solo se califican películas, series y canciones' });
     const body = req.method === 'PUT' ? await readBody(req) : {};
     try { return sendJSON(res, 200, personal.rate(user.id, rm[1], req.method === 'PUT' ? body.value : 0)); }
     catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }

@@ -681,3 +681,64 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 .report-dialog label { display: block; margin: 10px 0 4px; }
 .report-dialog select, .report-dialog textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; z-index: 50; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+
+/* ---------- Música: lo nuevo (musica.js) ---------- */
+.resume-toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 60; width: min(560px, 94vw); }
+.resume-toast .welcome { margin: 0; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+.period-links { flex-wrap: wrap; margin: 4px 0 14px; }
+.period-links .button-link { padding: 6px 12px; border-radius: 4px; background: var(--panel2); color: var(--text); font-weight: 600; text-decoration: none; }
+.pin-thumb { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; font-size: 46px; font-weight: 800; color: var(--muted); }
+.pl-folder { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
+.pl-folder summary { cursor: pointer; font-weight: 700; padding: 4px 0; }
+.mrow { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 6px; outline: none; }
+.mrow[tabindex]:hover, .mrow:focus-visible { background: var(--panel2); cursor: pointer; }
+.mrow .song-art { flex: none; }
+.mrow > span { min-width: 0; }
+.listen-goal { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 10px 0 16px; max-width: 640px; }
+.listen-goal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.listen-goal-head select { margin-left: auto; }
+.goal-bar { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; margin-top: 8px; }
+.goal-bar i { display: block; height: 100%; background: var(--accent); }
+.goal-week { display: flex; gap: 6px; margin-top: 8px; }
+.goal-week span { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 4px; background: var(--panel2); color: var(--muted); font-size: 12px; font-weight: 700; }
+.goal-week span.on { background: var(--accent); color: #fff; }
+.podcast-auto { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; }
+.lyrics-dialog { width: min(640px, 94vw); }
+.lyrics-lines { max-height: 55vh; overflow: auto; padding: 6px 2px; }
+.lyric-line { padding: 5px 4px; border-radius: 4px; color: var(--muted); }
+.lyric-line.on { color: var(--text); background: var(--panel2); font-weight: 700; }
+.lyric-tr { font-size: 13px; color: var(--accent); font-weight: 500; }
+.lyric-ro { font-size: 13px; font-style: italic; opacity: .85; font-weight: 500; }
+.rs-tabs { margin-top: 10px; }
+.periodo { padding-bottom: 30px; }
+.periodo-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 14px 0; }
+.periodo-stats > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; }
+.periodo-stats strong { font-size: 26px; }
+.periodo-days { display: flex; align-items: flex-end; gap: 3px; height: 120px; margin: 10px 0; }
+.periodo-days .pd { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
+.periodo-days .pd i { display: block; width: 100%; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; }
+.periodo-days .pd span { font-size: 10px; color: var(--muted); margin-top: 3px; }
+.smart-dialog { width: min(720px, 96vw); }
+.smart-rules { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.smart-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.smart-rule select, .smart-rule input, .smart-dialog select, .smart-dialog input { padding: 6px 8px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.fiesta-host { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 24px; align-items: start; }
+.fiesta-qr { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; text-align: center; }
+.fiesta-qr img { width: 100%; background: #fff; border-radius: 6px; }
+.fiesta-code { font-size: 42px; font-weight: 800; letter-spacing: .15em; margin-top: 6px; }
+.fiesta-url { word-break: break-all; font-size: 11px; }
+.fiesta-main { position: relative; min-width: 0; }
+.fiesta-song { display: flex; gap: 16px; align-items: center; }
+.fiesta-song img { width: 120px; height: 120px; object-fit: cover; border-radius: 6px; }
+.fiesta-song h2 { margin: 0 0 4px; font-size: 28px; }
+.karaoke-lines { margin: 16px 0; font-size: 26px; line-height: 1.5; min-height: 4.5em; }
+.karaoke-lines div { color: var(--muted); }
+.karaoke-lines div.on { color: var(--text); font-weight: 800; }
+.fiesta-singer { font-size: 18px; font-weight: 700; color: var(--accent); min-height: 1em; }
+.fiesta-emojis button { font-size: 24px; padding: 6px 10px; }
+.reaction-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 5; }
+.reaction-pop { position: absolute; bottom: 0; display: flex; flex-direction: column; align-items: center; animation: reaction-up 4s ease-out forwards; }
+.reaction-pop span { font-size: 48px; }
+.reaction-pop small { font-size: 12px; color: var(--muted); }
+@keyframes reaction-up { from { transform: translateY(0); opacity: 1; } to { transform: translateY(-320px); opacity: 0; } }
+@media (max-width: 760px) { .fiesta-host { grid-template-columns: 1fr; } .fiesta-qr { max-width: 320px; } }

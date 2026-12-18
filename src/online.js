@@ -50,7 +50,8 @@ class Online {
 
   publicSettings() {
     return { tmdbConfigured: !!this.tmdbKey, deeplConfigured: !!this.deeplKey, language: this.language, musicMetadata: this.musicEnabled,
-      lyricsTranslator: this.lyricsTranslator, libreUrl: this.libreUrl, libreConfigured: !!this.libreUrl };
+      lyricsTranslator: this.lyricsTranslator, lyricsTranslatorSetting: this.settings.get('lyricsTranslator') || 'auto',
+      libreUrl: this.libreUrl, libreConfigured: !!this.libreUrl, libreKeyConfigured: !!this.libreKey };
   }
 
   saveSettings({ tmdbKey, deeplKey, language, musicMetadata, lyricsTranslator, libreUrl, libreKey }) {
