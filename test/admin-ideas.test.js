@@ -360,6 +360,8 @@ before(async () => {
   for (const d of ['Peliculas', 'Peliculas2', 'Musica']) fs.mkdirSync(path.join(root, d));
   fs.writeFileSync(path.join(root, 'Peliculas', 'Prueba (2020).mp4'), Buffer.alloc(4096, 1));
   fs.writeFileSync(path.join(root, 'Peliculas2', 'Prueba (2020).mp4'), Buffer.alloc(8192, 1));
+  // Las dos copias de «Prueba» ahora son versiones de una sola ficha; «Otra» es una segunda película.
+  fs.writeFileSync(path.join(root, 'Peliculas2', 'Otra (2021).mp4'), Buffer.alloc(1024, 1));
   fs.writeFileSync(path.join(root, 'Musica', 'cancion.mp3'), Buffer.alloc(2048, 1));
   hook = http.createServer((req, res) => {
     let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { hookGot.push(JSON.parse(b)); res.end('ok'); });
@@ -520,7 +522,7 @@ test('servidor: invitaciones, permisos, dos pasos, llaves, casa, limpieza, dupli
   // ----- Revisión nocturna (sin ffmpeg en esta prueba) -----
   const rev = (await call('GET', '/api/admin/revision', { token: admin })).data;
   assert.equal(rev.ffmpeg, false);
-  assert.equal(rev.videos, 2);
+  assert.equal(rev.videos, 3, "las dos versiones de Prueba y Otra");
   assert.equal((await call('POST', '/api/admin/revision/ahora', { token: admin })).status, 415);
   assert.equal((await call('PUT', '/api/admin/revision', { token: admin, body: { from: 3, to: 3 } })).status, 400);
   assert.equal((await call('PUT', '/api/admin/revision', { token: admin, body: { from: 1, to: 5 } })).data.settings.from, 1);

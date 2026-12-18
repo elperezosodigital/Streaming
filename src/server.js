@@ -2576,6 +2576,8 @@ function withFamilyRatings(all, user) {
   if (!votes.size) return all;
   const add = (x) => { const c = votes.get(x.id); return c ? { ...x, familia: { pct: Math.round((c[0] / c[1]) * 100), n: c[1] } } : x; };
   return { ...all, items: all.items.map((it) => (it.kind === 'video' ? add(it) : it)), shows: all.shows.map(add) };
+}
+
 // ---------- Video y TV en vivo (ideas 8 a 19) ----------
 // Guía de programación, canales propios 24/7, filas de Inicio, escenas, clips, modo cine, trivia, grabaciones,
 // Trakt/Letterboxd y fondos para el protector de pantalla. Devuelve true si atendió el pedido.
