@@ -9,7 +9,7 @@ id = "cr.ticovibes.app"
 icon = "@image/app_icon.png"
 
 [os.version]
-min = "2.0"
+min = "1.2"
 target = "2.0"
 
 [components]
