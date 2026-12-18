@@ -579,6 +579,51 @@ async function renderIaServicios(main) {
   main.append(el('h2', { class: 'row-title' }, 'Versiones mejoradas'),
     el('p', { class: 'card-sub' }, 'Para videos viejos en SD o 720p: se limpia el ruido y se agranda la imagen. No se inventa nada nuevo. Queda como la calidad «Mejorada» al ver el video.'), mej);
   iasvMejoradas(mej);
+
+  // Crear con IA los pósters y portadas que faltan (servicio de internet: esta PC no tiene gráfica para eso).
+  const a2 = a.imagenes || {};
+  const iUrl = texto(a2.url, 'https://api.openai.com');
+  const iClave = clave(a2.tieneClave);
+  const iModelo = texto(a2.modelo, 'gpt-image-1');
+  const iTam = opciones(a2.tamano || '1024x1536', [['1024x1536', 'Vertical (póster)'], ['1024x1024', 'Cuadrado'], ['1536x1024', 'Horizontal']]);
+  main.append(seccion('Crear pósters y portadas con IA',
+    el('p', { class: 'card-sub' }, 'Solo para lo que no tiene imagen ni en la carpeta ni en internet: nunca reemplaza un póster que ya existe. ',
+      'Usa un servicio compatible con OpenAI (/v1/images/generations). Cada imagen cuesta lo que cobre ese servicio. Video con IA no se crea.'),
+    campo('Dirección', iUrl), campo('Clave', iClave), campo('Modelo', iModelo), campo('Forma del póster', iTam),
+    el('div', { class: 'toolbar' }, el('button', { class: 'primary', onclick: () => guardar({ imagenes: { url: iUrl.value, modelo: iModelo.value, tamano: iTam.value, ...(iClave.value ? { clave: iClave.value } : {}) } }) }, 'Guardar'))));
+  const imgs = el('div');
+  main.append(el('h2', { class: 'row-title' }, 'Títulos sin imagen'), imgs);
+  iasvImagenes(imgs);
+}
+
+async function iasvImagenes(box) {
+  const r = await jget('/api/admin/servicios-ia/imagenes');
+  if (!r) return;
+  const TIPO = { pelicula: 'Película', serie: 'Serie', album: 'Álbum' };
+  const filtro = el('input', { type: 'search', class: 'iasv-filtro', placeholder: 'Filtrar títulos sin imagen…' });
+  const list = el('div', { class: 'ctl-list' });
+  const crear = async (t, btn, out) => {
+    btn.disabled = true; out.textContent = 'Creando… (puede tardar un minuto)';
+    try { await jsend('POST', '/api/admin/servicios-ia/imagenes', { id: t.id }); t.hecha = true; dibujar(); }
+    catch (e) { out.textContent = `⚠ ${e.message}`; btn.disabled = false; }
+  };
+  const dibujar = () => {
+    const q = filtro.value;
+    list.replaceChildren(...r.titulos.filter((t) => matches(q, `${t.titulo} ${t.artista || ''}`)).slice(0, 60).map((t) => {
+      const out = el('span', { class: 'card-sub' });
+      const btn = el('button', { onclick: () => crear(t, btn, out), disabled: !r.lista }, t.hecha ? 'Crear otra' : 'Crear con IA');
+      return el('div', { class: 'ctl-row' },
+        t.hecha ? el('img', { src: `/art/${t.id}?v=${Date.now()}`, alt: '', style: 'width:48px;height:48px;object-fit:cover;border-radius:4px' }) : null,
+        el('div', {}, el('strong', {}, t.titulo), el('div', { class: 'card-sub' }, [TIPO[t.tipo], t.artista, t.year].filter(Boolean).join(' · ')), out),
+        btn,
+        t.hecha ? el('button', { onclick: async () => { await jsend('DELETE', `/api/admin/servicios-ia/imagenes/${t.id}`).catch(() => {}); t.hecha = false; dibujar(); } }, 'Quitar') : null);
+    }));
+  };
+  filtro.addEventListener('input', dibujar);
+  box.replaceChildren(
+    r.lista ? el('p', { class: 'card-sub' }, `${r.titulos.length} títulos sin imagen.`) : el('p', { class: 'card-sub' }, 'Primero ponga arriba el servicio de imágenes y toque Guardar.'),
+    r.titulos.length ? filtro : el('p', { class: 'card-sub' }, 'Todo tiene imagen.'), list);
+  dibujar();
 }
 
 async function iasvMejoradas(box) {

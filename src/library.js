@@ -520,7 +520,7 @@ async function listFiles(dir) {
   return files;
 }
 
-const PRIVATE = new Set(['versionKey', 'versionTag', 'versionIds', 'extraDir', 'tmdbRecs', 'trailerFile', 'file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
+const PRIVATE = new Set(['versionKey', 'versionTag', 'versionIds', 'extraDir', 'tmdbRecs', 'trailerFile', 'file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile', 'iaImage']);
 function publicCopy(obj) {
   const pub = {};
   for (const [k, v] of Object.entries(obj)) if (!PRIVATE.has(k)) pub[k] = v;

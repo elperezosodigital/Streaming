@@ -13,6 +13,9 @@ y la web (⚙ Bibliotecas → **Extras con IA**) dice qué le falta.
 | Quién aparece en pantalla | Servicio de caras compatible con CompreFace + clave de TMDB | Al pausar un video |
 | Fotos familiares | Biblioteca de tipo «Fotos familiares» (búsqueda por texto y caras: immich-machine-learning) | Biblioteca → Fotos (web), TV → Fotos (apps) |
 | Mejorar la imagen | ffmpeg (mejor con Real-ESRGAN) | Calidad «Mejorada con IA» al ver el video |
+| Crear pósters y portadas que faltan | Servicio de imágenes compatible con OpenAI (por ejemplo gpt-image-1, con su clave; cada imagen se cobra) | ⚙ Bibliotecas → Extras con IA → Títulos sin imagen. Solo llena huecos: nunca cambia un póster que ya existe |
+
+Video con IA no se genera: no hay una API estándar para eso y esta PC no tiene tarjeta gráfica.
 
 Lo pesado (traducir, capítulos, caras, fotos y mejorar imagen) se hace **de noche** (23:00 a 6:00 por defecto,
 se cambia en la misma página), de uno en uno, y se pausa si alguien está viendo un video. El botón

@@ -1992,7 +1992,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     } else if (target.seasonImages) {
       const season = url.searchParams.get('season');
       if (season != null) file = target.seasonImages[Number(season)] || (target.onlineSeasonImages || {})[Number(season)] || null;
-      if (!file) file = target.imageFile || target.onlineImage || null;
+      if (!file) file = target.imageFile || target.onlineImage || target.iaImage || null;
       if (!file) {
         // Sin póster: usamos la imagen del primer episodio.
         const first = [...library.items.values()]
@@ -2002,7 +2002,8 @@ async function handle(req, res, { publicMode = false } = {}) {
       }
     } else {
       // Primero lo local (poster.jpg, cover.jpg), luego lo descargado de internet, luego una miniatura.
-      file = target.imageFile || target.onlineImage || await meta.art(target);
+      // Lo creado con IA (src/ia-imagenes.js) solo llena el hueco de los que no tienen nada.
+      file = target.imageFile || target.onlineImage || target.iaImage || await meta.art(target);
       if (!file && target.kind === 'audio') {
         // Esta canción no trae carátula: probamos con otra del mismo álbum.
         const key = meta.artKey(target);
@@ -3070,7 +3071,7 @@ async function videoBRoutes(req, res, url, p, user, kidAge, publicMode) {
 // Lo mismo que /api/library dice de un video (sin rutas del disco).
 function publicItem(it) {
   const out = {};
-  for (const [k, v] of Object.entries(it)) if (!['file', 'dir', 'imageFile', 'subFiles', 'trailerFile', 'backdropFile', 'tmdbRecs', 'onlineImage'].includes(k)) out[k] = v;
+  for (const [k, v] of Object.entries(it)) if (!['file', 'dir', 'imageFile', 'subFiles', 'trailerFile', 'backdropFile', 'tmdbRecs', 'onlineImage', 'iaImage'].includes(k)) out[k] = v;
   return out;
 }
 // Pedacito de una canción en MP3 (Adivina la canción): sin el nombre del archivo ni el id, para no soplar la respuesta.

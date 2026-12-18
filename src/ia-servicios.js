@@ -33,6 +33,7 @@ const FUNCIONES = {
   caras: 'Quién aparece en pantalla',
   fotos: 'Fotos: búsqueda por texto y caras',
   mejorar: 'Mejorar la imagen de videos viejos',
+  imagenes: 'Crear pósters y portadas que faltan',
 };
 
 const DEFAULTS = () => ({
@@ -45,6 +46,8 @@ const DEFAULTS = () => ({
   fotosMl: { url: process.env.FOTOS_ML_URL || '', clave: '', clip: 'ViT-B-32__openai', rostros: 'buffalo_l' },
   // Mejorar imagen: 'auto' (Real-ESRGAN si está, si no ffmpeg), 'realesrgan' o 'ffmpeg'.
   escalador: { modo: 'auto', modelo: 'realesr-animevideov3', alto: 1080 },
+  // Crear imágenes: servicio compatible con OpenAI (/v1/images/generations), por ejemplo gpt-image-1.
+  imagenes: { url: process.env.IMAGENES_URL || '', clave: process.env.IMAGENES_KEY || '', modelo: process.env.IMAGENES_MODEL || '', tamano: '1024x1536' },
   // Horario de los trabajos pesados (horas, 0-23). Si «desde» y «hasta» son iguales: a cualquier hora.
   noche: { desde: 23, hasta: 6 },
   // Cómo se traducen los subtítulos: 'auto' (el proveedor de IA y, si no hay, DeepL), 'ia' o 'deepl'.
@@ -167,7 +170,7 @@ class IaServicios {
   publicSettings() {
     const c = this.cfg();
     const hide = (o) => { const { clave, ...rest } = o; return { ...rest, tieneClave: !!clave }; };
-    return { ...c, proveedor: hide(c.proveedor), voz: hide(c.voz), caras: hide(c.caras), fotosMl: hide(c.fotosMl), nombres: FUNCIONES };
+    return { ...c, proveedor: hide(c.proveedor), voz: hide(c.voz), caras: hide(c.caras), fotosMl: hide(c.fotosMl), imagenes: hide(c.imagenes), nombres: FUNCIONES };
   }
 
   // Guarda lo que venga. Las claves: texto nuevo la cambia, null la borra, vacío o ausente la deja.
@@ -198,6 +201,7 @@ class IaServicios {
     group('caras', { url: 'url', clave: 1, cadaSegundos: 120, parecido: 1 });
     group('fotosMl', { url: 'url', clave: 1, clip: '', rostros: '' });
     group('escalador', { modo: ['auto', 'realesrgan', 'ffmpeg'], modelo: '', alto: 2160 });
+    group('imagenes', { url: 'url', clave: 1, modelo: '', tamano: ['1024x1536', '1024x1024', '1536x1024'] });
     group('noche', { desde: 23, hasta: 23 });
     if (['auto', 'ia', 'deepl'].includes(body.traductor)) this.store.set('traductor', body.traductor);
     if (body.funciones && typeof body.funciones === 'object') {
@@ -367,6 +371,7 @@ class IaServicios {
         !caras ? 'Instala un servicio de reconocimiento de caras compatible con CompreFace (por ejemplo en Docker) y pon su dirección y clave.' : 'Necesita ffmpeg y la clave de TMDB (para las fotos del reparto).'),
       fotos: f('fotos', !!baseUrl(c.fotosMl.url), 'Sin servicio se busca por fecha y carpeta. Para buscar por texto y caras, conecta el servidor de aprendizaje de Immich (immich-machine-learning).'),
       mejorar: f('mejorar', ff, 'Necesita ffmpeg en el server.'),
+      imagenes: f('imagenes', !!(baseUrl(c.imagenes.url) && c.imagenes.modelo), 'Pon abajo un servicio de imágenes compatible con OpenAI (dirección, clave y modelo, por ejemplo https://api.openai.com y gpt-image-1). Esta PC no tiene tarjeta gráfica para hacerlas aquí.'),
     };
   }
 }

@@ -13,6 +13,7 @@
 //   GET  /foto/:id  /foto/:id/mini
 //   GET/PUT /api/admin/servicios-ia   POST /api/admin/servicios-ia/probar   POST /api/admin/servicios-ia/ahora
 //   GET/POST /api/admin/servicios-ia/mejorar   DELETE /api/admin/servicios-ia/mejorar/:id
+//   GET/POST /api/admin/servicios-ia/imagenes {id, extra}   DELETE /api/admin/servicios-ia/imagenes/:id (pósters que faltan)
 'use strict';
 
 const fs = require('fs');
@@ -28,6 +29,7 @@ const { Mejorar } = require('./ia-mejorar');
 const { Locutor } = require('./ia-locutor');
 const { Asistente } = require('./ia-asistente');
 const { Fotos } = require('./ia-fotos');
+const { ImagenesIa } = require('./ia-imagenes');
 
 function crearIa({ dataDir, library, meta, online, fondo, users, amigos, personal, sendJSON, readBody, streamFile, serveFile, itemLabel }) {
   const ia = new IaServicios({ dataDir, online });
@@ -39,6 +41,7 @@ function crearIa({ dataDir, library, meta, online, fondo, users, amigos, persona
   const locutor = new Locutor({ dataDir, ia });
   const asistente = new Asistente({ ia });
   const fotos = new Fotos({ dataDir, ia, fondo });
+  const imagenes = new ImagenesIa({ dataDir, ia });
   const trabajos = [traductor, capitulos, caras, fotos.indice, mejorar];
 
   const visibleItem = (it, kidAge) => !!it && ninos.allowedItem(it, (id) => library.shows.get(id), kidAge);
@@ -167,6 +170,25 @@ function crearIa({ dataDir, library, meta, online, fondo, users, amigos, persona
       return sendJSON(res, 200, { ok: true }), true;
     }
 
+    // ----- Crear con IA los pósters y portadas que faltan -----
+    if (p === '/api/admin/servicios-ia/imagenes' && m === 'GET') return sendJSON(res, 200, { lista: imagenes.lista, titulos: imagenes.faltan(library) }), true;
+    if (p === '/api/admin/servicios-ia/imagenes' && m === 'POST') {
+      const body = await readBody(req);
+      const t = imagenes.faltan(library).find((x) => x.id === body.id);
+      if (!t) return sendJSON(res, 404, { error: 'Ese título ya tiene imagen o no existe' }), true;
+      const src = library.shows.get(t.id) || library.items.get(t.id);
+      try {
+        const out = await imagenes.crear({ ...t, plot: src && src.plot }, { extra: body.extra });
+        imagenes.apply(library);
+        return sendJSON(res, 200, out), true;
+      } catch (e) { return err(res, e), true; }
+    }
+    if ((x = /^\/api\/admin\/servicios-ia\/imagenes\/([a-f0-9]{12,16})$/.exec(p)) && m === 'DELETE') {
+      imagenes.borrar(x[1]);
+      imagenes.apply(library);
+      return sendJSON(res, 200, { ok: true }), true;
+    }
+
     // ----- Locutor (también fuera de casa, como la música) -----
     if (p === '/api/me/locutor' && m === 'GET') return sendJSON(res, 200, { on: locutor.activo(user.id), listo: locutor.listo }), true;
     if (p === '/api/me/locutor' && m === 'PUT') {
@@ -274,16 +296,16 @@ function crearIa({ dataDir, library, meta, online, fondo, users, amigos, persona
   }
 
   return {
-    ia, traductor, resumen, capitulos, caras, mejorar, locutor, asistente, fotos, trabajos, rutas, publicAllowed,
+    ia, traductor, resumen, capitulos, caras, mejorar, locutor, asistente, fotos, imagenes, trabajos, rutas, publicAllowed,
     setFfmpeg(on) { capitulos.ffmpeg = caras.ffmpeg = mejorar.ffmpeg = fotos.ffmpeg = ia.ffmpeg = !!on; },
     // Después de leer etiquetas y datos de internet: la pista «Español (traducido)» en cada video que la tenga.
-    apply(lib) { traductor.apply(lib); },
+    apply(lib) { traductor.apply(lib); imagenes.apply(lib); },
     // Al terminar el escaneo: cada trabajo revisa qué le falta (corren de noche).
     start(lib) { for (const t of trabajos) if (t !== fotos.indice) t.start(lib); },
     scanFotos(libraries) { return fotos.scan(libraries); },
     jobs() { return trabajos.map((t) => t.status()); },
     stream(item) { const f = mejorar.lista(item); return f ? { file: f, size: fs.statSync(f).size, mime: 'video/mp4' } : null; },
-    flush() { for (const s of [traductor.store, capitulos.store, caras.store, mejorar.store, locutor.store, fotos.store, ia.store]) if (s.timer) s.saveNow(); capitulos.stop(); },
+    flush() { for (const s of [traductor.store, capitulos.store, caras.store, mejorar.store, locutor.store, fotos.store, imagenes.store, ia.store]) if (s.timer) s.saveNow(); capitulos.stop(); },
   };
 }
 
