@@ -538,6 +538,10 @@ function render() {
   else if (view === 'recursos' && state.me && state.me.isAdmin) return renderRecursos(main);
   else if (view === 'respaldos' && state.me && state.me.isAdmin) return renderRespaldos(main);
   else if (view === 'control' && state.me && state.me.isAdmin) return renderControl(main);
+  // Video y TV en vivo (video-tv.js): ajustes de TV/canales/filas, trivia y el feed de clips.
+  else if (view === 'envivo-admin' && state.me && state.me.isAdmin) return renderEnVivoAdmin(main);
+  else if (view === 'trivia' && !state.publicMode) return renderTrivia(main, arg);
+  else if (view === 'clips' && !state.publicMode) return renderClips(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
@@ -662,6 +666,7 @@ async function renderExplore(main) {
     if (x && !acc.some((y) => y.id === x.id)) acc.push(x);
     return acc;
   }, []).slice(0, 20), 'Lo nuevo en TicoVibes');
+  if (!state.publicMode && typeof renderSeasonRows === 'function') { const sr = el('div'); main.append(sr); renderSeasonRows(sr); } // temporada (video-tv.js)
   renderChartRows(main, data.charts || []); // los Top 100 van justo después de lo nuevo (pedido de Hernan)
   for (const f of data.family) renderRecent(main, albumsFrom(f.songs).slice(0, 20).map(albumItem), `Lo que escucha ${f.name}`);
   renderRecent(main, albumsFrom(data.topMusic).map(albumItem), 'Lo más escuchado por ti y tus amigos');
@@ -732,10 +737,15 @@ function renderMovies(main, q) {
     .sort((a, b) => cmp(a.title, b.title));
   if (!q && movies.length) {
     renderFeatured(main, movies, (it) => playItem(it, movies));
-    renderContinue(main, (i) => i.category === 'movie');
-    const recs = el('div'); main.append(recs); renderRecsRows(recs, 'movie');
-    renderRecent(main, [...movies].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, 20).map((it) => ({
-      id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, movies) })));
+    const fixedRows = (box) => {
+      renderContinue(box, (i) => i.category === 'movie');
+      const recs = el('div'); box.append(recs); renderRecsRows(recs, 'movie');
+      renderRecent(box, [...movies].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, 20).map((it) => ({
+        id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, movies) })));
+    };
+    // Filas de Inicio en el orden que puso el administrador (temporada, canales, escenas…). Ver video-tv.js.
+    const rows = el('div'); main.append(rows);
+    if (typeof renderHomeRows === 'function') renderHomeRows(rows, movies, fixedRows); else fixedRows(rows);
   }
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Películas (${movies.length})` : 'Todas las películas'),
     identifyButton('pelicula', 'Pedir una película')));
@@ -1145,13 +1155,18 @@ async function renderTv(main) {
   if (!list.length) { box.remove(); return; }
   main = box;
   const head = el('div', { class: 'music-head' }, el('h2', { class: 'row-title' }, 'TV en vivo'));
-  if (admin) head.append(el('div', { class: 'music-actions' }, el('button', { class: 'secondary', onclick: () => openTvDialog() }, '+ Agregar canal')));
+  const actions = el('div', { class: 'music-actions' });
+  // Guía, ver varios canales y grabaciones (video-tv.js).
+  if (typeof tvHeadButtons === 'function') actions.append(...tvHeadButtons(list, r));
+  if (admin) actions.append(el('button', { class: 'secondary', onclick: () => openTvDialog() }, '+ Agregar canal'));
+  head.append(actions);
   main.append(head);
   const tvCard = (c) => {
     const card = activate(el('div', { class: 'card album-card station tv-channel', 'data-id': c.id },
       thumb(c.logo, c.name.slice(0, 2).toUpperCase(), { badge: c.always ? 'EN VIVO' : null }),
       el('div', { class: 'card-title' }, c.number ? `${c.name} · ${c.number}` : c.name),
-      el('div', { class: 'card-sub' }, c.note || (c.always ? (c.region && c.region !== 'Nacional' ? c.region : 'Las 24 horas') : 'Cuando transmite en YouTube'))),
+      el('div', { class: 'card-sub' }, c.now ? `Ahora: ${c.now.title}` : c.note || (c.always ? (c.region && c.region !== 'Nacional' ? c.region : 'Las 24 horas') : 'Cuando transmite en YouTube')),
+      c.next ? el('div', { class: 'card-sub tv-next' }, `Después: ${c.next.title}`) : null),
     () => openTvChannel(c));
     if (admin) {
       card.append(el('button', { class: 'station-remove', title: 'Cambiar este canal', onclick: (e) => { e.stopPropagation(); openTvDialog(c); } }, '✎'));
@@ -1168,6 +1183,7 @@ async function renderTv(main) {
     main.append(row);
   }
   main.append(el('p', { class: 'card-sub tv-note' }, 'Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.'));
+  if (typeof renderCanalesRow === 'function' && !state.publicMode) renderCanalesRow(box); // canales propios 24/7
 }
 
 async function openTvChannel(c) {
@@ -1216,6 +1232,8 @@ async function openTvDialog(c) {
     f('youtube', 'Canal de YouTube (UC… o enlace)', full && full.youtubeChannel, 'https://www.youtube.com/channel/UC…'),
     f('homepage', 'Página del canal', full && full.homepage, 'https://…'),
     f('logoUrl', 'Logo (enlace a imagen)', full && full.logoUrl, 'https://…'),
+    el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'grabable', checked: !!(full && full.permitirGrabar) }),
+      ' Permitir grabar este canal (solo si tiene señal propia .m3u8)'),
     el('p', { class: 'card-sub' }, 'Use solo la señal que el canal publica gratis en su propia página o en YouTube.'),
     el('p', { class: 'form-error' }));
   const dlg = el('dialog', { class: 'dialog' }, form);
@@ -1231,6 +1249,7 @@ async function openTvDialog(c) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(form).entries());
+    body.grabable = !!form.querySelector('[name=grabable]').checked;
     const res = await fetch(c ? `/api/tv/${c.id}` : '/api/tv', { method: c ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) { form.querySelector('.form-error').textContent = out.error || 'No se pudo guardar'; return; }
@@ -2129,6 +2148,7 @@ function renderProfile(main) {
   renderEmailForm(main, me);
   renderFriends(main);
   renderVideoPrefs(main);
+  if (!state.publicMode && typeof renderVideoTvPrefs === 'function') renderVideoTvPrefs(main); // modo cine, diálogos, clips, Trakt
   main.append(el('h2', { class: 'row-title' }, 'Música'));
   const level = el('input', { type: 'checkbox', checked: levelOn() });
   level.addEventListener('change', () => { localStorage.setItem('levelVolume', level.checked ? '1' : '0'); applyVolume(); });
@@ -2381,6 +2401,7 @@ async function renderLibraries(main) {
     el('button', { title: 'Procesador, memoria, discos y lo que TicoVibes hace en segundo plano', onclick: () => { location.hash = '#/recursos'; } }, 'Recursos del server'),
     el('button', { title: 'Copia de la configuración, usuarios y progreso cada noche', onclick: () => { location.hash = '#/respaldos'; } }, 'Respaldos'),
     el('button', { title: 'Quién está viendo ahora, reportes de problemas, límites por persona, aparatos, historial y correo semanal', onclick: () => { location.hash = '#/control'; } }, 'Panel de control'),
+    el('button', { title: 'Guía de programación, canales 24/7, grabaciones, filas de Inicio y Trakt', onclick: () => { location.hash = '#/envivo-admin'; } }, 'TV, canales y filas de Inicio'),
     el('span', { class: 'scan-status' }, statusText)));
   if (data.relocation) main.append(relocationNotice(data.relocation));
   if (data.vigilar && data.vigilar.active && data.libraries.length) {
@@ -3399,14 +3420,17 @@ function setSource(it, start) {
   const q = it.kind === 'video' && state.ffmpeg ? activeQuality : 'original';
   const prepared = q === 'liviana';
   const a = it.kind === 'video' && state.ffmpeg ? audioPick : 0; // otro idioma del audio (ver.js)
-  transcoding = !prepared && (it.needsTranscode || q !== 'original' || a > 0);
+  // Realce de diálogos y volumen parejo (video-tv.js): el server rearma el audio, así que va convertido.
+  const voz = it.kind === 'video' && state.ffmpeg && typeof dialogOn === 'function' && dialogOn();
+  transcoding = (!prepared || voz) && (it.needsTranscode || q !== 'original' || a > 0 || voz);
   $('#seek-wrap').hidden = !transcoding;
   stalls = [];
   if (transcoding) {
     seekOffset = start;
     const params = new URLSearchParams();
-    if (q !== 'original') params.set('q', q);
+    if (q !== 'original' && q !== 'liviana') params.set('q', q);
     if (a > 0) params.set('a', a);
+    if (voz) params.set('voz', '1');
     if (start) params.set('t', Math.floor(start));
     m.src = `/stream/${it.id}${params.toString() ? `?${params}` : ''}`;
   } else {
@@ -3504,7 +3528,9 @@ async function playItem(it, queue) {
 
   // Retomar donde quedaste (solo videos).
   const p = isVideo ? state.progress[it.id] : null;
-  const start = p && !p.finished && p.t > 5 ? p.t : 0;
+  // Canal 24/7 (video-tv.js): entra en el minuto que toca según la hora.
+  const forced = isVideo && typeof takeForcedStart === 'function' ? takeForcedStart(it) : null;
+  const start = forced != null ? forced : p && !p.finished && p.t > 5 ? p.t : 0;
   $('#restart').hidden = !start;
   activeQuality = isVideo ? startQuality(it) : 'original';
   audioPick = isVideo ? startAudioFor(it) : 0;
