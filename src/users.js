@@ -53,15 +53,16 @@ const sha256 = (t) => crypto.createHash('sha256').update(String(t)).digest('hex'
 
 // Cómo le gusta ver a cada persona (igual en todas sus apps): idioma del audio y de los subtítulos,
 // estilo de los subtítulos, y si la intro se salta sola y el siguiente episodio empieza solo.
+// soloDialogos: subtítulos sin descripciones de sonidos ([música], (risas), ♪…).
 const VIDEO_DEFAULTS = { audioLang: '', subLang: 'auto', subSize: 'm', subColor: 'white', subBg: 'shadow',
-  autoNext: true, autoSkipIntro: false };
+  autoNext: true, autoSkipIntro: false, soloDialogos: false };
 const VIDEO_CHOICES = { audioLang: ['', 'es', 'en', 'pt', 'fr', 'it', 'de', 'ja', 'ko'], subLang: ['auto', 'off', 'es', 'en', 'pt', 'fr'],
   subSize: ['s', 'm', 'l', 'xl'], subColor: ['white', 'yellow', 'cyan', 'green'], subBg: ['none', 'shadow', 'box'] };
 function videoPrefs(v) {
   const out = { ...VIDEO_DEFAULTS };
   if (!v || typeof v !== 'object') return out;
   for (const [k, list] of Object.entries(VIDEO_CHOICES)) if (list.includes(v[k])) out[k] = v[k];
-  for (const k of ['autoNext', 'autoSkipIntro']) if (typeof v[k] === 'boolean') out[k] = v[k];
+  for (const k of ['autoNext', 'autoSkipIntro', 'soloDialogos']) if (typeof v[k] === 'boolean') out[k] = v[k];
   return out;
 }
 
@@ -291,6 +292,15 @@ class Users {
   login(id, password, device = '') {
     const user = this.get(id);
     if (!user || !checkPassword(user, password)) return null;
+    const token = crypto.randomBytes(24).toString('hex');
+    this.sessions.set(token, { userId: id, device: String(device).slice(0, 60), createdAt: Date.now(), lastSeen: Date.now() });
+    this.sessions.saveNow();
+    return token;
+  }
+
+  // Sesión nueva sin pedir el PIN: solo para «Entrar en una tele» (la aprobó la persona desde su celular).
+  createSession(id, device = '') {
+    if (!this.get(id)) return null;
     const token = crypto.randomBytes(24).toString('hex');
     this.sessions.set(token, { userId: id, device: String(device).slice(0, 60), createdAt: Date.now(), lastSeen: Date.now() });
     this.sessions.saveNow();

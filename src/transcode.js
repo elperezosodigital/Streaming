@@ -50,14 +50,37 @@ function trackInfo(s, n) {
     atmos: s.codec_type === 'audio' ? isAtmos(s) : undefined };
 }
 
+const PROBE_BASIC = 'format=duration:format_tags:stream=codec_type,codec_name,profile,channels,width,height,color_transfer,pix_fmt:stream_tags:stream_disposition=default,forced';
+// Además los capítulos (nombres al adelantar) y si es Dolby Vision. Si el ffprobe del server es muy viejo y no
+// entiende esto, se vuelve a preguntar solo lo básico.
+const PROBE_FULL = `${PROBE_BASIC}:stream_side_data=side_data_type:chapter=start_time,end_time:chapter_tags=title`;
+let probeFullOk = true;
+
+// Capítulos con nombre de verdad. Los que solo dicen «Chapter 3», «Capítulo 03» o una hora no sirven.
+function chaptersOf(data) {
+  const list = (data.chapters || []).map((c) => ({ start: Math.max(0, Number(c.start_time) || 0),
+    title: String(((c.tags || {}).title || (c.tags || {}).TITLE || '')).trim().slice(0, 80) }));
+  const named = list.filter((c) => c.title && !/^(chapter|cap[ií]tulo|chapitre|kapitel|cap\.?|ch\.?)?\s*\d+$/i.test(c.title)
+    && !/^\d{1,2}:\d{2}(:\d{2})?([.,]\d+)?$/.test(c.title));
+  return named.length >= 2 ? list.filter((c) => c.title).map((c) => ({ start: Math.round(c.start * 10) / 10, title: c.title })) : [];
+}
+
 function probe(file) {
   if (probeCache.has(file)) return Promise.resolve(probeCache.get(file));
-  return limit(() => new Promise((resolve) => {
+  return limit(() => probeRun(file, probeFullOk ? PROBE_FULL : PROBE_BASIC));
+}
+
+function probeRun(file, entries) {
+  return new Promise((resolve) => {
     execFile(FFPROBE, [
       '-v', 'error',
-      '-show_entries', 'format=duration:format_tags:stream=codec_type,codec_name,profile,channels,width,height,color_transfer,pix_fmt:stream_tags:stream_disposition=default,forced',
+      '-show_entries', entries,
       '-of', 'json', file,
-    ], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+    ], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && entries === PROBE_FULL && /show_entries|section|No match|Invalid/i.test(String(stderr || ''))) {
+        probeFullOk = false;
+        return resolve(probeRun(file, PROBE_BASIC));
+      }
       if (err) return resolve(null);
       try {
         const data = JSON.parse(stdout);
@@ -84,6 +107,9 @@ function probe(file) {
           // "Dolby Digital Plus + Dolby Atmos" (E-AC-3 JOC, m4a/mp4) o "Dolby TrueHD + Dolby Atmos" (mkv).
           atmos: isAtmos(audio),
           hasEmbeddedArt: streams.some((s) => s.codec_type === 'video' && ['mjpeg', 'png'].includes(s.codec_name)),
+          // Dolby Vision: el video trae su «DOVI configuration record».
+          dovi: !!(video && (video.side_data_list || []).some((d) => /dovi|dolby vision/i.test(d.side_data_type || ''))),
+          chapters: video ? chaptersOf(data) : [],
           // Pistas de audio y de subtítulos de los videos (idiomas): «0:a:N» y «0:s:N» en ffmpeg.
           audioTracks: video ? streams.filter((s) => s.codec_type === 'audio').map((s, n) => trackInfo(s, n)) : [],
           subStreams: video ? streams.filter((s) => s.codec_type === 'subtitle').map((s, n) => trackInfo(s, n)) : [],
@@ -104,7 +130,7 @@ function probe(file) {
         resolve(null);
       }
     });
-  }));
+  });
 }
 
 // Guarda una imagen JPG: la carátula incrustada (audio) o un fotograma (video).
