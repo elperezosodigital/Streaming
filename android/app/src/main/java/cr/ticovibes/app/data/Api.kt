@@ -14,6 +14,9 @@ data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean
 
 class AuthException(val needsLogin: Boolean = false) : Exception("Contraseña incorrecta")
 
+/** Verificación en dos pasos: el PIN está bien, pero falta (o está mal) el código de la app autenticadora. */
+class NeedsCodeException(message: String) : Exception(message)
+
 /** Perfil para la pantalla "¿Quién está viendo?". */
 data class UserProfile(
     val id: String, val name: String, val color: String?, val theme: String?, val isAdmin: Boolean, val hasPin: Boolean,
@@ -100,8 +103,10 @@ class Api(serverUrl: String, private val password: String, private val token: St
     }
 
     /** Iniciar sesión con el correo (o el nombre de usuario, si todavía no tiene correo) y el PIN. */
-    suspend fun loginByName(name: String, password: String): Login {
+    /** code: el código de dos pasos, solo cuando el servidor lo pidió (al entrar desde fuera de casa). */
+    suspend fun loginByName(name: String, password: String, code: String = ""): Login {
         val body = JSONObject().put("email", name).put("pin", password).put("device", "App Android")
+        if (code.isNotEmpty()) body.put("code", code)
         val o = JSONObject(request("/api/login", "POST", body, auth = false))
         return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
     }
@@ -292,7 +297,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
         }
     }.getOrNull()
 
-    fun saveProgressBlocking(id: String, seconds: Long, durationSec: Long, updatedAt: Long? = null): Boolean =
+    /** paused: si se acaba de pausar (true) o de seguir (false), para las señales de la casa inteligente. */
+    fun saveProgressBlocking(id: String, seconds: Long, durationSec: Long, updatedAt: Long? = null, paused: Boolean? = null): Boolean =
         runCatching {
             val conn = URL("$baseUrl/api/progress/$id").openConnection() as HttpURLConnection
             try {
@@ -304,6 +310,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
                 conn.setRequestProperty("Content-Type", "application/json")
                 val body = JSONObject().put("t", seconds).put("duration", durationSec)
                 updatedAt?.let { body.put("updatedAt", it) }
+                paused?.let { body.put("paused", it) }
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }
                 conn.responseCode in 200..299
             } finally {
@@ -787,6 +794,9 @@ class Api(serverUrl: String, private val password: String, private val token: St
             when (val code = conn.responseCode) {
                 401 -> {
                     val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                    // El servidor pide el código de dos pasos (needsCode) con su mensaje.
+                    val o = err?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    if (o?.optBoolean("needsCode") == true) throw NeedsCodeException(o.optString("error").ifBlank { "Escribe el código de tu app autenticadora" })
                     throw AuthException(err?.contains("needsLogin") == true || token.isNotEmpty())
                 }
                 404 -> throw NotFoundException()

@@ -312,6 +312,12 @@ class PlayerActivity : ComponentActivity() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (canPip() && Build.VERSION.SDK_INT >= 31) runCatching { setPictureInPictureParams(pipParams()) }
             }
+
+            // Pausa o sigue (lo que pidió la persona, no lo que tarda en cargar): avisa al servidor
+            // para las señales de la casa inteligente (luces, etc.).
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (player.playbackState != Player.STATE_ENDED) savePosition(paused = !playWhenReady)
+            }
         })
 
         val startSeconds = intent.getLongExtra(EXTRA_START_SECONDS, 0L)
@@ -697,7 +703,7 @@ class PlayerActivity : ComponentActivity() {
         return v.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
     }
 
-    private fun savePosition() {
+    private fun savePosition(paused: Boolean? = null) {
         if (!::player.isInitialized || updating) return
         val id = player.currentMediaItem?.mediaId ?: return
         val entry = queue.firstOrNull { it.id == id } ?: return
@@ -713,7 +719,7 @@ class PlayerActivity : ComponentActivity() {
         val now = System.currentTimeMillis()
         io.execute {
             // Sin conexión queda en cola y se manda al volver (con la hora en que se vio).
-            if (!api.saveProgressBlocking(id, pos / 1000, dur / 1000, now)) prefs.queueProgress(id, pos / 1000, dur / 1000, now)
+            if (!api.saveProgressBlocking(id, pos / 1000, dur / 1000, now, paused)) prefs.queueProgress(id, pos / 1000, dur / 1000, now)
         }
     }
 

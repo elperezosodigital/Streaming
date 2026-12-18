@@ -45,6 +45,9 @@ class Control {
     this.sessions = new Map(); // `${userId}:${itemId}` -> reproducción abierta
     this.blocked = new Map();  // misma llave -> { until, text }
     this.messages = new Map(); // userId -> { text, at }
+    // Ganchos para las señales de la casa inteligente (src/casa.js): empezó y terminó una reproducción.
+    this.onStart = null;
+    this.onEnd = null;
   }
 
   // ---------- Límites por persona ----------
@@ -95,6 +98,7 @@ class Control {
     const b = this.blocked.get(key);
     if (b) return { status: 403, error: b.text || 'El administrador detuvo esta reproducción. Intenta de nuevo en unos minutos.' };
     let s = this.sessions.get(key);
+    const isNew = !s;
     if (!s) {
       const max = this.limitsOf(user.id).videos;
       if (item.kind === 'video' && max) {
@@ -108,6 +112,7 @@ class Control {
       this.sessions.set(key, s);
     }
     Object.assign(s, { mode, quality, reason, remote, device: String(device || s.device || '').slice(0, 80), lastAt: this.now() });
+    if (isNew && this.onStart) { try { this.onStart(s); } catch { /* una señal que falla no corta el video */ } }
     if (res) {
       s.open++; s.conns.add(res);
       res.on('close', () => { s.open = Math.max(0, s.open - 1); s.conns.delete(res); s.lastAt = this.now(); });
@@ -145,6 +150,7 @@ class Control {
     const s = this.sessions.get(key);
     if (!s) return;
     this.sessions.delete(key);
+    if (this.onEnd) { try { this.onEnd(s); } catch { /* igual */ } }
     const end = s.lastAt || this.now();
     if (end - s.startedAt < 30000) return; // menos de medio minuto no cuenta
     const list = this.history.get('list');
