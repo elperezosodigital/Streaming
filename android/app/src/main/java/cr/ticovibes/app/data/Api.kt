@@ -393,7 +393,11 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     /** TV en vivo de Costa Rica: canales con su señal oficial (página del canal o YouTube). */
     data class TvChannel(val id: String, val name: String, val number: String?, val region: String?, val note: String?,
-                         val logo: String?, val always: Boolean, val homepage: String?) {
+                         val logo: String?, val always: Boolean, val homepage: String?,
+                         /** Guía (XMLTV): lo que pasa ahora y lo que sigue; null si el server no tiene guía. */
+                         val now: Program? = null, val next: Program? = null,
+                         /** El administrador dejó grabar este canal (solo los de señal propia). */
+                         val grabable: Boolean = false) {
         val subtitle get() = note ?: if (always) (region?.takeIf { it != "Nacional" } ?: "Las 24 horas") else "Cuando transmite en YouTube"
         val label get() = if (number != null) "$name · $number" else name
     }
@@ -401,7 +405,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val arr = getJson("/api/tv").optJSONArray("channels") ?: return emptyList()
         return (0 until arr.length()).map { i -> arr.getJSONObject(i).let { o ->
             TvChannel(o.getString("id"), o.optString("name"), o.optStringOrNull("number"), o.optStringOrNull("region"), o.optStringOrNull("note"),
-                absolute(o.optStringOrNull("logo")), o.optBoolean("always"), o.optStringOrNull("homepage"))
+                absolute(o.optStringOrNull("logo")), o.optBoolean("always"), o.optStringOrNull("homepage"),
+                Program.from(o.optJSONObject("now")), Program.from(o.optJSONObject("next")), o.optBoolean("grabable"))
         } }
     }
     /** Qué se puede ver ahora: type "hls" (url = señal del canal) o "youtube" (embed); si no, reason. */
@@ -785,14 +790,19 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     private fun errorMessage(body: String): String? = runCatching { JSONObject(body).optStringOrNull("error") }.getOrNull()
 
-    private fun httpBlocking(url: String, method: String): Pair<Int, String> {
+    private fun httpBlocking(url: String, method: String, body: JSONObject? = null): Pair<Int, String> {
         val conn = URL(url).openConnection() as HttpURLConnection
         return try {
             conn.requestMethod = method
             conn.connectTimeout = 8000
             conn.readTimeout = 30000
             authHeader?.let { conn.setRequestProperty("Authorization", it) }
-            if (method == "POST") { conn.doOutput = true; conn.outputStream.close() }
+            conn.setRequestProperty("Accept", "application/json")
+            if (method == "POST") {
+                conn.doOutput = true
+                if (body != null) conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { out -> body?.let { out.write(it.toString().toByteArray()) } }
+            }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             code to (stream?.bufferedReader()?.use { it.readText() } ?: "")
@@ -827,6 +837,147 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun sendLog(device: String, version: String, text: String) {
         request("/api/applog", "POST", JSONObject().put("device", device).put("version", version).put("text", text))
     }
+
+    // ---------- Video y TV en vivo: guía, canales 24/7, filas de Inicio, escenas, clips, modo cine, trivia, grabar y Trakt ----------
+
+    /** Un programa de la guía (o de un canal 24/7). Horas en milisegundos. */
+    data class Program(val title: String, val sub: String?, val start: Long, val stop: Long, val itemId: String? = null) {
+        companion object {
+            fun from(o: JSONObject?): Program? = o?.let {
+                Program(it.optString("title"), it.optStringOrNull("sub"), it.optLong("start"), it.optLong("stop"), it.optStringOrNull("itemId") ?: it.optStringOrNull("id"))
+            }
+        }
+    }
+    data class GuideRow(val id: String, val name: String?, val programs: List<Program>, val own: Boolean)
+    data class Guide(val from: Long, val to: Long, val rows: List<GuideRow>)
+    private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+    /** Grilla de la guía: canales con guía XMLTV y los canales propios 24/7. */
+    suspend fun tvGuide(hours: Int = 6): Guide {
+        val o = getJson("/api/tv/guia/grilla?horas=$hours")
+        val rows = o.optJSONArray("channels").objects().map { c -> GuideRow(c.optString("id"), null, c.optJSONArray("programs").objects().mapNotNull { Program.from(it) }, false) } +
+            o.optJSONArray("propios").objects().map { c -> GuideRow(c.optString("id"), c.optStringOrNull("name"), c.optJSONArray("programs").objects().mapNotNull { Program.from(it) }, true) }
+        return Guide(o.optLong("from"), o.optLong("to"), rows)
+    }
+
+    /** Canal propio 24/7 que arma el administrador (una serie, un género, una década o una saga). */
+    data class OwnChannel(val id: String, val name: String, val number: String?, val count: Int, val poster: String?, val now: Program?, val next: Program?)
+    suspend fun ownChannels(): List<OwnChannel> = getJson("/api/canales").optJSONArray("channels").objects().map { c ->
+        OwnChannel(c.optString("id"), c.optString("name"), c.optStringOrNull("number"), c.optInt("count"), absolute(c.optStringOrNull("poster")),
+            Program.from(c.optJSONObject("now")), Program.from(c.optJSONObject("next")))
+    }
+    /** Qué toca ahora en un canal 24/7 y desde qué segundo (horario fijo según la hora). */
+    data class OnAir(val itemId: String, val title: String, val offset: Long, val endsAt: Long, val serverTime: Long)
+    suspend fun ownChannelNow(id: String): OnAir = getJson("/api/canales/$id/ahora").let {
+        OnAir(it.getString("itemId"), it.optString("title"), it.optLong("offset"), it.optLong("endsAt"), it.optLong("serverTime"))
+    }
+    fun ownChannelNowBlocking(id: String): OnAir? = runCatching {
+        val (code, body) = httpBlocking("$baseUrl/api/canales/$id/ahora", "GET")
+        if (code !in 200..299) return@runCatching null
+        JSONObject(body).let { OnAir(it.getString("itemId"), it.optString("title"), it.optLong("offset"), it.optLong("endsAt"), it.optLong("serverTime")) }
+    }.getOrNull()
+
+    /** Filas de Inicio en el orden que dejó el administrador. kind: continuar | titulos | canales | escenas | recomendadas | recientes. */
+    data class HomeRow(val key: String, val kind: String, val title: String, val ids: List<String>)
+    suspend fun homeRows(): List<HomeRow> = getJson("/api/inicio").optJSONArray("rows").objects().map { r ->
+        HomeRow(r.optString("key"), r.optString("kind"), r.optString("title"), r.optJSONArray("items").objects().map { it.optString("id") })
+    }
+
+    /** Escena guardada (máximo 60 s), mía o que un amigo me compartió. */
+    data class Scene(val id: String, val itemId: String, val title: String, val sub: String?, val length: Int, val note: String?,
+                     val status: String, val mine: Boolean, val from: String?, val url: String?, val poster: String?, val error: String?)
+    private fun scene(o: JSONObject) = Scene(o.optString("id"), o.optString("itemId"), o.optString("title"), o.optStringOrNull("sub"),
+        o.optInt("length"), o.optStringOrNull("note"), o.optString("status"), o.optBoolean("mine"), o.optStringOrNull("from"),
+        o.optStringOrNull("url")?.let { withToken(baseUrl + it) }, absolute(o.optStringOrNull("poster")), o.optStringOrNull("error"))
+    suspend fun scenes(): Pair<List<Scene>, List<Scene>> = getJson("/api/escenas").let { o ->
+        o.optJSONArray("mine").objects().map { scene(it) } to o.optJSONArray("shared").objects().map { scene(it) }
+    }
+    fun saveSceneBlocking(itemId: String, start: Double, end: Double, note: String, to: List<String>): String? {
+        val body = JSONObject().put("itemId", itemId).put("start", start).put("end", end).put("note", note).put("to", JSONArray(to))
+        val (code, text) = httpBlocking("$baseUrl/api/escenas", "POST", body)
+        return if (code in 200..299) null else errorMessage(text) ?: "El servidor respondió $code"
+    }
+    suspend fun deleteScene(id: String) { request("/api/escenas/$id", "DELETE") }
+
+    /** Feed vertical de clips: escenas que me compartieron y pedazos de tráileres propios. */
+    data class Clip(val kind: String, val id: String, val itemId: String, val title: String, val sub: String?, val url: String, val poster: String?)
+    suspend fun clips(): List<Clip> = getJson("/api/clips").optJSONArray("clips").objects().map { c ->
+        Clip(c.optString("kind"), c.optString("id"), c.optString("itemId"), c.optString("title"), c.optStringOrNull("sub"),
+            withToken(baseUrl + c.optString("url")), absolute(c.optStringOrNull("poster")))
+    }
+
+    /** Modo cine: tráileres de otras películas de la biblioteca para antes de la película. */
+    data class CinemaTrailer(val id: String, val title: String, val year: Int?, val url: String)
+    fun cinemaBlocking(movieId: String): List<CinemaTrailer> = runCatching {
+        val (code, body) = httpBlocking("$baseUrl/api/cine/$movieId", "GET")
+        if (code !in 200..299) return@runCatching emptyList()
+        val o = JSONObject(body)
+        if (!o.optBoolean("on")) return@runCatching emptyList()
+        o.optJSONArray("trailers").objects().map { t ->
+            CinemaTrailer(t.optString("id"), t.optString("title"), t.optInt("year").takeIf { it > 0 }, withToken(baseUrl + t.optString("url")))
+        }
+    }.getOrDefault(emptyList())
+
+    /** Trivia de la biblioteca: la tele muestra el código y los celulares contestan. */
+    data class TriviaPlayer(val name: String, val score: Int, val me: Boolean, val answered: Boolean, val ok: Boolean?)
+    data class TriviaQuestion(val text: String, val detail: String?, val options: List<String>, val itemId: String?, val answer: Int?, val endsAt: Long?)
+    data class Trivia(val code: String, val state: String, val isHost: Boolean, val hostName: String, val index: Int, val total: Int,
+                      val question: TriviaQuestion?, val timeLeft: Int?, val players: List<TriviaPlayer>, val joined: Boolean, val myScore: Int, val myChoice: Int?)
+    private fun trivia(o: JSONObject): Trivia {
+        val q = o.optJSONObject("question")
+        val me = o.optJSONObject("me")
+        return Trivia(o.optString("code"), o.optString("state"), o.optBoolean("isHost"), o.optString("hostName"), o.optInt("index", -1), o.optInt("total"),
+            q?.let { TriviaQuestion(it.optString("text"), it.optStringOrNull("detail"), it.optJSONArray("options").strings(), it.optStringOrNull("itemId"),
+                if (it.isNull("answer")) null else it.optInt("answer"), if (it.isNull("endsAt")) null else it.optLong("endsAt")) },
+            if (o.isNull("timeLeft")) null else o.optInt("timeLeft"),
+            o.optJSONArray("players").objects().map { p -> TriviaPlayer(p.optString("name"), p.optInt("score"), p.optBoolean("me"), p.optBoolean("answered"),
+                if (p.isNull("ok")) null else p.optBoolean("ok")) },
+            me?.optBoolean("joined") == true, me?.optInt("score") ?: 0, me?.takeIf { !it.isNull("answered") && it.has("answered") }?.optInt("answered"))
+    }
+    suspend fun triviaCreate(count: Int = 10): Trivia = trivia(JSONObject(request("/api/trivia", "POST", JSONObject().put("count", count))))
+    suspend fun triviaGet(code: String): Trivia = trivia(getJson("/api/trivia/$code"))
+    suspend fun triviaJoin(code: String): Trivia = trivia(JSONObject(request("/api/trivia/$code/unirse", "POST", JSONObject())))
+    suspend fun triviaLeave(code: String) { runCatching { request("/api/trivia/$code/salir", "POST", JSONObject()) } }
+    suspend fun triviaAnswer(code: String, q: Int, choice: Int): Trivia =
+        trivia(JSONObject(request("/api/trivia/$code/responder", "POST", JSONObject().put("q", q).put("choice", choice))))
+    /** empezar | siguiente | otra (solo quien armó el juego). */
+    suspend fun triviaControl(code: String, action: String): Trivia = trivia(JSONObject(request("/api/trivia/$code/$action", "POST", JSONObject())))
+
+    /** Grabaciones de TV en vivo (se copian sin convertir y entran a la biblioteca «Grabaciones de TV»). */
+    data class Recording(val id: String, val channelName: String, val title: String, val start: Long, val end: Long, val status: String, val by: String?, val error: String?)
+    data class Recordings(val list: List<Recording>, val channels: List<Pair<String, String>>, val ffmpeg: Boolean)
+    suspend fun recordings(): Recordings = getJson("/api/grabaciones").let { o ->
+        Recordings(o.optJSONArray("recordings").objects().map { r ->
+            Recording(r.optString("id"), r.optString("channelName"), r.optString("title"), r.optLong("start"), r.optLong("end"), r.optString("status"),
+                r.optStringOrNull("by"), r.optStringOrNull("error"))
+        }, o.optJSONArray("channels").objects().map { it.optString("id") to it.optString("name") }, o.optBoolean("ffmpeg"))
+    }
+    suspend fun record(channelId: String, start: Long, end: Long, title: String) {
+        request("/api/grabaciones", "POST", JSONObject().put("channelId", channelId).put("start", start).put("end", end).put("title", title))
+    }
+    suspend fun cancelRecording(id: String) { request("/api/grabaciones/$id", "DELETE") }
+
+    /** Trakt (lo visto se marca solo) y Letterboxd (CSV para importar). */
+    data class TraktStatus(val configured: Boolean, val connected: Boolean, val name: String?, val lastSync: Long?, val code: String?, val url: String?, val error: String?)
+    private fun traktStatus(o: JSONObject) = o.optJSONObject("pending").let { p ->
+        TraktStatus(o.optBoolean("configured"), o.optBoolean("connected"), o.optStringOrNull("name"), o.optLong("lastSync").takeIf { it > 0 },
+            p?.optStringOrNull("code"), p?.optStringOrNull("url"), o.optStringOrNull("error"))
+    }
+    suspend fun trakt(): TraktStatus = traktStatus(getJson("/api/me/trakt"))
+    suspend fun traktConnect(): TraktStatus = traktStatus(JSONObject(request("/api/me/trakt", "POST", JSONObject())))
+    suspend fun traktDisconnect(): TraktStatus = traktStatus(JSONObject(request("/api/me/trakt", "DELETE")))
+    suspend fun traktSync() { request("/api/me/trakt/sincronizar", "POST", JSONObject()) }
+    fun letterboxdUrl(): String = withToken("$baseUrl/api/me/letterboxd.csv")
+
+    /** Fondos de películas y series para el protector de pantalla. */
+    data class Backdrop(val id: String, val title: String, val year: Int?, val tagline: String?, val image: String)
+    fun backdropsBlocking(): List<Backdrop> = runCatching {
+        val (code, body) = httpBlocking("$baseUrl/api/fondos", "GET")
+        if (code !in 200..299) return@runCatching emptyList()
+        JSONObject(body).optJSONArray("fondos").objects().map { f ->
+            Backdrop(f.optString("id"), f.optString("title"), f.optInt("year").takeIf { it > 0 }, f.optStringOrNull("tagline"), withToken(baseUrl + f.optString("image")))
+        }
+    }.getOrDefault(emptyList())
 
     private suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
 

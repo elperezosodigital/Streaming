@@ -46,6 +46,10 @@ struct TVTabView: View {
     @State private var identifying = false
     @State private var explore: Api.Explore?
     @State private var verJuntos = false
+    /// Inicio: filas en el orden del administrador (temporada, canales 24/7, escenas…). nil = server viejo: como antes.
+    @State private var homeRows: [Api.HomeRow]?
+    @State private var ownChannels: [Api.OwnChannel] = []
+    @State private var sharedScenes: [Api.Scene] = []
 
     var body: some View {
         let app = AppModel.shared
@@ -86,6 +90,11 @@ struct TVTabView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar películas y series")
         .refreshable { await app.refresh() }
         .task { explore = try? await app.api.explore() }
+        .task {
+            if let r = try? await app.api.homeRows() { homeRows = r }
+            ownChannels = (try? await app.api.ownChannels()) ?? []
+            sharedScenes = (try? await app.api.scenes().shared) ?? []
+        }
         .hidesMiniPlayerAtBottom()
         .navigationTitle("TV")
         .sheet(isPresented: $identifying) { IdentifySheet(type: "pelicula", query: query) }
@@ -170,17 +179,10 @@ struct TVTabView: View {
             let pick = pool[Int(Date().timeIntervalSince1970 / 86_400) % pool.count]
             hero(pick)
             let cont = app.continueWatching.filter { lib.item($0.id) != nil && (which == nil || $0.isEpisode == which!) }
-            if !cont.isEmpty {
-                Row(title: "Continuar viendo") {
-                    ForEach(cont) { item in
-                        Button { app.watching = item } label: {
-                            PosterCard(item: item, title: item.showName ?? item.title, subtitle: item.isEpisode ? item.episodeLabel : "Seguir viendo",
-                                       url: app.api.artURL(item.id), width: 220, progress: app.fraction(of: item.id), aspect: 16.0 / 9.0)
-                        }
-                        .contextMenu { Button("Quitar de Continuar viendo", systemImage: "xmark") { app.hideFromContinue(item) } }
-                    }
-                }
-            }
+            if which == nil, let rows = homeRows, !app.away {
+                ordered(rows, all: all, byKey: byKey, titleOf: titleOf, cont: cont, genres: genres)
+            } else {
+            continueRow(cont)
             posterRow("Mi lista", app.myList.compactMap { byKey[$0] })
             let top = (explore?.topVideo ?? []).compactMap(titleOf).reduce(into: [TVTitle]()) { r, t in if !r.contains(t) { r.append(t) } }
             if which != false { top10(top.filter(\.isShow), "Top 10 series entre tus amigos") }
@@ -220,6 +222,69 @@ struct TVTabView: View {
                     .padding(.horizontal).padding(.top, 6)
                 grid(all.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
             }
+            }
+        }
+    }
+
+    private func continueRow(_ cont: [MediaItem]) -> some View {
+        let app = AppModel.shared
+        return Group {
+            if !cont.isEmpty {
+                Row(title: "Continuar viendo") {
+                    ForEach(cont) { item in
+                        Button { app.watching = item } label: {
+                            PosterCard(item: item, title: item.showName ?? item.title, subtitle: item.isEpisode ? item.episodeLabel : "Seguir viendo",
+                                       url: app.api.artURL(item.id), width: 220, progress: app.fraction(of: item.id), aspect: 16.0 / 9.0)
+                        }
+                        .contextMenu { Button("Quitar de Continuar viendo", systemImage: "xmark") { app.hideFromContinue(item) } }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Inicio con las filas en el orden que dejó el administrador en la web; después, Mi lista, Top 10 y géneros.
+    @ViewBuilder
+    private func ordered(_ rows: [Api.HomeRow], all: [TVTitle], byKey: [String: TVTitle], titleOf: @escaping (String) -> TVTitle?,
+                         cont: [MediaItem], genres: [String]) -> some View {
+        let app = AppModel.shared
+        let recRows = app.recommendations.map { row in
+            (row.title, row.titles.compactMap { byKey[($0.type == "show" ? "s:" : "m:") + $0.id] })
+        }.filter { $0.1.count >= 3 }
+        let used = Set(rows.filter { $0.kind == "titulos" }.map(\.title) + recRows.map(\.0))
+        ForEach(rows, id: \.key) { r in
+            switch r.kind {
+            case "continuar": continueRow(cont)
+            case "titulos": posterRow(r.title, (r.items ?? []).compactMap { byKey[($0.type == "show" ? "s:" : "m:") + $0.id] })
+            case "canales": OwnChannelsRow(channels: ownChannels, title: r.title)
+            case "escenas": ScenesRow(scenes: sharedScenes, title: r.title)
+            case "recomendadas":
+                if !recRows.isEmpty {
+                    ForEach(recRows, id: \.0) { title, list in posterRow(title, Array(list.prefix(20))) }
+                } else if let seen = cont.lazy.compactMap({ titleOf($0.id) }).first {
+                    posterRow("Porque viste \(seen.name)", Array(all.filter { $0.key != seen.key && $0.genres.contains(where: seen.genres.contains) }.prefix(15)))
+                }
+            case "recientes": posterRow("Nuevo en TicoVibes", Array(all.sorted { $0.added > $1.added }.prefix(20)), tags: true)
+            default: EmptyView()
+            }
+        }
+        posterRow("Mi lista", app.myList.compactMap { byKey[$0] })
+        let top = (explore?.topVideo ?? []).compactMap(titleOf).reduce(into: [TVTitle]()) { r, t in if !r.contains(t) { r.append(t) } }
+        top10(top.filter(\.isShow), "Top 10 series entre tus amigos")
+        top10(top.filter { !$0.isShow }, "Top 10 películas entre tus amigos")
+        let watching = (explore?.watching ?? []).compactMap { w in titleOf(w.id).map { (w.name, $0) } }
+        if !watching.isEmpty {
+            Row(title: "Lo que están viendo los demás") {
+                ForEach(watching, id: \.1.key) { n, t in
+                    TitleLink(title: t) {
+                        PosterCard(item: nil, title: t.name, subtitle: "Lo está viendo \(n)", url: t.poster(app.api))
+                    }
+                }
+            }
+        }
+        ForEach(Array(genres.prefix(6)).filter { !used.contains($0) }, id: \.self) { g in
+            let list = all.filter { $0.genres.contains(g) }
+            if list.count >= 2 { posterRow(g, list) }
         }
     }
 

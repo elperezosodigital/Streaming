@@ -119,11 +119,10 @@ fun RadioTab(api: Api) {
             error != null && !loaded && channels.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text(error!!, color = MaterialTheme.colorScheme.error) }
             !loaded && channels.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-                if (channels.isNotEmpty()) {
-                    item { LiveTvRows(api, channels) }
-                    if (loaded) item { Text("Radio", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black,
-                        modifier = Modifier.padding(start = 8.dp, top = 22.dp)) }
-                }
+                // TV en vivo, canales 24/7, guía y trivia (también sin canales de TV: los 24/7 y la trivia son de la biblioteca).
+                item { LiveTvRows(api, channels) }
+                if (loaded) item { Text("Radio", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black,
+                    modifier = Modifier.padding(start = 8.dp, top = 22.dp)) }
                 if (loaded) {
                 item { StationRow("Favoritas", mine.favorites, api, favIds, toggle, play, video, "Toque el corazón de una emisora para tenerla aquí.") }
                 item { StationRow("Escuchadas recientemente", mine.recent, api, favIds, toggle, play, video, "Aquí aparecen las emisoras que escuche.") }

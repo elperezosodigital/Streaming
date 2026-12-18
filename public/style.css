@@ -718,3 +718,81 @@ code.secret { font-size: 15px; letter-spacing: 1px; }
 .missing-card button { margin-top: 6px; }
 .tv-code { font-size: 44px; font-weight: 800; letter-spacing: .15em; text-align: center; padding: 10px 0; font-variant-numeric: tabular-nums; }
 .tv-code-input { text-transform: uppercase; letter-spacing: .2em; font-size: 20px; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 220px; }
+/* ---------- Video y TV en vivo (video-tv.js) ---------- */
+#voz.on, #scene.on { background: var(--accent); color: var(--accent-ink); }
+.tv-next { font-size: 12px; opacity: .8; }
+.vt-dialog { max-width: min(960px, 96vw); width: 100%; }
+.vt-dialog .field { display: block; margin: 8px 0; }
+.vt-dialog .field input, .vt-dialog .field select, .vt-form input, .vt-form select, input.wide { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.vt-form { display: grid; gap: 8px; max-width: 520px; margin: 10px 0; }
+/* Modo cine */
+.trailer-box.with-bar { aspect-ratio: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; }
+.trailer-box.with-bar video { aspect-ratio: 16 / 9; height: auto; }
+.trailer-box.with-bar .cine-label, .trailer-box.with-bar .cine-actions { padding: 0 12px; }
+.cine-label { color: #fff; font-size: 14px; opacity: .9; }
+.cine-actions { display: flex; gap: 8px; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+/* Guía */
+.guide { overflow-x: auto; }
+.guide-row { display: grid; grid-template-columns: 150px 1fr; gap: 6px; align-items: stretch; min-width: 720px; margin: 3px 0; }
+.guide-name { font-weight: 600; font-size: 13px; padding: 6px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide-track, .guide-hours { position: relative; height: 46px; background: var(--panel); border-radius: 4px; }
+.guide-hours { height: 20px; background: none; }
+.guide-hours span { position: absolute; font-size: 11px; color: var(--muted); }
+.guide-prog { position: absolute; top: 2px; bottom: 2px; padding: 3px 6px; text-align: left; overflow: hidden; border-radius: 3px; background: var(--panel2); display: flex; flex-direction: column; font-size: 12px; line-height: 1.2; }
+.guide-prog b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.guide-prog span { color: var(--muted); font-size: 11px; }
+.guide-prog.live { background: var(--hover); box-shadow: inset 3px 0 0 var(--accent); }
+.guide-now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); z-index: 1; pointer-events: none; }
+/* Varios canales */
+.multi-pick { display: grid; gap: 4px; max-height: 50vh; overflow: auto; }
+.trailer-dlg.multi { padding: 0; }
+.multi-grid { display: grid; gap: 4px; width: 100vw; height: 100vh; background: #000; }
+.multi-grid.n2 { grid-template-columns: 1fr 1fr; }
+.multi-grid.n4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+@media (max-width: 700px) { .multi-grid.n2 { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+.multi-tile { position: relative; background: #000; outline: 2px solid transparent; outline-offset: -2px; cursor: pointer; display: grid; place-items: center; overflow: hidden; }
+.multi-tile.audio { outline-color: var(--accent); }
+.multi-tile video, .multi-tile iframe { width: 100%; height: 100%; object-fit: contain; border: 0; }
+.multi-name { position: absolute; top: 6px; left: 8px; z-index: 2; background: rgba(0,0,0,.6); padding: 2px 8px; border-radius: 3px; font-size: 13px; color: #fff; }
+/* Trivia */
+.trivia-start { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.trivia-box { background: var(--panel); border-radius: 8px; padding: 16px; display: grid; gap: 10px; align-content: start; }
+.trivia-code-input { font-size: 28px; letter-spacing: 8px; text-align: center; padding: 8px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.trivia { display: grid; grid-template-columns: 1fr 260px; gap: 20px; }
+@media (max-width: 800px) { .trivia { grid-template-columns: 1fr; } }
+.trivia-main { display: grid; gap: 14px; align-content: start; }
+.trivia-main.host .trivia-q { font-size: 30px; }
+.trivia-q { font-size: 22px; margin: 0; }
+.trivia-detail { font-size: 17px; background: var(--panel); padding: 12px; border-radius: 6px; }
+.trivia-code { display: grid; gap: 6px; text-align: center; background: var(--panel); border-radius: 8px; padding: 20px; }
+.trivia-code b { font-size: 72px; letter-spacing: 14px; color: var(--accent); }
+.trivia-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 600px) { .trivia-opts { grid-template-columns: 1fr; } }
+.trivia-opt { padding: 18px 14px; font-size: 18px; text-align: left; background: var(--panel2); }
+.trivia-opt.picked { box-shadow: inset 0 0 0 3px var(--accent2); }
+.trivia-opt.right { background: #1f7a3d; color: #fff; }
+.trivia-opt.wrong { background: #8a1c1c; color: #fff; }
+.trivia-opt:disabled { cursor: default; opacity: 1; }
+.trivia-players { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.trivia-players li { display: flex; gap: 8px; }
+.trivia-players li span:first-child { flex: 1; }
+.trivia-players li.me { color: var(--accent); }
+.trivia-side { background: var(--panel); border-radius: 8px; padding: 12px 16px; align-self: start; display: grid; gap: 10px; }
+.trivia-wait { font-size: 18px; }
+/* Clips */
+#view.clips-view { padding: 0; max-width: none; }
+.clips-feed { height: calc(100vh - 64px); height: calc(100dvh - 64px); overflow-y: auto; scroll-snap-type: y mandatory; background: #000; }
+.clip { position: relative; height: 100%; scroll-snap-align: start; display: grid; place-items: center; overflow: hidden; }
+.clip video { width: 100%; height: 100%; object-fit: cover; }
+.clip-info { position: absolute; left: 0; right: 0; bottom: 0; padding: 60px 16px 18px; background: linear-gradient(transparent, rgba(0,0,0,.85)); color: #fff; display: grid; gap: 6px; justify-items: start; }
+.clip-kind { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--accent2); }
+.clip-sound { position: absolute; top: 12px; right: 12px; background: rgba(0,0,0,.5); }
+/* Trakt */
+.trakt-code { font-size: 32px; letter-spacing: 6px; font-weight: 700; color: var(--accent); }
+/* Protector de pantalla */
+.screensaver { position: fixed; inset: 0; z-index: 9999; background: #000; cursor: none; }
+.screensaver img { width: 100%; height: 100%; object-fit: cover; animation: ss-zoom 12s ease-in-out infinite alternate; }
+@keyframes ss-zoom { from { transform: scale(1); } to { transform: scale(1.08); } }
+.ss-cap { position: absolute; left: 40px; bottom: 40px; color: #fff; font-size: 26px; text-shadow: 0 2px 8px #000; max-width: 60vw; }
+.ss-cap div { font-size: 16px; opacity: .85; }
+.ss-clock { position: absolute; right: 40px; top: 30px; color: #fff; font-size: 34px; text-shadow: 0 2px 8px #000; }

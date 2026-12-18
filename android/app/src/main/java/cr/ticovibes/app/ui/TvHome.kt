@@ -180,10 +180,23 @@ fun TvHome(
         androidx.compose.animation.core.tween(if (hide) 900 else 200), label = "letras")
     val chrome = { chromeAnim }
     var swallowUp by remember { mutableStateOf(false) }
+    // Protector de pantalla: 5 minutos sin tocar el control aquí adentro salen fondos de películas y series.
+    // Cualquier botón lo quita (ese botón no hace nada más). Al volver de un video empieza a contar de nuevo.
+    var saver by remember { mutableStateOf(false) }
+    LaunchedEffect(lastKey) { saver = false; kotlinx.coroutines.delay(5 * 60_000L); saver = true }
+    @Suppress("DEPRECATION")
+    val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+            if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) lastKey = System.nanoTime()
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
 
     Box(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
         when (e.type) {
-            KeyEventType.KeyDown -> { val wake = hide || chromeAnim < 0.5f; lastKey = System.nanoTime(); if (wake) swallowUp = true; wake }
+            KeyEventType.KeyDown -> { val wake = hide || chromeAnim < 0.5f || saver; lastKey = System.nanoTime(); if (wake) swallowUp = true; wake }
             KeyEventType.KeyUp -> if (swallowUp) { swallowUp = false; true } else false
             else -> false
         }
@@ -244,6 +257,7 @@ fun TvHome(
                 Box(Modifier.then(toContent).tvFocusable(RoundedCornerShape(24.dp)) { tab = TvTab.Perfil }.padding(3.dp)) { Avatar(me, api, 36.dp) }
             }
         }
+        if (saver) TvScreensaver(api)
     }
 }
 
@@ -363,9 +377,12 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     // Aquí la lista solo se mueve si lo enfocado no cabe; las filas de tarjetas siguen como antes.
     CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides listSpec, LocalRowSpec provides leftSpec,
         LocalCardFocus provides { t: Title -> focused = t; inHero = false }) {
-    LazyColumn(Modifier.fillMaxSize().padding(top = listTop).clipToBounds(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
-        item { Hero({ inHero = true; scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null, chrome,
-            dots = heroes.size to heroIdx % heroes.size) }
+    // Inicio: filas en el orden del administrador (temporada, canales 24/7, escenas…). Server viejo: como antes.
+    val serverRows = if (which == null) rememberHomeRows(api, refreshTick) else null
+    val own = if (which == null) rememberOwnChannels(api, refreshTick) else emptyList()
+    val scenes = if (which == null) rememberSharedScenes(api, refreshTick) else emptyList()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val continuingRow: LazyListScope.() -> Unit = {
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
             items(continuing, key = { "c" + it.id }) { item ->
                 val t = titleOfItem(item.id) ?: return@items
@@ -381,6 +398,60 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
                 }
             }
         }
+    }
+    LazyColumn(Modifier.fillMaxSize().padding(top = listTop).clipToBounds(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
+        item { Hero({ inHero = true; scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null, chrome,
+            dots = heroes.size to heroIdx % heroes.size) }
+        val rows = serverRows
+        if (which == null && rows != null) {
+            val used = mutableSetOf("Mi lista", "Nuevo en TicoVibes")
+            rows.forEach { r ->
+                when (r.kind) {
+                    "continuar" -> continuingRow()
+                    "titulos" -> if (used.add(r.title)) {
+                        val list = r.ids.mapNotNull { byKey["m:$it"] ?: byKey["s:$it"] }
+                        if (list.isNotEmpty()) row(r.title) { items(list, key = { "h${r.key}" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
+                    }
+                    "canales" -> if (own.isNotEmpty() && used.add(r.title)) row(r.title) {
+                        items(own, key = { "own" + it.id }) { c ->
+                            val report = LocalCardFocus.current
+                            val t = c.now?.itemId?.let { titleOfItem(it) }
+                            Box(Modifier.onFocusChanged { f -> if (f.hasFocus && t != null) report?.invoke(t) }) {
+                                OwnChannelCard(c, api, 300.dp) { scope.launch { playOwnChannel(ctx, api, c.id) } }
+                            }
+                        }
+                    }
+                    "escenas" -> if (scenes.isNotEmpty() && used.add(r.title)) row(r.title) {
+                        items(scenes, key = { "e" + it.id }) { sc ->
+                            val report = LocalCardFocus.current
+                            val t = titleOfItem(sc.itemId)
+                            Box(Modifier.onFocusChanged { f -> if (f.hasFocus && t != null) report?.invoke(t) }) { SceneCard(sc, api, 300.dp) }
+                        }
+                    }
+                    "recomendadas" -> {
+                        if (recs.isNotEmpty()) recs.forEach { (title, list) ->
+                            if (used.add(title)) row(title) { items(list.take(20), key = { "r$title" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
+                        } else because?.let { (seen, like) ->
+                            row("Porque viste ${seen.name}") { items(like, key = { "b" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
+                        }
+                    }
+                    "recientes" -> row("Nuevo en TicoVibes") { items(newest, key = { "n" + it.key }) { NfCard(it, api, nav, tag = newTag(it)) } }
+                }
+            }
+            if (mine.isNotEmpty()) row("Mi lista") { items(mine, key = { "l" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
+            top10(topIds.filter { it.isShow }, "Top 10 series entre tus amigos", api, nav)
+            top10(topIds.filter { !it.isShow }, "Top 10 películas entre tus amigos", api, nav)
+            val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }.distinctBy { (n, t) -> n + t.key }
+            if (watching.isNotEmpty()) row("Lo que están viendo los demás") {
+                items(watching, key = { (n, t) -> "w$n${t.key}" }) { (n, t) -> NfCard(t, api, nav, tag = kindTag(t), sub = "Lo está viendo $n") }
+            }
+            genres.take(6).filter { it !in used }.forEach { gn ->
+                val list = all.filter { gn in it.genres }
+                if (list.size >= 2) row(gn) { items(list, key = { "g$gn" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
+            }
+            return@LazyColumn
+        }
+        continuingRow()
         if (mine.isNotEmpty()) row("Mi lista") { items(mine, key = { "l" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
         if (which != false) top10(topIds.filter { it.isShow }, "Top 10 series entre tus amigos", api, nav)
         if (which != true) top10(topIds.filter { !it.isShow }, "Top 10 películas entre tus amigos", api, nav)

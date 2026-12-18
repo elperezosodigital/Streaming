@@ -88,6 +88,9 @@ fun VideoSettings(api: Api, prefs: Prefs) {
             }
             Switch(p.soloDialogos, { save(p.copy(soloDialogos = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = CR.Blanco, checkedTrackColor = CR.Rojo))
         }
+        // Modo cine, realce de diálogos, pestaña Clips, mis escenas, Trakt y Letterboxd (VideoTvUi.kt).
+        VideoTvSettings(api, prefs, p) { save(it) }
+        Spacer(Modifier.height(8.dp))
         Text("Se guarda en tu perfil: vale igual en la web, el iPhone y la Fire TV.", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
     }
 }

@@ -64,6 +64,14 @@ const { Respaldo } = require('./respaldo');
 const { SaludDiscos } = require('./discos');
 const { Vigilante } = require('./vigilar');
 const { TvCodes } = require('./codigo-tele');
+const { Guia } = require('./guia');
+const { Canales, choices: canalChoices, progTitle } = require('./canales');
+const { Filas } = require('./filas');
+const { Escenas, clipsFeed } = require('./escenas');
+const { cinemaTrailers } = require('./cine');
+const { Trivia } = require('./trivia');
+const { Grabador } = require('./grabar');
+const { Trakt, letterboxdCsv } = require('./trakt');
 const zlib = require('zlib');
 
 // ---------- Configuración ----------
@@ -164,6 +172,20 @@ const charts = new Charts({ dataDir: config.dataDir, requests, listas, library, 
 const hls = new Hls(config);
 const radio = new Radio({ dataDir: config.dataDir });
 const tv = new Tv({ dataDir: config.dataDir });
+// Guía de programación (XMLTV) de la TV en vivo: «ahora» y «a continuación» (src/guia.js).
+const guia = new Guia({ dataDir: config.dataDir, tv });
+// Canales propios 24/7 que calculan qué toca según la hora (src/canales.js).
+const canales = new Canales({ dataDir: config.dataDir });
+// Filas de temporada y filas de Inicio que arma el administrador (src/filas.js).
+const filas = new Filas({ dataDir: config.dataDir });
+// Escenas guardadas y compartidas entre amigos (src/escenas.js).
+const escenas = new Escenas({ dataDir: config.dataDir, probe });
+// Trivia en la tele con los celulares como controles (src/trivia.js).
+const trivia = new Trivia();
+// Grabar TV en vivo (src/grabar.js).
+const grabador = new Grabador({ dataDir: config.dataDir, tv });
+// Trakt y Letterboxd (src/trakt.js).
+const trakt = new Trakt({ dataDir: config.dataDir });
 const personal = new Personal(config.dataDir);
 // Podcasts y audiolibros (con progreso y velocidad de cada usuario).
 const escuchar = new Escuchar({ dataDir: config.dataDir, personal });
@@ -714,7 +736,7 @@ async function handlePublic(req, res, url, publicMode = false) {
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
   if (p === '/tele' && req.method === 'GET') { res.writeHead(302, { Location: '/tele/' + url.search }); res.end(); return true; }
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/tv/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/')) {
+  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/tv/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/') && !p.startsWith('/escena/')) {
     serveStatic(p, res);
     return true;
   }
@@ -764,6 +786,9 @@ function needsAdmin(p, method) {
   if (p.startsWith('/api/tv') && method !== 'GET') return true;
   if (p === '/api/tv/admin' || p === '/api/tv/catalog') return true;
   if (p.startsWith('/api/optimize') && method !== 'GET') return true;
+  // Canales propios 24/7: todos los ven; solo el administrador los arma.
+  if (p.startsWith('/api/canales') && method !== 'GET') return true;
+  if (p === '/api/canales/opciones') return true;
   return false;
 }
 
@@ -1037,6 +1062,8 @@ function publicAllowed(req, p) {
   // TV en vivo: la lista y a dónde conectarse. Las apps abren la señal directo del canal (no pasa por
   // este servidor); la versión para la web (/tv/:id) sí es video del servidor: solo en casa/Tailscale.
   if (p === '/api/tv' || /^\/api\/tv\/[a-f0-9]{12}\/(logo|live)$/.test(p)) return m === 'GET';
+  // La guía de programación es solo texto (qué pasa en cada canal).
+  if (p === '/api/tv/guia' || p === '/api/tv/guia/grilla') return m === 'GET';
   // Lo de cada usuario: su música, sus emisoras y Explorar (que por internet solo trae música).
   // Su propia foto de perfil (cambiarla o quitarla); la de otros, solo el admin y desde casa.
   if (p === '/api/me/avatar') return m === 'PUT' || m === 'POST' || m === 'DELETE';
@@ -1075,7 +1102,7 @@ function publicAllowed(req, p) {
     return !!item && item.kind === 'audio' && (kar[1] ? (m === 'GET' || m === 'POST') : (m === 'GET' || m === 'HEAD'));
   }
   if (p.startsWith('/api/') || p.startsWith('/hls/') || p.startsWith('/stream/') || p.startsWith('/art/') || p.startsWith('/radio/') || p.startsWith('/karaoke/')) return false;
-  if (p.startsWith('/download/') || p.startsWith('/app/') || p.startsWith('/trickplay/') || p.startsWith('/trailer/') || p.startsWith('/tv/')) return false; // video: solo en casa/Tailscale
+  if (p.startsWith('/download/') || p.startsWith('/app/') || p.startsWith('/trickplay/') || p.startsWith('/trailer/') || p.startsWith('/tv/') || p.startsWith('/escena/')) return false; // video: solo en casa/Tailscale
   return m === 'GET'; // la página web y sus archivos
 }
 
@@ -1137,6 +1164,8 @@ async function handle(req, res, { publicMode = false } = {}) {
     // La TV en vivo no trae clasificación por edad: los perfiles infantiles no la ven.
     if (p === '/api/tv' && req.method === 'GET') return sendJSON(res, 200, { channels: [] });
     if (p.startsWith('/api/tv/') || p.startsWith('/tv/')) return sendJSON(res, 404, { error: 'No existe' });
+    // Grabar TV tampoco (es TV en vivo).
+    if (p.startsWith('/api/grabaciones')) return sendJSON(res, 404, { error: 'No existe' });
   }
 
   // ----- Reproducciones: quién ve qué, límites por persona y «Detener» del administrador -----
@@ -1154,9 +1183,10 @@ async function handle(req, res, { publicMode = false } = {}) {
     const quality = liviana ? '1080' : capQuality(askedQ, cap && askedQ !== 'original' ? cap : '');
     if (!isHls && quality !== askedQ) url.searchParams.set('q', quality);
     req.tvQuality = quality;
-    const converts = isHls || quality !== 'original' || (it.needsTranscode && !url.searchParams.get('direct')) || Number(url.searchParams.get('a')) > 0;
+    const voz = it.kind === 'video' && url.searchParams.get('voz') === '1';
+    const converts = isHls || quality !== 'original' || (it.needsTranscode && !url.searchParams.get('direct')) || Number(url.searchParams.get('a')) > 0 || voz;
     const reason = !converts || liviana ? '' : quality !== 'original' ? `calidad ${quality}p${quality !== askedQ ? ' (tope fuera de casa)' : ''}`
-      : Number(url.searchParams.get('a')) > 0 ? 'otro idioma de audio' : 'el formato no se reproduce directo';
+      : Number(url.searchParams.get('a')) > 0 ? 'otro idioma de audio' : voz ? 'realce de diálogos' : 'el formato no se reproduce directo';
     const sess = users.sessions.get(tokenOf(req, url) || '') || {};
     const ok = control.touch({ user, item: it, title: itemLabel(it), mode: liviana ? 'versión liviana' : converts ? 'convertido' : 'directo',
       quality, reason, remote, device: sess.device || deviceName(req), res });
@@ -2361,7 +2391,11 @@ async function handle(req, res, { publicMode = false } = {}) {
     try { return sendJSON(res, 200, { stations: await radio.byCountry(m[1]) }); } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
   }
   // ---------- TV en vivo ----------
-  if (p === '/api/tv' && req.method === 'GET') return sendJSON(res, 200, { channels: tv.publicList() });
+  if (p === '/api/tv' && req.method === 'GET') {
+    // Con guía: cada canal trae lo que pasa ahora y lo que sigue. Sin guía, la lista queda como siempre.
+    return sendJSON(res, 200, { channels: tv.publicList().map((c) => ({ ...c, ...(guia.nowNext(c.id) || {}) })), guide: guia.programs.size > 0 });
+  }
+  if (await videoBRoutes(req, res, url, p, user, kidAge, publicMode)) return;
   if (p === '/api/tv/admin' && req.method === 'GET') return sendJSON(res, 200, { channels: tv.adminList() });
   if (p === '/api/tv/catalog' && req.method === 'GET') return sendJSON(res, 200, { channels: tv.catalog() });
   if (p === '/api/tv' && req.method === 'POST') {
@@ -2433,6 +2467,7 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (m && req.method === 'POST') {
     if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
     const body = await readBody(req);
+    const before = meta.progressFor(user.id)[m[1]];
     // Las versiones de un título (4K, 1080p, doblada) comparten un solo progreso.
     const ids = library.versionsOf(m[1]).map((i) => i.id);
     if (body.reset) meta.resetProgress(user.id, ids);
@@ -2448,6 +2483,12 @@ async function handle(req, res, { publicMode = false } = {}) {
         casa.progress({ user, item: it, label: itemLabel(it), device: sess ? sess.device : '', remote: sess ? sess.remote : remote,
           show: it.showId ? library.shows.get(it.showId) : null }, Number(body.t) || 0, Number(body.duration) || 0, paused);
       } catch (err) { console.error('[casa]', err.message); }
+    }
+    // Terminó de ver una película o un episodio: se marca en Trakt (si la persona conectó su cuenta).
+    const after = meta.progressFor(user.id)[m[1]];
+    const it = library.items.get(m[1]);
+    if (it && it.kind === 'video' && after && after.finished && !(before && before.finished)) {
+      Promise.resolve(trakt.watched(user.id, it, it.showId ? library.shows.get(it.showId) : null)).catch(() => {});
     }
     return sendJSON(res, 200, { ok: true });
   }
@@ -2481,6 +2522,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
     const quality = req.tvQuality || (QUALITIES[m[2]] ? m[2] : '1080'); // ya con el tope de fuera de casa
     const audioTrack = Math.max(0, Math.floor(Number(url.searchParams.get('a')) || 0)); // idioma del audio
+    const voz = item.kind === 'video' && url.searchParams.get('voz') === '1'; // realce de diálogos y volumen parejo
     if (m[3] === 'index.m3u8') {
       const duration = await hls.duration(item);
       if (!duration) return sendJSON(res, 500, { error: 'No se pudo leer la duración' });
@@ -2489,13 +2531,14 @@ async function handle(req, res, { publicMode = false } = {}) {
       const qs = new URLSearchParams();
       if (token) qs.set('token', token);
       if (audioTrack > 0) qs.set('a', String(audioTrack));
+      if (voz) qs.set('voz', '1');
       const query = qs.toString() ? `?${qs}` : '';
       if (item.kind === 'video') { trickplay.request(item); embeddedSubs.request(item); }
       // CORS: el Chromecast pide la lista y los trozos desde su propia página (llevan el token).
       res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
       return res.end(playlist(duration, query));
     }
-    const file = await hls.segment(item, quality, Number(m[4]), audioTrack);
+    const file = await hls.segment(item, quality, Number(m[4]), audioTrack, voz);
     if (!file) return sendJSON(res, 503, { error: 'No se pudo convertir este trozo' });
     return serveFile(file, req, res, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
   }
@@ -2533,13 +2576,241 @@ function withFamilyRatings(all, user) {
   if (!votes.size) return all;
   const add = (x) => { const c = votes.get(x.id); return c ? { ...x, familia: { pct: Math.round((c[0] / c[1]) * 100), n: c[1] } } : x; };
   return { ...all, items: all.items.map((it) => (it.kind === 'video' ? add(it) : it)), shows: all.shows.map(add) };
+// ---------- Video y TV en vivo (ideas 8 a 19) ----------
+// Guía de programación, canales propios 24/7, filas de Inicio, escenas, clips, modo cine, trivia, grabaciones,
+// Trakt/Letterboxd y fondos para el protector de pantalla. Devuelve true si atendió el pedido.
+const wantsJson = (res, status, body) => (sendJSON(res, status, body), true);
+const sendErr = (res, e) => wantsJson(res, e.status || 400, { error: e.message });
+// Cómo se llama un título en las escenas y clips.
+function titleLabel(id) {
+  const it = library.items.get(id);
+  if (!it) return null;
+  if (it.showId) return { title: it.showName || 'Serie', sub: `T${it.season} E${it.episode}${it.title ? ` · ${it.title}` : ''}` };
+  return { title: it.title, sub: it.year ? String(it.year) : null };
+}
+escenas.itemOf = (id) => { const it = library.items.get(id); if (!it) return null; const file = existingPath(it.file); return file ? { ...it, file } : null; };
+// Cuando termina una grabación: la carpeta entra como biblioteca «Grabaciones de TV» (si no estaba) y se escanea.
+grabador.onDone = () => {
+  const dir = path.resolve(grabador.folder());
+  const list = libStore.get('list');
+  let lib = list.find((l) => l.paths.some((x) => path.resolve(x) === dir));
+  if (!lib) {
+    lib = { id: crypto.randomBytes(6).toString('hex'), name: 'Grabaciones de TV', type: 'movies', paths: [dir] };
+    saveLibraries([...list, lib]);
+  }
+  library.scan(lib.id).catch((e) => console.error('[grabar]', e.message));
+};
+
+async function videoBRoutes(req, res, url, p, user, kidAge, publicMode) {
+  const method = req.method;
+  const showOf = (id) => library.shows.get(id);
+  const canSee = (it) => !!it && (!kidAge || ninos.allowedItem(it, showOf, kidAge));
+  const mine = () => {
+    const all = { items: [...library.items.values()], shows: [...library.shows.values()] };
+    return kidAge ? ninos.filterLibrary(all, kidAge) : all;
+  };
+  let m;
+
+  // ----- Guía de programación (XMLTV) -----
+  if (p === '/api/tv/guia' && method === 'GET') {
+    return wantsJson(res, 200, { channels: guia.nowAll(tv.list().map((c) => c.id)), configured: guia.configured() });
+  }
+  if (p === '/api/tv/guia/grilla' && method === 'GET') {
+    const hours = Number(url.searchParams.get('horas')) || 6;
+    const grid = guia.grid(tv.list().map((c) => c.id), hours);
+    // Los canales propios 24/7 también salen en la grilla (su horario se calcula).
+    if (!publicMode) {
+      grid.propios = canales.list().map((c) => {
+        const items = canales.itemsOf(c, library).filter(canSee);
+        const sched = canales.schedule(c, items, 40, grid.from).filter((x) => x.startsAt < grid.to);
+        return { id: c.id, name: c.name, programs: sched.map((x) => ({ title: progTitle(x.item), itemId: x.item.id, start: x.startsAt, stop: x.endsAt })) };
+      }).filter((c) => c.programs.length);
+    }
+    return wantsJson(res, 200, grid);
+  }
+  if (p === '/api/admin/guia' && method === 'GET') return wantsJson(res, 200, guia.adminView());
+  if (p === '/api/admin/guia' && method === 'PUT') {
+    try { const out = guia.saveSettings(await readBody(req)); if (guia.configured()) guia.refresh().catch(() => {}); return wantsJson(res, 200, out); } catch (e) { return sendErr(res, e); }
+  }
+  if (p === '/api/admin/guia/actualizar' && method === 'POST') {
+    if (!guia.configured()) return wantsJson(res, 409, { error: 'Primero ponga la dirección de la guía (XMLTV)' });
+    await guia.refresh();
+    return wantsJson(res, 200, guia.adminView());
+  }
+
+  // ----- Canales propios 24/7 -----
+  if (p === '/api/canales' && method === 'GET') {
+    const list = canales.list().map((c) => {
+      const all = canales.itemsOf(c, library);
+      const items = all.filter(canSee);
+      // Un perfil infantil solo ve los canales donde todo le toca.
+      return items.length && items.length === all.length ? (user.admin ? canales.admin(c, items) : canales.view(c, items)) : null;
+    }).filter(Boolean);
+    return wantsJson(res, 200, { channels: list });
+  }
+  if (p === '/api/canales' && method === 'POST') {
+    try { const c = canales.add(await readBody(req)); return wantsJson(res, 201, canales.admin(c, canales.itemsOf(c, library))); } catch (e) { return sendErr(res, e); }
+  }
+  if (p === '/api/canales/opciones' && method === 'GET') return wantsJson(res, 200, canalChoices(library));
+  m = /^\/api\/canales\/([a-f0-9]{12})(\/ahora)?$/.exec(p);
+  if (m) {
+    const c = canales.get(m[1]);
+    if (!c) return wantsJson(res, 404, { error: 'No existe ese canal' });
+    if (m[2] && method === 'GET') {
+      const items = canales.itemsOf(c, library).filter(canSee);
+      const sched = canales.schedule(c, items, 3);
+      if (!sched.length) return wantsJson(res, 404, { error: 'Este canal no tiene nada que pasar' });
+      const cur = sched[0];
+      const it = cur.item;
+      return wantsJson(res, 200, { channel: { id: c.id, name: c.name }, itemId: it.id, title: progTitle(it), offset: cur.offset,
+        startsAt: cur.startsAt, endsAt: cur.endsAt, serverTime: Date.now(), item: publicItem(it),
+        next: sched.slice(1).map((x) => ({ itemId: x.item.id, title: progTitle(x.item), start: x.startsAt, stop: x.endsAt })) });
+    }
+    if (!m[2] && method === 'PUT') { try { const u = canales.update(c.id, await readBody(req)); return wantsJson(res, 200, canales.admin(u, canales.itemsOf(u, library))); } catch (e) { return sendErr(res, e); } }
+    if (!m[2] && method === 'DELETE') { try { canales.remove(c.id); return wantsJson(res, 200, { ok: true }); } catch (e) { return sendErr(res, e); } }
+  }
+
+  // ----- Filas de Inicio (temporada y las que arma el administrador) -----
+  if (p === '/api/inicio' && method === 'GET') {
+    const lib = mine();
+    const at = user.admin && url.searchParams.get('fecha') ? Date.parse(`${url.searchParams.get('fecha')}T12:00:00-06:00`) || Date.now() : Date.now();
+    return wantsJson(res, 200, { rows: filas.home(lib, at) });
+  }
+  if (p === '/api/admin/inicio' && method === 'GET') return wantsJson(res, 200, filas.adminView(mine()));
+  if (p === '/api/admin/inicio' && method === 'PUT') {
+    try { filas.save(await readBody(req)); return wantsJson(res, 200, filas.adminView(mine())); } catch (e) { return sendErr(res, e); }
+  }
+
+  // ----- Escenas compartidas (solo en casa o por Tailscale) -----
+  const isFriend = (id) => amigos.areFriends(user.id, id);
+  const sceneCtx = { areFriends: (a, b) => amigos.areFriends(a, b), label: titleLabel,
+    name: (id) => { const u = users.get(id); return u ? u.name : 'Alguien'; }, visible: (id) => canSee(library.items.get(id)) };
+  if (p === '/api/escenas' && method === 'GET') return wantsJson(res, 200, escenas.forUser(user.id, sceneCtx));
+  if (p === '/api/escenas' && method === 'POST') {
+    const body = await readBody(req);
+    const it = library.items.get(body.itemId);
+    if (!canSee(it)) return wantsJson(res, 404, { error: 'No existe' });
+    try {
+      const sc = escenas.create({ userId: user.id, item: it, start: body.start, end: body.end, note: body.note, to: body.to, isFriend });
+      return wantsJson(res, 201, escenas.view(sc, { ...sceneCtx, me: user.id }));
+    } catch (e) { return sendErr(res, e); }
+  }
+  m = /^\/api\/escenas\/([a-f0-9]{12})$/.exec(p);
+  if (m && method === 'PUT') {
+    try { const sc = escenas.share(user.id, m[1], (await readBody(req)).to, isFriend); return wantsJson(res, 200, escenas.view(sc, { ...sceneCtx, me: user.id })); } catch (e) { return sendErr(res, e); }
+  }
+  if (m && method === 'DELETE') { try { escenas.remove(user.id, m[1], user.admin); return wantsJson(res, 200, { ok: true }); } catch (e) { return sendErr(res, e); } }
+  m = /^\/escena\/([a-f0-9]{12})\.mp4$/.exec(p);
+  if (m && (method === 'GET' || method === 'HEAD')) {
+    const sc = escenas.get(m[1]);
+    if (!sc || sc.status !== 'lista' || !escenas.canSee(sc, user.id, sceneCtx.areFriends) || !canSee(library.items.get(sc.itemId))) return wantsJson(res, 404, { error: 'No existe' });
+    let st;
+    try { st = fs.statSync(escenas.file(sc)); } catch { return wantsJson(res, 404, { error: 'No existe' }); }
+    streamFile({ file: escenas.file(sc), size: st.size, mime: 'video/mp4' }, req, res);
+    return true;
+  }
+
+  // ----- Feed vertical de clips (pestaña opcional del celular) -----
+  if (p === '/api/clips' && method === 'GET') {
+    const { shared, mine: own } = escenas.forUser(user.id, sceneCtx);
+    const lib = mine();
+    const trailers = lib.items.filter((i) => i.kind === 'video' && i.category === 'movie' && i.trailerFile);
+    return wantsJson(res, 200, { clips: clipsFeed({ scenes: [...shared, ...own.filter((x) => x.url)], trailers }) });
+  }
+
+  // ----- Modo cine: tráilers antes de la película -----
+  m = /^\/api\/cine\/([a-f0-9]{16})$/.exec(p);
+  if (m && method === 'GET') {
+    const it = library.items.get(m[1]);
+    if (!canSee(it)) return wantsJson(res, 404, { error: 'No existe' });
+    const prefs = users.private(user).video || {};
+    const count = Number(url.searchParams.get('n')) || prefs.cinemaCount || 2;
+    return wantsJson(res, 200, { on: !!prefs.cinema, trailers: cinemaTrailers({ movie: it, movies: mine().items, progress: meta.progressFor(user.id), count }) });
+  }
+
+  // ----- Trivia -----
+  if (p === '/api/trivia' && method === 'POST') {
+    const body = await readBody(req);
+    const lib = mine();
+    const titles = [...lib.items.filter((i) => i.kind === 'video' && i.category === 'movie'), ...lib.shows.map((s) => ({ ...s, title: s.name }))];
+    try { return wantsJson(res, 201, trivia.create(user, titles, { count: body.count })); } catch (e) { return sendErr(res, e); }
+  }
+  m = /^\/api\/trivia\/(\d{4})(?:\/(unirse|salir|responder|empezar|siguiente|otra))?$/.exec(p);
+  if (m) {
+    try {
+      if (!m[2] && method === 'GET') return wantsJson(res, 200, trivia.view(trivia.get(m[1]), user.id));
+      if (m[2] === 'unirse' && method === 'POST') return wantsJson(res, 200, trivia.join(user, m[1]));
+      if (m[2] === 'salir' && method === 'POST') { trivia.leave(user, m[1]); return wantsJson(res, 200, { ok: true }); }
+      if (m[2] === 'responder' && method === 'POST') return wantsJson(res, 200, trivia.answer(user, m[1], await readBody(req)));
+      if (['empezar', 'siguiente', 'otra'].includes(m[2]) && method === 'POST') return wantsJson(res, 200, trivia.control(user, m[1], m[2]));
+    } catch (e) { return sendErr(res, e); }
+  }
+
+  // ----- Grabar TV en vivo -----
+  if (p === '/api/grabaciones' && method === 'GET') {
+    return wantsJson(res, 200, { recordings: grabador.forUser(user), channels: tv.publicList().filter((c) => c.grabable).map((c) => ({ id: c.id, name: c.name })),
+      ffmpeg: ffmpegAvailable });
+  }
+  if (p === '/api/grabaciones' && method === 'POST') {
+    if (!ffmpegAvailable) return wantsJson(res, 503, { error: 'Hace falta ffmpeg en el server para grabar' });
+    try { return wantsJson(res, 201, grabador.view(grabador.schedule(user, await readBody(req)))); } catch (e) { return sendErr(res, e); }
+  }
+  m = /^\/api\/grabaciones\/([a-f0-9]{12})$/.exec(p);
+  if (m && method === 'DELETE') { try { const r = grabador.cancel(user, m[1]); return wantsJson(res, 200, r ? grabador.view(r) : { ok: true }); } catch (e) { return sendErr(res, e); } }
+  if (p === '/api/admin/grabaciones' && method === 'GET') return wantsJson(res, 200, { folder: grabador.folder() });
+  if (p === '/api/admin/grabaciones' && method === 'PUT') { try { return wantsJson(res, 200, { folder: grabador.setFolder((await readBody(req)).folder) }); } catch (e) { return sendErr(res, e); } }
+
+  // ----- Trakt y Letterboxd -----
+  if (p === '/api/me/trakt' && method === 'GET') {
+    const st = trakt.status(user.id);
+    if (st.pending) { try { return wantsJson(res, 200, await trakt.poll(user.id)); } catch { /* sin internet */ } }
+    return wantsJson(res, 200, st);
+  }
+  if (p === '/api/me/trakt' && method === 'POST') { try { return wantsJson(res, 200, await trakt.connect(user.id)); } catch (e) { return sendErr(res, e); } }
+  if (p === '/api/me/trakt' && method === 'DELETE') { trakt.disconnect(user.id); return wantsJson(res, 200, trakt.status(user.id)); }
+  if (p === '/api/me/trakt/sincronizar' && method === 'POST') {
+    const done = Object.entries(meta.progressFor(user.id)).filter(([, v]) => v.finished)
+      .map(([id, v]) => ({ item: library.items.get(id), at: v.updatedAt })).filter((e) => e.item && e.item.kind === 'video')
+      .map((e) => ({ ...e, show: e.item.showId ? library.shows.get(e.item.showId) : null }));
+    try { return wantsJson(res, 200, await trakt.syncAll(user.id, done)); } catch (e) { return sendErr(res, e); }
+  }
+  if (p === '/api/me/letterboxd.csv' && method === 'GET') {
+    const ratings = personal.ratings(user.id);
+    const rows = Object.entries(meta.progressFor(user.id)).filter(([, v]) => v.finished)
+      .map(([id, v]) => ({ item: library.items.get(id), at: v.updatedAt || Date.now(), rating: ratings[id] }))
+      .filter((e) => e.item && e.item.category === 'movie').sort((a, b) => a.at - b.at);
+    const csv = letterboxdCsv(rows);
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="ticovibes-letterboxd.csv"', 'Cache-Control': 'no-store' });
+    res.end(csv);
+    return true;
+  }
+  if (p === '/api/admin/trakt' && method === 'GET') return wantsJson(res, 200, trakt.adminSettings());
+  if (p === '/api/admin/trakt' && method === 'PUT') return wantsJson(res, 200, trakt.saveSettings(await readBody(req)));
+
+  // ----- Fondos para el protector de pantalla (Fire TV y web) -----
+  if (p === '/api/fondos' && method === 'GET') {
+    const lib = mine();
+    const pick = [...lib.items.filter((i) => i.kind === 'video' && i.category === 'movie' && i.backdropFile), ...lib.shows.filter((s) => s.backdropFile)];
+    for (let i = pick.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pick[i], pick[j]] = [pick[j], pick[i]]; }
+    return wantsJson(res, 200, { fondos: pick.slice(0, 40).map((t) => ({ id: t.id, title: t.title || t.name, year: t.year || null,
+      tagline: t.tagline || null, image: `/art/${t.id}?type=backdrop`, kind: t.category === 'movie' ? 'movie' : 'show' })) });
+  }
+  return false;
+}
+// Lo mismo que /api/library dice de un video (sin rutas del disco).
+function publicItem(it) {
+  const out = {};
+  for (const [k, v] of Object.entries(it)) if (!['file', 'dir', 'imageFile', 'subFiles', 'trailerFile', 'backdropFile', 'tmdbRecs', 'onlineImage'].includes(k)) out[k] = v;
+  return out;
 }
 
 async function streamItem(item, req, res, url) {
   // ?q=1080|720|480 pide una versión más liviana, convertida al vuelo.
   // ?direct=1 manda el archivo original con Range aunque sea mkv/avi (apps con reproductor
   // propio, como ExoPlayer en Android/Fire TV, lo leen sin convertir).
-  if (url.searchParams.get('direct')) return streamFile(item, req, res);
+  // ?voz=1: realce de diálogos y volumen parejo (hay que rearmar el audio; el video se copia si se puede).
+  const voz = item.kind === 'video' && url.searchParams.get('voz') === '1';
+  if (url.searchParams.get('direct') && !voz) return streamFile(item, req, res);
   // ?stereo=1 (solo música): copia AAC estéreo para navegadores que no reproducen Dolby Atmos/E-AC-3/TrueHD.
   // Las apps y Safari piden el archivo normal, que va tal cual (con su Atmos intacto).
   if (url.searchParams.get('stereo') && item.kind === 'audio') {
@@ -2568,7 +2839,7 @@ async function streamItem(item, req, res, url) {
     return streamFile({ file: out, size: fs.statSync(out).size, mime: 'audio/mp4' }, req, res);
   }
   // ?v=liviana usa la versión 1080p preparada por adelantado (MP4 normal, se adelanta sin convertir).
-  if (url.searchParams.get('v') === 'liviana') {
+  if (url.searchParams.get('v') === 'liviana' && !voz) {
     const file = optimizer.ready(item.id);
     if (!file) return sendJSON(res, 404, { error: 'La versión liviana no está lista' });
     return streamFile({ file, size: fs.statSync(file).size, mime: 'video/mp4' }, req, res);
@@ -2578,11 +2849,11 @@ async function streamItem(item, req, res, url) {
   // ?a=N: otra pista de audio (otro idioma). El archivo trae la primera, así que hay que armar el video.
   const audioTrack = item.kind === 'video' ? Math.max(0, Math.floor(Number(url.searchParams.get('a')) || 0)) : 0;
   if (item.kind === 'video' && !url.searchParams.get('t')) { trickplay.request(item); embeddedSubs.request(item); }
-  if (item.needsTranscode || quality !== 'original' || audioTrack > 0) {
+  if (item.needsTranscode || quality !== 'original' || audioTrack > 0 || voz) {
     if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
     const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
     if (item.kind === 'video') { activity.transcoding++; res.on('close', () => { activity.transcoding--; }); }
-    return streamTranscoded(item, t, req, res, quality, audioTrack);
+    return streamTranscoded(item, t, req, res, quality, audioTrack, voz);
   }
   return streamFile(item, req, res);
 }
@@ -2717,6 +2988,11 @@ async function main() {
   revision.start(() => library); // revisión de archivos dañados, de madrugada
   // Cierra solas las reproducciones que ya terminaron (para la señal «terminar» de la casa y el historial).
   setInterval(() => control.purge(), 30000).unref();
+  guia.start(); // guía de la TV en vivo (si el admin puso una fuente XMLTV): cada 6 horas
+  trakt.resume(); // códigos de Trakt que estaban esperando aprobación
+  escenas.enabled = ffmpegAvailable;
+  escenas.next();
+  if (ffmpegAvailable && config.tv) grabador.start(); // grabaciones de TV programadas
 
   http.createServer((req, res) => {
     handle(req, res).catch((err) => {
@@ -2765,6 +3041,7 @@ function shutdown() {
   marcas.store.saveNow();
   trickplay.store.saveNow();
   embeddedSubs.store.saveNow();
+  grabador.stop();
   process.exit(0);
 }
 process.on('SIGINT', shutdown);

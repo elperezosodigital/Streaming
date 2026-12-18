@@ -278,13 +278,32 @@ function qsvInputArgs() {
 
 // Arma los argumentos de ffmpeg. quality: "original" o una clave de QUALITIES.
 // audioTrack: qué pista de audio (0 = la primera); sirve para elegir el idioma.
-function buildArgs(file, info, startSeconds, quality, audioTrack = 0) {
+// Realce de diálogos y volumen parejo (opción del reproductor, ?voz=1): sube la voz y empareja el volumen
+// para que no haya que subirle en las conversaciones y bajarle en las explosiones.
+//  - 5.1 o más: la voz va casi siempre sola en el canal del centro (c2): se baja a estéreo dándole más peso.
+//  - estéreo: dialoguenhance saca el centro de la mezcla y lo realza.
+//  - después dynaudnorm empareja el volumen poco a poco (sirve en vivo, sin leer el archivo entero como loudnorm)
+//    y alimiter evita que algo reviente.
+function voiceFilter(channels) {
+  const ch = Number(channels) || 2;
+  const first = ch >= 6 ? 'pan=stereo|c0=0.6*c0+1.5*c2+0.45*c4|c1=0.6*c1+1.5*c2+0.45*c5'
+    : ch === 2 ? 'dialoguenhance=original=0.8:enhance=2:voice=14,aformat=channel_layouts=stereo'
+      : 'aformat=channel_layouts=stereo';
+  return `${first},dynaudnorm=f=300:g=15:p=0.9:m=8,alimiter=limit=0.95`;
+}
+function voiceChannels(info, audioTrack = 0) {
+  const a = audioIndex(info, audioTrack);
+  const t = info && Array.isArray(info.audioTracks) ? info.audioTracks[a] : null;
+  return (t && t.channels) || (info && info.channels) || 2;
+}
+
+function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = false) {
   const q = QUALITIES[quality] || null;
   const needsScale = q && info.width && info.width > q.width;
   const copyVideo = info.video === 'h264' && !needsScale && !(q && info.hdr);
   const a = audioIndex(info, audioTrack);
   const codec = a ? info.audioTracks[a].codec : info.audio;
-  const copyAudio = codec === 'aac' || codec === 'mp3';
+  const copyAudio = !voz && (codec === 'aac' || codec === 'mp3');
 
   const qsv = !copyVideo && canQsv(info);
   const args = ['-hide_banner', '-loglevel', 'error'];
@@ -315,6 +334,7 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0) {
     const kbps = q ? q.bitrate : (info.width >= 3000 ? 20000 : info.width >= 1600 ? 8000 : 4000);
     args.push('-vf', filters.join(','), ...encoderArgs(kbps), '-g', '48');
   }
+  if (voz) args.push('-af', voiceFilter(voiceChannels(info, audioTrack)));
   args.push(...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2']));
   args.push('-sn', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
   return args;
@@ -328,9 +348,9 @@ function audioIndex(info, n) {
   return info && Array.isArray(info.audioTracks) && i > 0 && i < info.audioTracks.length ? i : 0;
 }
 
-async function streamTranscoded(item, startSeconds, req, res, quality = 'original', audioTrack = 0) {
+async function streamTranscoded(item, startSeconds, req, res, quality = 'original', audioTrack = 0, voz = false) {
   const info = (await probe(item.file)) || {};
-  const args = buildArgs(item.file, info, startSeconds, quality, audioTrack);
+  const args = buildArgs(item.file, info, startSeconds, quality, audioTrack, voz);
   const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
   ff.stdout.pipe(res);
@@ -374,4 +394,4 @@ function streamLiveMp3(file, req, res, startSeconds = 0) {
   req.on('close', () => { try { ff.kill('SIGKILL'); } catch {} });
 }
 
-module.exports = { audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, caps, QUALITIES };
+module.exports = { audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };

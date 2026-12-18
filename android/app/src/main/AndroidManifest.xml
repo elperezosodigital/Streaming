@@ -18,6 +18,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Fire TV / Android TV: «Continuar viendo» en la pantalla principal (fila Watch Next) -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
 
     <!-- Funciona en celulares, tablets y TV (Fire TV / Android TV) -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -74,6 +76,45 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false"
             android:theme="@style/Theme.TicoVibes.Player" />
+
+        <!-- Modo cine: tráilers de la biblioteca antes de la película -->
+        <activity
+            android:name=".CineActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@style/Theme.TicoVibes.Player" />
+
+        <!-- Ver varios canales en vivo a la vez (2 o 4) -->
+        <activity
+            android:name=".MultiTvActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@style/Theme.TicoVibes.Player" />
+
+        <!-- «Continuar viendo» del Fire TV: ticovibes://ver/<id> abre la película o el episodio -->
+        <activity
+            android:name=".DeepLinkActivity"
+            android:exported="true"
+            android:theme="@style/Theme.TicoVibes.Player">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ticovibes" android:host="ver" />
+            </intent-filter>
+        </activity>
+
+        <!-- Protector de pantalla con fondos de las películas y series -->
+        <service
+            android:name=".Protector"
+            android:exported="true"
+            android:label="TicoVibes: películas y series"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
 
         <!-- Para abrir el APK de una actualización con el instalador de Android -->
         <provider

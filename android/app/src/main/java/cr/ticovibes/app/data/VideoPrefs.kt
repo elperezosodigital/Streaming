@@ -17,10 +17,18 @@ data class VideoPrefs(
     val autoSkipIntro: Boolean = false,
     /** Subtítulos sin descripciones de sonidos ([música], (risas), ♪…): los limpia el servidor. */
     val soloDialogos: Boolean = false,
+    /** Modo cine: tráilers de otras películas de la biblioteca antes de la película (1 a 3). */
+    val cinema: Boolean = false,
+    val cinemaCount: Int = 2,
+    /** Realce de diálogos y volumen parejo (el server rearma el audio con ffmpeg). */
+    val dialogBoost: Boolean = false,
+    /** Pestaña «Clips» del celular (apagada si no la enciende). */
+    val clipsFeed: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().put("audioLang", audioLang).put("subLang", subLang).put("subSize", subSize)
         .put("subColor", subColor).put("subBg", subBg).put("autoNext", autoNext).put("autoSkipIntro", autoSkipIntro)
         .put("soloDialogos", soloDialogos)
+        .put("cinema", cinema).put("cinemaCount", cinemaCount).put("dialogBoost", dialogBoost).put("clipsFeed", clipsFeed)
 
     /** Tamaño de la letra respecto del normal. */
     val sizeScale get() = when (subSize) { "s" -> 0.8f; "l" -> 1.3f; "xl" -> 1.6f; else -> 1f }
@@ -35,6 +43,8 @@ data class VideoPrefs(
                 o.optString("subColor", d.subColor), o.optString("subBg", d.subBg),
                 o.optBoolean("autoNext", d.autoNext), o.optBoolean("autoSkipIntro", d.autoSkipIntro),
                 o.optBoolean("soloDialogos", d.soloDialogos),
+                o.optBoolean("cinema", d.cinema), o.optInt("cinemaCount", d.cinemaCount).coerceIn(1, 3),
+                o.optBoolean("dialogBoost", d.dialogBoost), o.optBoolean("clipsFeed", d.clipsFeed),
             )
         }
     }

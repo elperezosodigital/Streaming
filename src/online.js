@@ -172,7 +172,8 @@ class Online {
     // x: 6 = si TMDB no tiene tráiler latino, se busca en YouTube «<título> tráiler español latino».
     // x: 5 = tráiler en español latino antes que el de España (pedido de Hernan, 2026-12-15).
     // x: 4 = si falta, el lema sale de otra variante del idioma o del inglés traducido (2026-12-15).
-    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 6)) return false;
+    // x: 7 = también palabras clave (filas de temporada: Navidad, Halloween…) y la saga (canales 24/7), 2026-12-18.
+    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 7)) return false;
     return true;
   }
 
@@ -193,10 +194,12 @@ class Online {
     if (!found.length && item.year) found = (await this.tmdb('/search/movie', { query })).results || [];
     const hit = found[0];
     if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
-    const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations,translations',
+    const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations,translations,keywords',
       include_video_language: 'es,en,null' }).catch(() => hit);
     this.store.set(key, {
-      x: 6,
+      x: 7,
+      keywords: keywordsOf(details),
+      collection: details.belongs_to_collection && details.belongs_to_collection.name ? clipName(details.belongs_to_collection.name) : null,
       tagline: await this.taglineOf(details), // si no hay en ningún idioma, no se muestra
       ...extras(details, 'movie'),
       trailer: await this.trailerFor(details, details.title || hit.title, details.original_title, details.release_date),
@@ -284,7 +287,7 @@ class Online {
       if (!found.length && show.year) found = (await this.tmdb('/search/tv', { query })).results || [];
       const hit = found[0];
       if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
-      const details = await this.tmdb(`/tv/${hit.id}`, { append_to_response: 'content_ratings,videos,aggregate_credits,recommendations,translations',
+      const details = await this.tmdb(`/tv/${hit.id}`, { append_to_response: 'content_ratings,videos,aggregate_credits,recommendations,translations,keywords',
         include_video_language: 'es,en,null' }).catch(() => hit);
       const seasons = {};
       for (const s of details.seasons || []) {
@@ -294,7 +297,8 @@ class Online {
         };
       }
       this.store.set(key, {
-        x: 6,
+        x: 7,
+        keywords: keywordsOf(details),
         tagline: await this.taglineOf(details),
         ...extras(details, 'tv'),
         trailer: await this.trailerFor(details, details.name || hit.name, details.original_name, details.first_air_date, 'serie'),
@@ -473,6 +477,8 @@ class Online {
         it.tagline = m.tagline || undefined;
         it.cast = m.cast && m.cast.length ? m.cast : undefined;
         it.director = m.director || undefined;
+        it.keywords = m.keywords && m.keywords.length ? m.keywords : undefined; // filas de temporada
+        it.collection = m.collection || undefined; // saga (canales 24/7)
         it.tmdbRecs = m.recs; // privado: para «Porque viste…»
         it.collectionId = m.collection ? m.collection.id : undefined;
         it.collectionName = m.collection ? m.collection.name : undefined;
@@ -503,6 +509,7 @@ class Online {
       sh.tagline = m.tagline || undefined;
       sh.cast = m.cast && m.cast.length ? m.cast : undefined;
       sh.tmdbRecs = m.recs;
+      sh.keywords = m.keywords && m.keywords.length ? m.keywords : undefined;
       sh.onlineSeasonImages = Object.fromEntries(Object.entries(m.seasons || {}).filter(([, s]) => s.poster).map(([n, s]) => [n, s.poster]));
       for (const it of library.items.values()) if (it.showId === sh.id) it.showName = sh.name;
     }
@@ -513,6 +520,13 @@ function collectionOf(details) {
   const c = details && details.belongs_to_collection;
   return c && c.id ? { id: c.id, name: c.name || null } : null;
 }
+// Palabras clave de TMDB (en inglés: «christmas», «halloween»…): películas en keywords.keywords, series en keywords.results.
+function keywordsOf(details) {
+  const k = details && details.keywords;
+  const list = (k && (k.keywords || k.results)) || [];
+  return list.map((x) => String(x.name || '').toLowerCase()).filter(Boolean).slice(0, 40);
+}
+const clipName = (t) => String(t).replace(/\s*-\s*(colecci[oó]n|collection)$/i, '').replace(/^(colecci[oó]n|saga)\s+/i, '').replace(/\s+(collection|colecci[oó]n)$/i, '').trim().slice(0, 80);
 
 // ---------- Edad recomendada, tráiler, reparto y recomendaciones (de la misma consulta de TMDB) ----------
 // Clasificaciones -> edad mínima. Se prefiere la de Estados Unidos, luego México y España.

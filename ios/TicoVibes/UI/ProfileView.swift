@@ -55,6 +55,8 @@ struct ProfileView: View {
             .listRowBackground(pal.panel)
 
             VideoPrefsSection().listRowBackground(pal.panel).foregroundStyle(pal.fg)
+            // Modo cine, realce de diálogos, pestaña Clips, mis escenas, Trakt y Letterboxd (VideoTvViews.swift).
+            VideoTvSection().listRowBackground(pal.panel).foregroundStyle(pal.fg)
 
             if app.user != nil && !app.away { TvApproveSection().listRowBackground(pal.panel).foregroundStyle(pal.fg) }
 

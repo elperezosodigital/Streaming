@@ -19,7 +19,8 @@ struct RadioView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 // Arriba los canales de TV; abajo la radio (la sección ahora se llama «En vivo»).
-                if q.isEmpty && !channels.isEmpty { LiveTvRows(channels: channels) }
+                // También sin canales de TV: los canales 24/7 y la trivia son de la biblioteca.
+                if q.isEmpty { LiveTvRows(channels: channels) }
                 if !q.isEmpty {
                     if let found {
                         if found.isEmpty { Text("Ninguna emisora coincide con “\(q)”.").foregroundStyle(pal.muted).padding() }
