@@ -16,7 +16,7 @@ private func dayText(_ iso: String) -> String {
     guard let c = dayOf(iso), let d = c.day, let m = c.month else { return iso }
     return "\(d) de \(meses[m - 1])"
 }
-private func songsFor(_ ids: [String]) -> [MediaItem] {
+@MainActor private func songsFor(_ ids: [String]) -> [MediaItem] {
     let lib = AppModel.shared.library
     return ids.compactMap { lib.item($0) }.filter(\.isAudio)
 }

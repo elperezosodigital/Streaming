@@ -218,6 +218,6 @@ private extension String {
     }
 }
 
-private extension Array {
+extension Array {
     subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }
