@@ -835,6 +835,9 @@ struct VideoPlayerView: View {
                     }
                 }
             }
+            if model.ia?.resumen == true {
+                Button { resumenEn = model.position } label: { Label("¿Qué ha pasado hasta aquí?", systemImage: "text.bubble") }
+            }
             if !model.capitulos.isEmpty {
                 Section("Capítulos") {
                     ForEach(model.capitulos, id: \.self) { c in

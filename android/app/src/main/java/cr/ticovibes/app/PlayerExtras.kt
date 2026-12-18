@@ -201,7 +201,7 @@ object Crossfade {
         val item = p.currentMediaItem
         val uri = item?.localConfiguration?.uri?.toString().orEmpty()
         if (secs <= 0 || item == null || isRadio(item) || "/karaoke/" in uri || KaraokeMode.on || SleepTimer.endOfSong ||
-            p.repeatMode == Player.REPEAT_MODE_ONE || !p.hasNextMediaItem()) { dropTail(); return }
+            p.repeatMode == Player.REPEAT_MODE_ONE || !p.hasNextMediaItem() || Locutor.tieneClipSiguiente()) { dropTail(); return } // con locutor no hay crossfade
         val dur = p.duration.takeIf { it != C.TIME_UNSET && it > secs * 2000L } ?: return
         val left = dur - p.currentPosition
         val key = "${item.mediaId}@${p.currentMediaItemIndex}"

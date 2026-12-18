@@ -71,6 +71,13 @@ struct MainTabs: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { IaExtras.shared.abrirSerie = nil } } }
             }
         }
+        .sheet(item: Binding(get: { IaExtras.shared.abrirPelicula }, set: { IaExtras.shared.abrirPelicula = $0 })) { movie in
+            NavigationStack {
+                MovieDetailView(item: movie)
+                    .mediaDestinations()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { IaExtras.shared.abrirPelicula = nil } } }
+            }
+        }
         #if DEBUG
         .task { await ScreenshotMode.route(tab: $tab, path: $libPath, tvPath: $tvPath) }
         #endif

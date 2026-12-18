@@ -44,6 +44,8 @@ sealed interface Screen {
     data class Playlist(val id: String) : Screen
     data object Downloads : Screen
     data object Resumen : Screen
+    data object Fotos : Screen
+    data object Asistente : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -95,6 +97,8 @@ class MainActivity : ComponentActivity() {
         override fun openPlaylist(id: String) { stack.add(Screen.Playlist(id)) }
         override fun openDownloads() { if (stack.lastOrNull() != Screen.Downloads) stack.add(Screen.Downloads) }
         override fun openResumen() { if (stack.lastOrNull() != Screen.Resumen) stack.add(Screen.Resumen) }
+        override fun openFotos() { if (stack.lastOrNull() != Screen.Fotos) stack.add(Screen.Fotos) }
+        override fun openAsistente() { if (stack.lastOrNull() != Screen.Asistente) stack.add(Screen.Asistente) }
         override fun download(items: List<MediaItem>) {
             val (audio, video) = items.partition { it.isAudio }
             audio.forEach { Downloads.enqueue(this@MainActivity, it, "audio") }
@@ -187,6 +191,8 @@ class MainActivity : ComponentActivity() {
                             is Screen.Playlist -> library?.let { PlaylistScreen(s.id, it, api, nav) { stack.removeAt(stack.lastIndex) } }
                             Screen.Downloads -> DownloadsTab(api, nav) { d -> playDownload(d) }
                             Screen.Resumen -> ResumenScreen(api, library, nav)
+                            Screen.Fotos -> FotosScreen(api) { stack.removeAt(stack.lastIndex) }
+                            Screen.Asistente -> AsistenteScreen(api, library, nav) { stack.removeAt(stack.lastIndex) }
                         }
                         update?.let { u ->
                             UpdateDialog(u.versionName, updateProgress, updateError, onInstall = ::installUpdate, onLater = { update = null })
@@ -233,6 +239,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         musicPlayer = MusicService.instance
+        if (prefs.isLoggedIn) lifecycleScope.launch { IaExtras.refresh(prefs.api()) }
         // Tocaron un cuadrito del widget «Seguir escuchando»: ponerlo a sonar.
         if (prefs.isConfigured) Widgets.handle(this, intent) { songs -> nav.play(songs, 0, false) }
         // Volviendo de dar permiso para instalar apps: seguir con la instalación. En Android 11+ activar el permiso
@@ -271,6 +278,7 @@ class MainActivity : ComponentActivity() {
 
     private fun reload() {
         loading = true; error = null
+        lifecycleScope.launch { IaExtras.refresh(prefs.api()) } // extras con IA listos en el server
         lifecycleScope.launch {
             try {
                 // ¿En casa o afuera? Fuera de casa se usa la dirección de internet (solo música).

@@ -61,8 +61,9 @@ final class IaExtras {
     private(set) var f = IaFunciones()
     var showChat = false
     var showFotos = false
-    /// Serie que abrió el asistente (se muestra su ficha).
+    /// Serie o película que abrió el asistente (se muestra su ficha).
     var abrirSerie: Show?
+    var abrirPelicula: MediaItem?
 
     var resumen: Bool { f.resumen == true }
     var asistente: Bool { f.asistente == true }
@@ -95,7 +96,7 @@ final class IaExtras {
         if clase == "serie" || app.library.show(id) != nil {
             if let s = app.library.show(id) { showChat = false; abrirSerie = s }
         } else if let it = app.library.item(id) {
-            if it.isAudio { AudioPlayer.shared.play([it]) } else { showChat = false; app.watching = it }
+            if it.isAudio { AudioPlayer.shared.play([it]) } else { showChat = false; abrirPelicula = it }
         }
     }
 }

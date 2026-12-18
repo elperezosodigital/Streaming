@@ -67,6 +67,8 @@ class PlayerActivity : ComponentActivity() {
     private var togetherButton: android.widget.TextView? = null
     /** Omitir intro, siguiente episodio, miniaturas, idiomas (VideoExtras.kt). */
     private var extras: VideoExtras? = null
+    /** Extras con IA: capítulos, «¿Qué ha pasado?», quién sale y versión mejorada (IaServicios.kt). */
+    private var ia: IaPlayer? = null
     private var isTvDevice = false
 
     /** Lo mínimo de cada archivo que el reproductor necesita. */
@@ -307,6 +309,7 @@ class PlayerActivity : ComponentActivity() {
         setContentView(root)
         isTvDevice = isTv
         extras = VideoExtras(this, player, view!!, root, queue, prefs, isTv).also { it.attach() }
+        ia = IaPlayer(this, player, view!!, root, prefs) { if (quality != "mejorada") setQuality("mejorada") }.also { it.attach() }
         // Android 12 o más nuevo: entra solo a imagen en imagen al salir mientras se ve algo.
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -528,7 +531,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun qualityLabel(q: String) = when (q) {
-        "1080" -> "1080p"; "720" -> "720p"; "480" -> "480p"; else -> "Original"
+        "1080" -> "1080p"; "720" -> "720p"; "480" -> "480p"; "mejorada" -> "Mejorada"; else -> "Original"
     }
 
     private fun updateQualityButton() {
@@ -549,6 +552,7 @@ class PlayerActivity : ComponentActivity() {
             "720" to "720p (buena, para internet lento)",
             "480" to "480p (la más liviana)",
         ).filter { cr.ticovibes.app.ui.capQuality(it.first, prefs.maxQuality) == it.first } // fuera de casa puede haber un tope
+            .let { if (e.id in IaPlayer.mejoradas) it + ("mejorada" to "Mejorada con IA (video viejo limpiado y agrandado)") else it }
         android.app.AlertDialog.Builder(this)
             .setTitle("Calidad del video")
             .setSingleChoiceItems(options.map { it.second }.toTypedArray(), options.indexOfFirst { it.first == quality }.coerceAtLeast(0)) { d, which ->
@@ -560,10 +564,11 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun setQuality(asked: String) {
-        val q = cr.ticovibes.app.ui.capQuality(asked, prefs.maxQuality)
+        val q = if (asked == "mejorada") asked else cr.ticovibes.app.ui.capQuality(asked, prefs.maxQuality)
         if (q == quality) return
         quality = q
-        if (q == asked) prefs.playQuality = q
+        IaPlayer.recordarMejorada(this, q == "mejorada")
+        if (q == asked && q != "mejorada") prefs.playQuality = q
         updateQualityButton()
         val idx = player.currentMediaItemIndex
         val e = queue.getOrNull(idx) ?: return
@@ -593,6 +598,8 @@ class PlayerActivity : ComponentActivity() {
         val local = Downloads.localFile(e.id) != null
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         actions += "Calidad: ${qualityLabel(quality)}" to { showQualityDialog() }
+        if (ia?.capitulos(e.id)?.isNotEmpty() == true) actions += "Capítulos" to { ia?.mostrarCapitulos() }
+        if (ia?.tieneResumen(e.id) == true) actions += "¿Qué ha pasado hasta aquí?" to { ia?.mostrarResumen() }
         if (e.audioTracks.size > 1 && !local) {
             val cur = e.audioTracks.firstOrNull { it.n == (extras?.audioPick?.get(e.id) ?: 0) }?.label ?: e.audioTracks.first().label
             actions += "Audio: $cur" to { showAudioDialog(e) }
@@ -734,6 +741,7 @@ class PlayerActivity : ComponentActivity() {
         if (RemoteControl.playerActivity === this) { RemoteControl.player = null; RemoteControl.playerActivity = null }
         session?.release()
         extras?.release()
+        ia?.release()
         // La música no se detiene al cerrar la pantalla: el servicio la sigue tocando.
         if (::player.isInitialized && !musicMode) player.release()
         io.shutdown()
@@ -768,10 +776,13 @@ class PlayerActivity : ComponentActivity() {
             }
             // Música: si el aparato no puede con Atmos/TrueHD/AC-3, el servidor manda AAC estéreo.
             // Descargado: se reproduce del archivo, sin conexión.
-            val hls = local == null && !e.audio && direct && quality != "original"
+            // «Mejorada» solo para los videos que la tienen lista; los demás de la lista van en original.
+            val q = if (quality == "mejorada" && e.id !in IaPlayer.mejoradas) "original" else quality
+            val hls = local == null && !e.audio && direct && q != "original" && q != "mejorada"
             val url = if (local != null) Uri.fromFile(local).toString()
+                else if (q == "mejorada" && !e.audio) "${api.baseUrl}/stream/${e.id}?v=mejorada"
                 else if (e.audio && !AudioSupport.canPlay(ctx, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
-                else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$quality/index.m3u8" + if (audio > 0) "?a=$audio" else "")
+                else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$q/index.m3u8" + if (audio > 0) "?a=$audio" else "")
                 else api.streamUrl(item, direct, startSeconds)
             return MediaItem.Builder()
                 .setMediaId(e.id)

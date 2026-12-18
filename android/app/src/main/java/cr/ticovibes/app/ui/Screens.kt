@@ -68,6 +68,9 @@ interface Nav {
     fun retry(d: cr.ticovibes.app.Download)
     /** Tu año en TicoVibes (resumen anual). */
     fun openResumen() {}
+    /** Fotos familiares y el asistente con IA (IaUi.kt). */
+    fun openFotos() {}
+    fun openAsistente() {}
 }
 
 /** Pestaña de texto con una raya roja debajo cuando está elegida (sin forma de pastilla). */
@@ -186,6 +189,13 @@ fun HomeScreen(
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+                if (prefs.isLoggedIn && tab != Tab.Ajustes && cr.ticovibes.app.IaExtras.f.asistente) {
+                    // Asistente con IA (solo si el administrador lo configuró), igual que en el iPhone.
+                    Box(Modifier.tvFocusable(RoundedCornerShape(20.dp)) { nav.openAsistente() }.padding(8.dp)) {
+                        Icon(Icons.Filled.Forum, "Asistente")
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 if (prefs.isLoggedIn && tab != Tab.Ajustes) {
                     Box(Modifier.tvFocusable(RoundedCornerShape(24.dp)) { onTab(Tab.Ajustes) }) { Avatar(me, api, 38.dp) }
                 }
@@ -309,6 +319,10 @@ internal fun SettingsTab(
         if (prefs.isLoggedIn && !Route.away) {
             SectionTitle("Mis aparatos")
             Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { DevicesSettings(api) }
+        }
+        if (prefs.isLoggedIn) {
+            SectionTitle("Locutor de radio")
+            Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { LocutorSettings(api) }
         }
         SectionTitle("Sonido")
         Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { SoundSettings() }
@@ -655,6 +669,7 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
             RateButtons(show.id, api)
             Spacer(Modifier.height(10.dp))
             ReportButton(show.id, show.name, api)
+            IaResumenButton(show, api, prefs)
             if (show.cast.isNotEmpty()) Text("Con ${show.cast.take(4).joinToString(", ")}", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             if (seasons.size > 1) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 14.dp)) {
