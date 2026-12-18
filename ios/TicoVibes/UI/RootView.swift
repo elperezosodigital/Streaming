@@ -35,6 +35,12 @@ struct MainTabs: View {
                     NavigationStack { RadioView() }.withMiniPlayer()
                 }
             }
+            // Feed vertical de clips: solo si la persona lo enciende en su perfil (igual que Android).
+            if app.videoPrefs.clipsFeed && !app.away {
+                Tab("Clips", systemImage: "play.rectangle.on.rectangle", value: 4) {
+                    NavigationStack { ClipsFeedView() }
+                }
+            }
             Tab("Música", systemImage: "music.note.house.fill", value: 2) {
                 TabStack(path: $libPath) { MusicHomeView().libraryDestinations() }.withMiniPlayer()
             }
@@ -50,6 +56,13 @@ struct MainTabs: View {
         .sheet(item: Binding(get: { app.playlistPick }, set: { app.playlistPick = $0 })) { pick in
             PlaylistPickerSheet(songs: pick.songs)
         }
+        // Inteligencia artificial (IaViews.swift): canciones parecidas, radio, camino y playlist por descripción.
+        .sheet(item: Binding(get: { app.soundPick }, set: { app.soundPick = $0 })) { pick in
+            SoundSheet(pick: pick)
+        }
+        .sheet(isPresented: Binding(get: { app.describing }, set: { app.describing = $0 })) {
+            DescribePlaylistSheet()
+        }
         .sheet(isPresented: Binding(get: { app.needsCompletion }, set: { app.needsCompletion = $0 })) {
             CompleteAccountView().interactiveDismissDisabled()
         }
@@ -60,6 +73,24 @@ struct MainTabs: View {
             }
         }
         .task { await app.refresh() }
+        // Extras con IA: el asistente, las fotos y la ficha de la serie que abrió el asistente.
+        .task { await IaExtras.shared.refresh() }
+        .sheet(isPresented: Binding(get: { IaExtras.shared.showChat }, set: { IaExtras.shared.showChat = $0 })) { IaChatView() }
+        .fullScreenCover(isPresented: Binding(get: { IaExtras.shared.showFotos }, set: { IaExtras.shared.showFotos = $0 })) { FotosView() }
+        .sheet(item: Binding(get: { IaExtras.shared.abrirSerie }, set: { IaExtras.shared.abrirSerie = $0 })) { show in
+            NavigationStack {
+                ShowDetailView(show: show)
+                    .mediaDestinations()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { IaExtras.shared.abrirSerie = nil } } }
+            }
+        }
+        .sheet(item: Binding(get: { IaExtras.shared.abrirPelicula }, set: { IaExtras.shared.abrirPelicula = $0 })) { movie in
+            NavigationStack {
+                MovieDetailView(item: movie)
+                    .mediaDestinations()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { IaExtras.shared.abrirPelicula = nil } } }
+            }
+        }
         #if DEBUG
         .task { await ScreenshotMode.route(tab: $tab, path: $libPath, tvPath: $tvPath) }
         #endif
@@ -116,11 +147,13 @@ extension View {
     func profileButton() -> some View {
         if #available(iOS 26.0, *) {
             toolbar {
+                ToolbarItem(placement: .topBarTrailing) { IaChatButton() }
                 ToolbarItem(placement: .topBarTrailing) { ProfileAvatarButton(size: 44) }
                     .sharedBackgroundVisibility(.hidden)
             }
         } else {
             toolbar {
+                ToolbarItem(placement: .topBarTrailing) { IaChatButton() }
                 ToolbarItem(placement: .topBarTrailing) { ProfileAvatarButton(size: 34) }
             }
         }

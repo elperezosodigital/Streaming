@@ -14,7 +14,7 @@ function onAudio(type, fn) {
 }
 
 const state = {
-  items: [], byId: new Map(), shows: [], showById: new Map(),
+  items: [], byId: new Map(), versionMain: new Map(), shows: [], showById: new Map(),
   progress: {}, ffmpeg: false, query: '',
   current: null, queue: [], seasonByShow: {},
   mySongs: new Set(), musicScope: 'todo', explore: null, artBust: new Map(),
@@ -47,7 +47,7 @@ const fold = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').t
 const matches = (q, ...fields) => !q || fields.some((f) => f != null && fold(f).includes(fold(q)));
 const epCode = (it) => (it.episode != null ? `T${it.season}:E${it.episode}${it.episodeEnd ? `-${it.episodeEnd}` : ''}` : `T${it.season}`);
 
-function thumb(src, label, { progress, badge } = {}) {
+function thumb(src, label, { progress, badge, badges } = {}) {
   const box = el('div', { class: 'thumb' }, el('div', { class: 'ph' }, label));
   if (src) {
     const img = el('img', { src, alt: '', loading: 'lazy' });
@@ -55,6 +55,8 @@ function thumb(src, label, { progress, badge } = {}) {
     box.append(img);
   }
   if (badge) box.append(el('span', { class: 'badge' }, badge));
+  // Insignias del póster (4K, HDR, Dolby Vision, Atmos, Nuevo): se dibujan encima, la imagen queda igual.
+  if (badges && badges.length) box.append(badgeStrip(badges));
   if (progress > 0) box.append(el('div', { class: 'bar' }, el('i', { style: `width:${Math.min(100, progress * 100)}%` })));
   return box;
 }
@@ -183,19 +185,31 @@ function showLoginForm(box, brand) {
   const pass = el('input', { type: 'password', inputmode: 'numeric', placeholder: 'PIN', autocomplete: 'current-password', style: 'letter-spacing:0' });
   const err = el('p', { class: 'error', role: 'alert' });
   const btn = el('button', { class: 'primary', type: 'submit' }, 'Entrar');
+  // Verificación en dos pasos: el campo aparece solo cuando el servidor lo pide (al entrar desde fuera de casa).
+  const code = el('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', placeholder: 'Código de 6 números', maxlength: 9, style: 'letter-spacing:0' });
+  const codeBox = el('label', { hidden: true }, 'Código de tu app autenticadora (o uno de respaldo)', code);
+  // Llave de acceso: solo en https (Tailscale o internet) o en la misma compu, y si el navegador las entiende.
+  const canPasskey = window.PublicKeyCredential && window.isSecureContext;
   const form = el('form', { class: 'login-box' },
     el('strong', {}, 'Iniciar sesión'),
     el('span', { class: 'card-sub' }, 'Escribe tu correo y tu PIN de TicoVibes. ¿Todavía no tienes correo en TicoVibes? Escribe tu nombre de usuario.'),
-    name, pass, err, btn,
-    el('button', { type: 'button', class: 'link-button', onclick: () => { box.replaceChildren(); showForgotForm(box, brand); } }, '¿Olvidaste tu contraseña?'));
+    name, pass, codeBox, err, btn,
+    canPasskey ? el('button', { type: 'button', onclick: () => loginWithPasskey(err) }, '🔑 Entrar con llave de acceso') : null,
+    el('button', { type: 'button', class: 'link-button', onclick: () => { box.replaceChildren(); showForgotForm(box, brand); } }, '¿Olvidaste tu contraseña?'),
+    el('button', { type: 'button', class: 'secondary', onclick: () => { box.replaceChildren(); showTvCode(box, brand); } }, '📺 Entrar con un código (en la tele)'));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     err.textContent = '';
     btn.disabled = true;
     try {
       const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: name.value.trim(), pin: pass.value, device: navigator.userAgent.slice(0, 60) }) });
+        body: JSON.stringify({ email: name.value.trim(), pin: pass.value, code: codeBox.hidden ? undefined : code.value.trim(), device: navigator.userAgent.slice(0, 60) }) });
       const body = await r.json().catch(() => ({}));
+      if (!r.ok && body.needsCode) {
+        err.textContent = body.error || 'Escribe el código de tu app autenticadora';
+        codeBox.hidden = false; code.value = ''; code.focus();
+        return;
+      }
       if (!r.ok) { err.textContent = body.error || 'No se pudo entrar'; pass.value = ''; pass.focus(); return; }
       if (body.user && body.user.theme) applyTheme(body.user.theme);
       box.hidden = true;
@@ -358,6 +372,8 @@ async function logout() {
 async function load() {
   const reset = /^#\/recuperar\/([a-f0-9]{64})$/.exec(location.hash);
   if (reset) return showResetForm(reset[1]);
+  const invite = /^#\/invitacion\/([a-f0-9]{48})$/.exec(location.hash);
+  if (invite) return showInvitation(invite[1]);
   const libRes = await fetch('/api/library');
   if (libRes.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
   const [lib, progress] = await Promise.all([
@@ -372,8 +388,13 @@ async function load() {
   if (lib.me.needsEmail || lib.me.needsPin) openCompleteAccount(lib.me);
   state.items = lib.items;
   state.byId = new Map(lib.items.map((i) => [i.id, i]));
+  // Versiones de un mismo título (4K, 1080p, doblada): su id lleva a la ficha principal.
+  state.versionMain = new Map();
+  for (const i of lib.items) for (const v of i.versions || []) state.versionMain.set(v.id, i);
+  state.sagas = null; // se piden al abrir Películas
   state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
   state.showById = new Map(lib.shows.map((s) => [s.id, s]));
+  state.seVaPronto = lib.seVaPronto || [];
   state.ffmpeg = lib.ffmpeg;
   state.progress = progress;
   state.libraryCount = lib.libraryCount;
@@ -490,11 +511,13 @@ function continueWatching() {
   const list = [];
   const entries = Object.entries(state.progress).sort((a, b) => b[1].updatedAt - a[1].updatedAt);
   for (const [id, p] of entries) {
-    const it = state.byId.get(id);
+    // Otra versión del título (4K, doblada): cuenta como el título.
+    const it = state.byId.get(id) || state.versionMain.get(id);
     if (!it || it.kind !== 'video') continue;
     const key = it.showId || it.id;
     if (seen.has(key)) continue;
     seen.add(key);
+    if (p.hidden) continue; // «Quitar de Continuar viendo»: el minuto se guarda, pero no sale en la fila
     if (!p.finished) { list.push(it); continue; }
     if (it.showId) { // terminaste un episodio: ofrecer el siguiente
       const eps = episodesOf(it.showId);
@@ -507,8 +530,8 @@ function continueWatching() {
 
 // ---------- Vistas ----------
 // Fuera de casa (dominio público) solo hay música y radio: películas y series no aparecen.
-const PUBLIC_VIEWS = ['musica', 'radio', 'perfil', 'explorar', 'biblioteca', 'resumen'];
-const LIBRARY_VIEWS = ['biblioteca', 'peliculas', 'series', 'musica'];
+const PUBLIC_VIEWS = ['musica', 'radio', 'perfil', 'explorar', 'biblioteca', 'resumen', 'adivina'];
+const LIBRARY_VIEWS = ['biblioteca', 'peliculas', 'series', 'musica', 'sagas'];
 function route() {
   const [, view = 'explorar', a, b] = location.hash.split('/');
   // #/series/<id>  ·  #/musica/<sección>/<dato>
@@ -529,19 +552,30 @@ function render() {
   if (typeof navStack !== 'undefined') updateBack();
   const q = state.query.toLowerCase();
   // No hay pestaña Buscar: cada biblioteca (Música, Películas, Series y Radio) tiene su buscador.
-  $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || (view === 'series' && !!arg);
+  $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || ((view === 'series' || view === 'peliculas') && !!arg);
   $('#search').placeholder = view === 'musica' ? (sub === 'artistas' ? 'Buscar artistas' : sub === 'albumes' ? 'Buscar álbumes' : sub === 'canciones' ? 'Buscar canciones' : 'Artistas, álbumes, canciones…') : view === 'radio' ? 'Buscar emisora de radio' : view === 'series' ? 'Buscar series' : 'Buscar películas';
   if (view === 'perfil') renderProfile(main);
+  else if (view === 'resumen' && ['semana', 'mes', 'hoy'].includes(arg)) renderPeriodo(main, arg);
   else if (view === 'resumen') renderResumen(main, arg);
+  else if (view === 'adivina' && typeof renderAdivina === 'function') renderAdivina(main, arg); // musica-extra.js
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'estadisticas' && state.me && state.me.isAdmin) return renderStats(main);
   else if (view === 'recursos' && state.me && state.me.isAdmin) return renderRecursos(main);
   else if (view === 'respaldos' && state.me && state.me.isAdmin) return renderRespaldos(main);
   else if (view === 'control' && state.me && state.me.isAdmin) return renderControl(main);
+  // Video y TV en vivo (video-tv.js): ajustes de TV/canales/filas, trivia y el feed de clips.
+  else if (view === 'envivo-admin' && state.me && state.me.isAdmin) return renderEnVivoAdmin(main);
+  else if (view === 'trivia' && !state.publicMode) return renderTrivia(main, arg);
+  else if (view === 'clips' && !state.publicMode) return renderClips(main);
+  else if (view === 'ia' && state.me && state.me.isAdmin) return renderIaAdmin(main);
+  else if (view === 'ia-servicios' && state.me && state.me.isAdmin) return renderIaServicios(main);
+  else if (view === 'fotos') return renderFotos(main);
   else if (view === 'series' && arg) renderShow(main, arg);
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
   else if (view === 'radio') renderRadio(main, q);
+  else if (view === 'peliculas' && arg) renderMovie(main, arg);
+  else if (view === 'sagas' && arg) renderSaga(main, arg);
   else if (view === 'peliculas') renderMovies(main, q);
   else if (view === 'biblioteca') renderLibraryHome(main);
   else if (view === 'explorar' && arg) renderChart(main, arg);
@@ -555,8 +589,10 @@ function renderContinue(main, filter) {
   const row = el('div', { class: 'row' });
   for (const it of list) {
     const label = it.showId ? `${it.showName} · ${epCode(it)}` : it.title;
-    row.append(activate(el('div', { class: 'card' },
-      thumb(`/art/${it.id}`, label, { progress: progressOf(it) }),
+    const box = thumb(`/art/${it.id}`, label, { progress: progressOf(it) });
+    box.append(el('button', { class: 'cw-remove', type: 'button', title: 'Quitar de Continuar viendo (se guarda dónde quedaste)',
+      'aria-label': 'Quitar de Continuar viendo', onclick: (e) => { e.stopPropagation(); hideFromContinue(it); } }, '✕'));
+    row.append(activate(el('div', { class: 'card' }, box,
       el('div', { class: 'card-title' }, it.showId ? it.showName : it.title),
       el('div', { class: 'card-sub' }, it.showId ? `${epCode(it)} · ${it.title}` : (it.year || ''))),
     () => playItem(it)));
@@ -585,13 +621,20 @@ function renderFeatured(main, list, open) {
 }
 
 // Agregado recientemente: fila horizontal.
+// «Se va pronto»: lo que el administrador marcó en la limpieza, con la fecha en que sale.
+function leavingSoon(kind) {
+  return (state.seVaPronto || []).filter((l) => l.kind === kind)
+    .map((l) => ({ x: kind === 'show' ? state.showById.get(l.id) : state.byId.get(l.id), hasta: l.hasta })).filter((l) => l.x);
+}
+function fmtLeaving(ms) { return new Date(ms).toLocaleDateString('es-CR', { day: 'numeric', month: 'long' }); }
+
 function renderRecent(main, list, title = 'Agregado recientemente') {
   if (!list.length) return;
   main.append(el('h2', { class: 'row-title' }, title));
   const row = el('div', { class: 'row' });
   for (const x of list) {
     row.append(activate(el('div', { class: 'card' + (x.square ? ' album-card' : '') },
-      thumb(x.cover || `/art/${x.id}`, x.title),
+      thumb(x.cover || `/art/${x.id}`, x.title, { badges: x.badges }),
       el('div', { class: 'card-title' }, x.title),
       el('div', { class: 'card-sub' }, x.sub || '')), x.open));
   }
@@ -606,6 +649,7 @@ function renderLibraryHome(main) {
   if (!state.publicMode) rows.push(['peliculas', 'Películas', '🎬'], ['series', 'Series', '📺']);
   for (const [v, label, icon] of rows) list.append(el('a', { class: 'lib-link', href: `#/${v}` }, el('span', { class: 'side-icon' }, icon), el('span', {}, label), el('span', { class: 'chev' }, '›')));
   main.append(list);
+  if (typeof iasvFotosLink === 'function') iasvFotosLink(list); // Fotos familiares (ia-servicios.js)
   // Agregado recientemente: álbumes, películas y series nuevas, todo junto.
   const recent = [];
   for (const al of musicLibrary()) recent.push({ at: al.added, id: al.key, title: al.title, sub: al.artist, cover: al.cover, square: true,
@@ -662,6 +706,7 @@ async function renderExplore(main) {
     if (x && !acc.some((y) => y.id === x.id)) acc.push(x);
     return acc;
   }, []).slice(0, 20), 'Lo nuevo en TicoVibes');
+  if (!state.publicMode && typeof renderSeasonRows === 'function') { const sr = el('div'); main.append(sr); renderSeasonRows(sr); } // temporada (video-tv.js)
   renderChartRows(main, data.charts || []); // los Top 100 van justo después de lo nuevo (pedido de Hernan)
   for (const f of data.family) renderRecent(main, albumsFrom(f.songs).slice(0, 20).map(albumItem), `Lo que escucha ${f.name}`);
   renderRecent(main, albumsFrom(data.topMusic).map(albumItem), 'Lo más escuchado por ti y tus amigos');
@@ -732,10 +777,18 @@ function renderMovies(main, q) {
     .sort((a, b) => cmp(a.title, b.title));
   if (!q && movies.length) {
     renderFeatured(main, movies, (it) => playItem(it, movies));
-    renderContinue(main, (i) => i.category === 'movie');
-    const recs = el('div'); main.append(recs); renderRecsRows(recs, 'movie');
-    renderRecent(main, [...movies].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, 20).map((it) => ({
-      id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, movies) })));
+    const fixedRows = (box) => {
+      renderContinue(box, (i) => i.category === 'movie');
+      const recs = el('div'); box.append(recs); renderRecsRows(recs, 'movie');
+      const sagas = el('div'); box.append(sagas); renderSagasRow(sagas);
+      renderRecent(box, [...movies].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, 20).map((it) => ({
+        id: it.id, title: it.title, sub: it.year || '', badges: it.badges, open: () => openMovie(it) })));
+      renderRecent(box, leavingSoon('movie').map(({ x, hasta }) => ({ id: x.id, title: x.title, sub: `Se va el ${fmtLeaving(hasta)}`,
+        open: () => playItem(x, movies) })), 'Se va pronto');
+    };
+    // Filas de Inicio en el orden que puso el administrador (temporada, canales, escenas…). Ver video-tv.js.
+    const rows = el('div'); main.append(rows);
+    if (typeof renderHomeRows === 'function') renderHomeRows(rows, movies, fixedRows); else fixedRows(rows);
   }
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Películas (${movies.length})` : 'Todas las películas'),
     identifyButton('pelicula', 'Pedir una película')));
@@ -743,14 +796,15 @@ function renderMovies(main, q) {
   for (const it of movies) {
     const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : isReady(it) ? '⚡ 1080p' : resolutionLabel(it) === '4K' ? '4K' : null;
     grid.append(activate(el('div', { class: 'card', title: it.plot || it.title },
-      thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge }),
+      thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge: badge === '4K' && (it.badges || []).includes('4K') ? null : badge, badges: it.badges }),
       el('div', { class: 'card-title' }, it.title),
-      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), it.rating ? `★ ${it.rating}` : ''].filter(Boolean).join(' · '))),
-    () => playItem(it, movies)));
+      el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), ratingsText(it)].filter(Boolean).join(' · '))),
+    () => openMovie(it)));
   }
   main.append(grid);
   if (!movies.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay películas. Agrega una biblioteca de Películas en ⚙ Bibliotecas.';
   if (!movies.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('pelicula', q) }, `🔎 Pedir «${q}»`));
+  if (q) iaSearch(main, q, 'movie'); // por lo que trata y por frases de diálogo (ia.js)
 }
 
 function renderShows(main, q) {
@@ -763,7 +817,9 @@ function renderShows(main, q) {
     const newest = new Map();
     for (const i of state.items) if (i.showId) newest.set(i.showId, Math.max(newest.get(i.showId) || 0, i.mtime || 0));
     renderRecent(main, [...shows].sort((a, b) => (newest.get(b.id) || 0) - (newest.get(a.id) || 0)).slice(0, 20).map((s) => ({
-      id: s.id, title: s.name, sub: s.year || '', open: () => { location.hash = `#/series/${s.id}`; } })));
+      id: s.id, title: s.name, sub: s.year || '', badges: s.badges, open: () => { location.hash = `#/series/${s.id}`; } })));
+    renderRecent(main, leavingSoon('show').map(({ x, hasta }) => ({ id: x.id, title: x.name, sub: `Se va el ${fmtLeaving(hasta)}`,
+      open: () => { location.hash = `#/series/${x.id}`; } })), 'Se va pronto');
   }
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Series (${shows.length})` : 'Todas las series'),
     identifyButton('serie', 'Pedir una serie')));
@@ -772,14 +828,15 @@ function renderShows(main, q) {
     const eps = state.items.filter((i) => i.showId === s.id);
     const seasons = new Set(eps.map((e) => e.season)).size;
     grid.append(activate(el('div', { class: 'card', title: s.plot || s.name },
-      thumb(`/art/${s.id}`, s.name),
+      thumb(`/art/${s.id}`, s.name, { badges: s.badges }),
       el('div', { class: 'card-title' }, s.name),
-      el('div', { class: 'card-sub' }, [s.year, `${seasons} temp.`, `${eps.length} ep.`].filter(Boolean).join(' · '))),
+      el('div', { class: 'card-sub' }, [s.year, `${seasons} temp.`, `${eps.length} ep.`, ratingsText(s)].filter(Boolean).join(' · '))),
     () => { location.hash = `#/series/${s.id}`; }));
   }
   main.append(grid);
   if (!shows.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay series. Agrega una biblioteca de Series en ⚙ Bibliotecas.';
   if (!shows.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('serie', q) }, `🔎 Pedir «${q}»`));
+  if (q) iaSearch(main, q, 'show'); // por lo que trata y por frases de diálogo (ia.js)
 }
 
 function renderShow(main, showId) {
@@ -797,12 +854,15 @@ function renderShow(main, showId) {
     el('div', {},
       el('h2', {}, show.name),
       el('div', { class: 'card-sub' }, [show.year, `${seasons.length} temporadas`, `${eps.length} episodios`,
-        show.rating ? `★ ${show.rating}` : '', (show.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')),
+        ratingsText(show), (show.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')),
+      show.badges && show.badges.length ? badgeStrip(show.badges, 'inline') : null,
+      versionPicker(show.id, eps),
       show.plot ? el('p', {}, show.plot) : null,
       el('div', { class: 'featured-actions' },
         nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
           `${state.progress[nextUp.id] && !state.progress[nextUp.id].finished ? 'Continuar' : 'Ver'} ${epCode(nextUp)}`) : null,
-        trailerButton({ ...show, title: show.name }), rateButtons(show.id), reportButton(show.id, show.name)),
+        trailerButton({ ...show, title: show.name }), rateButtons(show.id), reportButton(show.id, show.name),
+        typeof iasvResumenBoton === 'function' ? iasvResumenBoton(show) : null),
       show.cast && show.cast.length ? el('div', { class: 'card-sub' }, `Con ${show.cast.slice(0, 4).join(', ')}`) : null));
   main.append(head);
 
@@ -829,6 +889,9 @@ function renderShow(main, showId) {
   if (seasons.length > 1) main.append(tabs);
   main.append(list);
   drawSeason();
+  // Extras de la serie (detrás de cámaras, entrevistas…), si hay.
+  if (show.extras && show.extras.length) main.append(extrasSection(show.extras));
+  const more = el('div'); main.append(more); moreLikeThis(more, show.id); // ia.js
 }
 
 function nextEpisode(eps) {
@@ -909,8 +972,9 @@ function renderMusic(main, q, sub, arg) {
   const links = [['recientes', 'Agregado recientemente', '🕒'], ['playlists', 'Playlists', '☰'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
   if (all.some((a) => a.atmos)) links.push(['atmos', 'Dolby Atmos', '🎧']);
   links.push(['podcasts', 'Podcasts', '🎙'], ['audiolibros', 'Audiolibros', '📚']);
+  links.push(['filas', 'Filas anteriores', '⏮'], ['fiesta', 'Fiesta y karaoke', '🎤']);
   links.push(['pedidos', state.requestsPending ? `Hacer un pedido (${state.requestsPending})` : 'Hacer un pedido', '📝']);
-  const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : sub === 'playlist' ? 'playlists' : sub === 'podcast' ? 'podcasts' : sub === 'audiolibro' ? 'audiolibros' : (sub || 'recientes');
+  const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : sub === 'playlist' || sub === 'inteligente' ? 'playlists' : sub === 'podcast' ? 'podcasts' : sub === 'audiolibro' ? 'audiolibros' : (sub || 'recientes');
   side.append(el('div', { class: 'side-title' }, 'Música'));
   for (const [k, label, icon] of links) {
     const link = el('a', { class: 'side-link' + (current === k ? ' active' : ''), href: `#/musica/${k}` },
@@ -919,6 +983,8 @@ function renderMusic(main, q, sub, arg) {
     link.addEventListener('click', () => { if (state.query) { state.query = ''; $('#search').value = ''; if (location.hash === link.getAttribute('href')) render(); } });
     side.append(link);
   }
+  // Juego: Adivina la canción (musica-extra.js).
+  side.append(el('a', { class: 'side-link', href: '#/adivina' }, el('span', { class: 'side-icon' }, '🎯'), 'Adivina la canción'));
   const body = el('section', { class: 'music-body' });
   wrap.append(side, body);
   main.append(wrap);
@@ -928,6 +994,9 @@ function renderMusic(main, q, sub, arg) {
   if (sub === 'podcast') return renderPodcast(body, arg);
   if (sub === 'audiolibros') return renderBooks(body);
   if (sub === 'audiolibro') return renderBook(body, arg);
+  if (sub === 'fiesta') return renderFiesta(body);
+  if (sub === 'filas') return renderQueues(body);
+  if (sub === 'inteligente') return renderSmart(body, arg);
   if (!all.length) {
     body.append(el('p', { class: 'card-sub' }, 'Todavía no hay música en TicoVibes.'));
     return;
@@ -1006,7 +1075,9 @@ function renderMusic(main, q, sub, arg) {
     return;
   }
   if (sub === 'albumes') {
-    body.append(el('h2', { class: 'music-h' }, 'Álbumes'));
+    body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Álbumes'),
+      el('div', { class: 'music-actions' }, el('button', { class: 'secondary', title: 'Los álbumes en desorden, cada uno completo y en su orden',
+        onclick: () => playAlbumShuffle(src === mine) }, '⤮ Álbumes completos al azar'))));
     if (!src.length) return q ? noMatch() : empty();
     const hits = src.filter((al) => !q || matches(q, al.title, al.artist));
     if (!hits.length) return noMatch();
@@ -1015,6 +1086,8 @@ function renderMusic(main, q, sub, arg) {
     body.append(grid);
     return;
   }
+  // Lo fijado arriba (hasta 6 playlists, álbumes o artistas) y «Seguir donde ibas en otro aparato».
+  renderPinned(body);
   // Agregado recientemente a TicoVibes (todo el servidor), para descubrir y agregar.
   body.append(el('h2', { class: 'music-h' }, 'Agregado recientemente'));
   const grid = el('div', { class: 'grid square' });
@@ -1145,13 +1218,18 @@ async function renderTv(main) {
   if (!list.length) { box.remove(); return; }
   main = box;
   const head = el('div', { class: 'music-head' }, el('h2', { class: 'row-title' }, 'TV en vivo'));
-  if (admin) head.append(el('div', { class: 'music-actions' }, el('button', { class: 'secondary', onclick: () => openTvDialog() }, '+ Agregar canal')));
+  const actions = el('div', { class: 'music-actions' });
+  // Guía, ver varios canales y grabaciones (video-tv.js).
+  if (typeof tvHeadButtons === 'function') actions.append(...tvHeadButtons(list, r));
+  if (admin) actions.append(el('button', { class: 'secondary', onclick: () => openTvDialog() }, '+ Agregar canal'));
+  head.append(actions);
   main.append(head);
   const tvCard = (c) => {
     const card = activate(el('div', { class: 'card album-card station tv-channel', 'data-id': c.id },
       thumb(c.logo, c.name.slice(0, 2).toUpperCase(), { badge: c.always ? 'EN VIVO' : null }),
       el('div', { class: 'card-title' }, c.number ? `${c.name} · ${c.number}` : c.name),
-      el('div', { class: 'card-sub' }, c.note || (c.always ? (c.region && c.region !== 'Nacional' ? c.region : 'Las 24 horas') : 'Cuando transmite en YouTube'))),
+      el('div', { class: 'card-sub' }, c.now ? `Ahora: ${c.now.title}` : c.note || (c.always ? (c.region && c.region !== 'Nacional' ? c.region : 'Las 24 horas') : 'Cuando transmite en YouTube')),
+      c.next ? el('div', { class: 'card-sub tv-next' }, `Después: ${c.next.title}`) : null),
     () => openTvChannel(c));
     if (admin) {
       card.append(el('button', { class: 'station-remove', title: 'Cambiar este canal', onclick: (e) => { e.stopPropagation(); openTvDialog(c); } }, '✎'));
@@ -1168,6 +1246,7 @@ async function renderTv(main) {
     main.append(row);
   }
   main.append(el('p', { class: 'card-sub tv-note' }, 'Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.'));
+  if (typeof renderCanalesRow === 'function' && !state.publicMode) renderCanalesRow(box); // canales propios 24/7
 }
 
 async function openTvChannel(c) {
@@ -1216,6 +1295,8 @@ async function openTvDialog(c) {
     f('youtube', 'Canal de YouTube (UC… o enlace)', full && full.youtubeChannel, 'https://www.youtube.com/channel/UC…'),
     f('homepage', 'Página del canal', full && full.homepage, 'https://…'),
     f('logoUrl', 'Logo (enlace a imagen)', full && full.logoUrl, 'https://…'),
+    el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'grabable', checked: !!(full && full.permitirGrabar) }),
+      ' Permitir grabar este canal (solo si tiene señal propia .m3u8)'),
     el('p', { class: 'card-sub' }, 'Use solo la señal que el canal publica gratis en su propia página o en YouTube.'),
     el('p', { class: 'form-error' }));
   const dlg = el('dialog', { class: 'dialog' }, form);
@@ -1231,6 +1312,7 @@ async function openTvDialog(c) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(form).entries());
+    body.grabable = !!form.querySelector('[name=grabable]').checked;
     const res = await fetch(c ? `/api/tv/${c.id}` : '/api/tv', { method: c ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) { form.querySelector('.form-error').textContent = out.error || 'No se pudo guardar'; return; }
@@ -1652,6 +1734,7 @@ function renderAlbum(body, al) {
           have ? '✓ En mi biblioteca (tocar para quitar)' : '+ Agregar a mi biblioteca');
       })(),
       el('button', { class: 'link-btn', onclick: () => openAddToPlaylist(al.songs.map((x) => x.id)) }, '☰ Agregar a una playlist'),
+      pinButton({ type: 'album', id: al.key, name: al.title }),
       state.me && state.me.isAdmin && !state.publicMode ? refreshAlbumButton(al) : null));
   body.append(head, songTable(al.songs, { numbered: true }));
 }
@@ -1699,7 +1782,8 @@ function renderArtist(body, name, albums) {
   body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h big' }, name),
     el('div', { class: 'music-actions' },
       el('button', { class: 'primary', onclick: () => playItem(songs[0], songs) }, '▶ Reproducir'),
-      el('button', { class: 'secondary', onclick: () => shufflePlay(songs) }, '⤮ Aleatorio'))));
+      el('button', { class: 'secondary', onclick: () => shufflePlay(songs) }, '⤮ Aleatorio'),
+      pinButton({ type: 'artista', id: name, name }))));
   body.append(el('h3', { class: 'music-h3' }, 'Álbumes'));
   const grid = el('div', { class: 'grid square' });
   als.forEach((al) => grid.append(albumCard(al)));
@@ -1720,7 +1804,8 @@ function songTable(songs, { numbered = false, showAlbum = false, onRemove = null
         onRemove ? el('button', { class: 'song-more', title: 'Quitar de la playlist', 'aria-label': 'Quitar de la playlist',
           onclick: (e) => { e.stopPropagation(); onRemove(s); }, onkeydown: (e) => e.stopPropagation() }, '−')
           : el('button', { class: 'song-more', title: 'Agregar a una playlist', 'aria-label': 'Agregar a una playlist',
-            onclick: (e) => { e.stopPropagation(); openAddToPlaylist([s.id]); }, onkeydown: (e) => e.stopPropagation() }, '+'))),
+            onclick: (e) => { e.stopPropagation(); openAddToPlaylist([s.id]); }, onkeydown: (e) => e.stopPropagation() }, '+'),
+        soundButton(s))), // radio, parecidas por sonido y camino (ia.js)
     () => playItem(s, songs)));
   });
   return table;
@@ -1771,9 +1856,11 @@ function renderPlaylists(body, q) {
       if (pl) location.hash = `#/musica/playlist/${pl.id}`;
     } }, '+ Nueva playlist'),
     el('button', { class: 'secondary', title: 'Spotify, Apple Music, YouTube Music, Amazon Music, TIDAL, Deezer, SoundCloud, Pandora, Qobuz o Audiomack',
-      onclick: openImportPlaylist }, '⇩ Importar playlist'))));
+      onclick: openImportPlaylist }, '⇩ Importar playlist'),
+    el('button', { class: 'secondary', title: 'Escribe qué quieres oír y se arma la lista, con el porqué de cada canción', onclick: openDescribePlaylist }, '✨ Playlist por descripción'))));
   const list = (state.playlists || []).filter((pl) => !q || matches(q, pl.name));
   const shared = (state.sharedPlaylists || []).filter((pl) => !q || matches(q, pl.name));
+  renderSmartRow(body, q); // playlists inteligentes (con reglas, se actualizan solas)
   if (shared.length) {
     // Playlists que otras personas de la casa compartieron: cualquiera les agrega canciones.
     const g = el('div', { class: 'grid square' });
@@ -1792,14 +1879,12 @@ function renderPlaylists(body, q) {
         el('p', { class: 'card-sub' }, 'Toque "+ Nueva playlist", o el botón + de cualquier canción para agregarla a una.')));
     return;
   }
-  const grid = el('div', { class: 'grid square' });
-  for (const pl of list) {
-    grid.append(activate(el('div', { class: 'card album-card' }, playlistCover(pl, byId),
-      el('div', { class: 'card-title' }, pl.shared ? '👥 ' : '', pl.name),
-      el('div', { class: 'card-sub' }, plural(playlistSongs(pl, byId).length, 'canción', 'canciones'))),
-    () => { location.hash = `#/musica/playlist/${pl.id}`; }));
-  }
-  body.append(grid);
+  const card = (pl) => activate(el('div', { class: 'card album-card' }, playlistCover(pl, byId),
+    el('div', { class: 'card-title' }, pl.shared ? '👥 ' : '', pl.name),
+    el('div', { class: 'card-sub' }, plural(playlistSongs(pl, byId).length, 'canción', 'canciones'))),
+  () => { location.hash = `#/musica/playlist/${pl.id}`; });
+  // Carpetas de playlists (como en Apple Music): cada carpeta con las suyas; las demás, sueltas abajo.
+  renderPlaylistFolders(body, list, card);
 }
 
 function renderPlaylist(body, id) {
@@ -1823,6 +1908,8 @@ function renderPlaylist(body, id) {
       !own ? null : el('div', { class: 'playlist-tools' },
         el('button', { class: 'link-btn', title: 'Como las colaborativas de Spotify: tus amigos la ven y le agregan canciones',
           onclick: () => save({ shared: !pl.shared }) }, pl.shared ? '👥 Dejar de compartir' : '👥 Compartir con mis amigos'),
+        pinButton({ type: 'playlist', id: pl.id, name: pl.name }),
+        folderButton(pl),
         el('button', { class: 'link-btn', onclick: () => {
           const name = prompt('Nombre de la playlist:', pl.name);
           if (name !== null && name.trim() && name.trim() !== pl.name) save({ name: name.trim() });
@@ -1996,7 +2083,8 @@ async function renderResumen(main, arg) {
   const wrap = el('div', { class: 'resumen' });
   const sec = (cls, ...kids) => { const s = el('section', { class: `rs ${cls}` }, el('div', { class: 'rs-in' }, ...kids)); wrap.append(s); return s; };
   const kicker = (t) => el('div', { class: 'rs-kicker' }, t);
-  const years = r.years.length > 1 ? el('div', { class: 'rs-years' }, ...r.years.map((y) => el('a', { href: `#/resumen/${y}`, class: y === r.year ? 'on' : '' }, String(y)))) : null;
+  const years = el('div', {}, r.years.length > 1 ? el('div', { class: 'rs-years' }, ...r.years.map((y) => el('a', { href: `#/resumen/${y}`, class: y === r.year ? 'on' : '' }, String(y)))) : null,
+    resumenTabs('anio'));
 
   // 1. Portada
   sec('rs-cover', el('img', { class: 'rs-logo', src: themeLogo(state.me && state.me.theme || 'volcan'), alt: '' }),
@@ -2128,13 +2216,14 @@ function renderProfile(main) {
   main.append(form);
   renderEmailForm(main, me);
   renderFriends(main);
+  if (!state.publicMode) renderTvApprove(main);
   renderVideoPrefs(main);
+  if (!state.publicMode && typeof renderVideoTvPrefs === 'function') renderVideoTvPrefs(main); // modo cine, diálogos, clips, Trakt
   main.append(el('h2', { class: 'row-title' }, 'Música'));
-  const level = el('input', { type: 'checkbox', checked: levelOn() });
-  level.addEventListener('change', () => { localStorage.setItem('levelVolume', level.checked ? '1' : '0'); applyVolume(); });
-  main.append(el('div', { class: 'form' }, el('label', { class: 'check' }, level, ' Igualar volumen: que todas las canciones suenen igual de fuerte al escucharlas seguidas'),
-    el('p', { class: 'card-sub' }, 'Baja un poco las canciones que vienen muy fuertes. Se guarda en este aparato.')));
+  main.append(el('div', { class: 'form' }, el('label', {}, 'Volumen parejo: ', levelSelect()),
+    el('p', { class: 'card-sub' }, 'Baja un poco las canciones que vienen muy fuertes, para que todas suenen parecido seguidas. «Por álbum» baja todo el disco por igual. Se guarda en este aparato.')));
   renderAlexaLink(main);
+  if (typeof renderScrobble === 'function') renderScrobble(main); // Last.fm y ListenBrainz (musica-extra.js)
 }
 
 // Correo para recuperar la contraseña si se le olvida.
@@ -2352,7 +2441,7 @@ async function renderUsersAdmin(main) {
 }
 
 // ---------- Bibliotecas ----------
-const TYPE_OPTIONS = [['movies', 'Películas'], ['shows', 'Series'], ['music', 'Música'], ['audiobooks', 'Audiolibros']];
+const TYPE_OPTIONS = [['movies', 'Películas'], ['shows', 'Series'], ['music', 'Música'], ['audiobooks', 'Audiolibros'], ['photos', 'Fotos familiares']];
 
 async function renderLibraries(main) {
   const data = await fetch('/api/libraries').then((r) => r.json());
@@ -2381,6 +2470,9 @@ async function renderLibraries(main) {
     el('button', { title: 'Procesador, memoria, discos y lo que TicoVibes hace en segundo plano', onclick: () => { location.hash = '#/recursos'; } }, 'Recursos del server'),
     el('button', { title: 'Copia de la configuración, usuarios y progreso cada noche', onclick: () => { location.hash = '#/respaldos'; } }, 'Respaldos'),
     el('button', { title: 'Quién está viendo ahora, reportes de problemas, límites por persona, aparatos, historial y correo semanal', onclick: () => { location.hash = '#/control'; } }, 'Panel de control'),
+    el('button', { title: 'Guía de programación, canales 24/7, grabaciones, filas de Inicio y Trakt', onclick: () => { location.hash = '#/envivo-admin'; } }, 'TV, canales y filas de Inicio'),
+    el('button', { title: 'Buscar por frases y por significado, subtítulos con IA, canciones parecidas y playlists por descripción', onclick: () => { location.hash = '#/ia'; } }, 'Inteligencia artificial'),
+    el('button', { title: 'Proveedor de IA, voz del locutor, caras, fotos, traducir subtítulos, capítulos y mejorar imagen', onclick: () => { location.hash = '#/ia-servicios'; } }, 'Extras con IA'),
     el('span', { class: 'scan-status' }, statusText)));
   if (data.relocation) main.append(relocationNotice(data.relocation));
   if (data.vigilar && data.vigilar.active && data.libraries.length) {
@@ -2394,7 +2486,7 @@ async function renderLibraries(main) {
   const grid = el('div', { class: 'libs' });
   for (const lib of data.libraries) {
     const what = lib.type === 'shows' ? `${lib.shows} series · ${lib.count} episodios`
-      : lib.type === 'music' ? `${lib.count} canciones` : lib.type === 'audiobooks' ? `${lib.count} audiolibros` : `${lib.count} películas`;
+      : lib.type === 'music' ? `${lib.count} canciones` : lib.type === 'audiobooks' ? `${lib.count} audiolibros` : lib.type === 'photos' ? 'Se ven en Biblioteca → Fotos' : `${lib.count} películas`;
     grid.append(el('div', { class: 'lib' },
       el('h3', {}, lib.name),
       el('div', { class: 'card-sub' }, `${lib.typeLabel} · ${what}`),
@@ -2871,6 +2963,11 @@ function renderMetadataSettings(main, md) {
   const lang = el('select', {}, ...[['es-MX', 'Español (Latinoamérica)'], ['es-ES', 'Español (España)'], ['en-US', 'Inglés']]
     .map(([v, l]) => el('option', { value: v, selected: md.language === v }, l)));
   const music = el('input', { type: 'checkbox', checked: md.musicMetadata });
+  // Traducción de letras de canciones: DeepL (la misma clave de arriba) o un LibreTranslate propio.
+  const trans = el('select', {}, ...[['auto', 'Automático (DeepL si hay clave; si no, LibreTranslate)'], ['deepl', 'DeepL'], ['libre', 'LibreTranslate'], ['off', 'Apagado']]
+    .map(([v, l]) => el('option', { value: v, selected: (md.lyricsTranslatorSetting || 'auto') === v }, l)));
+  const libreUrl = el('input', { type: 'url', placeholder: 'Ej.: http://192.168.1.20:5000', value: md.libreUrl || '' });
+  const libreKey = el('input', { type: 'password', autocomplete: 'off', placeholder: md.libreKeyConfigured ? 'Clave guardada ✓ (opcional)' : 'Opcional: clave de LibreTranslate' });
   const msg = el('p', { class: 'card-sub' }, md.status.error ? `⚠ ${md.status.error}` : '');
   const form = el('form', { class: 'form' },
     el('p', { class: 'card-sub' },
@@ -2890,6 +2987,10 @@ function renderMetadataSettings(main, md) {
       const r = await fetch('/api/metadata/deepl-test', { method: 'POST' });
       msg.textContent = deeplMsg(r.ok ? await r.json() : { ok: false, error: 'No se pudo probar' });
     } }, 'Probar DeepL')),
+    el('label', {}, 'Traducir letras de canciones con'), trans,
+    el('p', { class: 'card-sub' }, `Ahora: ${md.lyricsTranslator === 'deepl' ? 'DeepL' : md.lyricsTranslator === 'libre' ? 'LibreTranslate' : 'apagado'}. Cada letra se traduce una sola vez y queda guardada en el server. `,
+      'LibreTranslate es gratis y se puede instalar en la misma compu (', el('a', { href: 'https://github.com/LibreTranslate/LibreTranslate', target: '_blank', rel: 'noopener' }, 'cómo instalarlo'), ').'),
+    el('label', {}, 'Dirección de LibreTranslate (opcional)'), libreUrl, libreKey,
     el('label', {}, 'Idioma de los datos'), lang,
     el('label', { class: 'check' }, music, ' Bajar portadas de álbumes de MusicBrainz (no necesita clave)'),
     msg,
@@ -2898,12 +2999,13 @@ function renderMetadataSettings(main, md) {
       el('button', { type: 'button', onclick: () => refreshMetadata(null, true) }, 'Volver a descargar todo')));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const body = { language: lang.value, musicMetadata: music.checked };
+    const body = { language: lang.value, musicMetadata: music.checked, lyricsTranslator: trans.value, libreUrl: libreUrl.value.trim() };
+    if (libreKey.value.trim()) body.libreKey = libreKey.value.trim();
     if (key.value.trim()) body.tmdbKey = key.value.trim();
     if (deepl.value.trim()) body.deeplKey = deepl.value.trim();
     const r = await fetch('/api/metadata', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const saved = r.ok ? await r.json() : {};
-    key.value = ''; deepl.value = '';
+    key.value = ''; deepl.value = ''; libreKey.value = '';
     msg.textContent = saved.deeplTest ? deeplMsg(saved.deeplTest) : (r.ok ? '✓ Guardado. Descargando datos…' : '⚠ No se pudo guardar');
     if (saved.deeplConfigured) deepl.placeholder = 'Clave guardada ✓ (escribe otra para cambiarla)';
     refreshMetadata(null, false);
@@ -3307,7 +3409,7 @@ function capped(it, q) {
   const cap = state.cap;
   if (!cap || it.kind !== 'video') return q;
   const order = ['480', '720', '1080', '2160'];
-  if (q === 'liviana') return order.indexOf(cap) >= 2 ? q : cap;
+  if (q === 'liviana' || q === 'mejorada') return order.indexOf(cap) >= 2 ? q : cap;
   if (q === 'original') return !it.width || it.width > { 480: 854, 720: 1280, 1080: 1920, 2160: 3840 }[cap] ? cap : q;
   return order.indexOf(q) > order.indexOf(cap) ? cap : q;
 }
@@ -3315,6 +3417,7 @@ function startQuality(it) { return capped(it, startQualityFree(it)); }
 function startQualityFree(it) {
   const pref = localStorage.getItem('quality') || 'auto';
   if (pref === 'liviana' && !isReady(it)) return 'original';
+  if (pref === 'mejorada') return typeof iasvMejorada === 'function' && iasvMejorada(it) ? 'mejorada' : 'original';
   if (pref !== 'auto') return pref;
   // Si hay versión liviana preparada de un video 4K, es lo más fluido.
   if (isReady(it)) return 'liviana';
@@ -3330,10 +3433,11 @@ function fillQualityMenu(it) {
   if (sel.hidden) return;
   const pref = localStorage.getItem('quality') || 'auto';
   const res = resolutionLabel(it);
-  const autoLabel = activeQuality === 'original' ? res || 'original' : activeQuality === 'liviana' ? '1080p ⚡' : `${activeQuality}p`;
+  const autoLabel = activeQuality === 'original' ? res || 'original' : activeQuality === 'liviana' ? '1080p ⚡' : activeQuality === 'mejorada' ? 'mejorada' : `${activeQuality}p`;
   const opts = [['auto', `Auto${pref === 'auto' ? ` (${autoLabel})` : ''}`],
     ['original', `Original${res ? ` (${res}${it.hdr ? ' HDR' : ''})` : ''}`],
     ...(isReady(it) ? [['liviana', '1080p preparada ⚡']] : []),
+    ...(typeof iasvMejorada === 'function' && iasvMejorada(it) ? [['mejorada', 'Mejorada con IA ✨']] : []),
     ...availableQualities(it).map(([k, , label]) => [k, label])];
   sel.replaceChildren(...opts.map(([v, l]) => el('option', { value: v, selected: v === pref }, l)));
 }
@@ -3353,7 +3457,7 @@ video.addEventListener('waiting', () => {
   stalls = stalls.filter((t) => now - t < 30000).concat(now);
   if (stalls.length < 3) return;
   const options = ['original', ...availableQualities(it).map(([k]) => k)];
-  const from = activeQuality === 'liviana' ? '1080' : activeQuality;
+  const from = activeQuality === 'liviana' || activeQuality === 'mejorada' ? '1080' : activeQuality;
   const next = options[options.indexOf(from) + 1];
   if (!next) return;
   stalls = [];
@@ -3371,13 +3475,29 @@ function needsStereo(it) {
   return !type || !audio.canPlayType(type);
 }
 
-// Igualar volumen: el servidor mide cada canción y dice cuánto bajarla (gainDb) para que todas suenen parecido.
-// Cada quien lo apaga en su perfil (se guarda en este aparato).
-function levelOn() { return localStorage.getItem('levelVolume') !== '0'; }
+// Volumen parejo (EBU R128, como ReplayGain): el servidor mide cada canción y dice cuánto bajarla (gainDb), y
+// también cuánto bajar todo su álbum junto (albumGainDb). Se elige en Sonido: apagado, por canción o por álbum
+// (por álbum respeta que una canción suave del disco siga siendo suave). Se guarda en este aparato.
+function levelMode() {
+  const m = localStorage.getItem('levelMode');
+  if (['apagado', 'cancion', 'album'].includes(m)) return m;
+  return localStorage.getItem('levelVolume') === '0' ? 'apagado' : 'cancion'; // lo que se guardaba antes
+}
+function setLevelMode(m) { localStorage.setItem('levelMode', m); applyVolume(); }
+function levelOn() { return levelMode() !== 'apagado'; }
+function levelGainDb(it) {
+  if (!it || it.kind !== 'audio' || !levelOn()) return 0;
+  return (levelMode() === 'album' && it.albumGainDb != null ? it.albumGainDb : it.gainDb) || 0;
+}
+function levelSelect() {
+  return el('select', { 'aria-label': 'Volumen parejo', onchange: (e) => setLevelMode(e.target.value) },
+    ...[['apagado', 'Apagado'], ['cancion', 'Por canción'], ['album', 'Por álbum']].map(([v, l]) => el('option', { value: v, selected: levelMode() === v }, l)));
+}
 function applyVolume() {
   const base = Number(localStorage.getItem('volume') || 1);
   const it = state.current;
-  const g = levelOn() && it && it.kind === 'audio' && it.gainDb ? Math.pow(10, it.gainDb / 20) : 1;
+  const g = Math.pow(10, levelGainDb(it) / 20);
+  audio._lv = g; // para que en el crossfade la que se apaga siga con su propio nivel
   setElVolume(audio, Math.max(0, Math.min(1, base * g)) * (audio._fade == null ? 1 : audio._fade));
 }
 
@@ -3397,35 +3517,40 @@ function setSource(it, start) {
   if (it.kind === 'audio') applyVolume();
   m.querySelectorAll('track').forEach((t) => t.remove());
   const q = it.kind === 'video' && state.ffmpeg ? activeQuality : 'original';
-  const prepared = q === 'liviana';
+  const prepared = q === 'liviana' || q === 'mejorada';
   const a = it.kind === 'video' && state.ffmpeg ? audioPick : 0; // otro idioma del audio (ver.js)
-  transcoding = !prepared && (it.needsTranscode || q !== 'original' || a > 0);
+  // Realce de diálogos y volumen parejo (video-tv.js): el server rearma el audio, así que va convertido.
+  const voz = it.kind === 'video' && state.ffmpeg && typeof dialogOn === 'function' && dialogOn();
+  transcoding = (!prepared || voz) && (it.needsTranscode || q !== 'original' || a > 0 || voz);
   $('#seek-wrap').hidden = !transcoding;
   stalls = [];
   if (transcoding) {
     seekOffset = start;
     const params = new URLSearchParams();
-    if (q !== 'original') params.set('q', q);
+    if (q !== 'original' && q !== 'liviana') params.set('q', q);
     if (a > 0) params.set('a', a);
+    if (voz) params.set('voz', '1');
     if (start) params.set('t', Math.floor(start));
     m.src = `/stream/${it.id}${params.toString() ? `?${params}` : ''}`;
   } else {
     seekOffset = 0;
     // Música en Atmos: va tal cual (passthrough). Solo si el navegador no la puede leer, se pide una copia estéreo.
     const stereo = needsStereo(it);
-    m.src = `/stream/${it.id}${prepared ? '?v=liviana' : stereo ? '?stereo=1' : ''}`;
+    m.src = `/stream/${it.id}${prepared ? `?v=${q}` : stereo ? '?stereo=1' : ''}`;
     if (start) m.addEventListener('loadedmetadata', () => { m.currentTime = start; }, { once: true });
   }
   (it.subtitles || []).forEach((s, i) => {
-    m.append(el('track', { kind: 'subtitles', label: s.label, srclang: s.lang || 'und',
-      src: `/api/subs/${it.id}/${i}${seekOffset ? `?offset=${Math.floor(seekOffset)}` : ''}` }));
+    m.append(el('track', { kind: 'subtitles', label: s.label, srclang: s.lang || 'und', src: subtitleSrc(it, i) }));
   });
   if (it.kind === 'video') pickSubtitles(it);
   fillQualityMenu(it);
   m.play().catch(() => {});
 }
 
-async function playItem(it, queue) {
+// opts.start: segundo donde empezar (por ejemplo, la escena de una frase buscada).
+async function playItem(it, queue, opts = {}) {
+  // Varias versiones (4K, 1080p, doblada): la que la persona eligió la última vez para ese título (fichas.js).
+  if (it && it.kind === 'video') it = preferredVersion(it);
   // Para Explorar (lo más escuchado) y para Escuchadas recientemente en la radio.
   if (it.kind === 'audio') { fetch(`/api/played/${it.id}`, { method: 'POST' }).catch(() => {}); markHeard(it.id); }
   if (it.kind === 'radio') fetch('/api/me/radio/played', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id }) }).catch(() => {});
@@ -3504,11 +3629,14 @@ async function playItem(it, queue) {
 
   // Retomar donde quedaste (solo videos).
   const p = isVideo ? state.progress[it.id] : null;
-  const start = p && !p.finished && p.t > 5 ? p.t : 0;
+  // Canal 24/7 (video-tv.js): entra en el minuto que toca según la hora.
+  const forced = isVideo && typeof takeForcedStart === 'function' ? takeForcedStart(it) : null;
+  const start = opts.start != null ? opts.start : forced != null ? forced : p && !p.finished && p.t > 5 ? p.t : 0;
   $('#restart').hidden = !start;
   activeQuality = isVideo ? startQuality(it) : 'original';
   audioPick = isVideo ? startAudioFor(it) : 0;
   videoStarted(it);
+  if (typeof iaVideoStarted === 'function') iaVideoStarted(it); // ia.js
   setSource(it, start);
   if (isVideo) window.scrollTo({ top: 0, behavior: 'smooth' });
 
@@ -3537,9 +3665,12 @@ function saveProgress(force) {
   lastSaved = t;
   const duration = totalDuration();
   const finished = duration > 0 && t > duration - Math.max(30, duration * 0.05);
-  state.progress[it.id] = finished ? { t: 0, duration, finished: true, updatedAt: Date.now() } : { t, duration, updatedAt: Date.now() };
+  const entry = finished ? { t: 0, duration, finished: true, updatedAt: Date.now() } : { t, duration, updatedAt: Date.now() };
+  // Las versiones de un mismo título comparten el progreso.
+  for (const id of versionIds(it)) state.progress[id] = entry;
+  // paused: para las señales de la casa inteligente (pausa / sigue).
   fetch(`/api/progress/${it.id}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t, duration }), keepalive: true,
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t, duration, paused: video.paused && !video.ended }), keepalive: true,
   }).catch(() => {});
 }
 
@@ -3653,6 +3784,20 @@ let autoplayAsked = null;
 const recentPlayed = [];
 function crossfadeSecs() { return Math.max(0, Math.min(12, Number(localStorage.getItem('crossfade') || 0))); }
 function autoplayOn() { return localStorage.getItem('autoplay') !== '0'; }
+// Modo DJ: el autoplay sigue con canciones de tono y tempo compatibles, y el cruce dura 16 tiempos y empieza
+// donde la canción que sale baja de volumen (lo mide el server al analizar). La misma cuenta que src/dj.js.
+function djOn() { return localStorage.getItem('dj') === '1'; }
+function djTransition(a, b, fallback) {
+  const tempo = a.bpm && b.bpm ? (a.bpm + b.bpm) / 2 : (a.bpm || b.bpm || 0);
+  let seconds = Math.min(12, Math.max(4, tempo ? 960 / tempo : fallback));
+  const dur = a.duration;
+  let startAt = dur - seconds;
+  if (a.fadeAt != null) {
+    const tail = dur - a.fadeAt;
+    if (tail >= 2 && tail <= 40) { seconds = Math.max(2, Math.min(seconds, tail)); startAt = a.fadeAt; }
+  }
+  return { seconds, startAt };
+}
 function rememberPlayed(id) {
   const i = recentPlayed.indexOf(id);
   if (i >= 0) recentPlayed.splice(i, 1);
@@ -3731,18 +3876,18 @@ function startCrossfade(secs) {
     old._fade = Math.cos(x * Math.PI / 2);
     const base = Number(localStorage.getItem('volume') || 1);
     if (audio === next) applyVolume();
-    setElVolume(old, Math.max(0, Math.min(1, base)) * old._fade);
+    setElVolume(old, Math.max(0, Math.min(1, base * (old._lv || 1))) * old._fade);
     if (x >= 1) { clearInterval(fadeTimer); fadeTimer = null; if (fadingFrom === old) { fadingFrom = null; old.pause(); old.removeAttribute('src'); old.load(); } old._fade = 1; }
   }, 50);
 }
 // Autoplay: canciones parecidas a las últimas que sonaron. `now`: la fila ya se acabó, poner a sonar ya.
 async function autoplayMore(now) {
   const cur = state.current;
-  if (!cur || cur.kind !== 'audio' || !autoplayOn() || repeat !== 'off') { if (now) { audio.pause(); audio.currentTime = 0; } return; }
+  if (!cur || cur.kind !== 'audio' || !autoplayOn() || repeat !== 'off' || (window.ticoEnGrupo && window.ticoEnGrupo())) { if (now) { audio.pause(); audio.currentTime = 0; } return; }
   if (autoplayAsked === cur && !now) return;
   autoplayAsked = cur;
   const exclude = state.queue.slice(-300).map((x) => x.id);
-  const r = await fetch(`/api/me/autoplay?seed=${recentPlayed.join(',')}&exclude=${exclude.join(',')}`).then((x) => x.json()).catch(() => null);
+  const r = await fetch(`/api/me/autoplay?seed=${recentPlayed.join(',')}&exclude=${exclude.join(',')}${djOn() ? '&dj=1' : ''}`).then((x) => x.json()).catch(() => null);
   const songs = ((r && r.songs) || []).map((id) => state.byId.get(id)).filter((x) => x && x.kind === 'audio');
   if (state.current !== cur) return;
   if (!songs.length) { if (now) { audio.pause(); audio.currentTime = 0; } return; }
@@ -3758,12 +3903,17 @@ async function autoplayMore(now) {
 onAudio('timeupdate', () => {
   const it = state.current;
   if (!it || it.kind !== 'audio' || it.needsTranscode || repeat === 'one' || !isFinite(audio.duration)) return;
+  if (window.ticoEnGrupo && window.ticoEnGrupo()) return; // en un grupo de varios cuartos manda el grupo (musica-extra.js)
   const left = audio.duration - audio.currentTime;
   if (left < 30 && !nextAudioItem() && !(sleepTimer && sleepTimer.endOfSong)) autoplayMore(false);
   if (sleepTimer && sleepTimer.endOfSong) return;
   const xf = crossfadeSecs();
-  if (left <= xf + 15) preloadNext();
-  if (xf > 0 && left <= xf && left > 0.3 && preloaded && preloaded.item === nextAudioItem() && !fadingFrom && preloaded.el.readyState >= 3) startCrossfade(left);
+  const n = nextAudioItem();
+  const mix = djOn() && n && n.kind === 'audio' ? djTransition({ ...it, duration: audio.duration }, n, xf || 6) : null;
+  if (left <= (mix ? audio.duration - mix.startAt : xf) + 15) preloadNext();
+  const ready = preloaded && preloaded.item === n && !fadingFrom && preloaded.el.readyState >= 3 && left > 0.3;
+  if (mix) { if (ready && audio.currentTime >= mix.startAt) startCrossfade(Math.min(mix.seconds, left)); }
+  else if (xf > 0 && left <= xf && ready) startCrossfade(left);
 });
 onAudio('playing', () => { if (state.current && state.current.autoplay) $('#mini-artist').textContent = `Autoplay · ${$('#mini-artist').textContent.replace(/^Autoplay · /, '')}`; });
 
@@ -3787,6 +3937,12 @@ const EQ_PRESETS = {
   Rock: [5, 4, 3, 1, -1, -1, 1, 3, 4, 5],
   'Noche (volumen bajo)': [5, 4, 3, 1, 0, 0, 1, 2, 3, 4],
 };
+// Guarda el ajuste (y lo recuerda para la salida de audio actual: audífonos, parlante…, ver musica-extra.js).
+function setEqGains(g) {
+  localStorage.setItem('eq', JSON.stringify(g));
+  if (typeof eqRememberForOutput === 'function') eqRememberForOutput(g);
+  applyEq();
+}
 function eqGains() { try { const g = JSON.parse(localStorage.getItem('eq')); if (Array.isArray(g) && g.length === 10) return g.map(Number); } catch {} return EQ_PRESETS.Plano.slice(); }
 let audioCtx = null;
 let eqFilters = [];
@@ -3831,7 +3987,10 @@ let sleepTimer = null; // { until } o { endOfSong: true }
 let sleepTick = null;
 function setSleep(minutes) {
   clearInterval(sleepTick);
-  sleepTimer = minutes === 'song' ? { endOfSong: true } : minutes ? { until: Date.now() + minutes * 60000 } : null;
+  // 'chapter': audiolibro de un solo archivo con capítulos adentro: se detiene donde empieza el siguiente.
+  const ch = minutes === 'chapter' ? chapterEnd() : null;
+  sleepTimer = ch ? { until: Date.now() + Math.max(0, ((ch - audio.currentTime) / (audio.playbackRate || 1)) * 1000 - 10000), chapter: true } // 10 s antes: lo que dura en apagarse
+    : minutes === 'song' || minutes === 'chapter' ? { endOfSong: true } : minutes ? { until: Date.now() + minutes * 60000 } : null;
   if (sleepTimer && sleepTimer.until) sleepTick = setInterval(() => { if (Date.now() >= sleepTimer.until) finishSleep(); else syncSleepButton(); }, 1000);
   if (sleepTimer) dropPreload();
   syncSleepButton();
@@ -3855,7 +4014,8 @@ function syncSleepButton() {
   const b = $('#m-sleep');
   if (!b) return;
   b.classList.toggle('on', !!sleepTimer);
-  b.title = !sleepTimer ? 'Temporizador para dormir' : sleepTimer.endOfSong ? 'Se detiene al terminar la canción'
+  const what = state.current && state.current.kind === 'listen' ? 'el capítulo' : 'la canción';
+  b.title = !sleepTimer ? 'Temporizador para dormir' : sleepTimer.endOfSong || sleepTimer.chapter ? `Se detiene al terminar ${what}`
     : `Se detiene en ${fmtTime((sleepTimer.until - Date.now()) / 1000)}`;
 }
 function openSleepDialog() {
@@ -3863,9 +4023,10 @@ function openSleepDialog() {
   const close = () => { dlg.close(); dlg.remove(); };
   const opt = (label, v) => el('button', { class: 'secondary', onclick: () => { setSleep(v); close(); } }, label);
   dlg.append(el('h3', {}, 'Temporizador para dormir'),
-    el('p', { class: 'card-sub' }, sleepTimer ? (sleepTimer.endOfSong ? 'Se detiene al terminar la canción.' : `La música se detiene en ${fmtTime((sleepTimer.until - Date.now()) / 1000)}.`) : 'La música baja poco a poco y se detiene sola.'),
+    el('p', { class: 'card-sub' }, sleepTimer ? (sleepTimer.endOfSong ? `Se detiene al terminar ${state.current && state.current.kind === 'listen' ? 'el capítulo' : 'la canción'}.` : `La música se detiene en ${fmtTime((sleepTimer.until - Date.now()) / 1000)}.`) : 'La música baja poco a poco y se detiene sola.'),
     el('div', { class: 'sleep-options' }, opt('5 minutos', 5), opt('15 minutos', 15), opt('30 minutos', 30), opt('45 minutos', 45), opt('1 hora', 60),
-      opt('Al terminar la canción', 'song'), sleepTimer ? opt('Apagar el temporizador', 0) : null),
+      opt(state.current && state.current.kind === 'listen' ? 'Al terminar el capítulo' : 'Al terminar la canción', state.current && state.current.kind === 'listen' && chapterEnd() ? 'chapter' : 'song'),
+      sleepTimer ? opt('Apagar el temporizador', 0) : null),
     el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Cerrar')));
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   document.body.append(dlg);
@@ -3882,6 +4043,8 @@ function openSoundDialog() {
     oninput: (e) => { localStorage.setItem('crossfade', e.target.value); showXf(e.target.value); } });
   showXf(crossfadeSecs());
   const ap = el('input', { type: 'checkbox', checked: autoplayOn(), onchange: (e) => localStorage.setItem('autoplay', e.target.checked ? '1' : '0') });
+  const djBox = el('input', { type: 'checkbox', checked: djOn(), onchange: (e) => localStorage.setItem('dj', e.target.checked ? '1' : '0') });
+  const out = typeof eqOutputName === 'function' ? eqOutputName() : '';
   const sliders = el('div', { class: 'eq-bands' });
   const preset = el('select', { 'aria-label': 'Ajuste del ecualizador' });
   const fill = () => {
@@ -3890,19 +4053,24 @@ function openSoundDialog() {
     preset.replaceChildren(...[...Object.keys(EQ_PRESETS), ...(name === 'Personalizado' ? ['Personalizado'] : [])].map((k) => el('option', { value: k, selected: k === name }, k)));
     sliders.replaceChildren(...EQ_BANDS.map((f, i) => el('label', { class: 'eq-band' },
       el('input', { type: 'range', min: -12, max: 12, step: 1, value: g[i], orient: 'vertical', 'aria-label': `${f} Hz`,
-        oninput: (e) => { const x = eqGains(); x[i] = Number(e.target.value); localStorage.setItem('eq', JSON.stringify(x)); applyEq(); },
+        oninput: (e) => { const x = eqGains(); x[i] = Number(e.target.value); setEqGains(x); },
         onchange: fill }),
       el('span', {}, f >= 1000 ? `${f / 1000}k` : String(f)))));
   };
-  preset.addEventListener('change', () => { if (EQ_PRESETS[preset.value]) { localStorage.setItem('eq', JSON.stringify(EQ_PRESETS[preset.value])); applyEq(); fill(); } });
+  preset.addEventListener('change', () => { if (EQ_PRESETS[preset.value]) { setEqGains(EQ_PRESETS[preset.value]); fill(); } });
   fill();
   dlg.append(el('h3', {}, 'Sonido'),
     el('label', { class: 'sound-row' }, el('strong', {}, 'Crossfade'), xf, xfLabel),
     el('p', { class: 'card-sub' }, 'Funde el final de una canción con el principio de la siguiente. En 0, las canciones van seguidas, sin pausa.'),
     el('label', { class: 'sound-row' }, ap, el('strong', {}, 'Autoplay')),
     el('p', { class: 'card-sub' }, 'Al terminar un álbum o una playlist, sigue sonando música parecida.'),
+    el('label', { class: 'sound-row' }, el('strong', {}, 'Volumen parejo'), levelSelect()),
+    el('p', { class: 'card-sub' }, 'Que todas las canciones suenen igual de fuerte (EBU R128). «Por álbum» baja todo el disco por igual y respeta las canciones suaves.'),
+    el('label', { class: 'sound-row' }, djBox, el('strong', {}, 'Modo DJ')),
+    el('p', { class: 'card-sub' }, 'Como un DJ: lo que sigue en el autoplay pega en tono y ritmo con lo que suena, y el cruce dura 4 compases y empieza cuando la canción baja de volumen.'),
     el('div', { class: 'sound-row' }, el('strong', {}, 'Ecualizador'), preset), sliders,
-    el('p', { class: 'card-sub' }, 'El ecualizador se guarda en este aparato. Con el ecualizador, el Dolby Atmos suena en estéreo.'),
+    el('p', { class: 'card-sub' }, out ? `Salida: ${out}. El ajuste se guarda para esta salida (audífonos, parlante…) y se pone solo al conectarla. Con el ecualizador, el Dolby Atmos suena en estéreo.`
+      : 'El ecualizador se guarda en este aparato. Con el ecualizador, el Dolby Atmos suena en estéreo.'),
     el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Listo')));
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   document.body.append(dlg);
@@ -3942,6 +4110,8 @@ function closePlayer() {
 
 onAudio('ended', () => {
   if (state.current && state.current.kind === 'listen') saveListen(true);
+  // Temporizador «al terminar el capítulo» en un libro de un archivo por capítulo: no sigue con el próximo.
+  if (state.current && state.current.kind === 'listen' && sleepTimer && sleepTimer.endOfSong) { finishSleep(); return; }
   // Radio: si la emisora corta la señal, se vuelve a sintonizar.
   if (state.current && state.current.kind === 'radio') return radioRetry();
   if (repeat === 'one') { audio.currentTime = 0; audio.play(); } else step(1);
@@ -3952,6 +4122,7 @@ video.addEventListener('ended', () => {
   if (state.current && state.current.showId && videoPrefs().autoNext) step(1);
 });
 video.addEventListener('pause', () => saveProgress(true));
+video.addEventListener('play', () => saveProgress(true));
 video.addEventListener('timeupdate', () => {
   saveProgress(false);
   const it = state.current;
@@ -4272,6 +4443,7 @@ async function renderPodcasts(body) {
     el('div', { class: 'music-actions' }, q, el('button', { class: 'primary', onclick: search }, 'Buscar')), msg, found);
   const r = await fetch('/api/me/podcasts').then((x) => x.json()).catch(() => ({ podcasts: [] }));
   const mine = r.podcasts || [];
+  renderListenGoal(body);
   if (!mine.length) { body.append(el('p', { class: 'card-sub' }, 'Todavía no sigue ningún podcast. Búsquelo arriba y tóquelo para suscribirse.')); return; }
   // Lo nuevo sin escuchar de todos los que sigue.
   const fresh = mine.flatMap((f) => f.episodes.slice(0, 5).map((e) => ({ f, e }))).filter(({ f, e }) => !(listenState.progress[`e:${f.id}:${e.id}`] || {}).done)
@@ -4310,17 +4482,22 @@ async function renderPodcast(body, id) {
   body.append(el('div', { class: 'album-hero' }, el('div', { class: 'album-hero-art' }, el('img', { src: f.image || '/icon-192.png', alt: '' })),
     el('div', { class: 'album-hero-info' }, el('h2', {}, f.title), el('div', { class: 'card-sub' }, f.author || ''),
       f.description ? el('p', { class: 'card-sub' }, f.description) : null, speedPicker(),
-      el('div', { class: 'playlist-tools' }, el('button', { class: 'link-btn danger', onclick: async () => {
+      el('div', { class: 'playlist-tools' }, podcastAutoButton(f.id), el('button', { class: 'link-btn danger', onclick: async () => {
         await fetch(`/api/me/podcasts/${f.id}`, { method: 'DELETE' }).catch(() => {});
         location.hash = '#/musica/podcasts';
       } }, 'Dejar de seguir')))));
   body.append(episodeList(f.episodes.map((e) => ({ f, e }))));
+  renderBookmarkList(body, null, (bm) => {
+    const e = f.episodes.find((x) => `e:${f.id}:${x.id}` === bm.key);
+    if (e) { const it = { ...episodeItem(f, e), start: bm.t }; playItem(it, [it]); }
+  }, (bm) => bm.key.startsWith(`e:${f.id}:`));
 }
 
 async function renderBooks(body) {
   await loadListen();
   const r = await fetch('/api/audiolibros').then((x) => x.json()).catch(() => ({ books: [] }));
   body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Audiolibros')));
+  renderListenGoal(body);
   if (!r.books.length) {
     body.append(el('p', { class: 'card-sub' }, state.me && state.me.admin ? 'Todavía no hay audiolibros. En ⚙ Bibliotecas cree una biblioteca de tipo «Audiolibros» con la carpeta donde los tiene (una carpeta por libro).'
       : 'Todavía no hay audiolibros en TicoVibes.'));
@@ -4342,7 +4519,7 @@ async function renderBooks(body) {
 function bookQueue(b, from = 0, start = 0) {
   const art = b.cover ? `/api/audiolibros/${b.id}/portada` : null;
   return b.tracks.slice(from).map((t, i) => ({ id: `bk:${b.id}:${t.n}`, kind: 'listen', key: `b:${b.id}`, track: t.n, title: t.title, sub: [b.title, b.author].filter(Boolean).join(' · '),
-    art, stream: `/audiolibro/${b.id}/${t.n}`, dur: t.duration, start: i === 0 ? start : 0 }));
+    art, stream: `/audiolibro/${b.id}/${t.n}`, dur: t.duration, start: i === 0 ? start : 0, chapters: t.chapters || null }));
 }
 async function renderBook(body, id) {
   await loadListen();
@@ -4355,6 +4532,8 @@ async function renderBook(body, id) {
     el('div', { class: 'album-hero-info' }, el('h2', {}, b.title), el('div', { class: 'card-sub' }, [b.author, b.duration ? fmtDuration(b.duration) : '', `${b.tracks.length} capítulos`].filter(Boolean).join(' · ')),
       el('div', { class: 'music-actions' }, el('button', { class: 'primary', onclick: () => { const q = bookQueue(b, resume, p && !p.done ? p.pos : 0); playItem(q[0], q); } },
         p && !p.done && (p.pos > 5 || resume > 0) ? `▶ Seguir (capítulo ${resume + 1})` : '▶ Escuchar')), speedPicker())));
+  renderListenGoal(body);
+  renderBookmarkList(body, `b:${b.id}`, (bm) => { const q = bookQueue(b, Math.min(bm.track || 0, b.tracks.length - 1), bm.t); playItem(q[0], q); });
   const list = el('div', { class: 'song-table' });
   b.tracks.forEach((t, i) => list.append(activate(el('div', { class: 'playlist-pick-row' },
     el('span', {}, el('strong', {}, `${i + 1}. ${t.title}`), el('span', { class: 'card-sub' }, t.duration ? ` · ${fmtDuration(t.duration)}` : '', p && !p.done && resume === i ? ' · aquí va' : ''))),

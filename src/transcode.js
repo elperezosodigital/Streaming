@@ -40,6 +40,14 @@ function isAtmos(stream) {
   return !!(stream && /atmos/i.test(stream.profile || '') && ['eac3', 'truehd'].includes(stream.codec_name));
 }
 
+// «2003-05-12», «2003-05-12T00:00:00Z» o «2003/05/12» -> «2003-05-12». Solo el año -> null.
+function fullDate(v) {
+  const m = /^(\d{4})[-/.](\d{2})[-/.](\d{2})/.exec(String(v || '').trim());
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return y > 1800 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+
 // Lo que importa de una pista de audio o subtítulos para elegir idioma.
 function trackInfo(s, n) {
   const t = s.tags || {};
@@ -50,14 +58,37 @@ function trackInfo(s, n) {
     atmos: s.codec_type === 'audio' ? isAtmos(s) : undefined };
 }
 
+const PROBE_BASIC = 'format=duration:format_tags:stream=codec_type,codec_name,profile,channels,width,height,color_transfer,pix_fmt:stream_tags:stream_disposition=default,forced';
+// Además los capítulos (nombres al adelantar) y si es Dolby Vision. Si el ffprobe del server es muy viejo y no
+// entiende esto, se vuelve a preguntar solo lo básico.
+const PROBE_FULL = `${PROBE_BASIC}:stream_side_data=side_data_type:chapter=start_time,end_time:chapter_tags=title`;
+let probeFullOk = true;
+
+// Capítulos con nombre de verdad. Los que solo dicen «Chapter 3», «Capítulo 03» o una hora no sirven.
+function chaptersOf(data) {
+  const list = (data.chapters || []).map((c) => ({ start: Math.max(0, Number(c.start_time) || 0),
+    title: String(((c.tags || {}).title || (c.tags || {}).TITLE || '')).trim().slice(0, 80) }));
+  const named = list.filter((c) => c.title && !/^(chapter|cap[ií]tulo|chapitre|kapitel|cap\.?|ch\.?)?\s*\d+$/i.test(c.title)
+    && !/^\d{1,2}:\d{2}(:\d{2})?([.,]\d+)?$/.test(c.title));
+  return named.length >= 2 ? list.filter((c) => c.title).map((c) => ({ start: Math.round(c.start * 10) / 10, title: c.title })) : [];
+}
+
 function probe(file) {
   if (probeCache.has(file)) return Promise.resolve(probeCache.get(file));
-  return limit(() => new Promise((resolve) => {
+  return limit(() => probeRun(file, probeFullOk ? PROBE_FULL : PROBE_BASIC));
+}
+
+function probeRun(file, entries) {
+  return new Promise((resolve) => {
     execFile(FFPROBE, [
       '-v', 'error',
-      '-show_entries', 'format=duration:format_tags:stream=codec_type,codec_name,profile,channels,width,height,color_transfer,pix_fmt:stream_tags:stream_disposition=default,forced',
+      '-show_entries', entries,
       '-of', 'json', file,
-    ], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+    ], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && entries === PROBE_FULL && /show_entries|section|No match|Invalid/i.test(String(stderr || ''))) {
+        probeFullOk = false;
+        return resolve(probeRun(file, PROBE_BASIC));
+      }
       if (err) return resolve(null);
       try {
         const data = JSON.parse(stdout);
@@ -84,6 +115,9 @@ function probe(file) {
           // "Dolby Digital Plus + Dolby Atmos" (E-AC-3 JOC, m4a/mp4) o "Dolby TrueHD + Dolby Atmos" (mkv).
           atmos: isAtmos(audio),
           hasEmbeddedArt: streams.some((s) => s.codec_type === 'video' && ['mjpeg', 'png'].includes(s.codec_name)),
+          // Dolby Vision: el video trae su «DOVI configuration record».
+          dovi: !!(video && (video.side_data_list || []).some((d) => /dovi|dolby vision/i.test(d.side_data_type || ''))),
+          chapters: video ? chaptersOf(data) : [],
           // Pistas de audio y de subtítulos de los videos (idiomas): «0:a:N» y «0:s:N» en ffmpeg.
           audioTracks: video ? streams.filter((s) => s.codec_type === 'audio').map((s, n) => trackInfo(s, n)) : [],
           subStreams: video ? streams.filter((s) => s.codec_type === 'subtitle').map((s, n) => trackInfo(s, n)) : [],
@@ -95,6 +129,8 @@ function probe(file) {
             track: firstNumber(tags.track),
             disc: firstNumber(tags.disc),
             year: firstNumber(tags.date || tags.year),
+            // Fecha completa de salida (2003-05-12), si la etiqueta la trae: para «Un día como hoy».
+            released: fullDate(tags.originaldate || tags.original_date || tags.releasedate || tags.date || tags.tdor || tags.tdrl),
             genre: tags.genre || null,
           },
         };
@@ -104,7 +140,7 @@ function probe(file) {
         resolve(null);
       }
     });
-  }));
+  });
 }
 
 // Guarda una imagen JPG: la carátula incrustada (audio) o un fotograma (video).
@@ -252,13 +288,32 @@ function qsvInputArgs() {
 
 // Arma los argumentos de ffmpeg. quality: "original" o una clave de QUALITIES.
 // audioTrack: qué pista de audio (0 = la primera); sirve para elegir el idioma.
-function buildArgs(file, info, startSeconds, quality, audioTrack = 0) {
+// Realce de diálogos y volumen parejo (opción del reproductor, ?voz=1): sube la voz y empareja el volumen
+// para que no haya que subirle en las conversaciones y bajarle en las explosiones.
+//  - 5.1 o más: la voz va casi siempre sola en el canal del centro (c2): se baja a estéreo dándole más peso.
+//  - estéreo: dialoguenhance saca el centro de la mezcla y lo realza.
+//  - después dynaudnorm empareja el volumen poco a poco (sirve en vivo, sin leer el archivo entero como loudnorm)
+//    y alimiter evita que algo reviente.
+function voiceFilter(channels) {
+  const ch = Number(channels) || 2;
+  const first = ch >= 6 ? 'pan=stereo|c0=0.6*c0+1.5*c2+0.45*c4|c1=0.6*c1+1.5*c2+0.45*c5'
+    : ch === 2 ? 'dialoguenhance=original=0.8:enhance=2:voice=14,aformat=channel_layouts=stereo'
+      : 'aformat=channel_layouts=stereo';
+  return `${first},dynaudnorm=f=300:g=15:p=0.9:m=8,alimiter=limit=0.95`;
+}
+function voiceChannels(info, audioTrack = 0) {
+  const a = audioIndex(info, audioTrack);
+  const t = info && Array.isArray(info.audioTracks) ? info.audioTracks[a] : null;
+  return (t && t.channels) || (info && info.channels) || 2;
+}
+
+function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = false) {
   const q = QUALITIES[quality] || null;
   const needsScale = q && info.width && info.width > q.width;
   const copyVideo = info.video === 'h264' && !needsScale && !(q && info.hdr);
   const a = audioIndex(info, audioTrack);
   const codec = a ? info.audioTracks[a].codec : info.audio;
-  const copyAudio = codec === 'aac' || codec === 'mp3';
+  const copyAudio = !voz && (codec === 'aac' || codec === 'mp3');
 
   const qsv = !copyVideo && canQsv(info);
   const args = ['-hide_banner', '-loglevel', 'error'];
@@ -289,6 +344,7 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0) {
     const kbps = q ? q.bitrate : (info.width >= 3000 ? 20000 : info.width >= 1600 ? 8000 : 4000);
     args.push('-vf', filters.join(','), ...encoderArgs(kbps), '-g', '48');
   }
+  if (voz) args.push('-af', voiceFilter(voiceChannels(info, audioTrack)));
   args.push(...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2']));
   args.push('-sn', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
   return args;
@@ -302,9 +358,9 @@ function audioIndex(info, n) {
   return info && Array.isArray(info.audioTracks) && i > 0 && i < info.audioTracks.length ? i : 0;
 }
 
-async function streamTranscoded(item, startSeconds, req, res, quality = 'original', audioTrack = 0) {
+async function streamTranscoded(item, startSeconds, req, res, quality = 'original', audioTrack = 0, voz = false) {
   const info = (await probe(item.file)) || {};
-  const args = buildArgs(item.file, info, startSeconds, quality, audioTrack);
+  const args = buildArgs(item.file, info, startSeconds, quality, audioTrack, voz);
   const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
   ff.stdout.pipe(res);
@@ -348,4 +404,4 @@ function streamLiveMp3(file, req, res, startSeconds = 0) {
   req.on('close', () => { try { ff.kill('SIGKILL'); } catch {} });
 }
 
-module.exports = { audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, caps, QUALITIES };
+module.exports = { audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };

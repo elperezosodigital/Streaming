@@ -10,9 +10,12 @@ import java.net.URL
 
 class NotFoundException : Exception("No existe")
 
-data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean, val updatedAt: Long)
+data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean, val updatedAt: Long, val hidden: Boolean = false)
 
 class AuthException(val needsLogin: Boolean = false) : Exception("Contraseña incorrecta")
+
+/** Verificación en dos pasos: el PIN está bien, pero falta (o está mal) el código de la app autenticadora. */
+class NeedsCodeException(message: String) : Exception(message)
 
 /** Perfil para la pantalla "¿Quién está viendo?". */
 data class UserProfile(
@@ -100,10 +103,55 @@ class Api(serverUrl: String, private val password: String, private val token: St
     }
 
     /** Iniciar sesión con el correo (o el nombre de usuario, si todavía no tiene correo) y el PIN. */
-    suspend fun loginByName(name: String, password: String): Login {
+    /** code: el código de dos pasos, solo cuando el servidor lo pidió (al entrar desde fuera de casa). */
+    suspend fun loginByName(name: String, password: String, code: String = ""): Login {
         val body = JSONObject().put("email", name).put("pin", password).put("device", "App Android")
+        if (code.isNotEmpty()) body.put("code", code)
         val o = JSONObject(request("/api/login", "POST", body, auth = false))
         return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
+    }
+
+    // ----- Entrar en una tele con un código (se aprueba desde el celular) -----
+    data class TvCode(val code: String, val secret: String, val expiresIn: Int)
+    /** La tele pide un código de 6 letras para mostrarlo en grande. */
+    suspend fun tvCode(device: String): TvCode {
+        val o = JSONObject(request("/api/tele/codigo", "POST", JSONObject().put("device", device), auth = false))
+        return TvCode(o.getString("code"), o.getString("secret"), o.optInt("expiresIn", 600))
+    }
+    /** ¿Ya lo aprobaron? null = todavía no; Login = ya entró; lanza si venció. */
+    suspend fun tvCodeStatus(secret: String): Login? {
+        val o = JSONObject(request("/api/tele/codigo/estado", "POST", JSONObject().put("secret", secret), auth = false))
+        return when (o.optString("status")) {
+            "aprobado" -> Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
+            "esperando" -> null
+            else -> throw Exception("El código venció")
+        }
+    }
+    /** Desde el celular: aprobar el código que muestra la tele. Devuelve el nombre de la tele. */
+    suspend fun approveTvCode(code: String): String =
+        JSONObject(request("/api/tele/aprobar", "POST", JSONObject().put("code", code))).optString("device", "la tele")
+
+    // ----- «Quitar de Continuar viendo» (el minuto se guarda) -----
+    suspend fun hideProgress(id: String) { request("/api/progress/$id", "POST", JSONObject().put("hide", true)) }
+
+    // ----- Sagas (colecciones de TMDB) y las películas que faltan -----
+    data class SagaMissing(val tmdbId: Int, val title: String, val year: Int?, val image: String?, val requestStatus: String?)
+    data class Saga(val id: Int, val name: String, val overview: String?, val poster: String?, val backdrop: String?,
+                    val items: List<String>, val total: Int, val missing: List<SagaMissing>)
+    suspend fun sagas(): List<Saga> {
+        val a = getJson("/api/sagas").optJSONArray("sagas") ?: return emptyList()
+        return (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            val ids = o.optJSONArray("items")
+            val miss = o.optJSONArray("missing")
+            Saga(o.getInt("id"), o.optString("name"), o.optStringOrNull("overview"), o.optStringOrNull("poster"), o.optStringOrNull("backdrop"),
+                (0 until (ids?.length() ?: 0)).map { ids!!.optString(it) }, o.optInt("total"),
+                (0 until (miss?.length() ?: 0)).map { j ->
+                    val m = miss!!.getJSONObject(j)
+                    SagaMissing(m.optInt("tmdbId"), m.optString("title"), m.optIntOrNull("year"), m.optStringOrNull("image"),
+                        m.optJSONObject("request")?.optString("status"))
+                })
+        }
     }
 
     /** El usuario propio, con needsEmail / needsPin. */
@@ -139,6 +187,92 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun saveTheme(theme: String) { request("/api/me", "PUT", JSONObject().put("theme", theme)) }
 
     suspend fun saveVideoPrefs(p: VideoPrefs) { request("/api/me", "PUT", JSONObject().put("video", p.toJson())) }
+
+    // ----- Extras con IA (ideas 9 a 16). Igual que el iPhone (Api.swift / IaServicios.swift). -----
+    data class IaFunciones(val resumen: Boolean = false, val asistente: Boolean = false, val locutor: Boolean = false, val locutorActivo: Boolean = false,
+                           val caras: Boolean = false, val capitulos: Boolean = false, val fotos: Boolean = false, val fotosIa: Boolean = false)
+    data class IaCapitulo(val t: Double, val titulo: String)
+    data class IaVideoInfo(val capitulos: List<IaCapitulo>, val resumen: Boolean, val caras: Boolean, val mejorada: Boolean)
+    data class IaResumen(val texto: String, val hasta: String?)
+    data class IaPersona(val id: String, val nombre: String, val personaje: String?, val foto: String?)
+    data class IaCaras(val revisado: Boolean, val personas: List<IaPersona>)
+    data class IaMensaje(val role: String, val content: String)
+    data class IaAccion(val tipo: String, val ids: List<String>, val id: String?, val clase: String?)
+    data class IaFicha(val id: String, val tipo: String, val titulo: String, val sub: String?)
+    data class IaChat(val respuesta: String, val acciones: List<IaAccion>, val fichas: List<IaFicha>)
+    data class LocutorClip(val listo: Boolean, val url: String?, val texto: String?)
+    data class FotosEstado(val hay: Boolean, val fotos: Int, val videos: Int, val ia: Boolean)
+    data class Foto(val id: String, val fecha: Long, val tipo: String, val album: String?, val albumNombre: String?, val duracion: Double?) {
+        val isVideo get() = tipo == "video"
+    }
+    data class FotosLista(val fotos: List<Foto>, val mas: Boolean, val modo: String)
+    data class FotoAlbum(val id: String, val nombre: String, val n: Int, val portada: String, val hasta: Long)
+    data class FotoGrupo(val anio: Int, val hace: Int, val fotos: List<Foto>)
+    data class FotoPersona(val id: String, val nombre: String, val n: Int, val portada: String)
+
+    private fun JSONObject.strOrNull(k: String): String? = if (isNull(k)) null else optString(k).takeIf { it.isNotEmpty() }
+    private fun <T> JSONArray?.mapObj(f: (JSONObject) -> T): List<T> = if (this == null) emptyList() else (0 until length()).map { f(getJSONObject(it)) }
+    private fun foto(o: JSONObject) = Foto(o.getString("id"), o.optLong("fecha"), o.optString("tipo", "foto"), o.strOrNull("album"), o.strOrNull("albumNombre"),
+        o.optDouble("duracion").takeIf { !it.isNaN() })
+    private fun persona(o: JSONObject) = FotoPersona(o.getString("id"), o.optString("nombre"), o.optInt("n"), o.optString("portada"))
+
+    suspend fun iaFunciones(): IaFunciones = getJson("/api/servicios-ia").let {
+        IaFunciones(it.optBoolean("resumen"), it.optBoolean("asistente"), it.optBoolean("locutor"), it.optBoolean("locutorActivo"),
+            it.optBoolean("caras"), it.optBoolean("capitulos"), it.optBoolean("fotos"), it.optBoolean("fotosIa"))
+    }
+    suspend fun iaVideo(id: String): IaVideoInfo = getJson("/api/servicios-ia/video/$id").let { o ->
+        IaVideoInfo(o.optJSONArray("capitulos").mapObj { IaCapitulo(it.optDouble("t", 0.0), it.optString("titulo")) },
+            o.optBoolean("resumen"), o.optBoolean("caras"), o.optBoolean("mejorada"))
+    }
+    /** Resumen sin adelantar nada: de un video hasta el segundo [t], o de una serie hasta donde va (t = null). */
+    suspend fun iaResumen(id: String, t: Double?): IaResumen {
+        val body = JSONObject().put("id", id)
+        if (t != null) body.put("t", t.toLong())
+        return JSONObject(request("/api/servicios-ia/resumen", "POST", body)).let { IaResumen(it.optString("texto"), it.strOrNull("hasta")) }
+    }
+    suspend fun iaCaras(id: String, t: Double): IaCaras = getJson("/api/servicios-ia/caras/$id?t=${t.toLong()}").let { o ->
+        IaCaras(o.optBoolean("revisado"), o.optJSONArray("personas").mapObj { IaPersona(it.optString("id"), it.optString("nombre"), it.strOrNull("personaje"), it.strOrNull("foto")) })
+    }
+    suspend fun iaAsistente(mensajes: List<IaMensaje>): IaChat {
+        val arr = JSONArray()
+        mensajes.takeLast(12).forEach { arr.put(JSONObject().put("role", it.role).put("content", it.content)) }
+        val o = JSONObject(request("/api/servicios-ia/asistente", "POST", JSONObject().put("mensajes", arr)))
+        return IaChat(o.optString("respuesta", "Listo."),
+            o.optJSONArray("acciones").mapObj { a -> IaAccion(a.optString("tipo"), a.optJSONArray("ids")?.let { ids -> (0 until ids.length()).map { ids.getString(it) } } ?: emptyList(), a.strOrNull("id"), a.strOrNull("clase")) },
+            o.optJSONArray("fichas").mapObj { f -> IaFicha(f.getString("id"), f.optString("tipo"), f.optString("titulo"), f.strOrNull("sub")) })
+    }
+    suspend fun setLocutor(on: Boolean): Boolean = JSONObject(request("/api/me/locutor", "PUT", JSONObject().put("on", on))).optBoolean("on")
+    suspend fun locutorClips(ids: List<String>, prev: String?): Map<String, LocutorClip> {
+        val body = JSONObject().put("ids", JSONArray(ids))
+        if (prev != null) body.put("prev", prev)
+        val c = JSONObject(request("/api/servicios-ia/locutor", "POST", body)).optJSONObject("clips") ?: return emptyMap()
+        return c.keys().asSequence().associateWith { k -> c.getJSONObject(k).let { LocutorClip(it.optBoolean("listo"), it.strOrNull("url"), it.strOrNull("texto")) } }
+    }
+    suspend fun fotosEstado(): FotosEstado = getJson("/api/fotos/estado").let { FotosEstado(it.optBoolean("hay"), it.optInt("fotos"), it.optInt("videos"), it.optBoolean("ia")) }
+    suspend fun fotos(q: String = "", album: String? = null, persona: String? = null, antes: Long? = null): FotosLista {
+        val enc = { v: String -> java.net.URLEncoder.encode(v, "UTF-8") }
+        val path = buildString {
+            append("/api/fotos?limite=150")
+            if (q.isNotEmpty()) append("&q=").append(enc(q))
+            if (album != null) append("&album=").append(enc(album))
+            if (persona != null) append("&persona=").append(enc(persona))
+            if (antes != null) append("&antes=").append(antes)
+        }
+        return getJson(path).let { FotosLista(it.optJSONArray("fotos").mapObj { foto(it) }, it.optBoolean("mas"), it.optString("modo", "fecha")) }
+    }
+    suspend fun fotoAlbumes(): List<FotoAlbum> = getJson("/api/fotos/albumes").optJSONArray("albumes")
+        .mapObj { FotoAlbum(it.getString("id"), it.optString("nombre"), it.optInt("n"), it.optString("portada"), it.optLong("hasta")) }
+    suspend fun fotosDia(): List<FotoGrupo> {
+        val c = java.util.Calendar.getInstance()
+        val fecha = "%02d-%02d".format(c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH))
+        return getJson("/api/fotos/dia?fecha=$fecha").optJSONArray("grupos")
+            .mapObj { g -> FotoGrupo(g.optInt("anio"), g.optInt("hace"), g.optJSONArray("fotos").mapObj { foto(it) }) }
+    }
+    suspend fun fotoPersonas(): List<FotoPersona> = getJson("/api/fotos/personas").optJSONArray("personas").mapObj { persona(it) }
+    suspend fun nombrarPersona(id: String, nombre: String): FotoPersona =
+        persona(JSONObject(request("/api/fotos/personas/$id", "PUT", JSONObject().put("nombre", nombre))))
+    /** Las fotos las carga el sistema de imágenes: llevan ?token= porque no mandan cabeceras. */
+    fun fotoUrl(id: String, mini: Boolean = false): String = withToken("$baseUrl/foto/$id" + if (mini) "/mini" else "")
 
     // ----- Reportar un problema, mis aparatos y correo semanal -----
     data class DeviceSession(val id: String, val device: String, val lastSeen: Long, val current: Boolean)
@@ -267,13 +401,22 @@ class Api(serverUrl: String, private val password: String, private val token: St
     /** Subtítulo convertido a WebVTT por el servidor. */
     fun subtitleUrl(itemId: String, index: Int): String = "$baseUrl/api/subs/$itemId/$index"
 
+    /**
+     * Subtítulo con el ajuste de la persona: [offsetSec] = segundo en que empezó un video convertido a mitad,
+     * [delaySec] = retraso elegido (+ = salen después). El servidor quita los sonidos si eligió «solo diálogos».
+     */
+    fun subtitleUrl(itemId: String, index: Int, offsetSec: Long, delaySec: Double): String {
+        val qs = listOfNotNull(offsetSec.takeIf { it > 0 }?.let { "offset=$it" }, delaySec.takeIf { it != 0.0 }?.let { "retraso=$it" })
+        return subtitleUrl(itemId, index) + if (qs.isEmpty()) "" else "?" + qs.joinToString("&")
+    }
+
     /** Progreso guardado en el servidor: id -> (segundos, duración, terminado, cuándo). */
     suspend fun progress(): Map<String, ServerProgress> {
         val o = getJson("/api/progress")
         return o.keys().asSequence().associateWith { id ->
             val p = o.getJSONObject(id)
             ServerProgress(p.optDouble("t", 0.0).toLong(), p.optDouble("duration", 0.0).toLong(),
-                p.optBoolean("finished"), p.optLong("updatedAt"))
+                p.optBoolean("finished"), p.optLong("updatedAt"), p.optBoolean("hidden"))
         }
     }
 
@@ -292,7 +435,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
         }
     }.getOrNull()
 
-    fun saveProgressBlocking(id: String, seconds: Long, durationSec: Long, updatedAt: Long? = null): Boolean =
+    /** paused: si se acaba de pausar (true) o de seguir (false), para las señales de la casa inteligente. */
+    fun saveProgressBlocking(id: String, seconds: Long, durationSec: Long, updatedAt: Long? = null, paused: Boolean? = null): Boolean =
         runCatching {
             val conn = URL("$baseUrl/api/progress/$id").openConnection() as HttpURLConnection
             try {
@@ -304,6 +448,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
                 conn.setRequestProperty("Content-Type", "application/json")
                 val body = JSONObject().put("t", seconds).put("duration", durationSec)
                 updatedAt?.let { body.put("updatedAt", it) }
+                paused?.let { body.put("paused", it) }
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }
                 conn.responseCode in 200..299
             } finally {
@@ -334,7 +479,11 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     /** TV en vivo de Costa Rica: canales con su señal oficial (página del canal o YouTube). */
     data class TvChannel(val id: String, val name: String, val number: String?, val region: String?, val note: String?,
-                         val logo: String?, val always: Boolean, val homepage: String?) {
+                         val logo: String?, val always: Boolean, val homepage: String?,
+                         /** Guía (XMLTV): lo que pasa ahora y lo que sigue; null si el server no tiene guía. */
+                         val now: Program? = null, val next: Program? = null,
+                         /** El administrador dejó grabar este canal (solo los de señal propia). */
+                         val grabable: Boolean = false) {
         val subtitle get() = note ?: if (always) (region?.takeIf { it != "Nacional" } ?: "Las 24 horas") else "Cuando transmite en YouTube"
         val label get() = if (number != null) "$name · $number" else name
     }
@@ -342,7 +491,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val arr = getJson("/api/tv").optJSONArray("channels") ?: return emptyList()
         return (0 until arr.length()).map { i -> arr.getJSONObject(i).let { o ->
             TvChannel(o.getString("id"), o.optString("name"), o.optStringOrNull("number"), o.optStringOrNull("region"), o.optStringOrNull("note"),
-                absolute(o.optStringOrNull("logo")), o.optBoolean("always"), o.optStringOrNull("homepage"))
+                absolute(o.optStringOrNull("logo")), o.optBoolean("always"), o.optStringOrNull("homepage"),
+                Program.from(o.optJSONObject("now")), Program.from(o.optJSONObject("next")), o.optBoolean("grabable"))
         } }
     }
     /** Qué se puede ver ahora: type "hls" (url = señal del canal) o "youtube" (embed); si no, reason. */
@@ -442,9 +592,111 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun played(id: String) { runCatching { request("/api/played/$id", "POST") } }
 
     /** Autoplay: canciones parecidas a las últimas que sonaron (`seeds`, la más reciente primero). */
-    suspend fun autoplay(seeds: List<String>, exclude: List<String>): List<String> =
-        getJson("/api/me/autoplay?seed=${seeds.take(5).joinToString(",")}&exclude=${exclude.takeLast(300).joinToString(",")}")
+    /** [dj]: modo DJ: el servidor las ordena por tono y tempo compatibles (rueda Camelot). */
+    suspend fun autoplay(seeds: List<String>, exclude: List<String>, dj: Boolean = false): List<String> =
+        getJson("/api/me/autoplay?seed=${seeds.take(5).joinToString(",")}&exclude=${exclude.takeLast(300).joinToString(",")}" + if (dj) "&dj=1" else "")
             .optJSONArray("songs").strings()
+
+    // ---------- Mis aparatos (como Spotify Connect) y grupos de varios cuartos ----------
+
+    data class DeviceState(val id: String?, val title: String, val artist: String, val position: Double, val duration: Double,
+                           val playing: Boolean, val volume: Double?, val queue: List<String>, val index: Int, val group: String?)
+    data class Aparato(val id: String, val name: String, val kind: String, val me: Boolean, val live: Boolean, val delayMs: Int, val state: DeviceState?)
+    data class GroupMember(val id: String, val name: String, val online: Boolean, val delayMs: Int)
+    data class Grupo(val id: String, val name: String, val version: Int, val queue: List<String>, val index: Int, val current: String?,
+                     val playing: Boolean, val anchorPos: Double, val anchorAt: Double, val members: List<GroupMember>)
+
+    fun grupo(o: JSONObject): Grupo {
+        val a = o.optJSONObject("anchor")
+        val m = o.optJSONArray("members") ?: JSONArray()
+        return Grupo(o.optString("id"), o.optString("name"), o.optInt("version"), o.optJSONArray("queue").strings(), o.optInt("index"),
+            o.str("current"), o.optBoolean("playing"), a?.optDouble("pos", 0.0) ?: 0.0, a?.optDouble("at", 0.0) ?: 0.0,
+            (0 until m.length()).map { i -> m.getJSONObject(i).let { x -> GroupMember(x.optString("id"), x.optString("name"), x.optBoolean("online"), x.optInt("delayMs")) } })
+    }
+    data class AparatosList(val devices: List<Aparato>, val groups: List<Grupo>)
+
+    private fun aparato(o: JSONObject): Aparato {
+        val s = o.optJSONObject("state")
+        val st = s?.let {
+            DeviceState(it.str("id"), it.optString("title"), it.optString("artist"), it.optDouble("position", 0.0), it.optDouble("duration", 0.0),
+                it.optBoolean("playing"), if (it.isNull("volume")) null else it.optDouble("volume"), it.optJSONArray("queue").strings(), it.optInt("index"), it.str("group"))
+        }
+        return Aparato(o.optString("id"), o.optString("name"), o.optString("kind"), o.optBoolean("me"), o.optBoolean("live"), o.optInt("delayMs"), st)
+    }
+
+    suspend fun aparatos(me: String): AparatosList {
+        val o = getJson("/api/aparatos?yo=$me")
+        val d = o.optJSONArray("devices") ?: JSONArray()
+        val g = o.optJSONArray("groups") ?: JSONArray()
+        return AparatosList((0 until d.length()).map { aparato(d.getJSONObject(it)) }, (0 until g.length()).map { grupo(g.getJSONObject(it)) })
+    }
+    /** Reporte de este aparato; contesta {orders, delayMs}. */
+    suspend fun reportDevice(body: JSONObject): JSONObject = JSONObject(request("/api/aparatos/estado", "POST", body))
+    suspend fun deviceCommand(id: String, body: JSONObject) { request("/api/aparatos/$id/orden", "POST", body) }
+    suspend fun transfer(from: String, to: String) { request("/api/aparatos/pasar", "POST", JSONObject().put("from", from).put("to", to)) }
+    suspend fun setDelay(id: String, ms: Int) { request("/api/aparatos/$id/retraso", "PUT", JSONObject().put("ms", ms)) }
+    suspend fun createGroup(name: String, members: List<String>): Grupo =
+        grupo(JSONObject(request("/api/grupos", "POST", JSONObject().put("name", name).put("members", JSONArray(members)))))
+    suspend fun deleteGroup(id: String) { request("/api/grupos/$id", "DELETE") }
+    suspend fun groupCommand(id: String, body: JSONObject): Grupo = grupo(JSONObject(request("/api/grupos/$id/orden", "POST", body)))
+
+    /** Diferencia con el reloj del server (ms) y la ida y vuelta (ms), para el reloj común de los grupos. */
+    suspend fun serverClock(): Pair<Double, Double>? = runCatching {
+        val t0 = System.currentTimeMillis().toDouble()
+        val t = getJson("/api/hora").getDouble("t")
+        val t1 = System.currentTimeMillis().toDouble()
+        (t - (t0 + t1) / 2) to (t1 - t0)
+    }.getOrNull()
+
+    /** Conexión en vivo para recibir órdenes (la misma de Siri y Alexa), con el id de este aparato. */
+    fun eventsUrl(aparato: String, name: String, kind: String, voiceName: String?): String = buildString {
+        append("$baseUrl/api/remote/events?aparato=").append(java.net.URLEncoder.encode(aparato, "UTF-8"))
+        append("&nombre=").append(java.net.URLEncoder.encode(name, "UTF-8"))
+        append("&tipo=").append(kind)
+        if (!voiceName.isNullOrBlank()) append("&device=").append(java.net.URLEncoder.encode(voiceName, "UTF-8"))
+    }
+
+    // ---------- Adivina la canción ----------
+
+    data class AdivinaAnswer(val choice: Int, val points: Int, val ok: Boolean)
+    data class AdivinaPlayer(val userId: String, val name: String, val score: Int, val answered: Boolean, val last: AdivinaAnswer?)
+    data class Adivina(val code: String, val mode: String, val isHost: Boolean, val version: Int, val ended: Boolean, val phase: String,
+                       val round: Int, val rounds: Int, val leftMs: Long, val options: List<String>, val correct: Int?, val song: String?,
+                       val clip: String?, val mine: AdivinaAnswer?, val joined: Boolean, val players: List<AdivinaPlayer>)
+
+    private fun advAnswer(o: JSONObject?) = o?.let { AdivinaAnswer(it.optInt("choice"), it.optInt("points"), it.optBoolean("ok")) }
+    private fun adivina(o: JSONObject): Adivina {
+        val ps = o.optJSONArray("players") ?: JSONArray()
+        return Adivina(o.optString("code"), o.optString("mode"), o.optBoolean("isHost"), o.optInt("version"), o.optBoolean("ended"),
+            o.optString("phase"), o.optInt("round", -1), o.optInt("rounds"), o.optLong("leftMs"), o.optJSONArray("options").strings(),
+            if (o.isNull("correct") || !o.has("correct")) null else o.optInt("correct"), o.str("song"), o.str("clip"),
+            advAnswer(o.optJSONObject("mine")), o.optBoolean("joined"),
+            (0 until ps.length()).map { i -> ps.getJSONObject(i).let { p -> AdivinaPlayer(p.optString("userId"), p.optString("name"), p.optInt("score"), p.optBoolean("answered"), advAnswer(p.optJSONObject("last"))) } })
+    }
+    suspend fun adivinaCreate(mode: String, rounds: Int, from: String, plays: Boolean): Adivina =
+        adivina(JSONObject(request("/api/adivina", "POST", JSONObject().put("modo", mode).put("rondas", rounds).put("de", from).put("juega", plays))))
+    /** Con [version]: espera hasta 25 s a que cambie algo. */
+    suspend fun adivina(code: String, version: Int? = null): Adivina = adivina(getJson("/api/adivina/$code" + (version?.let { "?v=$it" } ?: "")))
+    suspend fun adivinaAction(code: String, action: String, body: JSONObject = JSONObject()): Adivina =
+        adivina(JSONObject(request("/api/adivina/$code/$action", "POST", body)))
+    suspend fun adivinaLeave(code: String) { runCatching { request("/api/adivina/$code/salir", "POST", JSONObject()) } }
+    fun adivinaClipUrl(path: String) = withToken(baseUrl + path)
+
+    // ---------- Last.fm y ListenBrainz ----------
+
+    data class ScrobbleStatus(val lastfmAvailable: Boolean, val lastfmConnected: Boolean, val lastfmName: String?, val lastfmWaiting: Boolean,
+                              val lbConnected: Boolean, val lbName: String?, val sent: Int)
+    private fun scrobble(o: JSONObject): ScrobbleStatus {
+        val l = o.optJSONObject("lastfm") ?: JSONObject()
+        val b = o.optJSONObject("listenbrainz") ?: JSONObject()
+        return ScrobbleStatus(l.optBoolean("available"), l.optBoolean("connected"), l.str("name"), l.optBoolean("waiting"),
+            b.optBoolean("connected"), b.str("name"), o.optInt("sent"))
+    }
+    suspend fun scrobble(): ScrobbleStatus = scrobble(getJson("/api/me/scrobble"))
+    suspend fun lastfmConnect(): String = JSONObject(request("/api/me/scrobble/lastfm/conectar", "POST", JSONObject())).getString("url")
+    suspend fun lastfmDone(): ScrobbleStatus = scrobble(JSONObject(request("/api/me/scrobble/lastfm/listo", "POST", JSONObject())))
+    suspend fun listenbrainzSet(token: String): ScrobbleStatus = scrobble(JSONObject(request("/api/me/scrobble/listenbrainz", "PUT", JSONObject().put("token", token))))
+    suspend fun scrobbleDisconnect(service: String): ScrobbleStatus = scrobble(JSONObject(request("/api/me/scrobble/$service", "DELETE")))
 
     /** Mezclas «Para ti» que arma el servidor (Mezcla diaria, Descubrimiento semanal, En repetición…). */
     data class Mix(val id: String, val kind: String?, val name: String, val subtitle: String?, val songs: List<String>, val cover: List<String>)
@@ -545,7 +797,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     /** Una línea de la letra: t = cuándo empieza (ms); words = tiempo de cada palabra si el .lrc lo trae. */
     data class LyricLine(val t: Long, val text: String, val words: List<Pair<Long, String>>? = null)
-    data class Lyrics(val synced: List<LyricLine>, val plain: String?, val source: String?)
+    /** wordsFrom: de dónde salen los tiempos de cada palabra: archivo (.lrc mejorado), whisper o estimado (por el servidor). */
+    data class Lyrics(val synced: List<LyricLine>, val plain: String?, val source: String?, val wordsFrom: String? = null)
 
     /** Letra de una canción: el .lrc de su carpeta o LRCLIB (lo busca el servidor). null = no tiene. */
     suspend fun lyrics(id: String): Lyrics? {
@@ -558,7 +811,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
             LyricLine(o.optLong("t"), o.optString("text"),
                 w?.let { (0 until it.length()).map { k -> it.getJSONObject(k).let { x -> x.optLong("t") to x.optString("w") } } })
         }
-        return Lyrics(lines, j.str("plain"), j.str("source"))
+        return Lyrics(lines, j.str("plain"), j.str("source"), j.str("wordsFrom"))
     }
 
     // ---------- Karaoke (bajar la voz, como Apple Music Sing) ----------
@@ -726,14 +979,19 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     private fun errorMessage(body: String): String? = runCatching { JSONObject(body).optStringOrNull("error") }.getOrNull()
 
-    private fun httpBlocking(url: String, method: String): Pair<Int, String> {
+    private fun httpBlocking(url: String, method: String, body: JSONObject? = null): Pair<Int, String> {
         val conn = URL(url).openConnection() as HttpURLConnection
         return try {
             conn.requestMethod = method
             conn.connectTimeout = 8000
             conn.readTimeout = 30000
             authHeader?.let { conn.setRequestProperty("Authorization", it) }
-            if (method == "POST") { conn.doOutput = true; conn.outputStream.close() }
+            conn.setRequestProperty("Accept", "application/json")
+            if (method == "POST") {
+                conn.doOutput = true
+                if (body != null) conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { out -> body?.let { out.write(it.toString().toByteArray()) } }
+            }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             code to (stream?.bufferedReader()?.use { it.readText() } ?: "")
@@ -769,14 +1027,201 @@ class Api(serverUrl: String, private val password: String, private val token: St
         request("/api/applog", "POST", JSONObject().put("device", device).put("version", version).put("text", text))
     }
 
-    private suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
+    // ---------- Inteligencia artificial (docs/inteligencia-artificial.md). Igual que Api.swift del iPhone. ----------
+    /** Una frase dicha en una película o episodio, con el segundo donde se dice. */
+    data class FraseHit(val id: String, val title: String, val sub: String, val showId: String?, val line: String, val t: Long)
+    /** Una película (type "movie") o serie ("show") encontrada por lo que trata, o parecida a otra. */
+    data class TitleHit(val type: String, val id: String, val title: String, val year: Int?)
+    data class TitleHits(val mode: String, val results: List<TitleHit>)
+    data class AntesEp(val id: String, val code: String, val title: String, val plot: String?)
+    data class CastMember(val name: String, val character: String?, val photo: String?)
+    /** Cómo va el ajuste automático de un subtítulo: nada, esperando, trabajando, listo o error. */
+    data class SyncInfo(val state: String, val offset: Double, val scale: Double, val changed: Boolean, val error: String?)
+    data class SoundSong(val id: String, val title: String, val artist: String, val why: String?)
+    data class SoundList(val mode: String, val note: String?, val name: String?, val songs: List<SoundSong>, val playlistId: String?)
 
-    private suspend fun request(path: String, method: String, body: JSONObject? = null, auth: Boolean = true): String = withContext(Dispatchers.IO) {
+    private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
+    private fun titleHits(o: JSONObject) = TitleHits(o.optString("mode"), o.optJSONArray("results").objects().map {
+        TitleHit(it.optString("type"), it.optString("id"), it.optString("title"), it.optIntOrNull("year"))
+    })
+    private fun syncInfo(o: JSONObject) = SyncInfo(o.optString("state", "nada"), o.optDouble("offset", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+        o.optDouble("scale", 1.0).takeIf { !it.isNaN() } ?: 1.0, o.optBoolean("changed"), o.optStringOrNull("error"))
+    private fun soundList(o: JSONObject) = SoundList(o.optString("mode"), o.optStringOrNull("note"), o.optStringOrNull("name"),
+        o.optJSONArray("songs").objects().map { SoundSong(it.optString("id"), it.optString("title"), it.optString("artist"), it.optStringOrNull("why")) },
+        o.optStringOrNull("playlistId"))
+
+    suspend fun frases(q: String): List<FraseHit> = getJson("/api/frases?q=" + enc(q)).optJSONArray("results").objects().map {
+        FraseHit(it.optString("id"), it.optString("title"), it.optString("sub"), it.optStringOrNull("showId"), it.optString("line"), it.optLong("t"))
+    }
+    suspend fun significado(q: String): TitleHits = titleHits(getJson("/api/significado?q=" + enc(q)))
+    suspend fun parecidos(id: String): TitleHits = titleHits(getJson("/api/parecidos/$id"))
+    suspend fun antes(id: String): List<AntesEp> = getJson("/api/antes/$id").optJSONArray("episodes").objects().map {
+        AntesEp(it.optString("id"), it.optString("code"), it.optString("title"), it.optStringOrNull("plot"))
+    }
+    /** Reparto del episodio o la película; la foto ya viene como dirección completa. */
+    suspend fun reparto(id: String): List<CastMember> = getJson("/api/reparto/$id").optJSONArray("cast").objects().map {
+        CastMember(it.optString("name"), it.optStringOrNull("character"), it.optStringOrNull("photo")?.let { p -> baseUrl + p })
+    }
+    suspend fun adjustSubs(id: String, n: Int): SyncInfo = syncInfo(JSONObject(request("/api/subs/$id/$n/ajustar", "POST", JSONObject())))
+    suspend fun syncInfo(id: String, n: Int): SyncInfo = syncInfo(getJson("/api/subs/$id/$n/ajustar"))
+    suspend fun similarSongs(id: String): SoundList = soundList(getJson("/api/sonido/parecidas/$id"))
+    suspend fun songRadio(id: String): SoundList = soundList(getJson("/api/sonido/radio/$id"))
+    suspend fun songPath(from: String, to: String): SoundList = soundList(getJson("/api/sonido/camino?de=$from&a=$to"))
+    /** Playlist por descripción; con save=true queda guardada en sus playlists. */
+    suspend fun describePlaylist(text: String, save: Boolean): SoundList =
+        soundList(JSONObject(request("/api/me/playlist-ia", "POST", JSONObject().put("text", text).put("save", save))))
+
+    // ---------- Video y TV en vivo: guía, canales 24/7, filas de Inicio, escenas, clips, modo cine, trivia, grabar y Trakt ----------
+
+    /** Un programa de la guía (o de un canal 24/7). Horas en milisegundos. */
+    data class Program(val title: String, val sub: String?, val start: Long, val stop: Long, val itemId: String? = null) {
+        companion object {
+            fun from(o: JSONObject?): Program? = o?.let {
+                Program(it.optString("title"), it.optStringOrNull("sub"), it.optLong("start"), it.optLong("stop"), it.optStringOrNull("itemId") ?: it.optStringOrNull("id"))
+            }
+        }
+    }
+    data class GuideRow(val id: String, val name: String?, val programs: List<Program>, val own: Boolean)
+    data class Guide(val from: Long, val to: Long, val rows: List<GuideRow>)
+    private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+    /** Grilla de la guía: canales con guía XMLTV y los canales propios 24/7. */
+    suspend fun tvGuide(hours: Int = 6): Guide {
+        val o = getJson("/api/tv/guia/grilla?horas=$hours")
+        val rows = o.optJSONArray("channels").objects().map { c -> GuideRow(c.optString("id"), null, c.optJSONArray("programs").objects().mapNotNull { Program.from(it) }, false) } +
+            o.optJSONArray("propios").objects().map { c -> GuideRow(c.optString("id"), c.optStringOrNull("name"), c.optJSONArray("programs").objects().mapNotNull { Program.from(it) }, true) }
+        return Guide(o.optLong("from"), o.optLong("to"), rows)
+    }
+
+    /** Canal propio 24/7 que arma el administrador (una serie, un género, una década o una saga). */
+    data class OwnChannel(val id: String, val name: String, val number: String?, val count: Int, val poster: String?, val now: Program?, val next: Program?)
+    suspend fun ownChannels(): List<OwnChannel> = getJson("/api/canales").optJSONArray("channels").objects().map { c ->
+        OwnChannel(c.optString("id"), c.optString("name"), c.optStringOrNull("number"), c.optInt("count"), absolute(c.optStringOrNull("poster")),
+            Program.from(c.optJSONObject("now")), Program.from(c.optJSONObject("next")))
+    }
+    /** Qué toca ahora en un canal 24/7 y desde qué segundo (horario fijo según la hora). */
+    data class OnAir(val itemId: String, val title: String, val offset: Long, val endsAt: Long, val serverTime: Long)
+    suspend fun ownChannelNow(id: String): OnAir = getJson("/api/canales/$id/ahora").let {
+        OnAir(it.getString("itemId"), it.optString("title"), it.optLong("offset"), it.optLong("endsAt"), it.optLong("serverTime"))
+    }
+    fun ownChannelNowBlocking(id: String): OnAir? = runCatching {
+        val (code, body) = httpBlocking("$baseUrl/api/canales/$id/ahora", "GET")
+        if (code !in 200..299) return@runCatching null
+        JSONObject(body).let { OnAir(it.getString("itemId"), it.optString("title"), it.optLong("offset"), it.optLong("endsAt"), it.optLong("serverTime")) }
+    }.getOrNull()
+
+    /** Filas de Inicio en el orden que dejó el administrador. kind: continuar | titulos | canales | escenas | recomendadas | recientes. */
+    data class HomeRow(val key: String, val kind: String, val title: String, val ids: List<String>)
+    suspend fun homeRows(): List<HomeRow> = getJson("/api/inicio").optJSONArray("rows").objects().map { r ->
+        HomeRow(r.optString("key"), r.optString("kind"), r.optString("title"), r.optJSONArray("items").objects().map { it.optString("id") })
+    }
+
+    /** Escena guardada (máximo 60 s), mía o que un amigo me compartió. */
+    data class Scene(val id: String, val itemId: String, val title: String, val sub: String?, val length: Int, val note: String?,
+                     val status: String, val mine: Boolean, val from: String?, val url: String?, val poster: String?, val error: String?)
+    private fun scene(o: JSONObject) = Scene(o.optString("id"), o.optString("itemId"), o.optString("title"), o.optStringOrNull("sub"),
+        o.optInt("length"), o.optStringOrNull("note"), o.optString("status"), o.optBoolean("mine"), o.optStringOrNull("from"),
+        o.optStringOrNull("url")?.let { withToken(baseUrl + it) }, absolute(o.optStringOrNull("poster")), o.optStringOrNull("error"))
+    suspend fun scenes(): Pair<List<Scene>, List<Scene>> = getJson("/api/escenas").let { o ->
+        o.optJSONArray("mine").objects().map { scene(it) } to o.optJSONArray("shared").objects().map { scene(it) }
+    }
+    fun saveSceneBlocking(itemId: String, start: Double, end: Double, note: String, to: List<String>): String? {
+        val body = JSONObject().put("itemId", itemId).put("start", start).put("end", end).put("note", note).put("to", JSONArray(to))
+        val (code, text) = httpBlocking("$baseUrl/api/escenas", "POST", body)
+        return if (code in 200..299) null else errorMessage(text) ?: "El servidor respondió $code"
+    }
+    suspend fun deleteScene(id: String) { request("/api/escenas/$id", "DELETE") }
+
+    /** Feed vertical de clips: escenas que me compartieron y pedazos de tráileres propios. */
+    data class Clip(val kind: String, val id: String, val itemId: String, val title: String, val sub: String?, val url: String, val poster: String?)
+    suspend fun clips(): List<Clip> = getJson("/api/clips").optJSONArray("clips").objects().map { c ->
+        Clip(c.optString("kind"), c.optString("id"), c.optString("itemId"), c.optString("title"), c.optStringOrNull("sub"),
+            withToken(baseUrl + c.optString("url")), absolute(c.optStringOrNull("poster")))
+    }
+
+    /** Modo cine: tráileres de otras películas de la biblioteca para antes de la película. */
+    data class CinemaTrailer(val id: String, val title: String, val year: Int?, val url: String)
+    fun cinemaBlocking(movieId: String): List<CinemaTrailer> = runCatching {
+        val (code, body) = httpBlocking("$baseUrl/api/cine/$movieId", "GET")
+        if (code !in 200..299) return@runCatching emptyList()
+        val o = JSONObject(body)
+        if (!o.optBoolean("on")) return@runCatching emptyList()
+        o.optJSONArray("trailers").objects().map { t ->
+            CinemaTrailer(t.optString("id"), t.optString("title"), t.optInt("year").takeIf { it > 0 }, withToken(baseUrl + t.optString("url")))
+        }
+    }.getOrDefault(emptyList())
+
+    /** Trivia de la biblioteca: la tele muestra el código y los celulares contestan. */
+    data class TriviaPlayer(val name: String, val score: Int, val me: Boolean, val answered: Boolean, val ok: Boolean?)
+    data class TriviaQuestion(val text: String, val detail: String?, val options: List<String>, val itemId: String?, val answer: Int?, val endsAt: Long?)
+    data class Trivia(val code: String, val state: String, val isHost: Boolean, val hostName: String, val index: Int, val total: Int,
+                      val question: TriviaQuestion?, val timeLeft: Int?, val players: List<TriviaPlayer>, val joined: Boolean, val myScore: Int, val myChoice: Int?)
+    private fun trivia(o: JSONObject): Trivia {
+        val q = o.optJSONObject("question")
+        val me = o.optJSONObject("me")
+        return Trivia(o.optString("code"), o.optString("state"), o.optBoolean("isHost"), o.optString("hostName"), o.optInt("index", -1), o.optInt("total"),
+            q?.let { TriviaQuestion(it.optString("text"), it.optStringOrNull("detail"), it.optJSONArray("options").strings(), it.optStringOrNull("itemId"),
+                if (it.isNull("answer")) null else it.optInt("answer"), if (it.isNull("endsAt")) null else it.optLong("endsAt")) },
+            if (o.isNull("timeLeft")) null else o.optInt("timeLeft"),
+            o.optJSONArray("players").objects().map { p -> TriviaPlayer(p.optString("name"), p.optInt("score"), p.optBoolean("me"), p.optBoolean("answered"),
+                if (p.isNull("ok")) null else p.optBoolean("ok")) },
+            me?.optBoolean("joined") == true, me?.optInt("score") ?: 0, me?.takeIf { !it.isNull("answered") && it.has("answered") }?.optInt("answered"))
+    }
+    suspend fun triviaCreate(count: Int = 10): Trivia = trivia(JSONObject(request("/api/trivia", "POST", JSONObject().put("count", count))))
+    suspend fun triviaGet(code: String): Trivia = trivia(getJson("/api/trivia/$code"))
+    suspend fun triviaJoin(code: String): Trivia = trivia(JSONObject(request("/api/trivia/$code/unirse", "POST", JSONObject())))
+    suspend fun triviaLeave(code: String) { runCatching { request("/api/trivia/$code/salir", "POST", JSONObject()) } }
+    suspend fun triviaAnswer(code: String, q: Int, choice: Int): Trivia =
+        trivia(JSONObject(request("/api/trivia/$code/responder", "POST", JSONObject().put("q", q).put("choice", choice))))
+    /** empezar | siguiente | otra (solo quien armó el juego). */
+    suspend fun triviaControl(code: String, action: String): Trivia = trivia(JSONObject(request("/api/trivia/$code/$action", "POST", JSONObject())))
+
+    /** Grabaciones de TV en vivo (se copian sin convertir y entran a la biblioteca «Grabaciones de TV»). */
+    data class Recording(val id: String, val channelName: String, val title: String, val start: Long, val end: Long, val status: String, val by: String?, val error: String?)
+    data class Recordings(val list: List<Recording>, val channels: List<Pair<String, String>>, val ffmpeg: Boolean)
+    suspend fun recordings(): Recordings = getJson("/api/grabaciones").let { o ->
+        Recordings(o.optJSONArray("recordings").objects().map { r ->
+            Recording(r.optString("id"), r.optString("channelName"), r.optString("title"), r.optLong("start"), r.optLong("end"), r.optString("status"),
+                r.optStringOrNull("by"), r.optStringOrNull("error"))
+        }, o.optJSONArray("channels").objects().map { it.optString("id") to it.optString("name") }, o.optBoolean("ffmpeg"))
+    }
+    suspend fun record(channelId: String, start: Long, end: Long, title: String) {
+        request("/api/grabaciones", "POST", JSONObject().put("channelId", channelId).put("start", start).put("end", end).put("title", title))
+    }
+    suspend fun cancelRecording(id: String) { request("/api/grabaciones/$id", "DELETE") }
+
+    /** Trakt (lo visto se marca solo) y Letterboxd (CSV para importar). */
+    data class TraktStatus(val configured: Boolean, val connected: Boolean, val name: String?, val lastSync: Long?, val code: String?, val url: String?, val error: String?)
+    private fun traktStatus(o: JSONObject) = o.optJSONObject("pending").let { p ->
+        TraktStatus(o.optBoolean("configured"), o.optBoolean("connected"), o.optStringOrNull("name"), o.optLong("lastSync").takeIf { it > 0 },
+            p?.optStringOrNull("code"), p?.optStringOrNull("url"), o.optStringOrNull("error"))
+    }
+    suspend fun trakt(): TraktStatus = traktStatus(getJson("/api/me/trakt"))
+    suspend fun traktConnect(): TraktStatus = traktStatus(JSONObject(request("/api/me/trakt", "POST", JSONObject())))
+    suspend fun traktDisconnect(): TraktStatus = traktStatus(JSONObject(request("/api/me/trakt", "DELETE")))
+    suspend fun traktSync() { request("/api/me/trakt/sincronizar", "POST", JSONObject()) }
+    fun letterboxdUrl(): String = withToken("$baseUrl/api/me/letterboxd.csv")
+
+    /** Fondos de películas y series para el protector de pantalla. */
+    data class Backdrop(val id: String, val title: String, val year: Int?, val tagline: String?, val image: String)
+    fun backdropsBlocking(): List<Backdrop> = runCatching {
+        val (code, body) = httpBlocking("$baseUrl/api/fondos", "GET")
+        if (code !in 200..299) return@runCatching emptyList()
+        JSONObject(body).optJSONArray("fondos").objects().map { f ->
+            Backdrop(f.optString("id"), f.optString("title"), f.optInt("year").takeIf { it > 0 }, f.optStringOrNull("tagline"), withToken(baseUrl + f.optString("image")))
+        }
+    }.getOrDefault(emptyList())
+
+    internal suspend fun getJson(path: String) = JSONObject(request(path, "GET"))
+
+    internal suspend fun request(path: String, method: String, body: JSONObject? = null, auth: Boolean = true): String = withContext(Dispatchers.IO) {
         val conn = URL(baseUrl + path).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
             conn.connectTimeout = 6000
-            conn.readTimeout = if (path.startsWith("/api/me/playlists/import")) 120000 else 60000
+            conn.readTimeout = if (path.startsWith("/api/me/playlists/import")) 120000
+                else if (path.startsWith("/api/servicios-ia/resumen") || path.startsWith("/api/servicios-ia/asistente")) 240000 // la IA del mini PC es lenta
+                else 60000
             if (auth) authHeader?.let { conn.setRequestProperty("Authorization", it) }
             conn.setRequestProperty("Accept", "application/json")
             if (method == "POST" || method == "PUT") {
@@ -787,6 +1232,9 @@ class Api(serverUrl: String, private val password: String, private val token: St
             when (val code = conn.responseCode) {
                 401 -> {
                     val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                    // El servidor pide el código de dos pasos (needsCode) con su mensaje.
+                    val o = err?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    if (o?.optBoolean("needsCode") == true) throw NeedsCodeException(o.optString("error").ifBlank { "Escribe el código de tu app autenticadora" })
                     throw AuthException(err?.contains("needsLogin") == true || token.isNotEmpty())
                 }
                 404 -> throw NotFoundException()
@@ -797,6 +1245,24 @@ class Api(serverUrl: String, private val password: String, private val token: St
                     throw Exception(msg?.takeIf { it.isNotBlank() } ?: "El servidor respondió $code")
                 }
             }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Manda bytes tal cual (el micrófono de la fiesta: audio de 16 kHz en pedacitos). */
+    internal suspend fun postBytes(path: String, bytes: ByteArray): Unit = withContext(Dispatchers.IO) {
+        val conn = URL(baseUrl + path).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 6000
+            conn.readTimeout = 15000
+            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/octet-stream")
+            conn.outputStream.use { it.write(bytes) }
+            if (conn.responseCode !in 200..299) throw Exception("El servidor respondió ${conn.responseCode}")
+            runCatching { conn.inputStream.use { it.readBytes() } }
         } finally {
             conn.disconnect()
         }

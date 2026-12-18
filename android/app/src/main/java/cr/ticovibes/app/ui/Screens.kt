@@ -47,6 +47,8 @@ enum class Tab(val label: String, val icon: ImageVector) {
     Radio("En vivo", Icons.Filled.Radio), // TV en vivo + radio (antes «Radio», Hernan 2026-12-12)
     Musica("Música", Icons.Filled.LibraryMusic),
     Ajustes("Ajustes", Icons.Filled.Settings),
+    // Feed vertical de clips: solo si la persona lo enciende en su perfil (igual que en el iPhone).
+    Clips("Clips", Icons.Filled.Slideshow),
 }
 
 /** ¿Es la tele (Fire TV / Android TV)? Allí no se descarga nada. */
@@ -68,6 +70,9 @@ interface Nav {
     fun retry(d: cr.ticovibes.app.Download)
     /** Tu año en TicoVibes (resumen anual). */
     fun openResumen() {}
+    /** Fotos familiares y el asistente con IA (IaServiciosUi.kt). */
+    fun openFotos() {}
+    fun openAsistente() {}
 }
 
 /** Pestaña de texto con una raya roja debajo cuando está elegida (sin forma de pastilla). */
@@ -129,14 +134,14 @@ fun HomeScreen(
 ) {
     // Música → Playlists, Artistas, Álbumes… (con "atrás" para volver a la lista).
     var section by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = tab == Tab.Musica && section != null) { section = null }
+    BackHandler(enabled = tab == Tab.Musica && section != null) { section = musicaSectionParent(section) }
     val pick: (Tab) -> Unit = { t -> if (t == tab && t == Tab.Musica) section = null; onTab(t) }
     // Fuera de casa no llegan películas ni series: solo se ven las descargadas en este aparato (sin avisos).
     val videoLib = remember(library, Route.away, cr.ticovibes.app.Downloads.list.size) {
         if (library != null && Route.away && !offline) cr.ticovibes.app.Downloads.offlineLibrary(prefs.userId) else library
     }
     val title = when (tab) {
-        Tab.Musica -> PHONE_MUSIC.firstOrNull { it.first == section }?.second ?: "Música"
+        Tab.Musica -> PHONE_MUSIC.firstOrNull { it.first == section }?.second ?: musicaSectionTitle(section) ?: "Música"
         Tab.Ajustes -> "Perfil"
         else -> tab.label
     }
@@ -144,6 +149,7 @@ fun HomeScreen(
         when {
             tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onReload, onChangeServer, onDeviceName, onTheme, onSwitchUser, onCheckUpdate)
             tab == Tab.Radio -> RadioTab(api)
+            tab == Tab.Clips -> ClipsFeed(api, library, nav)
             library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
             library == null -> ErrorBox(error ?: "No se pudo cargar la biblioteca", onReload)
             tab == Tab.Tv -> PhoneTvTab(videoLib ?: library, api, prefs, refreshTick, nav)
@@ -180,12 +186,19 @@ fun HomeScreen(
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 val back = (tab == Tab.Musica && section != null) || tab == Tab.Ajustes
                 if (back) {
-                    Box(Modifier.tvFocusable(RoundedCornerShape(20.dp)) { if (tab == Tab.Ajustes) onTab(Tab.Musica) else section = null }.padding(6.dp)) {
+                    Box(Modifier.tvFocusable(RoundedCornerShape(20.dp)) { if (tab == Tab.Ajustes) onTab(Tab.Musica) else section = musicaSectionParent(section) }.padding(6.dp)) {
                         Icon(Icons.Filled.ArrowBack, "Atrás")
                     }
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+                if (prefs.isLoggedIn && tab != Tab.Ajustes && cr.ticovibes.app.IaExtras.f.asistente) {
+                    // Asistente con IA (solo si el administrador lo configuró), igual que en el iPhone.
+                    Box(Modifier.tvFocusable(RoundedCornerShape(20.dp)) { nav.openAsistente() }.padding(8.dp)) {
+                        Icon(Icons.Filled.Forum, "Asistente")
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 if (prefs.isLoggedIn && tab != Tab.Ajustes) {
                     Box(Modifier.tvFocusable(RoundedCornerShape(24.dp)) { onTab(Tab.Ajustes) }) { Avatar(me, api, 38.dp) }
                 }
@@ -202,7 +215,8 @@ fun HomeScreen(
                 Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp).widthIn(max = 520.dp).fillMaxWidth()
                     .clip(RoundedCornerShape(32.dp)).background(Color(0xE6303038)).padding(5.dp),
             ) {
-                listOf(Tab.Tv, Tab.Radio, Tab.Musica).forEach { t ->
+                val clips = prefs.videoPrefs.clipsFeed && !Route.away
+                (if (clips) listOf(Tab.Tv, Tab.Radio, Tab.Clips, Tab.Musica) else listOf(Tab.Tv, Tab.Radio, Tab.Musica)).forEach { t ->
                     val on = t == tab
                     Column(
                         Modifier.weight(1f).clip(RoundedCornerShape(26.dp)).background(if (on) Color.White.copy(alpha = 0.13f) else Color.Transparent)
@@ -280,6 +294,8 @@ internal fun SettingsTab(
                 }
             }
             photoMsg?.let { Text(it, color = CR.Texto2) }
+            // Aprobar el código que muestra una tele (Fire TV o la web en la tele) para que quede con esta sesión.
+            if (!Device.isTv) { Spacer(Modifier.height(14.dp)); TvApproveCard(api) }
             if (prefs.isAdmin) LibrariesAdmin(api, onReload)
             SectionTitle("Amigos")
             FriendsSection(api)
@@ -310,8 +326,16 @@ internal fun SettingsTab(
             SectionTitle("Mis aparatos")
             Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { DevicesSettings(api) }
         }
+        if (prefs.isLoggedIn) {
+            SectionTitle("Locutor de radio")
+            Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { LocutorSettings(api) }
+        }
         SectionTitle("Sonido")
         Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { SoundSettings() }
+        if (prefs.isLoggedIn) {
+            SectionTitle("Last.fm y ListenBrainz")
+            Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 6.dp)) { ScrobbleSettings(api) }
+        }
         SectionTitle("Siri y Alexa")
         if (prefs.isLoggedIn) AlexaLink(api)
         Text("Ponle un nombre a este aparato (por ejemplo Sala o Cuarto) y di: \"Alexa, pídele a tico vibes que ponga Shrek en la Sala\".", color = CR.Texto2)
@@ -568,22 +592,26 @@ private fun AlexaLink(api: Api) {
 // ---------- Detalle ----------
 
 @Composable
-fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boolean, nav: Nav) {
+fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boolean, nav: Nav, lib: Library? = null) {
     val openTrailer = rememberTrailerOpener(api)
     LaunchedEffect(api.baseUrl, api.authHeader) { Descubrir.load(api) }
     val pos = remember(item.id, refreshTick) { prefs.position(item.id) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(item.id) { if (isTv) runCatching { focus.requestFocus() } }
+    // ¿Está en «Continuar viendo»? (se puede quitar sin perder el minuto)
+    val inContinue = remember(item.id, refreshTick) { pos > 0 && prefs.continueWatching().any { it in lib?.versionIds(item.id).orEmpty() + item.id } }
     Backdrop(api.absolute(item.backdrop), api)
     BoxWithConstraints(Modifier.fillMaxSize().padding(20.dp)) {
         val wide = maxWidth > 600.dp
         val info: @Composable ColumnScope.() -> Unit = {
             Text(item.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text(listOfNotNull(item.year?.toString(), ageLabel(item.age), item.rating?.let { "★ %.1f".format(it) },
+            Text(listOfNotNull(item.year?.toString(), ageLabel(item.age), ratingsText(item.rating, item.familyPct),
                 item.durationSec.takeIf { it > 0 }?.let { "${it / 60} min" }, item.ext.uppercase(), formatSize(item.size)).joinToString("  ·  "), color = CR.Texto2)
+            BadgeStrip(item.badges, Modifier.padding(top = 4.dp), short = false)
             if (item.genres.isNotEmpty()) Text(item.genres.joinToString(", "), color = CR.Dorado, style = MaterialTheme.typography.bodyMedium)
             Text(item.folder, color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
+            MovieVersionPicker(item, prefs)
             item.overview?.let { Spacer(Modifier.height(12.dp)); Text(it) }
             Spacer(Modifier.height(22.dp))
             Row {
@@ -602,6 +630,7 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
                 }
             }
             if (!isTv) { Spacer(Modifier.height(10.dp)); MyListButton("m:" + item.id, prefs) }
+            if (inContinue) { Spacer(Modifier.height(10.dp)); HideFromContinueButton(item, lib, prefs, api) }
             TrailerRef.of(item)?.let { tr -> Spacer(Modifier.height(10.dp)); TvButton("Tráiler", TrailerIcon, primary = false) { openTrailer(tr) } }
             Spacer(Modifier.height(10.dp))
             RateButtons(item.id, api)
@@ -609,12 +638,16 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
             ReportButton(item.id, item.title, api)
             if (item.cast.isNotEmpty()) Text("Con ${item.cast.take(4).joinToString(", ")}", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             item.director?.let { Text("Dirigida por $it", color = CR.Texto2, style = MaterialTheme.typography.bodySmall) }
+            ExtrasSection(item.extras, prefs, nav)
+            SagaSection(item, lib, api, nav)
+            MoreLikeThis(item.id, api, nav) // IaUi.kt
+            Spacer(Modifier.height(24.dp))
         }
         if (wide) Row {
             Poster(item.title, api.posterUrl(item), api, Modifier.width(220.dp).aspectRatio(2f / 3f).background(Color.Black, RoundedCornerShape(12.dp)))
             Spacer(Modifier.width(28.dp))
-            Column(content = info)
-        } else Column {
+            Column(Modifier.verticalScroll(rememberScrollState()), content = info)
+        } else Column(Modifier.verticalScroll(rememberScrollState())) {
             Poster(item.title, api.posterUrl(item), api, Modifier.fillMaxWidth().height(220.dp))
             Spacer(Modifier.height(16.dp))
             info()
@@ -623,7 +656,7 @@ fun MovieScreen(item: MediaItem, api: Api, prefs: Prefs, refreshTick: Int, isTv:
 }
 
 @Composable
-fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boolean, nav: Nav) {
+fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boolean, nav: Nav, lib: Library? = null) {
     val openTrailer = rememberTrailerOpener(api)
     LaunchedEffect(api.baseUrl, api.authHeader) { Descubrir.load(api) }
     val name = show.name
@@ -642,19 +675,24 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
             Text(name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-            Text(listOfNotNull(show.year?.toString(), ageLabel(show.age), show.rating?.let { "★ %.1f".format(it) }, "${episodes.size} episodios").joinToString("  ·  "), color = CR.Texto2)
+            Text(listOfNotNull(show.year?.toString(), ageLabel(show.age), ratingsText(show.rating, show.familyPct), "${episodes.size} episodios").joinToString("  ·  "), color = CR.Texto2)
+            BadgeStrip(show.badges, Modifier.padding(top = 4.dp), short = false)
             if (show.genres.isNotEmpty()) Text(show.genres.joinToString(", "), color = CR.Dorado)
             show.plot?.let { Spacer(Modifier.height(8.dp)); Text(it, maxLines = 4) }
             Spacer(Modifier.height(14.dp))
             val label = next.episodeLabel()?.let { "Ver $it" } ?: "Reproducir"
             TvButton(if (prefs.position(next.id) > 0) "Continuar ${next.episodeLabel() ?: ""}" else label, Icons.Filled.PlayArrow,
                 modifier = Modifier.focusRequester(focus)) { nav.play(episodes, episodes.indexOf(next), true) }
+            EpisodeVersionPicker(episodes, prefs)
             if (!isTv) { Spacer(Modifier.height(10.dp)); MyListButton("s:" + show.id, prefs) }
+            val inContinue = remember(show.id, refreshTick) { prefs.continueWatching().any { id -> lib?.byId(id)?.seriesKey == next.seriesKey } }
+            if (inContinue) { Spacer(Modifier.height(10.dp)); HideFromContinueButton(next, lib, prefs, api) }
             TrailerRef.of(show)?.let { tr -> Spacer(Modifier.height(10.dp)); TvButton("Tráiler", TrailerIcon, primary = false) { openTrailer(tr) } }
             Spacer(Modifier.height(10.dp))
             RateButtons(show.id, api)
             Spacer(Modifier.height(10.dp))
             ReportButton(show.id, show.name, api)
+            IaResumenButton(show, api, prefs)
             if (show.cast.isNotEmpty()) Text("Con ${show.cast.take(4).joinToString(", ")}", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
             if (seasons.size > 1) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 14.dp)) {
@@ -676,6 +714,8 @@ fun SeriesScreen(show: Show, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boo
                 nav.play(episodes, episodes.indexOf(ep), true)
             }
         }
+        if (show.extras.isNotEmpty()) item { ExtrasSection(show.extras, prefs, nav) }
+        item { MoreLikeThis(show.id, api, nav) } // IaUi.kt
     }
 }
 

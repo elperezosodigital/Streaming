@@ -70,6 +70,8 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3") // calidades más bajas (HLS del servidor)
     implementation("androidx.media3:media3-session:$media3")
+    // Fire TV / Android TV: fila «Continuar viendo» de la pantalla principal (Watch Next)
+    implementation("androidx.tvprovider:tvprovider:1.0.0")
     // Chromecast / Google TV (en Fire TV no hay servicios de Google: el botón no aparece).
     implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")

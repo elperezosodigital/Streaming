@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.Prefs
+import kotlinx.coroutines.launch
 
 /**
  * Pestaña TV del celular y la tablet (pedido de Hernan, 2026-12-12): películas y series juntas y a la vez
@@ -62,16 +64,22 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
             trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
             shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).tvTypeOnClick())
         val n = q.trim().lowercase()
+        // Por lo que trata y por frases dichas (IaUi.kt), debajo de lo que coincide por nombre. Igual que el iPhone.
+        val ia = rememberIaSearch(q, api, lib)
         if (n.isNotEmpty()) {
             val found = all.filter { it.name.lowercase().contains(n) || (it.show?.episodes?.any { e -> e.title.lowercase().contains(n) } == true) }
                 .sortedBy { it.name.lowercase() }
-            if (found.isEmpty()) Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
-            else TitleGrid(found, api, nav)
+            val skip = found.map { it.key }.toSet()
+            val hasIa = ia != null && (ia.titles.any { it.key !in skip } || ia.frases.isNotEmpty())
+            if (found.isEmpty() && !hasIa) Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
+            else TitleGrid(found, api, nav) { IaSearchSection(ia, api, nav, skip) }
             return@Column
         }
         Row(Modifier.padding(start = 2.dp, bottom = 4.dp).horizontalScroll(rememberScrollState())) {
             PhoneTvView.entries.forEach { v -> UnderlineTab(v.label, v == view) { view = v } }
             UnderlineTab("Ver juntos", cr.ticovibes.app.VerJuntos.code != null) { verJuntos = true }
+            // Fotos de la casa (si el administrador agregó la biblioteca); fuera de casa no. Igual que en el iPhone.
+            if (cr.ticovibes.app.IaExtras.f.fotos && !cr.ticovibes.app.data.Route.away) UnderlineTab("Fotos", false) { nav.openFotos() }
         }
         if (verJuntos) VerJuntosDialog { verJuntos = false }
         if (all.isEmpty()) {
@@ -95,9 +103,10 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
 }
 
 @Composable
-private fun TitleGrid(list: List<Title>, api: Api, nav: Nav) {
+private fun TitleGrid(list: List<Title>, api: Api, nav: Nav, footer: (@Composable () -> Unit)? = null) {
     LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-        items(list.size) { i -> val t = list[i]; MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 140.dp) { t.open(nav) } }
+        items(list.size) { i -> val t = list[i]; MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 140.dp, badges = t.badges) { t.open(nav) } }
+        if (footer != null) item(span = { GridItemSpan(maxLineSpan) }) { footer() }
     }
 }
 
@@ -124,7 +133,9 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
         }
         val day = (System.currentTimeMillis() / 86_400_000L).toInt()
         val hero = remember(all, day) { all.filter { it.backdropPath != null }.ifEmpty { all }.let { it[day % it.size] } }
-        val continuing = remember(lib, refreshTick, which) {
+        var hideTick by remember { mutableIntStateOf(0) }
+        val scope = rememberCoroutineScope()
+        val continuing = remember(lib, refreshTick, which, hideTick) {
             prefs.continueWatching().mapNotNull { lib.byId(it) }.filter { which == null || it.isEpisode == which }.distinctBy { it.seriesKey ?: it.id }.take(20)
         }
         val mine = myList.mapNotNull { byKey[it] }
@@ -138,17 +149,64 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
             if (like.isEmpty()) null else seen to like
         }
         val cols = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp / 132).coerceIn(2, 8)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-            item { PhoneHero(hero, api, prefs, nav, hero.key in myList) { toggle(hero) } }
-            if (continuing.isNotEmpty()) item {
+        // Inicio: las filas en el orden que dejó el administrador (con las de temporada, canales 24/7 y escenas).
+        // Si el server es viejo y no las manda, queda como antes. Igual que el iPhone.
+        val serverRows = if (which == null) rememberHomeRows(api, refreshTick) else null
+        val own = if (which == null) rememberOwnChannels(api, refreshTick) else emptyList()
+        val scenes = if (which == null) rememberSharedScenes(api, refreshTick) else emptyList()
+        val continuingRow: LazyListScope.() -> Unit = {
+            if (continuing.isNotEmpty()) item(key = "continuar") {
                 SectionTitle("Continuar viendo")
                 LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
                     items(continuing, key = { "c" + it.id }) { item ->
+                        // ✕: quitar de esta fila sin perder el minuto.
                         MediaCard(item.series ?: item.title, item.episodeLabel() ?: "Seguir viendo", api.posterUrl(item), api,
-                            progress = prefs.progress(item.id)) { val q = queueFor(lib, item); nav.play(q, q.indexOf(item).coerceAtLeast(0), true) }
+                            progress = prefs.progress(item.id), onRemove = { scope.launch { hideFromContinue(item, lib, prefs, api); hideTick++ } }) { val q = queueFor(lib, item); nav.play(q, q.indexOf(item).coerceAtLeast(0), true) }
                     }
                 }
             }
+        }
+        val recsRows: LazyListScope.() -> Unit = {
+            if (recs.isNotEmpty()) recs.forEach { (title, list) -> posterRow(title, list.take(20), api, nav) }
+            else because?.let { (seen, like) -> posterRow("Porque viste ${seen.name}", like, api, nav) }
+        }
+        val rows = serverRows
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+            item { PhoneHero(hero, api, prefs, nav, hero.key in myList) { toggle(hero) } }
+            if (which == null && rows != null) {
+                val used = mutableSetOf("Mi lista", "Nuevo en TicoVibes", "Continuar viendo")
+                rows.forEach { r ->
+                    when (r.kind) {
+                        "continuar" -> continuingRow()
+                        "titulos" -> if (used.add(r.title)) posterRow(r.title, r.ids.mapNotNull { byKey["m:$it"] ?: byKey["s:$it"] }, api, nav)
+                        "canales" -> if (own.isNotEmpty()) item(key = "own") { OwnChannelsRow(api, own, r.title) }
+                        "escenas" -> if (scenes.isNotEmpty()) item(key = "escenas") {
+                            SectionTitle(r.title)
+                            LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(scenes, key = { "e" + it.id }) { SceneCard(it, api, 220.dp) } }
+                        }
+                        "recomendadas" -> { recs.forEach { used.add(it.first) }; recsRows() }
+                        "recientes" -> posterRow("Nuevo en TicoVibes", newest, api, nav, tags = true)
+                    }
+                }
+                posterRow("Mi lista", mine, api, nav)
+                phoneTop10(topIds.filter { it.isShow }, "Top 10 series entre tus amigos", api, nav)
+                phoneTop10(topIds.filter { !it.isShow }, "Top 10 películas entre tus amigos", api, nav)
+                val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }
+                if (watching.isNotEmpty()) item(key = "watching") {
+                    SectionTitle("Lo que están viendo los demás")
+                    LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        items(watching, key = { (n, t) -> "w$n${t.key}" }) { (n, t) ->
+                            MediaCard(t.name, "Lo está viendo $n", t.poster(api), api) { t.open(nav) }
+                        }
+                    }
+                }
+                genres.take(6).filter { it !in used }.forEach { gn ->
+                    val list = all.filter { gn in it.genres }
+                    if (list.size >= 2) posterRow(gn, list, api, nav)
+                }
+                return@LazyColumn
+            }
+            continuingRow()
             posterRow("Mi lista", mine, api, nav)
             if (which != false) phoneTop10(topIds.filter { it.isShow }, "Top 10 series entre tus amigos", api, nav)
             if (which != true) phoneTop10(topIds.filter { !it.isShow }, "Top 10 películas entre tus amigos", api, nav)
@@ -156,6 +214,9 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
             if (recs.isNotEmpty()) recs.forEach { (title, list) -> posterRow(title, list.take(20), api, nav) }
             else because?.let { (seen, like) -> posterRow("Porque viste ${seen.name}", like, api, nav) }
             posterRow("Nuevo en TicoVibes", newest, api, nav, tags = true)
+            // «Se va pronto»: lo que el administrador va a quitar, con la fecha de salida. Igual que iPhone.
+            val leaving = lib.leaving.mapNotNull { l -> byKey[(if (l.kind == "show") "s:" else "m:") + l.id]?.let { it to l.dateText } }
+            posterRow("Se va pronto", leaving.map { it.first }, api, nav, subtitles = leaving.associate { it.first.key to it.second })
             if (which == null) {
                 val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }
                 if (watching.isNotEmpty()) item {
@@ -178,7 +239,7 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                 items(az.chunked(cols), key = { "az" + it.first().key }) { row ->
                     Row(Modifier.fillMaxWidth()) {
                         row.forEach { t ->
-                            Box(Modifier.weight(1f)) { MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 124.dp) { t.open(nav) } }
+                            Box(Modifier.weight(1f)) { MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 124.dp, badges = t.badges) { t.open(nav) } }
                         }
                         repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                     }
@@ -188,14 +249,14 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
     }
 }
 
-private fun LazyListScope.posterRow(title: String, list: List<Title>, api: Api, nav: Nav, tags: Boolean = false) {
+private fun LazyListScope.posterRow(title: String, list: List<Title>, api: Api, nav: Nav, tags: Boolean = false, subtitles: Map<String, String> = emptyMap()) {
     if (list.isEmpty()) return
     item(key = "r:$title") {
         SectionTitle(title)
         LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
             items(list, key = { "p$title" + it.key }) { t ->
                 Box {
-                    MediaCard(t.name, t.year?.toString(), t.poster(api), api, width = 124.dp) { t.open(nav) }
+                    MediaCard(t.name, subtitles[t.key] ?: listOfNotNull(t.year?.toString(), t.ratings).joinToString(" · ").ifBlank { null }, t.poster(api), api, width = 124.dp, badges = t.badges) { t.open(nav) }
                     if (tags) Text(newTag(t), fontSize = 9.sp, fontWeight = FontWeight.Black, color = CR.OnAcento, maxLines = 1,
                         modifier = Modifier.padding(start = 6.dp, top = 6.dp).width(112.dp).background(CR.Rojo).padding(vertical = 2.dp),
                         textAlign = TextAlign.Center)

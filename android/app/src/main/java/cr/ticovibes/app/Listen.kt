@@ -36,6 +36,26 @@ object Listen {
     val progress = mutableStateMapOf<String, ListenProgress>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var lastSave = 0L
+    /** Capítulos adentro de cada archivo de audiolibro (id del reproductor → capítulos), para «al terminar el capítulo». */
+    private val chapters = mutableMapOf<String, List<cr.ticovibes.app.data.BookChapter>>()
+
+    /** Dónde termina (segundos) el capítulo que suena, en libros de un solo archivo con capítulos adentro. null = no hay. */
+    fun chapterEnd(m: MediaItem?, positionSec: Double, durationSec: Double): Double? {
+        val chs = m?.mediaId?.let { chapters[it] }?.takeIf { it.size > 1 } ?: return null
+        chs.firstOrNull { it.start > positionSec + 1 }?.let { return it.start }
+        return durationSec.takeIf { it > 0 }
+    }
+
+    /** «Al terminar el capítulo»: con capítulos adentro, para al final del que suena; si no, al terminar el archivo. */
+    fun sleepAtChapterEnd() {
+        val p = MusicService.instance ?: return
+        val dur = p.duration.takeIf { it > 0 }?.div(1000.0) ?: 0.0
+        val end = chapterEnd(p.currentMediaItem, p.currentPosition / 1000.0, dur)
+        if (end == null) { SleepTimer.atEndOfSong(); return }
+        val rate = p.playbackParameters.speed.takeIf { it > 0f } ?: 1f
+        // 10 s antes, para que la música baje poco a poco y quede justo al final del capítulo.
+        SleepTimer.setMillis((((end - p.currentPosition / 1000.0) / rate) * 1000 - 10_000).toLong().coerceAtLeast(0))
+    }
 
     suspend fun load(api: Api) {
         runCatching { api.listenState() }.onSuccess { (p, s) -> progress.clear(); progress.putAll(p); speed = s }
@@ -129,12 +149,13 @@ object Listen {
         item(api, "ep:${f.id}:${e.id}", "e:${f.id}:${e.id}", "/podcast/${f.id}/${e.id}", e.title, f.author, f.title, e.image ?: f.image)
 
     fun bookItems(api: Api, b: AudioBook): List<MediaItem> = b.tracks.map { t ->
+        t.chapters?.takeIf { it.size > 1 }?.let { chapters["bk:${b.id}:${t.n}"] = it }
         item(api, "bk:${b.id}:${t.n}", "b:${b.id}", "/audiolibro/${b.id}/${t.n}", t.title, b.author, b.title,
             if (b.cover) "/api/audiolibros/${b.id}/portada" else null)
     }
 
     /** Pone la fila en el reproductor de música y abre "Reproduciendo". */
-    fun play(ctx: Context, items: List<MediaItem>, index: Int) {
+    fun play(ctx: Context, items: List<MediaItem>, index: Int, startMs: Long? = null) {
         if (items.isEmpty()) return
         val p = MusicService.player(ctx)
         MusicService.refreshAuth(ctx)
@@ -142,7 +163,7 @@ object Listen {
         p.shuffleModeEnabled = false
         p.repeatMode = Player.REPEAT_MODE_OFF
         p.setPlaybackSpeed(speed)
-        p.setMediaItems(items, index, resumeMs(items[index]))
+        p.setMediaItems(items, index, startMs ?: resumeMs(items[index])) // startMs: desde un marcador
         Widgets.recordPlayer(ctx, items, index) // widget «Seguir escuchando»
         p.prepare()
         p.play()

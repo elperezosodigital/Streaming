@@ -51,6 +51,59 @@ const SUB_EXT = ['.srt', '.vtt'];
 const EXTRA_DIRS = new Set(['extras', 'extra', 'featurettes', 'behind the scenes', 'deleted scenes', 'interviews',
   'scenes', 'shorts', 'trailers', 'samples', 'sample', 'other', 'clips', 'specials-extras', 'theme-music', 'backdrops']);
 const EXTRA_SUFFIX = /[-_. ](trailer|sample|featurette|behindthescenes|deleted|deletedscene|interview|scene|short|other|extra|clip)$/i;
+// Extras que se ven desde la ficha (escenas eliminadas, detrás de cámaras…): carpeta -> nombre en pantalla.
+// Tráilers, muestras, música de fondo y fondos no son extras para ver: se siguen ignorando.
+const EXTRA_KINDS = {
+  'deleted scenes': 'Escenas eliminadas', 'behind the scenes': 'Detrás de cámaras', interviews: 'Entrevistas',
+  featurettes: 'Reportajes', shorts: 'Cortos', scenes: 'Escenas', extras: 'Extras', extra: 'Extras', other: 'Extras',
+  clips: 'Extras', 'specials-extras': 'Extras',
+};
+// Lo mismo con sufijo junto a la película: «Matrix (1999)-deleted.mkv».
+const EXTRA_SUFFIX_KINDS = { featurette: 'Reportajes', behindthescenes: 'Detrás de cámaras', deleted: 'Escenas eliminadas',
+  deletedscene: 'Escenas eliminadas', interview: 'Entrevistas', scene: 'Escenas', short: 'Cortos', other: 'Extras',
+  extra: 'Extras', clip: 'Extras' };
+function extraKindOfSuffix(fileStem) {
+  const m = EXTRA_SUFFIX.exec(fileStem);
+  return m ? EXTRA_SUFFIX_KINDS[m[1].toLowerCase()] || null : null;
+}
+
+// ---------- Varias versiones de un mismo título (4K, 1080p, doblada, edición del director) ----------
+// Nombres de versión que se entienden solos y cómo se muestran.
+const VERSION_WORDS = [
+  [/\b(2160p|4k|uhd)\b/i, '4K'], [/\b1080p\b/i, '1080p'], [/\b720p\b/i, '720p'], [/\b(480p|576p|sd)\b/i, 'SD'],
+  [/director'?s?[\s.-]*cut|del director/i, 'Edición del director'], [/\bextended|extendida/i, 'Versión extendida'],
+  [/\btheatrical|de cines/i, 'Versión de cines'], [/\bunrated|sin censura/i, 'Sin censura'], [/\bimax\b/i, 'IMAX'],
+  [/\b(doblad[ao]|dubbed|latino|castellano|dual)\b/i, 'Doblada'], [/\b(subtitulad[ao]|vose?|subbed)\b/i, 'Subtitulada'],
+  [/\bremaster/i, 'Remasterizada'],
+];
+const RES_RANK = { '4K': 4, '1080p': 3, '720p': 2, SD: 1 };
+// Separa la etiqueta de versión del nombre: «Matrix (1999) - 4K» -> { base: «Matrix (1999)», label: «4K» }.
+//   «Matrix (1999) [Director's Cut]», «Matrix.1999.2160p.BluRay» y «Lost S01E01 - 1080p» también.
+function splitVersion(fileStem) {
+  let base = fileStem;
+  let raw = null;
+  // Solo es versión si antes viene el año («Matrix (1999) - 4K») o si la etiqueta se reconoce («- 1080p»):
+  // así «Spider-Man - No Way Home (2021)» no se parte.
+  const ok = (before, tag) => /(19|20)\d{2}/.test(before) || !!versionLabel(tag);
+  const br = /\s*\[([^\]]{1,40})\]\s*$/.exec(base);
+  const dash = /\s+-\s+([^-]{1,40})$/.exec(base);
+  if (br && !/^(imdbid|tmdbid|tvdbid|imdb|tmdb|tvdb)[-=]/i.test(br[1]) && !/^(19|20)\d{2}$/.test(br[1]) && ok(base.slice(0, br.index), br[1])) {
+    raw = br[1]; base = base.slice(0, br.index);
+  } else if (dash && !/(19|20)\d{2}/.test(dash[1]) && !/^S\d+E\d+/i.test(dash[1].trim()) && ok(base.slice(0, dash.index), dash[1])) {
+    raw = dash[1].trim(); base = base.slice(0, dash.index);
+  }
+  return { base: base.trim(), label: versionLabel(raw || fileStem, !!raw) };
+}
+// Nombre bonito de una versión. explicit: el texto vino separado («- Doblada»), así que si no se reconoce
+// se muestra tal cual.
+function versionLabel(text, explicit = false) {
+  const found = [];
+  for (const [re, label] of VERSION_WORDS) if (re.test(text) && !found.includes(label)) found.push(label);
+  if (/\b(dv|dovi|dolby[\s.]?vision)\b/i.test(text)) found.push('Dolby Vision');
+  else if (/\bhdr(10\+?)?\b/i.test(text)) found.push('HDR');
+  if (found.length) return found.join(' · ');
+  return explicit ? cleanName(text) : null;
+}
 
 const LANG_LABELS = {
   es: 'Español', spa: 'Español', esp: 'Español', spanish: 'Español', 'es-419': 'Español (Latinoamérica)',
@@ -60,6 +113,8 @@ const LANG_LABELS = {
 };
 const LANG_CODES = { spa: 'es', esp: 'es', spanish: 'es', 'es-419': 'es', lat: 'es', eng: 'en', english: 'en',
   por: 'pt', fre: 'fr', fra: 'fr', ita: 'it', ger: 'de', deu: 'de', jpn: 'ja' };
+
+const foldKey = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 function idFor(text) {
   return crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
@@ -230,13 +285,53 @@ function ownImage(name, files) {
   return null;
 }
 
+// Un extra (escena eliminada, detrás de cámaras…) listo para ver desde la ficha.
+async function extraItem(dir, name, files, kindLabel) {
+  const file = path.join(dir, name);
+  let stat;
+  try { stat = await fs.stat(file); } catch { return null; }
+  const img = ownImage(name, files);
+  const title = cleanName(stem(name).replace(EXTRA_SUFFIX, '')) || cleanName(stem(name));
+  return {
+    ...baseItem(file, name, mediaType('movie', name), stat, files),
+    kind: 'video',
+    category: 'extra',
+    extraType: kindLabel,
+    title,
+    folder: kindLabel,
+    imageFile: img ? path.join(dir, img) : null,
+  };
+}
+
+// Carpeta de extras dentro de la ruta: índice de la primera parte que es «Extras», «Deleted Scenes»…
+const extraDirIndex = (parts) => parts.findIndex((p) => EXTRA_DIRS.has(lower(p)));
+
 async function scanMovies(root, out) {
   await walk(root, async (dir, files, parts) => {
-    if (parts.some((p) => EXTRA_DIRS.has(lower(p)))) return;
+    const ei = extraDirIndex(parts);
+    if (ei >= 0) {
+      // Extras junto a una película: «Matrix (1999)/Extras/...». Se unen a la película al terminar el escaneo.
+      const kindLabel = EXTRA_KINDS[lower(parts[ei])];
+      if (!kindLabel || ei === 0) return;
+      const parentDir = path.join(root, ...parts.slice(0, ei));
+      for (const name of files.filter((f) => mediaType('movie', f))) {
+        const ex = await extraItem(dir, name, files, kindLabel);
+        if (ex) { ex.extraDir = parentDir; out.items.push(ex); }
+      }
+      return;
+    }
     const videos = files.filter((f) => mediaType('movie', f) && !EXTRA_SUFFIX.test(stem(f)));
+    // Extras con sufijo junto a la película («-deleted», «-featurette», «-interview»…).
+    for (const name of files.filter((f) => mediaType('movie', f) && extraKindOfSuffix(stem(f)))) {
+      const ex = await extraItem(dir, name, files, extraKindOfSuffix(stem(name)));
+      if (ex) { ex.extraDir = dir; out.items.push(ex); }
+    }
     // ¿La película tiene su propia carpeta? Entonces el nombre y el póster salen de ahí.
-    const ownFolder = parts.length > 0 && videos.length <= 2;
+    // Varias versiones de la misma película en su carpeta («- 4K», «- 1080p», «[Director's Cut]») también cuentan.
+    const bases = new Set(videos.map((f) => foldKey(parseNameYear(splitVersion(stem(f)).base).name)));
+    const ownFolder = parts.length > 0 && (videos.length <= 2 || bases.size === 1);
     const folderNfo = files.find((f) => lower(f) === 'movie.nfo');
+    const folderParsed = parts.length ? parseNameYear(parts[parts.length - 1]) : null;
     for (const name of videos) {
       const file = path.join(dir, name);
       let stat;
@@ -258,6 +353,12 @@ async function scanMovies(root, out) {
           } catch { /* no es carpeta */ }
         }
       }
+      // Clave para juntar versiones: el nombre y el año sin la etiqueta de versión. Si el archivo se llama
+      // como su carpeta, manda la carpeta. Sin año, solo se juntan las de la misma carpeta.
+      const ver = splitVersion(stem(name));
+      let key = parseNameYear(ver.base);
+      if (ownFolder && folderParsed && (foldKey(key.name) === foldKey(folderParsed.name) || !key.year)) key = folderParsed;
+      const year = key.year || parsed.year;
       out.items.push({
         trailerFile,
         trailerExt: trailerFile ? path.extname(trailerFile).slice(1).toLowerCase() : undefined,
@@ -273,6 +374,8 @@ async function scanMovies(root, out) {
         plot: nfo ? nfo.plot : null,
         folder: parts.length > (ownFolder ? 1 : 0) ? parts.slice(0, ownFolder ? -1 : undefined).join(' / ') : 'Películas',
         imageFile: img ? path.join(dir, img) : null,
+        versionKey: `m|${foldKey(key.name)}|${year || ''}|${year ? '' : dir}`,
+        versionTag: ver.label || versionLabel(stem(name)) || undefined,
       });
     }
   });
@@ -285,8 +388,18 @@ async function scanShows(root, out) {
       // Archivos sueltos en la raíz: cada uno sería su propia "serie"; los agrupamos en "Otros".
       parts = ['Otros'];
     }
-    if (parts.slice(1).some((p) => EXTRA_DIRS.has(lower(p)) && parseSeasonFolder(p) == null)) return;
     const showFolder = parts[0];
+    const ei = parts.slice(1).findIndex((p) => EXTRA_DIRS.has(lower(p)) && parseSeasonFolder(p) == null);
+    if (ei >= 0) {
+      // Extras de la serie («Lost/Extras», «Lost/Season 01/Behind The Scenes»): se ven desde la ficha.
+      const kindLabel = EXTRA_KINDS[lower(parts[ei + 1])];
+      if (!kindLabel) return;
+      for (const name of files.filter((f) => mediaType('show', f))) {
+        const ex = await extraItem(dir, name, files, kindLabel);
+        if (ex) { ex.extraOf = idFor(path.join(root, showFolder)); out.items.push(ex); }
+      }
+      return;
+    }
     const showDir = path.join(root, showFolder);
     const showId = idFor(showDir);
     if (!out.shows.has(showId)) {
@@ -324,6 +437,10 @@ async function scanShows(root, out) {
     }
 
     const videos = files.filter((f) => mediaType('show', f) && !EXTRA_SUFFIX.test(stem(f)));
+    for (const name of files.filter((f) => mediaType('show', f) && extraKindOfSuffix(stem(f)))) {
+      const ex = await extraItem(dir, name, files, extraKindOfSuffix(stem(name)));
+      if (ex) { ex.extraOf = showId; out.items.push(ex); }
+    }
     for (const name of videos) {
       const file = path.join(dir, name);
       let stat;
@@ -349,6 +466,9 @@ async function scanShows(root, out) {
         plot: nfo ? nfo.plot : null,
         folder: show.name,
         imageFile: img ? path.join(dir, img) : null,
+        // Mismo episodio en otra versión (4K, 1080p, doblado): se juntan en uno solo.
+        versionKey: ep.episode != null ? `e|${showId}|${season}|${ep.episode}|${ep.episodeEnd || ''}` : undefined,
+        versionTag: versionLabel(stem(name).slice(Math.max(0, stem(name).search(/S\d{1,2}\s*E\d{1,3}|\d{1,2}x\d{2,3}/i)))) || undefined,
       });
     }
   });
@@ -400,7 +520,7 @@ async function listFiles(dir) {
   return files;
 }
 
-const PRIVATE = new Set(['tmdbRecs', 'trailerFile', 'file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile']);
+const PRIVATE = new Set(['versionKey', 'versionTag', 'versionIds', 'extraDir', 'tmdbRecs', 'trailerFile', 'file', 'dir', 'imageFile', 'subFiles', 'seasonImages', 'onlineImage', 'backdropFile', 'onlineSeasonImages', 'parsedTitle', 'parsedName', 'titleFromFile', 'iaImage']);
 function publicCopy(obj) {
   const pub = {};
   for (const [k, v] of Object.entries(obj)) if (!PRIVATE.has(k)) pub[k] = v;
@@ -414,8 +534,51 @@ function publicCopy(obj) {
   return pub;
 }
 
+// ---------- Versiones e insignias ----------
+// Calidad de una versión: lo que leyó ffprobe y, si todavía no, lo que dice el nombre del archivo.
+function resolutionOf(it) {
+  if (it.height || it.width) {
+    const w = it.width || 0; const h = it.height || 0;
+    return w >= 3200 || h >= 1600 ? '4K' : w >= 1800 || h >= 1000 ? '1080p' : w >= 1200 || h >= 700 ? '720p' : 'SD';
+  }
+  const tag = it.versionTag || '';
+  return ['4K', '1080p', '720p', 'SD'].find((r) => tag.includes(r)) || null;
+}
+const doviOf = (it) => !!it.dovi || /Dolby Vision/.test(it.versionTag || '');
+const hdrOf = (it) => !!it.hdr || /\bHDR\b/.test(it.versionTag || '');
+function betterVersion(a, b) {
+  return (RES_RANK[resolutionOf(b)] || 0) - (RES_RANK[resolutionOf(a)] || 0) || (b.size || 0) - (a.size || 0) || String(a.file).localeCompare(String(b.file));
+}
+// Nombre de cada versión para el selector: el del archivo («Edición del director») o su calidad («4K · HDR»).
+function versionLabels(members) {
+  const used = new Map();
+  return members.map((m, i) => {
+    let label = m.versionTag;
+    if (!label) {
+      const res = resolutionOf(m);
+      label = res ? [res, doviOf(m) ? 'Dolby Vision' : hdrOf(m) ? 'HDR' : null].filter(Boolean).join(' · ') : `Versión ${i + 1}`;
+    }
+    const n = (used.get(label) || 0) + 1;
+    used.set(label, n);
+    return n > 1 ? `${label} (${n})` : label;
+  });
+}
+const NEW_DAYS = 14;
+// Insignias del póster: 4K, HDR, Dolby Vision, Atmos y Nuevo (se dibujan en las apps, no en la imagen).
+// addedAt(id): cuándo entró el archivo (lo anota el correo semanal); null si no se sabe.
+function badgesOf(list, addedAt) {
+  const out = [];
+  if (list.some((it) => resolutionOf(it) === '4K')) out.push('4K');
+  if (list.some(doviOf)) out.push('Dolby Vision');
+  else if (list.some(hdrOf)) out.push('HDR');
+  if (list.some((it) => it.atmos)) out.push('Atmos');
+  const recent = Date.now() - NEW_DAYS * 86400000;
+  if (addedAt && list.some((it) => (addedAt(it.id) || 0) > recent)) out.push('Nuevo');
+  return out;
+}
+
 const SCANNERS = { movies: scanMovies, shows: scanShows, music: scanMusic };
-const TYPE_LABELS = { movies: 'Películas', shows: 'Series', music: 'Música', audiobooks: 'Audiolibros' };
+const TYPE_LABELS = { movies: 'Películas', shows: 'Series', music: 'Música', audiobooks: 'Audiolibros', photos: 'Fotos' };
 
 // Una "biblioteca" es como en Jellyfin: un nombre, un tipo y una o más carpetas.
 //   { id, name, type: 'movies' | 'shows' | 'music', paths: ['D:/Peliculas', 'E:/Peliculas'] }
@@ -429,7 +592,51 @@ class Library {
     this.status = { scanning: false, library: null };
     this.onScanned = null; // gancho para leer etiquetas después de escanear
     this.onScanStart = null; // gancho con los ids que se van a escanear (lo usa src/vigilar.js)
+    this.addedAt = null; // (id) -> cuándo entró ese archivo; para la insignia «Nuevo» (lo pone server.js)
   }
+
+  // Junta las versiones de un mismo título (misma película o mismo episodio) y une los extras a su película.
+  // La versión principal es la de mejor calidad (o la más grande); las demás llevan versionOf.
+  // Se llama después de cada escaneo y otra vez cuando ffprobe ya leyó la resolución.
+  regroup() {
+    const groups = new Map();
+    const moviesByDir = new Map();
+    for (const it of this.items.values()) {
+      delete it.versionOf; delete it.versionIds;
+      if (it.category === 'movie') {
+        const d = path.dirname(it.file);
+        if (!moviesByDir.has(d)) moviesByDir.set(d, []);
+        moviesByDir.get(d).push(it);
+      }
+      if (!it.versionKey || it.category === 'extra') continue;
+      if (!groups.has(it.versionKey)) groups.set(it.versionKey, []);
+      groups.get(it.versionKey).push(it);
+    }
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      list.sort(betterVersion);
+      list[0].versionIds = list.map((i) => i.id);
+      for (const other of list.slice(1)) other.versionOf = list[0].id;
+    }
+    for (const it of this.items.values()) {
+      if (it.category !== 'extra' || !it.extraDir) continue;
+      const movies = moviesByDir.get(it.extraDir) || [];
+      const m = movies.find((x) => !x.versionOf) || movies[0];
+      it.extraOf = m ? (m.versionOf || m.id) : undefined;
+    }
+  }
+
+  // Todas las versiones de un título (la principal primero). Sirve con el id de cualquiera de ellas.
+  versionsOf(id) {
+    const it = this.items.get(id);
+    if (!it) return [];
+    const main = it.versionOf ? this.items.get(it.versionOf) : it;
+    if (!main || !main.versionIds) return [it];
+    return main.versionIds.map((v) => this.items.get(v)).filter(Boolean);
+  }
+
+  // ¿Se muestra solo en las listas? (no es otra versión ni un extra)
+  static isMain(it) { return !it.versionOf && it.category !== 'extra'; }
 
   setLibraries(libraries) {
     this.libraries = libraries;
@@ -480,6 +687,7 @@ class Library {
         this.items = new Map(out.items.map((it) => [it.id, it]));
         this.shows = out.shows;
       }
+      this.regroup();
       this.scannedAt = new Date().toISOString();
       const count = (c) => out.items.filter((i) => i.category === c).length;
       console.log(`[biblioteca] ${count('movie')} películas, ${out.shows.size} series (${count('show')} episodios), ` +
@@ -550,14 +758,53 @@ class Library {
     });
   }
 
-  // Lo que ve el navegador: sin rutas del disco.
+  // Lo que ve el navegador: sin rutas del disco. Las otras versiones y los extras no van sueltos en la lista:
+  // van dentro de su película o serie (versions y extras), con todo lo necesario para reproducirlos.
   toJSON() {
-    const shows = [...this.shows.values()].map((s) => ({
-      ...publicCopy(s),
-      seasonsWithImage: [...new Set([...Object.keys(s.seasonImages), ...Object.keys(s.onlineSeasonImages || {})])].map(Number),
-    }));
-    return { scannedAt: this.scannedAt, items: [...this.items.values()].map(publicCopy), shows };
+    const all = [...this.items.values()];
+    const extrasOf = new Map();
+    for (const it of all) {
+      if (it.category !== 'extra' || !it.extraOf) continue;
+      if (!extrasOf.has(it.extraOf)) extrasOf.set(it.extraOf, []);
+      extrasOf.get(it.extraOf).push(it);
+    }
+    const extrasList = (id) => (extrasOf.get(id) || [])
+      .sort((a, b) => String(a.extraType).localeCompare(String(b.extraType), 'es') || String(a.title).localeCompare(String(b.title), 'es', { numeric: true }))
+      .map(publicCopy);
+    const items = [];
+    for (const it of all) {
+      if (!Library.isMain(it)) continue;
+      const pub = publicCopy(it);
+      const members = it.versionIds ? it.versionIds.map((v) => this.items.get(v)).filter(Boolean) : [it];
+      if (members.length > 1) {
+        const labels = versionLabels(members);
+        pub.versions = members.map((m, i) => ({ ...publicCopy(m), versionLabel: labels[i] }));
+      }
+      if (it.kind === 'video') {
+        const badges = badgesOf(members, this.addedAt);
+        if (badges.length) pub.badges = badges;
+        if (it.category === 'movie' && extrasOf.has(it.id)) pub.extras = extrasList(it.id);
+      }
+      items.push(pub);
+    }
+    const episodesOf = new Map();
+    for (const it of all) {
+      if (!it.showId || it.versionOf || it.category !== 'show') continue;
+      if (!episodesOf.has(it.showId)) episodesOf.set(it.showId, []);
+      episodesOf.get(it.showId).push(it);
+    }
+    const shows = [...this.shows.values()].map((s) => {
+      const pub = {
+        ...publicCopy(s),
+        seasonsWithImage: [...new Set([...Object.keys(s.seasonImages), ...Object.keys(s.onlineSeasonImages || {})])].map(Number),
+      };
+      const badges = badgesOf(episodesOf.get(s.id) || [], this.addedAt);
+      if (badges.length) pub.badges = badges;
+      if (extrasOf.has(s.id)) pub.extras = extrasList(s.id);
+      return pub;
+    });
+    return { scannedAt: this.scannedAt, items, shows };
   }
 }
 
-module.exports = { Library, TYPE_LABELS, idFor, parseNameYear, parseEpisode, parseSeasonFolder, findSubtitles };
+module.exports = { Library, TYPE_LABELS, idFor, parseNameYear, parseEpisode, parseSeasonFolder, findSubtitles, splitVersion, versionLabel, badgesOf };

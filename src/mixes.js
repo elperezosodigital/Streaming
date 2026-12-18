@@ -222,4 +222,4 @@ function forYou({ userId, audio, mine = { songs: [], plays: {} }, all = [], now 
   return out;
 }
 
-module.exports = { autoplay, forYou, similarity, seeded, artistOf, albumOf };
+module.exports = { autoplay, forYou, similarity, seeded, artistOf, albumOf, camelotNear };

@@ -117,6 +117,7 @@ fun PodcastsSection(api: Api) {
                 EpisodeRow(api, feed, e) { Listen.play(ctx, fresh.map { Listen.episodeItem(api, it.first, it.second) }, i) }
             }
         }
+        item { ListenGoalCard(api) }
         item { SectionTitle("Mis podcasts") }
         if (mine.isEmpty() && !loading) item {
             Text("Todavía no sigue ningún podcast. Búsquelo arriba y tóquelo para suscribirse.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
@@ -144,8 +145,18 @@ private fun PodcastDetail(api: Api, feed: PodcastFeed, onRemove: () -> Unit) {
                 TextButton({ scope.launch { runCatching { api.unsubscribePodcast(f.id) }; onRemove() } }) { Text("Dejar de seguir", color = CR.Rojo) }
             }
         }
+        // El episodio nuevo se guarda solo en el server (suena sin esperar).
+        item { PodcastAutoToggle(api, f.id) }
         itemsIndexed(f.episodes, key = { _, e -> e.id }) { i, e ->
             EpisodeRow(api, f, e) { Listen.play(ctx, f.episodes.map { Listen.episodeItem(api, f, it) }, i) }
+        }
+        item { SectionTitle("Mis marcadores") }
+        item {
+            BookmarkList(api, prefix = "e:${f.id}:") { bm ->
+                val queue = f.episodes.map { Listen.episodeItem(api, f, it) }
+                val i = queue.indexOfFirst { it.mediaMetadata.extras?.getString("listen") == bm.key }
+                if (i >= 0) Listen.play(ctx, queue, i, (bm.t * 1000).toLong())
+            }
         }
     }
 }
@@ -169,6 +180,7 @@ fun AudiobooksSection(api: Api, isAdmin: Boolean) {
     val cover = { x: AudioBook -> if (x.cover) api.withToken("${api.baseUrl}/api/audiolibros/${x.id}/portada") else null }
     val started = books.filter { Listen.progress["b:${it.id}"]?.let { p -> !p.done } == true }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+        item { ListenGoalCard(api) }
         if (books.isEmpty() && !loading) item {
             Text(if (isAdmin) "Todavía no hay audiolibros. En la página web del servidor, ⚙ Bibliotecas, cree una biblioteca de tipo «Audiolibros» con la carpeta donde los tiene (una carpeta por libro)."
                 else "Todavía no hay audiolibros en TicoVibes.", color = CR.Texto2, modifier = Modifier.padding(16.dp))
@@ -208,6 +220,7 @@ private fun AudiobookDetail(api: Api, b: AudioBook) {
                 Spacer(Modifier.height(8.dp))
             }
         }
+        item { ListenGoalCard(api) }
         itemsIndexed(b.tracks, key = { _, t -> t.n }) { i, t ->
             Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { Listen.play(ctx, items, i) }.padding(horizontal = 8.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -216,6 +229,13 @@ private fun AudiobookDetail(api: Api, b: AudioBook) {
                 t.duration?.let { Text(minutes(it), style = MaterialTheme.typography.bodySmall, color = CR.Texto2) }
             }
             HorizontalDivider(color = CR.AzulPanel)
+        }
+        item { SectionTitle("Mis marcadores") }
+        item {
+            BookmarkList(api, key = "b:${b.id}") { bm ->
+                val i = (bm.track ?: 0).coerceIn(0, maxOf(0, items.size - 1))
+                Listen.play(ctx, items, i, (bm.t * 1000).toLong())
+            }
         }
     }
 }

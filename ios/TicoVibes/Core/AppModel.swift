@@ -65,6 +65,15 @@ final class AppModel {
     var loading = false
     /// Video abierto en pantalla completa.
     var watching: MediaItem?
+    /// Canal propio 24/7: desde qué segundo empieza lo que se abre (y de qué canal es, para seguir con lo que toca).
+    var watchingStart: Double?
+    var watchingCanal: String?
+    /// Segundo donde debe empezar el próximo video que se abra (frase encontrada en el buscador). Se usa una vez.
+    var watchStart: Double?
+    /// Canción elegida para «Parecidas», «Radio» o «Camino» (abre SoundSheet, IaViews.swift).
+    var soundPick: SoundPick?
+    /// Abre la hoja «Playlist por descripción».
+    var describing = false
     /// Pantalla grande de "Reproduciendo" (música).
     var showNowPlaying = false
     /// La página que se está viendo llegó al fondo: el mini reproductor se esconde para no tapar la última fila.
@@ -301,6 +310,7 @@ final class AppModel {
             }
             if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
             await JamClient.shared.resume()
+            Aparatos.shared.start() // Mis aparatos: este iPhone se puede controlar desde otro
             HomePodSiri.saveCatalog() // «Oye Siri, pon … en TicoVibes» en el HomePod
             if !away { try? data.write(to: Self.libraryCache, options: .atomic) } // afuera solo llega la música
             TicoShortcuts.updateAppShortcutParameters()
@@ -392,15 +402,18 @@ final class AppModel {
 
     func isWatched(_ id: String) -> Bool { progress[id]?.finished == true }
 
-    func saveProgress(_ item: MediaItem, seconds: Double, duration: Double) {
+    func saveProgress(_ item: MediaItem, seconds: Double, duration: Double, paused: Bool? = nil) {
         guard duration > 0 else { return }
         let finished = seconds > duration * 0.95
         let now = Date().timeIntervalSince1970 * 1000
-        progress[item.id] = ServerProgress(t: finished ? 0 : seconds, duration: duration, finished: finished, updatedAt: now)
+        // Las versiones (4K, doblada…) comparten un solo progreso; si estaba quitado de «Continuar viendo», regresa.
+        for id in library.versionIds(item.id) + [item.id] {
+            progress[id] = ServerProgress(t: finished ? 0 : seconds, duration: duration, finished: finished, updatedAt: now)
+        }
         persistProgress()
         let a = api, id = item.id
         Task {
-            if !(await a.saveProgress(id: id, seconds: seconds, duration: duration)) {
+            if !(await a.saveProgress(id: id, seconds: seconds, duration: duration, paused: paused)) {
                 // Sin conexión: se manda cuando vuelva.
                 self.pendingProgress[id] = PendingProgress(t: seconds, duration: duration, updatedAt: now)
             }
@@ -437,13 +450,46 @@ final class AppModel {
         progress = p
     }
 
-    /// Videos a medias, del más reciente al más viejo.
+    /// Videos a medias, del más reciente al más viejo (sin los que la persona quitó de la fila).
     var continueWatching: [MediaItem] {
-        progress
-            .filter { $0.value.finished != true && ($0.value.t ?? 0) > 15 }
+        var seen = Set<String>()
+        return progress
+            .filter { $0.value.finished != true && ($0.value.t ?? 0) > 15 && $0.value.hidden != true }
             .sorted { ($0.value.updatedAt ?? 0) > ($1.value.updatedAt ?? 0) }
             .compactMap { library.item($0.key) }
-            .filter { $0.isVideo }
+            .filter { $0.isVideo && seen.insert($0.id).inserted }
+    }
+
+    /// «Quitar de Continuar viendo»: se esconde (aquí y en el servidor) todo lo de ese título; el minuto se guarda.
+    func hideFromContinue(_ item: MediaItem) {
+        let key = item.showId ?? library.main(of: item).id
+        let ids = progress.keys.filter { id in
+            guard let it = library.item(id) else { return id == item.id }
+            return (it.showId ?? it.id) == key
+        }
+        let mains = Set(ids.map { library.item($0)?.id ?? $0 })
+        for id in Set(ids.flatMap { library.versionIds($0) } + ids) {
+            if let p = progress[id] { progress[id] = ServerProgress(t: p.t, duration: p.duration, finished: p.finished, updatedAt: p.updatedAt, hidden: true) }
+        }
+        persistProgress()
+        let a = api
+        Task { for id in mains { await a.hideProgress(id: id) } }
+    }
+
+    // MARK: Varias versiones de un título (4K, 1080p, doblada, edición del director)
+    /// La elección se recuerda por película o por serie (todos sus episodios en la misma versión).
+    func versionKey(_ item: MediaItem) -> String { "version_\(user?.id ?? "")_\(item.showId ?? library.main(of: item).id)" }
+    func versionPref(_ key: String) -> String? { ud.string(forKey: key) }
+    func setVersionPref(_ key: String, _ label: String?) {
+        if let label { ud.set(label, forKey: key) } else { ud.removeObject(forKey: key) }
+        myListTick += 1 // avisa a las pantallas
+    }
+    /// La versión que se toca: la elegida, o la mejor (la primera). Si ya es una versión suelta, esa misma.
+    func preferredVersion(_ item: MediaItem) -> MediaItem {
+        let m = library.main(of: item)
+        guard let vs = m.versions, vs.count > 1, m.id == item.id else { return item }
+        let label = versionPref(versionKey(m))
+        return vs.first { $0.versionLabel == label } ?? vs[0]
     }
 
     /// Mi lista (películas y series) de este usuario, guardada en el aparato: "m:<id>" o "s:<id>".

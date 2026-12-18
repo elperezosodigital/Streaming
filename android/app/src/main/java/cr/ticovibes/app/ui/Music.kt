@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
@@ -193,6 +194,7 @@ fun ArtistScreen(name: String, library: Library, api: Api, nav: Nav) {
     val albums = remember(library, name) { library.albums.entries.filter { (_, t) -> t.any { it.artistName() == name } } }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Text(name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 16.dp))
+        if (!Device.isTv) { PinButton(api, cr.ticovibes.app.data.MusicPin("artista", name, name), Modifier.fillMaxWidth()); Spacer(Modifier.height(10.dp)) }
         AlbumGrid(albums, api, nav)
     }
 }
@@ -229,6 +231,10 @@ fun AlbumScreen(folder: String, tracks: List<MediaItem>, api: Api, isTv: Boolean
             Spacer(Modifier.height(10.dp))
             TvButton("Agregar a una playlist", Icons.Filled.LibraryAdd, primary = false, modifier = Modifier.fillMaxWidth()) {
                 cr.ticovibes.app.MyMusic.pick = ids
+            }
+            if (!isTv) {
+                Spacer(Modifier.height(10.dp))
+                PinButton(api, cr.ticovibes.app.data.MusicPin("album", tracks.first().webAlbumKey, title), Modifier.fillMaxWidth())
             }
             if (!isTv) {
                 val pending = tracks.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
@@ -318,7 +324,9 @@ fun Modifier.clickable0(onClick: () -> Unit): Modifier = this.then(Modifier.tvFo
 /** Barra de abajo con lo que está sonando; tocarla abre "Reproduciendo". */
 @Composable
 fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    if (player == null) return
+    // Suena música en otro aparato mío (y aquí no): «Sonando en <aparato>» (Mis aparatos, como Spotify Connect).
+    val elsewhere = cr.ticovibes.app.Aparatos.playingElsewhere(androidx.compose.ui.platform.LocalContext.current)
+    if (player == null) { elsewhere?.let { SonandoEnBar(it, modifier) }; return }
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(player) { while (true) { tick++; kotlinx.coroutines.delay(1000) } }
     val id = remember(tick) { player.currentMediaItem?.mediaId }
@@ -328,9 +336,11 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
     val atmos = remember(tick) { player.mediaMetadata.extras?.getBoolean("atmos") == true }
     val radio = remember(tick) { player.isRadio() }
     val station = remember(tick) { player.currentMediaItem?.mediaMetadata }
-    if (id == null) return
+    if (id == null) { elsewhere?.let { SonandoEnBar(it, modifier) }; return }
+    Column(modifier) {
+    if (!playing && elsewhere != null) SonandoEnBar(elsewhere)
     Row(
-        modifier.fillMaxWidth().padding(8.dp)
+        Modifier.fillMaxWidth().padding(8.dp)
             .tvFocusable(RoundedCornerShape(8.dp), grow = 1.01f, onClick = onOpen)
             .background(CR.AzulPanel)
             .padding(8.dp),
@@ -352,6 +362,7 @@ fun MiniPlayer(player: androidx.media3.common.Player?, api: Api, onOpen: () -> U
         Box(Modifier.tvFocusable(RoundedCornerShape(6.dp)) { player.seekToNext(); tick++ }.padding(8.dp)) {
             Icon(Icons.Filled.SkipNext, "Siguiente", Modifier.size(30.dp))
         }
+    }
     }
 }
 
@@ -626,6 +637,13 @@ val PHONE_MUSIC = listOf(
     Triple("descargadas", "Descargadas", Icons.Filled.Download),
     Triple("podcasts", "Podcasts", Icons.Filled.Mic),
     Triple("audiolibros", "Audiolibros", Icons.AutoMirrored.Filled.MenuBook),
+    Triple("filas", "Filas anteriores", Icons.Filled.History),
+    Triple("fiesta", "Fiesta y karaoke", Icons.Filled.Celebration),
+    Triple("semana", "Mi semana", Icons.Filled.CalendarViewWeek),
+    Triple("mes", "Mi mes", Icons.Filled.CalendarMonth),
+    Triple("hoy", "Un día como hoy", Icons.Filled.Cake),
+    Triple("adivina", "Adivina la canción", Icons.Filled.Quiz),
+    Triple("aparatos", "Mis aparatos", Icons.Filled.Speaker),
     Triple("pedidos", "Hacer un pedido", Icons.AutoMirrored.Filled.PlaylistAdd),
 )
 
@@ -654,6 +672,8 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
             ExploreTab(library, videoLib, api, prefs, nav, mySongs, musicOnly = true, header = {
                 item {
                     Column {
+                        // «Seguir donde ibas en …» y lo fijado arriba (playlists, álbumes, artistas).
+                        if (library.music.isNotEmpty()) MusicaHomeTop(library, api, nav, onSection)
                         PHONE_MUSIC.filter { it.first != "atmos" || hasAtmos }.forEach { (k, label, icon) ->
                             Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { onSection(k) }
                                 .padding(horizontal = 8.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -671,6 +691,9 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
         }
         return
     }
+
+    // Secciones nuevas: filas anteriores, fiesta, semana, mes, un día como hoy, inteligentes y carpetas (MusicaUi.kt).
+    if (MusicaSection(section, library, api, nav, onSection)) return
 
     // Una sección abierta: buscador (Artistas, Álbumes, Canciones), Aleatorio + Descargar todo, y la lista.
     var sectionQ by rememberSaveable(section) { mutableStateOf("") }
@@ -705,7 +728,9 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
             "pedidos" -> RequestsView(api, isAdmin)
             "podcasts" -> PodcastsSection(api)
             "audiolibros" -> AudiobooksSection(api, isAdmin)
-            "playlists" -> PlaylistsList(library, api, nav)
+            "adivina" -> AdivinaScreen(api)
+            "aparatos" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) { AparatosPanel() }
+            "playlists" -> PlaylistsList(library, api, nav, onSection)
             "atmos" -> AlbumGrid(library.albums.entries.filter { (_, t) -> t.any { it.atmos } }, api, nav)
             "descargadas" -> if (songs.isEmpty()) EmptyMusic("Nada descargado todavía", "Toque Descargar en un álbum, una playlist o una canción para escucharla sin internet.")
                 else LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
@@ -723,7 +748,11 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                             src.albums.entries.filter { (folder, t) -> n.isEmpty() || plain(albumTitle(folder, t)).contains(n) || plain(t.first().artistName()).contains(n) }
                                 .sortedBy { (folder, t) -> albumTitle(folder, t).lowercase() }
                         }
-                        if (albums.isEmpty()) NoMatch(sectionQ) else AlbumGrid(albums, api, nav)
+                        if (albums.isEmpty()) NoMatch(sectionQ) else Column {
+                            // Cada álbum completo y en su orden, con los álbumes en desorden.
+                            AlbumShuffleButton(api, nav, mine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
+                            AlbumGrid(albums, api, nav)
+                        }
                     }
                     "artistas" -> {
                         val names = remember(src, n) {

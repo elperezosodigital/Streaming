@@ -21,6 +21,22 @@ function gainFor(r) {
   return Math.round(Math.min(0, g) * 10) / 10;
 }
 
+// El álbum de una canción (mismo criterio que las mezclas y las apps).
+const albumKeyOf = (it) => `${String(it.albumArtist || it.artist || String(it.folder || '').split(' / ')[0] || '').trim().toLowerCase()}|${String(it.album || String(it.folder || '').split(' / ')[1] || '').trim().toLowerCase()}`;
+
+// Ganancia de un álbum: volumen promedio por energía (pesado por la duración de cada canción) y, como en
+// la de canción, solo baja. tracks: [{ lufs, seconds }] (null = canción sin analizar todavía: se espera a que
+// esté todo el álbum). Las que no se pudieron medir (archivo dañado) no cuentan.
+function albumGainFor(tracks) {
+  if (!tracks.length || tracks.some((t) => !t)) return null;
+  const ok = tracks.filter((t) => t.lufs != null);
+  if (!ok.length) return null;
+  let e = 0, w = 0;
+  for (const t of ok) { const s = t.seconds > 0 ? t.seconds : 180; e += s * Math.pow(10, t.lufs / 10); w += s; }
+  const lufs = 10 * Math.log10(e / w);
+  return Math.round(Math.min(0, TARGET_LUFS - lufs) * 10) / 10;
+}
+
 class AudioAnalysis {
   constructor({ dataDir, acoustid = null }) {
     this.store = new JsonStore(path.join(dataDir, 'audio-analysis.json'));
@@ -57,10 +73,29 @@ class AudioAnalysis {
     if (r.key) { item.key = r.key; item.camelot = r.camelot; } else { delete item.key; delete item.camelot; }
     const g = gainFor(r);
     if (g != null) item.gainDb = g; else delete item.gainDb;
+    // Mezcla tipo DJ: segundo donde el final empieza a bajar de volumen (ahí empieza el cruce).
+    if (r.fadeAt != null && (!item.duration || r.fadeAt < item.duration)) item.fadeAt = r.fadeAt; else delete item.fadeAt;
   }
 
   applyAll(library) {
     for (const it of library.items.values()) if (it.kind === 'audio') this.apply(it);
+    this.applyAlbums(library);
+  }
+
+  // Volumen parejo «por álbum» (como ReplayGain de álbum): todo el álbum baja lo mismo, así se respeta que una
+  // canción suave del disco siga sonando más suave que las otras. Sale de la energía promedio de sus canciones.
+  applyAlbums(library) {
+    const groups = new Map();
+    for (const it of library.items.values()) {
+      if (it.kind !== 'audio') continue;
+      const k = albumKeyOf(it);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(it);
+    }
+    for (const songs of groups.values()) {
+      const g = albumGainFor(songs.map((it) => { const r = this.store.get(it.id); return this.fresh(it, r) ? { lufs: r.lufs, seconds: r.decodedSeconds || it.duration } : null; }));
+      for (const it of songs) { if (g != null) it.albumGainDb = g; else delete it.albumGainDb; }
+    }
   }
 
   // Arma la cola con lo que falta (nuevo o cambiado) y empieza, si no está en pausa.
@@ -73,7 +108,7 @@ class AudioAnalysis {
       if (it.kind !== 'audio') continue;
       const r = this.store.get(it.id);
       if (!this.fresh(it, r)) pending.push(it.id);
-      else if (this.needsAcoustid(r)) pending.push(it.id);
+      else if (this.needsAcoustid(r) || this.needsFade(r) || this.needsSound(r)) pending.push(it.id);
     }
     this.queue = pending;
     this.status.total = pending.length;
@@ -81,8 +116,16 @@ class AudioAnalysis {
     if (pending.length && !this.loop) this.loop = this.run().finally(() => { this.loop = null; });
   }
 
+  // Las analizadas antes de la «huella» de sonido (canciones parecidas, src/sonido.js) se vuelven a analizar una vez.
+  needsSound(r) { return !!(r && !r.error && !r.sound && !r.silent && !r.noSound); }
+
   needsAcoustid(r) {
     return !!(this.acoustid && this.acoustid.enabled && this.acoustid.tool && r && !r.error && !r.acoustid && !this.status.acoustidError);
+  }
+
+  // Analizadas antes de la mezcla tipo DJ: falta saber dónde baja el final (se mide solo el final, rápido).
+  needsFade(r) {
+    return !!(r && !r.error && !('fadeAt' in r));
   }
 
   // Olvida resultados para volver a analizar (todo, o solo unas canciones).
@@ -92,7 +135,7 @@ class AudioAnalysis {
     this.store.saveNow();
   }
 
-  analyzeFile(file) {
+  analyzeFile(file, extra = {}) {
     if (!this.worker) {
       this.worker = new Worker(path.join(__dirname, 'audio-worker.js'));
       this.worker.unref();
@@ -109,7 +152,7 @@ class AudioAnalysis {
       });
     }
     const job = ++this.jobId;
-    return new Promise((resolve) => { this.jobs.set(job, resolve); this.worker.postMessage({ job, file }); });
+    return new Promise((resolve) => { this.jobs.set(job, resolve); this.worker.postMessage({ job, file, ...extra }); });
   }
 
   async run() {
@@ -131,11 +174,16 @@ class AudioAnalysis {
         this.status.current = item.title;
         const t0 = Date.now();
         let r = this.store.get(id);
-        if (!this.fresh(item, r)) {
+        if (!this.fresh(item, r) || this.needsSound(r)) {
           const result = await this.analyzeFile(item.file);
-          r = { v: VERSION, size: item.size, mtime: item.mtime, at: Date.now(), ...result };
+          r = { v: VERSION, size: item.size, mtime: item.mtime, at: Date.now(), ...(r && r.acoustid && this.fresh(item, r) ? { acoustid: r.acoustid } : {}), ...result };
+          if (!r.error && !r.sound) r.noSound = true; // muy corta: no se vuelve a intentar
           spent += Date.now() - t0; count++;
           this.status.msPerSong = Math.round(spent / count);
+        }
+        if (this.needsFade(r)) {
+          const f = await this.analyzeFile(item.file, { mode: 'fade', seconds: r.headerSeconds || r.decodedSeconds || item.duration });
+          r = { ...r, fadeAt: f && f.fadeAt != null ? f.fadeAt : null };
         }
         if (this.needsAcoustid(r)) {
           try { r = { ...r, acoustid: await this.acoustid.check(item, r.headerSeconds || r.decodedSeconds) }; } catch (err) {
@@ -146,6 +194,7 @@ class AudioAnalysis {
         this.store.set(id, r);
         this.apply(item);
         this.status.done++;
+        if (this.status.done % 25 === 0 && this.library) this.applyAlbums(this.library);
         if (this.fondo) this.fondo.free('audio');
       }
     } finally {
@@ -154,6 +203,7 @@ class AudioAnalysis {
       this.status.current = null;
       this.status.waiting = false;
       this.store.saveNow();
+      if (count && this.library) this.applyAlbums(this.library);
       if (count) console.log(`[análisis] ${count} canciones analizadas`);
     }
   }
@@ -194,4 +244,4 @@ class AudioAnalysis {
   }
 }
 
-module.exports = { AudioAnalysis, gainFor, TARGET_LUFS, VERSION };
+module.exports = { AudioAnalysis, gainFor, albumGainFor, TARGET_LUFS, VERSION };

@@ -4,6 +4,8 @@ import SwiftUI
 struct SoundSettingsView: View {
     @AppStorage("crossfade") private var crossfade: Double = 0
     @AppStorage("autoplay") private var autoplay = true
+    @AppStorage("levelMode") private var levelMode = "cancion"
+    @AppStorage("dj") private var dj = false
     @State private var gains = Equalizer.gains
 
     var body: some View {
@@ -19,8 +21,15 @@ struct SoundSettingsView: View {
                     Slider(value: $crossfade, in: 0...12, step: 1).tint(pal.accent)
                 }
                 Toggle("Autoplay", isOn: $autoplay).tint(pal.accent)
+                Picker("Volumen parejo", selection: $levelMode) {
+                    Text("Apagado").tag("apagado")
+                    Text("Por canción").tag("cancion")
+                    Text("Por álbum").tag("album")
+                }
+                .onChange(of: levelMode) { _, _ in AudioPlayer.shared.levelChanged() }
+                Toggle("Modo DJ", isOn: $dj).tint(pal.accent)
             } footer: {
-                Text("Crossfade funde el final de una canción con el principio de la siguiente; en 0 van seguidas, sin pausa. Autoplay sigue con música parecida cuando se acaba un álbum o una playlist.")
+                Text("Crossfade funde el final de una canción con el principio de la siguiente; en 0 van seguidas, sin pausa. Autoplay sigue con música parecida cuando se acaba un álbum o una playlist. Volumen parejo hace que todas suenen igual de fuerte (EBU R128); «Por álbum» baja todo el disco por igual y respeta las canciones suaves. Modo DJ: el autoplay elige canciones de tono y tempo compatibles, el cruce dura según el ritmo y empieza cuando la canción que sale baja de volumen.")
             }
             .listRowBackground(pal.panel)
 
@@ -48,18 +57,21 @@ struct SoundSettingsView: View {
             } header: {
                 Text("Ecualizador")
             } footer: {
-                Text("Con el ecualizador prendido, el Dolby Atmos suena en estéreo. En «Plano» la música va tal cual.")
+                Text("Se guarda para «\(AudioPlayer.shared.outputName)»: cada audífono o parlante recuerda su ajuste y cambia solo al conectarlo. Con el ecualizador prendido, el Dolby Atmos suena en estéreo. En «Plano» la música va tal cual.")
             }
             .listRowBackground(pal.panel)
         }
         .foregroundStyle(pal.fg)
         .navigationTitle("Sonido")
         .ticoScreen()
+        // Se conectó otra salida con la pantalla abierta: se ve su ajuste.
+        .onChange(of: AudioPlayer.shared.outputName) { _, _ in gains = Equalizer.gains }
     }
 
     private func setGains(_ g: [Double]) {
         gains = g
         Equalizer.gains = g
+        Equalizer.rememberForOutput(g)
         AudioPlayer.shared.equalizerChanged()
     }
 
@@ -77,7 +89,7 @@ struct SleepTimerMenu: View {
                 if let end = player.sleepEnd {
                     Text("Se detiene a las \(end.formatted(date: .omitted, time: .shortened))")
                 } else {
-                    Text("Se detiene al terminar la canción")
+                    Text(player.isListen ? "Se detiene al terminar el capítulo" : "Se detiene al terminar la canción")
                 }
                 Button("Apagar el temporizador", role: .destructive) { player.cancelSleepTimer() }
                 Divider()
@@ -85,7 +97,8 @@ struct SleepTimerMenu: View {
             ForEach([5, 15, 30, 45, 60], id: \.self) { m in
                 Button(m == 60 ? "1 hora" : "\(m) minutos") { player.setSleepTimer(minutes: m) }
             }
-            if !player.isRadio { Button("Al terminar la canción") { player.setSleepAtEndOfSong() } }
+            if player.isListen { Button("Al terminar el capítulo") { player.setSleepAtChapterEnd() } }
+            else if !player.isRadio { Button("Al terminar la canción") { player.setSleepAtEndOfSong() } }
         } label: {
             Image(systemName: on ? "moon.zzz.fill" : "moon.zzz")
                 .font(.title3)

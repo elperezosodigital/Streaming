@@ -6,7 +6,9 @@ import Observation
 // y Android). El id dice qué es: «ep:<podcast>:<episodio>» o «bk:<libro>:<capítulo>».
 
 struct AudioBook: Codable, Identifiable, Hashable {
-    struct Track: Codable, Hashable { let n: Int; let title: String; let duration: Double? }
+    /// Capítulos adentro de un solo archivo (m4b): dónde empieza cada uno, en segundos.
+    struct Chapter: Codable, Hashable { let start: Double; let title: String? }
+    struct Track: Codable, Hashable { let n: Int; let title: String; let duration: Double?; let chapters: [Chapter]? }
     let id: String
     let title: String
     let author: String?
@@ -85,6 +87,8 @@ final class Listen {
 
     var speed: Double = 1
     var progress: [String: ListenProgress] = [:]
+    /// Capítulos de cada pista de audiolibro que los trae (id del elemento → capítulos).
+    @ObservationIgnored var chapters: [String: [AudioBook.Chapter]] = [:]
     @ObservationIgnored private var lastSave = Date.distantPast
 
     private struct State: Codable { let progress: [String: ListenProgress]; let speed: Double? }
@@ -126,7 +130,8 @@ final class Listen {
     }
     func bookItems(_ b: AudioBook) -> [MediaItem] {
         b.tracks.map { t in
-            MediaItem(listenId: "bk:\(b.id):\(t.n)", title: t.title, artist: b.author, album: b.title,
+            if let chs = t.chapters, chs.count > 1 { chapters["bk:\(b.id):\(t.n)"] = chs }
+            return MediaItem(listenId: "bk:\(b.id):\(t.n)", title: t.title, artist: b.author, album: b.title,
                       art: b.cover == true ? "/api/audiolibros/\(b.id)/portada" : nil, duration: t.duration)
         }
     }

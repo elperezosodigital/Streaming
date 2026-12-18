@@ -19,6 +19,8 @@ import android.widget.ImageButton
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.activity.compose.setContent
 import cr.ticovibes.app.ui.NowPlaying
 import cr.ticovibes.app.ui.TicoTheme
@@ -57,7 +59,8 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
     private var view: PlayerView? = null
     private var session: MediaSession? = null
-    private lateinit var queue: List<QueueEntry>
+    /** La fila de lo que se ve. Se puede cambiar la versión (4K, doblada…) de uno sin perder el minuto. */
+    private lateinit var queue: MutableList<QueueEntry>
     private val handler = Handler(Looper.getMainLooper())
     private val fellBack = mutableSetOf<String>()
     /** Calidad del video: "original" o 1080/720/480 (convertida en el servidor por HLS, se puede adelantar). */
@@ -67,7 +70,18 @@ class PlayerActivity : ComponentActivity() {
     private var togetherButton: android.widget.TextView? = null
     /** Omitir intro, siguiente episodio, miniaturas, idiomas (VideoExtras.kt). */
     private var extras: VideoExtras? = null
+    /** Lo que pasó antes, reparto al pausar y ajustar subtítulos (IaPlayer.kt). */
+    /** Extras con IA: capítulos, «¿Qué ha pasado?», quién sale y versión mejorada (IaServicios.kt). */
+    private var ia: IaPlayer? = null
+    private var iaX: IaExtrasPlayer? = null
     private var isTvDevice = false
+    /** Realce de diálogos y volumen parejo: el server rearma el audio (HLS con ?voz=1). */
+    private var voz = false
+    /** Canal propio 24/7 que se está viendo: al terminar el programa sigue con el que toca. */
+    private var canalId: String? = null
+    /** Escena que se está marcando: segundo de inicio (null = no se marca). */
+    private var sceneStart: Double? = null
+    private var sceneView: android.widget.TextView? = null
 
     /** Lo mínimo de cada archivo que el reproductor necesita. */
     data class QueueEntry(
@@ -85,7 +99,17 @@ class PlayerActivity : ComponentActivity() {
         val audioLang: String? = null,
         val forcedSubs: Set<Int> = emptySet(),
         val isEpisode: Boolean = false,
-    )
+        /** Versiones del mismo título (4K, 1080p, doblada…) y el nombre de esta; comparten un solo progreso. */
+        val versions: List<QueueEntry> = emptyList(),
+        val versionLabel: String? = null,
+        /** Dónde se recuerda la versión elegida (por película o por serie). */
+        val versionKey: String? = null,
+        /** Capítulos con nombre, para verlos al adelantar. */
+        val chapters: List<cr.ticovibes.app.data.Chapter> = emptyList(),
+    ) {
+        /** Ids de todas las versiones (o solo este). */
+        val group: List<String> get() = versions.map { it.id }.ifEmpty { listOf(id) }
+    }
 
     private val io = Executors.newSingleThreadExecutor()
 
@@ -171,7 +195,7 @@ class PlayerActivity : ComponentActivity() {
         cr.ticovibes.app.ui.Device.isTv = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
             packageManager.hasSystemFeature("amazon.hardware.fire_tv")
         cr.ticovibes.app.ui.Themes.current = cr.ticovibes.app.ui.Themes.byId(prefs.theme)
-        queue = parseQueue(intent.getStringExtra(EXTRA_QUEUE) ?: "[]")
+        queue = parseQueue(intent.getStringExtra(EXTRA_QUEUE) ?: "[]").toMutableList()
 
         // Volver a "Reproduciendo" desde la notificación o el mini reproductor.
         if (intent.getBooleanExtra(EXTRA_ATTACH, false)) {
@@ -181,9 +205,20 @@ class PlayerActivity : ComponentActivity() {
         }
         if (queue.isEmpty()) { finish(); return }
         if (queue.all { it.audio }) { startMusic(); return }
-        MusicService.pause() // un video pausa la música
         val start = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(queue.indices)
         val resume = intent.getBooleanExtra(EXTRA_RESUME, true)
+        canalId = intent.getStringExtra(EXTRA_CANAL)
+        voz = prefs.videoPrefs.dialogBoost
+        // Modo cine: antes de una película (desde el principio) pasan tráilers de otras películas de la biblioteca.
+        val first = queue[start]
+        if (!intent.getBooleanExtra(EXTRA_NO_CINE, false) && prefs.videoPrefs.cinema && !first.isEpisode && !first.audio && canalId == null &&
+            intent.getLongExtra(EXTRA_START_SECONDS, 0L) == 0L && (!resume || prefs.position(first.id) < 60_000) &&
+            Downloads.localFile(first.id) == null && !cr.ticovibes.app.data.Route.away) {
+            startActivity(CineActivity.intent(this, intent))
+            finish()
+            return
+        }
+        MusicService.pause() // un video pausa la música
         val api = prefs.api()
 
         val http = DefaultHttpDataSource.Factory()
@@ -304,13 +339,33 @@ class PlayerActivity : ComponentActivity() {
         root.addView(updatingView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
         ))
+        // Mientras se marca una escena: «● Escena 0:12 de 1:00» abajo a la izquierda.
+        sceneView = android.widget.TextView(this).apply {
+            textSize = 16f
+            setTextColor(android.graphics.Color.WHITE)
+            val pad = (10 * density).toInt()
+            setPadding(pad, pad / 2, pad, pad / 2)
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(0xCCB00020.toInt()); cornerRadius = 4 * density }
+            visibility = View.GONE
+        }
+        root.addView(sceneView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START,
+        ).apply { val m = (24 * density).toInt(); setMargins(m, m, m, (110 * density).toInt()) })
         setContentView(root)
         isTvDevice = isTv
         extras = VideoExtras(this, player, view!!, root, queue, prefs, isTv).also { it.attach() }
+        ia = IaPlayer(this, player, root, queue, prefs) { label -> reloadSubtitles(label) }.also { it.attach() }
+        iaX = IaExtrasPlayer(this, player, view!!, root, prefs) { if (quality != "mejorada") setQuality("mejorada") }.also { it.attach() }
         // Android 12 o más nuevo: entra solo a imagen en imagen al salir mientras se ve algo.
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (canPip() && Build.VERSION.SDK_INT >= 31) runCatching { setPictureInPictureParams(pipParams()) }
+            }
+
+            // Pausa o sigue (lo que pidió la persona, no lo que tarda en cargar): avisa al servidor
+            // para las señales de la casa inteligente (luces, etc.).
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (player.playbackState != Player.STATE_ENDED) savePosition(paused = !playWhenReady)
             }
         })
 
@@ -339,6 +394,8 @@ class PlayerActivity : ComponentActivity() {
                 if (state == Player.STATE_ENDED) {
                     savePosition()
                     player.currentMediaItem?.mediaId?.let { Downloads.episodeFinished(this@PlayerActivity, it) }
+                    val canal = canalId
+                    if (canal != null) { nextOnChannel(canal); return }
                     finish()
                 }
             }
@@ -375,7 +432,8 @@ class PlayerActivity : ComponentActivity() {
     /** Lo que manda Ver juntos. Devuelve false si ese video no está en la fila (hay que abrirlo de nuevo). */
     fun follow(id: String, seconds: Double, playing: Boolean): Boolean {
         if (!::player.isInitialized || musicMode || updating) return false
-        val idx = queue.indexOfFirst { it.id == id }
+        // Si la otra persona ve otra versión del mismo título, aquí sigue con la propia.
+        val idx = queue.indexOfFirst { it.id == id || id in it.group }
         if (idx < 0) return false
         if (player.currentMediaItemIndex != idx) player.seekTo(idx, (seconds * 1000).toLong())
         else if (abs(jamPosition() - seconds) > 2) seekAbsolute(seconds)
@@ -528,7 +586,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun qualityLabel(q: String) = when (q) {
-        "1080" -> "1080p"; "720" -> "720p"; "480" -> "480p"; else -> "Original"
+        "1080" -> "1080p"; "720" -> "720p"; "480" -> "480p"; "mejorada" -> "Mejorada"; else -> "Original"
     }
 
     private fun updateQualityButton() {
@@ -549,6 +607,7 @@ class PlayerActivity : ComponentActivity() {
             "720" to "720p (buena, para internet lento)",
             "480" to "480p (la más liviana)",
         ).filter { cr.ticovibes.app.ui.capQuality(it.first, prefs.maxQuality) == it.first } // fuera de casa puede haber un tope
+            .let { if (e.id in IaExtrasPlayer.mejoradas) it + ("mejorada" to "Mejorada con IA (video viejo limpiado y agrandado)") else it }
         android.app.AlertDialog.Builder(this)
             .setTitle("Calidad del video")
             .setSingleChoiceItems(options.map { it.second }.toTypedArray(), options.indexOfFirst { it.first == quality }.coerceAtLeast(0)) { d, which ->
@@ -560,10 +619,11 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun setQuality(asked: String) {
-        val q = cr.ticovibes.app.ui.capQuality(asked, prefs.maxQuality)
+        val q = if (asked == "mejorada") asked else cr.ticovibes.app.ui.capQuality(asked, prefs.maxQuality)
         if (q == quality) return
         quality = q
-        if (q == asked) prefs.playQuality = q
+        IaExtrasPlayer.recordarMejorada(this, q == "mejorada")
+        if (q == asked && q != "mejorada") prefs.playQuality = q
         updateQualityButton()
         val idx = player.currentMediaItemIndex
         val e = queue.getOrNull(idx) ?: return
@@ -583,8 +643,97 @@ class PlayerActivity : ComponentActivity() {
 
     private var fallbackStart = 0L
 
+    /** Los subtítulos se ajustaron en el server: se vuelve a cargar el video en el mismo minuto, con esa pista elegida. */
+    private fun reloadSubtitles(label: String) {
+        if (musicMode || !::player.isInitialized || updating) return
+        val idx = player.currentMediaItemIndex
+        val e = queue.getOrNull(idx) ?: return
+        val pos = player.currentPosition
+        val startMs = if (e.id in fellBack) pos + fallbackStart * 1000 else pos
+        fellBack.remove(e.id)
+        extras?.preferSubtitle(e.id, label)
+        player.replaceMediaItem(idx, mediaItemFor(e, direct = true))
+        player.seekTo(idx, startMs)
+        player.prepare()
+        player.play()
+    }
+
     private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem =
-        buildItem(this, prefs, e, direct, startSeconds, quality, if (e.audio) 0 else extras?.startAudio(e) ?: 0)
+        buildItem(this, prefs, e, direct, startSeconds, quality, if (e.audio) 0 else extras?.startAudio(e) ?: 0, subDelay, voz = voz && !e.audio)
+
+    // ---------- Velocidad, retraso de subtítulos y versión ----------
+    /** Retraso de los subtítulos en segundos (+ = salen después). Vale para todo lo que se ve en esta pantalla. */
+    private var subDelay = 0.0
+    private var speed = 1f
+
+    private fun showSpeedDialog() {
+        val options = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        val labels = options.map { if (it == 1f) "Normal" else "${it.toString().replace('.', ',')}×" }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Velocidad")
+            .setSingleChoiceItems(labels.toTypedArray(), options.indexOf(speed).coerceAtLeast(0)) { d, which ->
+                d.dismiss()
+                speed = options[which]
+                player.setPlaybackSpeed(speed)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun delayLabel(s: Double) = if (s == 0.0) "Sin retraso" else (if (s > 0) "+" else "−") + (if (abs(s) % 1.0 == 0.0) "${abs(s).toInt()}" else abs(s).toString().replace('.', ',')) + " s"
+
+    /** Retraso de los subtítulos: el servidor los corre y se vuelven a cargar desde el mismo minuto. */
+    private fun showSubDelayDialog() {
+        val options = (-10..10).map { it * 0.5 }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Retraso de los subtítulos")
+            .setSingleChoiceItems(options.map { (if (it > 0) "Después " else if (it < 0) "Antes " else "") + delayLabel(it) }.toTypedArray(), options.indexOf(subDelay).coerceAtLeast(0)) { d, which ->
+                d.dismiss()
+                if (options[which] == subDelay) return@setSingleChoiceItems
+                subDelay = options[which]
+                val e = queue.getOrNull(player.currentMediaItemIndex) ?: return@setSingleChoiceItems
+                reloadCurrent(e)
+                Toast.makeText(this, "Subtítulos: ${delayLabel(subDelay)}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Cambiar a otra versión (4K, doblada…) desde el mismo minuto. */
+    private fun showVersionDialog(e: QueueEntry) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Versión")
+            .setSingleChoiceItems(e.versions.map { it.versionLabel ?: it.title }.toTypedArray(), e.versions.indexOfFirst { it.id == e.id }.coerceAtLeast(0)) { d, which ->
+                d.dismiss()
+                val v = e.versions[which]
+                if (v.id == e.id) return@setSingleChoiceItems
+                e.versionKey?.let { prefs.setVersionPref(it, v.versionLabel) }
+                reloadCurrent(v.copy(versions = e.versions, versionKey = e.versionKey))
+                Toast.makeText(this, "Versión: ${v.versionLabel ?: v.title}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Vuelve a cargar lo que se ve (otra versión o subtítulos nuevos) desde el mismo segundo. */
+    private fun reloadCurrent(newE: QueueEntry) {
+        val idx = player.currentMediaItemIndex
+        val old = queue.getOrNull(idx) ?: return
+        val absMs = (jamPosition() * 1000).toLong()
+        queue[idx] = newE
+        if (old.id == newE.id && old.id in fellBack) {
+            val sec = absMs / 1000
+            fallbackStart = sec
+            player.replaceMediaItem(idx, mediaItemFor(newE, direct = false, startSeconds = sec))
+            player.seekTo(idx, C.TIME_UNSET)
+        } else {
+            fellBack.remove(newE.id)
+            player.replaceMediaItem(idx, mediaItemFor(newE, direct = true))
+            player.seekTo(idx, absMs)
+        }
+        player.prepare()
+        player.play()
+    }
 
     /** ☰ Opciones: calidad, idioma del audio, imagen en imagen y Chromecast (Ver juntos tiene su propio botón 👥). */
     private fun showOptions() {
@@ -593,10 +742,27 @@ class PlayerActivity : ComponentActivity() {
         val local = Downloads.localFile(e.id) != null
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         actions += "Calidad: ${qualityLabel(quality)}" to { showQualityDialog() }
+        if (e.versions.size > 1) actions += "Versión: ${e.versionLabel ?: "Original"}" to { showVersionDialog(e) }
+        if (iaX?.capitulos(e.id)?.isNotEmpty() == true) actions += "Capítulos" to { iaX?.mostrarCapitulos() }
+        if (iaX?.tieneResumen(e.id) == true) actions += "¿Qué ha pasado hasta aquí?" to { iaX?.mostrarResumen() }
         if (e.audioTracks.size > 1 && !local) {
             val cur = e.audioTracks.firstOrNull { it.n == (extras?.audioPick?.get(e.id) ?: 0) }?.label ?: e.audioTracks.first().label
             actions += "Audio: $cur" to { showAudioDialog(e) }
         }
+        actions += "Velocidad: ${if (speed == 1f) "Normal" else speed.toString().replace('.', ',') + "×"}" to { showSpeedDialog() }
+        if (e.subs.isNotEmpty() && !local) actions += "Retraso de los subtítulos: ${delayLabel(subDelay)}" to { showSubDelayDialog() }
+        if (!local) actions += (if (voz) "Realce de diálogos: encendido" else "Realce de diálogos y volumen parejo") to { toggleVoz() }
+        if (!local && !cr.ticovibes.app.data.Route.away) {
+            val s0 = sceneStart
+            if (s0 == null) actions += "Guardar una escena (marcar el inicio)" to { startScene() }
+            else {
+                actions += "Terminar la escena aquí" to { finishScene() }
+                actions += "Cancelar la escena" to { cancelScene() }
+            }
+        }
+        val iaPlayer = ia
+        if (iaPlayer != null && e.isEpisode && !local) actions += "Lo que pasó antes" to { iaPlayer.showBefore() }
+        if (iaPlayer != null && e.subs.isNotEmpty() && !local) actions += "Ajustar subtítulos automáticamente" to { iaPlayer.adjustSubtitles() }
         if (canPip()) actions += "Imagen en imagen (ver en una ventanita)" to { enterPip() }
         Cast.init(this)
         if (Cast.available && !local) actions += "Ver en la tele (Chromecast)" to { showCastDialog() }
@@ -605,6 +771,115 @@ class PlayerActivity : ComponentActivity() {
             .setItems(actions.map { it.first }.toTypedArray()) { d, which -> d.dismiss(); actions[which].second() }
             .setNegativeButton("Cerrar", null)
             .show()
+    }
+
+    // ---------- Realce de diálogos ----------
+    /** Encender o apagar el realce: el server manda el audio con el canal de las voces más alto y el volumen parejo. */
+    private fun toggleVoz() {
+        voz = !voz
+        val p = prefs.videoPrefs.copy(dialogBoost = voz)
+        prefs.videoPrefs = p
+        val api = prefs.api()
+        lifecycleScopeLaunch { runCatching { api.saveVideoPrefs(p) } }
+        val idx = player.currentMediaItemIndex
+        val e = queue.getOrNull(idx) ?: return
+        val pos = if (e.id in fellBack) player.currentPosition + fallbackStart * 1000 else player.currentPosition
+        fellBack.remove(e.id)
+        queue.forEachIndexed { i, other -> if (i != idx && Downloads.localFile(other.id) == null && !other.audio) player.replaceMediaItem(i, mediaItemFor(other, direct = true)) }
+        player.replaceMediaItem(idx, mediaItemFor(e, direct = true))
+        player.seekTo(idx, pos)
+        player.prepare()
+        player.play()
+        Toast.makeText(this, if (voz) "Realce de diálogos encendido (tarda unos segundos)" else "Audio normal", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun lifecycleScopeLaunch(block: suspend () -> Unit) {
+        lifecycleScope.launch { block() }
+    }
+
+    // ---------- Canales propios 24/7 ----------
+    /** Terminó el programa: se pregunta al server qué toca ahora en el canal y se sigue desde ese minuto. */
+    private fun nextOnChannel(canal: String) {
+        val api = prefs.api()
+        io.execute {
+            val on = api.ownChannelNowBlocking(canal)
+            handler.post {
+                if (isFinishing || isDestroyed) return@post
+                val item = on?.let { RemoteControl.library?.byId(it.itemId) }
+                if (on == null || item == null) { finish(); return@post }
+                startActivity(PlayerActivity.intent(this, listOf(item), 0, false).putExtra(EXTRA_START_SECONDS, on.offset).putExtra(EXTRA_CANAL, canal))
+                finish()
+            }
+        }
+    }
+
+    // ---------- Guardar una escena ----------
+    private val sceneTicker = object : Runnable {
+        override fun run() {
+            val s0 = sceneStart ?: return
+            val now = player.currentPosition / 1000.0
+            val len = (now - s0).coerceAtLeast(0.0)
+            sceneView?.text = "●  Escena ${formatSec(len)} de 1:00  ·  ☰ para terminar"
+            if (len >= 60) { finishScene(); return }
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    private fun formatSec(s: Double): String { val t = s.toInt(); return "${t / 60}:${(t % 60).toString().padStart(2, '0')}" }
+
+    private fun startScene() {
+        sceneStart = player.currentPosition / 1000.0
+        sceneView?.visibility = View.VISIBLE
+        handler.post(sceneTicker)
+        Toast.makeText(this, "Inicio marcado. Abra ☰ Opciones para terminar (máximo 60 segundos).", Toast.LENGTH_LONG).show()
+    }
+
+    private fun cancelScene() {
+        sceneStart = null
+        handler.removeCallbacks(sceneTicker)
+        sceneView?.visibility = View.GONE
+    }
+
+    /** Terminar: nota opcional y con cuáles amigos compartirla. El server la corta con ffmpeg (sin convertir si se puede). */
+    private fun finishScene() {
+        val s0 = sceneStart ?: return
+        val e = queue.getOrNull(player.currentMediaItemIndex) ?: return cancelScene()
+        var end = player.currentPosition / 1000.0
+        if (e.id in fellBack) { cancelScene(); Toast.makeText(this, "En este modo no se pueden guardar escenas", Toast.LENGTH_LONG).show(); return }
+        end = end.coerceAtMost(s0 + 60)
+        cancelScene()
+        if (end - s0 < 2) { Toast.makeText(this, "La escena es demasiado corta", Toast.LENGTH_SHORT).show(); return }
+        player.pause()
+        val api = prefs.api()
+        lifecycleScopeLaunch {
+            val friends = runCatching { api.friends().friends }.getOrDefault(emptyList())
+            val density = resources.displayMetrics.density
+            val note = android.widget.EditText(this).apply { hint = "Una nota (opcional)"; setSingleLine(true) }
+            val box = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                val pad = (20 * density).toInt(); setPadding(pad, pad / 2, pad, 0)
+                addView(note)
+            }
+            val checks = friends.map { f -> android.widget.CheckBox(this).apply { text = f.name; isChecked = true; box.addView(this) } }
+            if (friends.isEmpty()) box.addView(android.widget.TextView(this).apply {
+                text = "Todavía no tiene amigos en TicoVibes: la escena queda solo para usted."; setPadding(0, (8 * density).toInt(), 0, 0)
+            })
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Guardar escena de ${formatSec(end - s0)}")
+                .setView(box)
+                .setPositiveButton("Guardar") { _, _ ->
+                    val to = friends.filterIndexed { i, _ -> checks[i].isChecked }.map { it.id }
+                    io.execute {
+                        val err = api.saveSceneBlocking(e.id, s0, end, note.text.toString(), to)
+                        handler.post {
+                            Toast.makeText(this, err ?: if (to.isEmpty()) "Escena guardada: se está cortando en el server" else "Escena guardada y compartida", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    player.play()
+                }
+                .setNegativeButton("Cancelar") { _, _ -> player.play() }
+                .show()
+        }
     }
 
     private fun showAudioDialog(e: QueueEntry) {
@@ -697,7 +972,7 @@ class PlayerActivity : ComponentActivity() {
         return v.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
     }
 
-    private fun savePosition() {
+    private fun savePosition(paused: Boolean? = null) {
         if (!::player.isInitialized || updating) return
         val id = player.currentMediaItem?.mediaId ?: return
         val entry = queue.firstOrNull { it.id == id } ?: return
@@ -707,13 +982,16 @@ class PlayerActivity : ComponentActivity() {
         val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         val pos = player.currentPosition
         if (pos < 5_000) return
-        prefs.savePosition(id, pos, dur)
+        // Las versiones (4K, doblada…) comparten un solo progreso.
+        entry.group.forEach { prefs.savePosition(it, pos, dur) }
+        // Fire TV / Android TV: «Continuar viendo» en la pantalla principal del aparato.
+        if (isTvDevice && canalId == null) WatchNext.update(this, entry, pos, dur)
         // También en el servidor, para seguir viendo en otro dispositivo.
         val api = prefs.api()
         val now = System.currentTimeMillis()
         io.execute {
             // Sin conexión queda en cola y se manda al volver (con la hora en que se vio).
-            if (!api.saveProgressBlocking(id, pos / 1000, dur / 1000, now)) prefs.queueProgress(id, pos / 1000, dur / 1000, now)
+            if (!api.saveProgressBlocking(id, pos / 1000, dur / 1000, now, paused)) prefs.queueProgress(id, pos / 1000, dur / 1000, now)
         }
     }
 
@@ -734,6 +1012,8 @@ class PlayerActivity : ComponentActivity() {
         if (RemoteControl.playerActivity === this) { RemoteControl.player = null; RemoteControl.playerActivity = null }
         session?.release()
         extras?.release()
+        ia?.release()
+        iaX?.release()
         // La música no se detiene al cerrar la pantalla: el servicio la sigue tocando.
         if (::player.isInitialized && !musicMode) player.release()
         io.shutdown()
@@ -741,15 +1021,20 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val EXTRA_QUEUE = "queue"
-        private const val EXTRA_INDEX = "index"
+        internal const val EXTRA_QUEUE = "queue"
+        internal const val EXTRA_INDEX = "index"
         private const val EXTRA_RESUME = "resume"
         const val EXTRA_START_SECONDS = "startSeconds"
         private const val EXTRA_ATTACH = "attach"
         private const val EXTRA_ENDLESS = "endless"
+        /** Ya pasaron los tráilers del modo cine (o no se quieren). */
+        const val EXTRA_NO_CINE = "noCine"
+        /** Canal propio 24/7 que se está viendo. */
+        const val EXTRA_CANAL = "canal"
 
         /** Arma lo que el reproductor toca para una película, episodio o canción. */
-        private fun buildItem(ctx: Context, prefs: Prefs, e: QueueEntry, direct: Boolean, startSeconds: Long, quality: String, audio: Int = 0): MediaItem {
+        private fun buildItem(ctx: Context, prefs: Prefs, e: QueueEntry, direct: Boolean, startSeconds: Long, quality: String, audio: Int = 0, subDelay: Double = 0.0,
+                              voz: Boolean = false): MediaItem {
             val api = prefs.api()
             val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
                 e.needsTranscode, null, null, null, null, null, null, null)
@@ -759,7 +1044,7 @@ class PlayerActivity : ComponentActivity() {
             val subs = e.subs.mapIndexed { i, (lang, label) ->
                 val localSub = Downloads.subFile(e.id, i).takeIf { local != null && it.exists() }
                 val url = localSub?.let { Uri.fromFile(it).toString() }
-                    ?: (api.subtitleUrl(e.id, i) + if (!direct && startSeconds > 0) "?offset=$startSeconds" else "")
+                    ?: api.subtitleUrl(e.id, i, if (!direct) startSeconds else 0L, subDelay)
                 MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
                     .setMimeType(MimeTypes.TEXT_VTT)
                     .setLanguage(lang)
@@ -768,10 +1053,16 @@ class PlayerActivity : ComponentActivity() {
             }
             // Música: si el aparato no puede con Atmos/TrueHD/AC-3, el servidor manda AAC estéreo.
             // Descargado: se reproduce del archivo, sin conexión.
-            val hls = local == null && !e.audio && direct && quality != "original"
+            // «Mejorada» solo para los videos que la tienen lista; los demás de la lista van en original.
+            val q0 = if (quality == "mejorada" && e.id !in IaExtrasPlayer.mejoradas) "original" else quality
+            // Realce de diálogos: el audio se rearma en el server, así que va por HLS (en «Original», a 1080p).
+            val q = if (voz && local == null && q0 == "original") "1080" else q0
+            val hls = local == null && !e.audio && direct && q != "original" && q != "mejorada"
+            val query = listOfNotNull(if (audio > 0) "a=$audio" else null, if (voz && hls) "voz=1" else null).joinToString("&")
             val url = if (local != null) Uri.fromFile(local).toString()
+                else if (q == "mejorada" && !e.audio) "${api.baseUrl}/stream/${e.id}?v=mejorada"
                 else if (e.audio && !AudioSupport.canPlay(ctx, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
-                else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$quality/index.m3u8" + if (audio > 0) "?a=$audio" else "")
+                else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$q/index.m3u8" + if (query.isNotEmpty()) "?$query" else "")
                 else api.streamUrl(item, direct, startSeconds)
             return MediaItem.Builder()
                 .setMediaId(e.id)
@@ -807,29 +1098,42 @@ class PlayerActivity : ComponentActivity() {
             return intent(ctx, order.take(200), 0, false).putExtra(EXTRA_ENDLESS, true)
         }
 
+        /** Lo de un archivo que el reproductor necesita, en JSON. */
+        private fun entryJson(it: Item): JSONObject = JSONObject()
+            .put("id", it.id)
+            .put("title", it.title)
+            .put("subtitle", it.series ?: it.folder)
+            .put("nt", it.needsTranscode)
+            .put("audio", it.isAudio)
+            .put("codec", it.audioCodec ?: "")
+            .put("atmos", it.atmos)
+            .put("ep", it.isEpisode)
+            .put("audioLang", it.audioLang ?: "")
+            .apply {
+                it.intro?.let { i -> put("intro", JSONArray().put(i.first).put(i.second)) }
+                it.credits?.let { c -> put("credits", c) }
+                it.versionLabel?.let { l -> put("label", l) }
+                if (it.chapters.isNotEmpty()) put("chapters", JSONArray().apply {
+                    it.chapters.forEach { c -> put(JSONObject().put("start", c.start).put("title", c.title)) }
+                })
+            }
+            .put("audioTracks", JSONArray().apply {
+                it.audioTracks.forEach { t -> put(JSONObject().put("n", t.n).put("lang", t.lang ?: "").put("label", t.label)) }
+            })
+            .put("subs", JSONArray().apply {
+                it.subtitles.forEach { s -> put(JSONObject().put("lang", s.lang ?: "").put("label", s.label).put("forced", s.forced)) }
+            })
+
         fun intent(ctx: Context, items: List<Item>, index: Int, resume: Boolean): Intent {
+            val prefs = Prefs(ctx)
             val arr = JSONArray()
             items.forEach {
-                arr.put(JSONObject()
-                    .put("id", it.id)
-                    .put("title", it.title)
-                    .put("subtitle", it.series ?: it.folder)
-                    .put("nt", it.needsTranscode)
-                    .put("audio", it.isAudio)
-                    .put("codec", it.audioCodec ?: "")
-                    .put("atmos", it.atmos)
-                    .put("ep", it.isEpisode)
-                    .put("audioLang", it.audioLang ?: "")
-                    .apply {
-                        it.intro?.let { i -> put("intro", JSONArray().put(i.first).put(i.second)) }
-                        it.credits?.let { c -> put("credits", c) }
-                    }
-                    .put("audioTracks", JSONArray().apply {
-                        it.audioTracks.forEach { t -> put(JSONObject().put("n", t.n).put("lang", t.lang ?: "").put("label", t.label)) }
-                    })
-                    .put("subs", JSONArray().apply {
-                        it.subtitles.forEach { s -> put(JSONObject().put("lang", s.lang ?: "").put("label", s.label).put("forced", s.forced)) }
-                    }))
+                if (it.versions.size < 2) { arr.put(entryJson(it)); return@forEach }
+                // Varias versiones: se toca la que la persona eligió (o la mejor) y se puede cambiar mientras se ve.
+                val chosen = prefs.preferredVersion(it)
+                arr.put(entryJson(chosen)
+                    .put("versionKey", prefs.versionKey(it))
+                    .put("versions", JSONArray().apply { it.versions.forEach { v -> put(entryJson(v)) } }))
             }
             return Intent(ctx, PlayerActivity::class.java)
                 .putExtra(EXTRA_QUEUE, arr.toString())
@@ -839,30 +1143,40 @@ class PlayerActivity : ComponentActivity() {
 
         private fun parseQueue(json: String): List<QueueEntry> {
             val arr = JSONArray(json)
-            return (0 until arr.length()).map {
-                val o = arr.getJSONObject(it)
-                val subs = o.optJSONArray("subs")
-                val tracks = o.optJSONArray("audioTracks")
-                val intro = o.optJSONArray("intro")
-                QueueEntry(
-                    o.getString("id"), o.optString("title"), o.optString("subtitle"), o.optBoolean("nt"), o.optBoolean("audio"),
-                    (0 until (subs?.length() ?: 0)).map { i ->
-                        val so = subs!!.getJSONObject(i)
-                        so.optString("lang").ifBlank { null } to so.optString("label")
-                    },
-                    o.optString("codec").ifBlank { null },
-                    o.optBoolean("atmos"),
-                    intro = intro?.takeIf { a -> a.length() == 2 }?.let { a -> a.optDouble(0) to a.optDouble(1) },
-                    credits = o.optDouble("credits").takeIf { c -> !c.isNaN() },
-                    audioTracks = (0 until (tracks?.length() ?: 0)).map { i ->
-                        val t = tracks!!.getJSONObject(i)
-                        cr.ticovibes.app.data.AudioTrack(t.optInt("n"), t.optString("lang").ifBlank { null }, t.optString("label"))
-                    },
-                    audioLang = o.optString("audioLang").ifBlank { null },
-                    forcedSubs = (0 until (subs?.length() ?: 0)).filter { i -> subs!!.getJSONObject(i).optBoolean("forced") }.toSet(),
-                    isEpisode = o.optBoolean("ep"),
-                )
-            }
+            return (0 until arr.length()).map { parseEntry(arr.getJSONObject(it)) }
+        }
+
+        private fun parseEntry(o: JSONObject): QueueEntry {
+            val subs = o.optJSONArray("subs")
+            val tracks = o.optJSONArray("audioTracks")
+            val intro = o.optJSONArray("intro")
+            val versions = o.optJSONArray("versions")
+            val chapters = o.optJSONArray("chapters")
+            return QueueEntry(
+                o.getString("id"), o.optString("title"), o.optString("subtitle"), o.optBoolean("nt"), o.optBoolean("audio"),
+                (0 until (subs?.length() ?: 0)).map { i ->
+                    val so = subs!!.getJSONObject(i)
+                    so.optString("lang").ifBlank { null } to so.optString("label")
+                },
+                o.optString("codec").ifBlank { null },
+                o.optBoolean("atmos"),
+                intro = intro?.takeIf { a -> a.length() == 2 }?.let { a -> a.optDouble(0) to a.optDouble(1) },
+                credits = o.optDouble("credits").takeIf { c -> !c.isNaN() },
+                audioTracks = (0 until (tracks?.length() ?: 0)).map { i ->
+                    val t = tracks!!.getJSONObject(i)
+                    cr.ticovibes.app.data.AudioTrack(t.optInt("n"), t.optString("lang").ifBlank { null }, t.optString("label"))
+                },
+                audioLang = o.optString("audioLang").ifBlank { null },
+                forcedSubs = (0 until (subs?.length() ?: 0)).filter { i -> subs!!.getJSONObject(i).optBoolean("forced") }.toSet(),
+                isEpisode = o.optBoolean("ep"),
+                versions = (0 until (versions?.length() ?: 0)).map { i -> parseEntry(versions!!.getJSONObject(i)) },
+                versionLabel = o.optString("label").ifBlank { null },
+                versionKey = o.optString("versionKey").ifBlank { null },
+                chapters = (0 until (chapters?.length() ?: 0)).map { i ->
+                    val c = chapters!!.getJSONObject(i)
+                    cr.ticovibes.app.data.Chapter(c.optDouble("start", 0.0), c.optString("title"))
+                },
+            )
         }
     }
 }

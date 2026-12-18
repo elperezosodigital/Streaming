@@ -50,7 +50,7 @@ fun LiveTvRows(api: Api, channels: List<Api.TvChannel>) {
     }
     val card = if (Device.isTv) 170.dp else 120.dp
     Column {
-        Text("TV en vivo", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black,
+        if (channels.isNotEmpty()) Text("TV en vivo", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black,
             modifier = Modifier.padding(start = 8.dp, top = 8.dp))
         for ((title, group) in listOf("Al aire siempre" to channels.filter { it.always }, "Cuando transmiten" to channels.filter { !it.always })) {
             if (group.isEmpty()) continue
@@ -67,13 +67,20 @@ fun LiveTvRows(api: Api, channels: List<Api.TvChannel>) {
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(c.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(c.subtitle, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // Con guía (XMLTV): qué pasa ahora y qué sigue; sin guía, lo de siempre.
+                        val now = c.now
+                        if (now != null) {
+                            Text("Ahora: ${now.title}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            c.next?.let { Text("${hourOf(it.start)}: ${it.title}", style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        } else Text(c.subtitle, style = MaterialTheme.typography.bodySmall, color = CR.Texto2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
-        Text("Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.",
+        if (channels.isNotEmpty()) Text("Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.",
             color = CR.Texto2, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp))
+        // Canales TicoVibes 24/7, guía, ver varios, grabaciones y trivia (VideoTvUi.kt).
+        LiveExtras(api, channels)
     }
 }
 

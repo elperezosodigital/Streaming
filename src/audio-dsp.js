@@ -184,6 +184,32 @@ function fakeVerdict({ codec, sampleRate, cutoffHz, steep }) {
 }
 function khz(hz) { return `${(hz / 1000).toFixed(1)} kHz`; }
 
+// ---------- Dónde empieza a bajar el final (para la mezcla tipo DJ) ----------
+function powerDb(p) { return p > 0 ? 10 * Math.log10(p) : -200; }
+// levels: volumen de cada segundo (dB). offset: en qué segundo de la canción empieza levels (si es solo el final).
+// Devuelve el segundo desde donde la canción ya no vuelve a sonar fuerte (el final que baja o se apaga),
+// o null si termina de golpe (ahí el cruce se hace con los últimos segundos, como siempre).
+function fadeFrom(levels, { offset = 0 } = {}) {
+  const n = levels.length;
+  if (n < 8) return null;
+  // Promedio de 3 s: un silencio cortito a mitad de canción no cuenta como final.
+  const smooth = levels.map((_, i) => {
+    let s = 0; let k = 0;
+    for (let j = Math.max(0, i - 1); j <= Math.min(n - 1, i + 1); j++) { s += Math.pow(10, levels[j] / 10); k++; }
+    return powerDb(s / k);
+  });
+  const loud = smooth.filter((x) => x > -60).sort((a, b) => a - b);
+  if (loud.length < 5) return null;
+  const ref = loud[Math.floor(loud.length * 0.9)]; // lo fuerte de la canción (coros)
+  let last = -1;
+  for (let i = n - 1; i >= 0; i--) if (smooth[i] >= ref - 8) { last = i; break; }
+  if (last < 0) return null;
+  while (last > 0 && levels[last] < ref - 8) last--; // el promedio corre el borde un segundo: se ajusta con el real
+  const tail = n - (last + 1);
+  if (tail < 2) return null; // termina de golpe
+  return Math.round((offset + last + 1) * 10) / 10;
+}
+
 // ---------- El analizador: se le van dando muestras y al final da el resultado ----------
 class Analyzer {
   constructor(sampleRate) {
@@ -217,6 +243,9 @@ class Analyzer {
     // Silencios: ventanas de 100 ms.
     this.win = Math.round(sampleRate / 10); this.winSum = 0; this.winN = 0; this.winIndex = 0;
     this.silenceStart = -1; this.silences = []; this.loudWindows = 0;
+    // Volumen de cada segundo (dB), para saber dónde empieza a bajar el final (mezcla tipo DJ).
+    this.levels = []; this.secSum = 0; this.secN = 0;
+    this.winDbs = []; // volumen de cada ventana con sonido (para la «huella» de sonido)
   }
 
   push(samples) {
@@ -243,9 +272,12 @@ class Analyzer {
     const rms = Math.sqrt(this.winSum / this.winN);
     const db = rms > 0 ? 20 * Math.log10(rms) : -200;
     const t = this.winIndex / 10;
+    this.secSum += rms * rms; this.secN++;
+    if (this.secN === 10) { this.levels.push(powerDb(this.secSum / 10)); this.secSum = 0; this.secN = 0; }
     if (db < -60) { if (this.silenceStart < 0) this.silenceStart = t; }
     else {
       this.loudWindows++;
+      this.winDbs.push(db);
       if (this.silenceStart >= 0) this.silences.push([this.silenceStart, t]);
       this.silenceStart = -1;
     }
@@ -320,8 +352,49 @@ class Analyzer {
       Object.assign(out, keyFromChroma(Array.from(this.chroma)) || {});
     }
     Object.assign(out, tempoFromOnsets(this.onsets, this.sr / this.hop1) || {});
+    out.fadeAt = fadeFrom(this.levels);
+    const sound = this.soundPrint();
+    if (sound) out.sound = sound;
     return out;
+  }
+
+  // «Huella» del sonido para buscar canciones parecidas (src/sonido.js): cómo se reparte la energía en 8 bandas
+  // (timbre), brillo, golpes (qué tan percusiva), volumen y qué tanto cambia, y las notas más usadas.
+  soundPrint() {
+    if (!this.specFrames || this.winDbs.length < 20) return null;
+    const binHz = this.sr / this.n2;
+    const edges = [40, 120, 250, 500, 1000, 2000, 4000, 8000, 16000];
+    const bands = [];
+    let cNum = 0; let cDen = 0;
+    for (let k = 1; k < this.avgPow.length; k++) { const f = k * binHz; if (f > 16000) break; cNum += f * this.avgPow[k]; cDen += this.avgPow[k]; }
+    for (let b = 0; b < edges.length - 1; b++) {
+      const k0 = Math.max(1, Math.ceil(edges[b] / binHz));
+      const k1 = Math.min(this.avgPow.length - 1, Math.floor(edges[b + 1] / binHz));
+      let e = 0; let n = 0;
+      for (let k = k0; k <= k1; k++) { e += this.avgPow[k]; n++; }
+      bands.push(n ? 10 * Math.log10(e / n / this.specFrames + 1e-30) : -200);
+    }
+    const mean = bands.reduce((a, b) => a + b, 0) / bands.length;
+    const r1 = (x) => Math.round(x * 10) / 10;
+    const r3 = (x) => Math.round(x * 1000) / 1000;
+    let fm = 0;
+    for (const x of this.onsets) fm += x;
+    fm /= this.onsets.length || 1;
+    let fv = 0;
+    for (const x of this.onsets) fv += (x - fm) ** 2;
+    fv = Math.sqrt(fv / (this.onsets.length || 1));
+    const dbs = this.winDbs;
+    const loud = dbs.reduce((a, b) => a + b, 0) / dbs.length;
+    const dyn = Math.sqrt(dbs.reduce((a, b) => a + (b - loud) ** 2, 0) / dbs.length);
+    const cs = Array.from(this.chroma);
+    const ct = cs.reduce((a, b) => a + b, 0) || 1;
+    return {
+      bands: bands.map((x) => r1(Math.max(-60, x - mean))),
+      centroid: cDen ? Math.round(cNum / cDen) : null,
+      flux: r3(fm), fluxVar: r3(fv), loud: r1(loud), dyn: r1(dyn),
+      chroma: cs.map((x) => r3(x / ct)),
+    };
   }
 }
 
-module.exports = { Analyzer, makeFft, findCutoff, fakeVerdict, keyFromChroma, tempoFromOnsets, isLossless, khz };
+module.exports = { Analyzer, fadeFrom, powerDb, makeFft, findCutoff, fakeVerdict, keyFromChroma, tempoFromOnsets, isLossless, khz };

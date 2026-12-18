@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.AuthException
 import cr.ticovibes.app.data.Login
+import cr.ticovibes.app.data.NeedsCodeException
 import cr.ticovibes.app.data.UserProfile
 import kotlinx.coroutines.launch
 
@@ -250,11 +251,21 @@ fun SetupScreen(api: Api, onLoggedIn: (Login) -> Unit) {
 fun LoginFormScreen(api: Api, onLoggedIn: (Login) -> Unit, onChangeServer: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    // El servidor pidió el código de dos pasos (al entrar desde fuera de casa).
+    var askCode by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    // En la tele: entrar con un código que se aprueba desde el celular (sin escribir con el control).
+    var withCode by remember { mutableStateOf(false) }
+    if (withCode) { TvCodeLogin(api, onLoggedIn) { withCode = false }; return }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(24.dp))
+        if (Device.isTv) {
+            TvButton("📺  Entrar con un código (desde el celular)", null, modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()) { withCode = true }
+            Spacer(Modifier.height(16.dp))
+        }
         Text("Iniciar sesión", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text("Escribe tu correo y tu PIN de TicoVibes. ¿Todavía no tienes correo en TicoVibes? Escribe tu nombre de usuario.", color = CR.Texto2)
         Spacer(Modifier.height(20.dp))
@@ -265,13 +276,20 @@ fun LoginFormScreen(api: Api, onLoggedIn: (Login) -> Unit, onChangeServer: () ->
             OutlinedTextField(password, { password = it.take(64) }, label = { Text("PIN") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth().tvTypeOnClick())
+            if (askCode) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(code, { code = it.filter { c -> c.isDigit() || c == '-' }.take(9) }, label = { Text("Código de tu app autenticadora (o uno de respaldo)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done), keyboardActions = closeKeyboard(), modifier = Modifier.fillMaxWidth().tvTypeOnClick())
+            }
             Spacer(Modifier.height(18.dp))
             if (busy) CircularProgressIndicator(color = CR.Rojo)
             else TvButton("Entrar", Icons.Filled.ArrowForward, modifier = Modifier.fillMaxWidth()) {
                 if (name.isBlank() || password.isEmpty()) { error = "Escribe tu correo y tu PIN"; return@TvButton }
+                if (askCode && code.isBlank()) { error = "Escribe el código de tu app autenticadora"; return@TvButton }
                 busy = true; error = null
                 scope.launch {
-                    try { onLoggedIn(api.loginByName(name.trim(), password)) }
+                    try { onLoggedIn(api.loginByName(name.trim(), password, if (askCode) code.trim() else "")) }
+                    catch (e: NeedsCodeException) { askCode = true; code = ""; error = e.message }
                     catch (e: AuthException) { error = "Correo o PIN incorrectos"; password = "" }
                     catch (e: Exception) { error = e.message ?: "No se pudo entrar" }
                     finally { busy = false }

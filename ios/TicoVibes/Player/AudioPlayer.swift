@@ -87,6 +87,34 @@ final class AudioPlayer {
         return t.isFinite ? t : position
     }
 
+    // MARK: Volumen de la app, grupos y salida
+    /// Volumen de TicoVibes (0 a 1), aparte del volumen del iPhone: lo puede cambiar otro aparato (Mis aparatos).
+    private(set) var appVolume: Double = UserDefaults.standard.object(forKey: "appVolume") as? Double ?? 1
+    /// La salida de audio que suena ahora (para el ecualizador por audífono o parlante).
+    private(set) var outputName = Equalizer.outputName
+    /// Sonando en un grupo de varios cuartos: sin crossfade ni autoplay propio; al terminar avisa al grupo.
+    @ObservationIgnored var groupEnded: (() -> Void)?
+    private var vol: Float { Float(appVolume) }
+
+    func setAppVolume(_ v: Double) {
+        appVolume = min(1, max(0, v))
+        UserDefaults.standard.set(appVolume, forKey: "appVolume")
+        levelChanged()
+    }
+
+    /// Grupos: ajuste leve de velocidad (0,95 a 1,05) para alcanzar a los demás sin que se note.
+    func setSyncRate(_ r: Float) {
+        let rate = min(1.05, max(0.95, r))
+        player.defaultRate = rate
+        if player.rate != 0, abs(player.rate - rate) > 0.001 { player.rate = rate }
+    }
+
+    /// Grupos: salto exacto (sin esperar al aviso de medio segundo).
+    func syncSeek(to seconds: Double) {
+        position = seconds
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
     private init() {
         bindObservers()
         setupRemoteCommands()
@@ -107,8 +135,13 @@ final class AudioPlayer {
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil,
                                                queue: .main) { [weak self] note in
             let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            guard raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .oldDeviceUnavailable else { return }
-            MainActor.assumeIsolated { self?.wantsToPlay = false }
+            let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            MainActor.assumeIsolated {
+                // Otra salida (audífonos, parlante Bluetooth, AirPlay): su ecualizador guardado.
+                if Equalizer.applyForCurrentOutput() { self?.equalizerChanged() }
+                self?.outputName = Equalizer.outputName
+                if reason == .oldDeviceUnavailable { self?.wantsToPlay = false }
+            }
         }
         // Si iOS reinicia el sistema de audio (pasa a veces tras una llamada), se rearma la sesión y sigue.
         NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil,
@@ -194,6 +227,7 @@ final class AudioPlayer {
     /// `endless`: para el Aleatorio de toda la biblioteca: nunca se detiene, al acabarse vuelve a mezclar.
     func play(_ items: [MediaItem], startAt: Int = 0, shuffle: Bool = false, endless: Bool = false) {
         guard !items.isEmpty else { return }
+        Locutor.shared.callar()
         Recientes.record(items) // widget «Seguir escuchando»
         original = items
         shuffled = shuffle
@@ -258,7 +292,7 @@ final class AudioPlayer {
     }
 
     func pause() {
-        wantsToPlay = false; finishFade(); player.pause(); voice.pause(); saveQueue()
+        wantsToPlay = false; finishFade(); player.pause(); voice.pause(); saveQueue(); CloudQueue.shared.push(force: true)
         if let cur = current, cur.isListen { Listen.shared.tick(cur, position: position, duration: duration, force: true) }
     }
 
@@ -300,6 +334,7 @@ final class AudioPlayer {
     }
 
     func next() {
+        Locutor.shared.callar()
         guard !queue.isEmpty else { return }
         if isRadio { index = (index + 1) % queue.count; loadCurrent(autoplay: true); return }
         if index + 1 >= queue.count, endless { refillShuffle() }
@@ -309,6 +344,13 @@ final class AudioPlayer {
         else if Self.autoplayOn && online { Task { await self.fetchAutoplay(play: true) }; return }
         else { pause(); seek(to: 0); return }
         loadCurrent(autoplay: true)
+    }
+
+    /// La canción que sigue y las dos de después (para que el locutor las prepare de antemano).
+    var upcomingItem: MediaItem? { upcomingIndex().flatMap { queue.indices.contains($0) ? queue[$0] : nil } }
+    var upcomingItems: [MediaItem] {
+        guard let j = upcomingIndex() else { return [] }
+        return Array(queue[j..<min(queue.count, j + 3)]).filter { $0.isAudio }
     }
 
     /// Qué canción sigue (sin moverse): la próxima de la fila, la primera con Repetir todo, o nada.
@@ -481,6 +523,7 @@ final class AudioPlayer {
         liveTitle = nil
         watch(playerItem, id: item.id)
         player.replaceCurrentItem(with: playerItem)
+        player.volume = gain(item)
         if sing { startVoice(item) }
         // Podcast o audiolibro: desde donde quedó (si no se está retomando otra cosa) y a su velocidad.
         let listenAt = item.isListen && resumeAt <= 1 ? Listen.shared.resumePoint(item) : 0
@@ -523,9 +566,11 @@ final class AudioPlayer {
                 guard let self, self.player.currentItem === playerItem else { return }
                 if self.isRadio { self.retryRadio(); return }
                 if let cur = self.current, cur.isListen { Listen.shared.tick(cur, position: self.duration, duration: self.duration, force: true, done: true) }
-                if self.repeatMode == .one { self.seek(to: 0); self.player.play() }
+                if let g = self.groupEnded { self.player.pause(); g() }
+                else if self.repeatMode == .one { self.seek(to: 0); self.player.play() }
                 else if self.sleepAtEndOfSong { self.stopForSleep() }
-                else { self.next() }
+                // Locutor: si la siguiente trae presentación, primero habla y después sigue la música.
+                else if !Locutor.shared.hablar(antesDe: self.upcomingItem, luego: { [weak self] in self?.next() }) { self.next() }
             }
         }
         // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
@@ -586,17 +631,49 @@ final class AudioPlayer {
     /// Crossfade en segundos (0 = canciones seguidas sin pausa). Se elige en Sonido.
     static var crossfade: Double { min(12, max(0, UserDefaults.standard.double(forKey: "crossfade"))) }
 
+    /// Modo DJ (en Sonido): el autoplay ordena por tono y tempo compatibles y el cruce sigue el ritmo.
+    static var djOn: Bool { UserDefaults.standard.bool(forKey: "dj") }
+
+    /// Cuánto dura el cruce y en qué segundo empieza (la misma cuenta que la web y Android):
+    /// unos 16 tiempos del tempo (de 4 a 12 s); si el servidor midió dónde baja el volumen al final, ahí empieza.
+    static func djTransition(_ a: MediaItem, _ b: MediaItem, duration: Double) -> (seconds: Double, startAt: Double) {
+        let bpms = [a.bpm, b.bpm].compactMap { $0 }.filter { $0 > 0 }
+        let tempo = bpms.isEmpty ? nil : bpms.reduce(0, +) / Double(bpms.count)
+        let base = tempo.map { 960 / $0 } ?? max(6, crossfade)
+        var seconds = min(12, max(4, base))
+        var startAt = duration - seconds
+        if let f = a.fadeAt, f < duration {
+            let tail = duration - f
+            if tail >= 2, tail <= 40 { seconds = max(2, min(seconds, tail)); startAt = f }
+        }
+        return (seconds, max(0, startAt))
+    }
+
     /// Cada medio segundo mientras suena: prepara la siguiente, empieza el crossfade, pide el autoplay y
     /// revisa el temporizador para dormir.
     private func checkUpcoming() {
         if let end = sleepEnd, Date() >= end { sleepFadeOut() }
         guard let item = current, !item.notSong, isPlaying, duration > 0, repeatMode != .one,
-              !singing, !karaokeOn, !sleepAtEndOfSong else { return }
+              !singing, !karaokeOn, !sleepAtEndOfSong, groupEnded == nil else { return }
         let left = duration - position
-        if left < 30, !endless, upcomingIndex() == nil, Self.autoplayOn, online, autoplayAsked != item.id {
+        if left < 45, !endless, upcomingIndex() == nil, Self.autoplayOn, online, autoplayAsked != item.id {
             Task { await fetchAutoplay(play: false) }
         }
-        let xf = Self.crossfade
+        if item.isAudio { Locutor.shared.preparar(actual: item, siguientes: upcomingItems) }
+        let locutorClip = Locutor.shared.tieneClip(upcomingItem?.id)
+        // Modo DJ: el cruce dura según el tempo y empieza cuando la canción que sale baja de volumen.
+        let nextItem = upcomingIndex().flatMap { queue.indices.contains($0) ? queue[$0] : nil }
+        if Self.djOn, !locutorClip, item.isAudio, let nextItem, nextItem.isAudio {
+            let tr = Self.djTransition(item, nextItem, duration: duration)
+            if position >= tr.startAt - 15 { preloadNext() }
+            if position >= tr.startAt, left > 0.3, fadingPlayer == nil, let np = nextPlayer,
+               np.currentItem?.status == .readyToPlay, nextIndex == upcomingIndex() {
+                advanceToPreloaded(crossfade: min(tr.seconds, left))
+            }
+            return
+        }
+        // Con presentación del locutor lista no hay crossfade: termina la canción, habla y sigue la otra.
+        let xf = locutorClip ? 0 : Self.crossfade
         if left <= xf + 15 { preloadNext() }
         if xf > 0, left <= xf, left > 0.3, fadingPlayer == nil, let np = nextPlayer,
            np.currentItem?.status == .readyToPlay, nextIndex == upcomingIndex() {
@@ -647,11 +724,11 @@ final class AudioPlayer {
         if secs > 0 {
             np.volume = 0
             np.play()
-            fade(from: old, to: np, seconds: secs)
+            fade(from: old, to: np, seconds: secs, oldLevel: old.volume, newLevel: gain(item))
         } else {
             old.pause()
             old.replaceCurrentItem(with: nil)
-            np.volume = 1
+            np.volume = gain(item)
             np.play()
         }
         position = 0
@@ -666,19 +743,19 @@ final class AudioPlayer {
     }
 
     /// Curva de igual potencia: no se siente el hueco en el medio.
-    private func fade(from old: AVPlayer, to new: AVPlayer, seconds: Double) {
+    private func fade(from old: AVPlayer, to new: AVPlayer, seconds: Double, oldLevel: Float = 1, newLevel: Float = 1) {
         fadingPlayer = old
         fadeTask?.cancel()
         fadeTask = Task { [weak self] in
             let start = Date()
             while !Task.isCancelled {
                 let x = min(1, Date().timeIntervalSince(start) / max(0.1, seconds))
-                new.volume = Float(sin(x * .pi / 2))
-                old.volume = Float(cos(x * .pi / 2))
+                new.volume = Float(sin(x * .pi / 2)) * newLevel
+                old.volume = Float(cos(x * .pi / 2)) * oldLevel
                 if x >= 1 { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            new.volume = 1
+            new.volume = newLevel
             guard let self, self.fadingPlayer === old else { return }
             self.fadingPlayer = nil
             old.pause()
@@ -691,8 +768,23 @@ final class AudioPlayer {
         fadeTask?.cancel()
         fadeTask = nil
         if let f = fadingPlayer { f.pause(); f.replaceCurrentItem(with: nil); f.volume = 1; fadingPlayer = nil }
-        player.volume = 1
+        player.volume = gain(current)
     }
+
+    // MARK: Volumen parejo (EBU R128)
+
+    /// apagado, cancion o album (se elige en Sonido; igual que la web y Android).
+    static var levelMode: String { UserDefaults.standard.string(forKey: "levelMode") ?? "cancion" }
+    /// Cuánto bajar esta canción (0…1). El servidor mide cada canción y su álbum (gainDb y albumGainDb).
+    /// Volumen final: el volumen parejo de la canción por el volumen de TicoVibes (Mis aparatos).
+    func gain(_ item: MediaItem?) -> Float { Self.level(item) * vol }
+    static func level(_ item: MediaItem?) -> Float {
+        guard let item, item.isAudio, levelMode != "apagado" else { return 1 }
+        let db = (levelMode == "album" ? item.albumGainDb ?? item.gainDb : item.gainDb) ?? 0
+        return Float(min(1, pow(10, db / 20)))
+    }
+    /// Cambió el modo en Sonido: la que suena lo toma ya (si no se está fundiendo con otra).
+    func levelChanged() { if fadingPlayer == nil { player.volume = gain(current) } }
 
     // MARK: Autoplay
 
@@ -711,7 +803,7 @@ final class AudioPlayer {
         if !play && autoplayAsked == cur.id { return }
         autoplayAsked = cur.id
         let ids = (try? await AppModel.shared.api.autoplay(seeds: recentIds.isEmpty ? [cur.id] : recentIds,
-                                                          exclude: queue.suffix(300).map(\.id))) ?? []
+                                                          exclude: queue.suffix(300).map(\.id), dj: Self.djOn)) ?? []
         let lib = AppModel.shared.library
         let songs = ids.compactMap { lib.item($0) }.filter(\.isAudio)
         guard current?.id == cur.id else { return }
@@ -745,18 +837,28 @@ final class AudioPlayer {
 
     func cancelSleepTimer() { sleepEnd = nil; sleepAtEndOfSong = false }
 
+    /// Audiolibro: se detiene al terminar el capítulo. Si el archivo trae capítulos adentro, donde empieza el
+    /// siguiente (10 s antes, lo que dura en apagarse); si cada capítulo es un archivo, al terminar este.
+    func setSleepAtChapterEnd() {
+        guard let end = Listen.shared.chapterEnd(current, at: position, duration: duration) else { setSleepAtEndOfSong(); return }
+        sleepAtEndOfSong = false
+        let speed = max(0.5, Listen.shared.speed)
+        sleepEnd = Date().addingTimeInterval(max(0, (end - position) / speed - 10))
+    }
+
     /// Baja el volumen poco a poco (10 s) y pausa, como Apple Music.
     private func sleepFadeOut() {
         sleepEnd = nil
         let p = player
+        let base = p.volume
         Task {
             for i in 1...20 {
                 guard self.player === p, self.isPlaying else { break }
-                p.volume = Float(1 - Double(i) / 20)
+                p.volume = base * Float(1 - Double(i) / 20)
                 try? await Task.sleep(for: .milliseconds(500))
             }
             if self.player === p { self.pause() }
-            p.volume = 1
+            p.volume = base
         }
     }
 
@@ -915,6 +1017,7 @@ final class AudioPlayer {
 
     func saveQueue() {
         lastSave = Date()
+        CloudQueue.shared.push(force: !isPlaying)
         guard queue.indices.contains(index) else { UserDefaults.standard.removeObject(forKey: Self.savedKey); return }
         // Filas muy largas (Aleatorio sin fin): se guarda un tramo alrededor de la que suena.
         let from = max(0, index - 20), to = min(queue.count, from + 300)

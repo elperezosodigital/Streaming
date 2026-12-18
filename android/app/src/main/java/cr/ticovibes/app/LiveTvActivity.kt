@@ -31,7 +31,9 @@ class LiveTvActivity : Activity() {
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         val url = intent.getStringExtra(EXTRA_URL)
         val name = intent.getStringExtra(EXTRA_NAME) ?: "El canal"
-        if (url == null || !url.startsWith("https://")) { finish(); return }
+        // Señales de canales: solo https. Escenas del propio server (EXTRA_OWN): también http de la casa.
+        val own = intent.getBooleanExtra(EXTRA_OWN, false)
+        if (url == null || !(url.startsWith("https://") || (own && url.startsWith("http://")))) { finish(); return }
         val p = ExoPlayer.Builder(this).build()
         player = p
         val view = PlayerView(this).apply {
@@ -50,7 +52,7 @@ class LiveTvActivity : Activity() {
                 finish()
             }
         })
-        p.setMediaItem(MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8).build())
+        p.setMediaItem(MediaItem.Builder().setUri(url).apply { if (!own) setMimeType(MimeTypes.APPLICATION_M3U8) }.build())
         p.playWhenReady = true
         p.prepare()
     }
@@ -66,7 +68,10 @@ class LiveTvActivity : Activity() {
     companion object {
         private const val EXTRA_URL = "url"
         private const val EXTRA_NAME = "name"
+        private const val EXTRA_OWN = "own"
         fun intent(ctx: Context, url: String, name: String): Intent =
             Intent(ctx, LiveTvActivity::class.java).putExtra(EXTRA_URL, url).putExtra(EXTRA_NAME, name)
+        /** Un video corto del propio server (una escena compartida): mp4, puede ser http dentro de la casa. */
+        fun clipIntent(ctx: Context, url: String, name: String): Intent = intent(ctx, url, name).putExtra(EXTRA_OWN, true)
     }
 }

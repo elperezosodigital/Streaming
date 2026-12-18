@@ -13,6 +13,9 @@ struct TVTitle: Identifiable, Hashable {
     var isShow: Bool { show != nil }
     var added: Double { show.map { $0.episodes.map { $0.mtime ?? 0 }.max() ?? 0 } ?? movie!.mtime ?? 0 }
     var hasBackdrop: Bool { show != nil || movie!.backdrop != nil }
+    /// Insignias (4K, HDR, Dolby Vision, Atmos, Nuevo) y las dos calificaciones (TMDB y la familia).
+    var badges: [String] { show.map { $0.badges } ?? movie!.badges ?? [] }
+    var ratings: String? { show.map { ratingsText($0.rating, $0.familia) } ?? ratingsText(movie!.rating, movie!.familia) }
     func poster(_ api: Api) -> URL { api.artURL(show?.id ?? movie!.id) }
     func wide(_ api: Api) -> URL {
         if let s = show { return api.backdropURL(s.id) }
@@ -43,6 +46,12 @@ struct TVTabView: View {
     @State private var identifying = false
     @State private var explore: Api.Explore?
     @State private var verJuntos = false
+    /// Inicio: filas en el orden del administrador (temporada, canales 24/7, escenas…). nil = server viejo: como antes.
+    @State private var homeRows: [Api.HomeRow]?
+    @State private var ownChannels: [Api.OwnChannel] = []
+    @State private var sharedScenes: [Api.Scene] = []
+    /// Por lo que trata y frases dichas (IaViews.swift), debajo de lo que coincide por nombre. Igual que Android.
+    @State private var ia: IaFound?
 
     var body: some View {
         let app = AppModel.shared
@@ -55,13 +64,15 @@ struct TVTabView: View {
                 ConnectionBanner()
                 if !q.isEmpty {
                     let found = all.filter { $0.name.localizedStandardContains(q) }.sorted { $0.name < $1.name }
-                    if found.isEmpty {
+                    let skip = Set(found.map(\.key))
+                    if found.isEmpty && !(ia?.has(skip: skip) ?? false) {
                         Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding(.horizontal)
                         Button { identifying = true } label: { Label("Pedir “\(q)”", systemImage: "magnifyingglass") }
                             .foregroundStyle(pal.accent).padding(.horizontal)
                     } else {
                         grid(found)
                     }
+                    IaSearchSection(found: ia, skip: skip)
                 } else {
                     tabs
                     if all.isEmpty {
@@ -83,12 +94,24 @@ struct TVTabView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar películas y series")
         .refreshable { await app.refresh() }
         .task { explore = try? await app.api.explore() }
+        .task {
+            if let r = try? await app.api.homeRows() { homeRows = r }
+            ownChannels = (try? await app.api.ownChannels()) ?? []
+            sharedScenes = (try? await app.api.scenes().shared) ?? []
+        }
+        .task(id: q) { ia = nil; ia = await IaFound.load(q) }
         .hidesMiniPlayerAtBottom()
         .navigationTitle("TV")
         .sheet(isPresented: $identifying) { IdentifySheet(type: "pelicula", query: query) }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button { verJuntos = true } label: { Label("Ver juntos", systemImage: "person.2") }
+            }
+            // Fotos de la casa (si el administrador agregó la biblioteca); fuera de casa no.
+            if IaExtras.shared.fotos && !app.away {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { IaExtras.shared.showFotos = true } label: { Label("Fotos", systemImage: "photo.on.rectangle") }
+                }
             }
         }
         .sheet(isPresented: $verJuntos) {
@@ -167,16 +190,10 @@ struct TVTabView: View {
             let pick = pool[Int(Date().timeIntervalSince1970 / 86_400) % pool.count]
             hero(pick)
             let cont = app.continueWatching.filter { lib.item($0.id) != nil && (which == nil || $0.isEpisode == which!) }
-            if !cont.isEmpty {
-                Row(title: "Continuar viendo") {
-                    ForEach(cont) { item in
-                        Button { app.watching = item } label: {
-                            PosterCard(item: item, title: item.showName ?? item.title, subtitle: item.isEpisode ? item.episodeLabel : "Seguir viendo",
-                                       url: app.api.artURL(item.id), width: 220, progress: app.fraction(of: item.id), aspect: 16.0 / 9.0)
-                        }
-                    }
-                }
-            }
+            if which == nil, let rows = homeRows, !app.away {
+                ordered(rows, all: all, byKey: byKey, titleOf: titleOf, cont: cont, genres: genres)
+            } else {
+            continueRow(cont)
             posterRow("Mi lista", app.myList.compactMap { byKey[$0] })
             let top = (explore?.topVideo ?? []).compactMap(titleOf).reduce(into: [TVTitle]()) { r, t in if !r.contains(t) { r.append(t) } }
             if which != false { top10(top.filter(\.isShow), "Top 10 series entre tus amigos") }
@@ -191,6 +208,9 @@ struct TVTabView: View {
                 posterRow("Porque viste \(seen.name)", Array(all.filter { $0.key != seen.key && $0.genres.contains(where: seen.genres.contains) }.prefix(15)))
             }
             posterRow("Nuevo en TicoVibes", Array(all.sorted { $0.added > $1.added }.prefix(20)), tags: true)
+            // «Se va pronto»: lo que el administrador va a quitar, con la fecha de salida. Igual que Android.
+            let leaving = lib.leaving.compactMap { l in byKey[(l.kind == "show" ? "s:" : "m:") + l.id].map { ($0, l.dateText) } }
+            posterRow("Se va pronto", leaving.map { $0.0 }, subtitles: Dictionary(leaving.map { ($0.0.key, $0.1) }, uniquingKeysWith: { a, _ in a }))
             if which == nil {
                 let watching = (explore?.watching ?? []).compactMap { w in titleOf(w.id).map { (w.name, $0) } }
                 if !watching.isEmpty {
@@ -213,6 +233,69 @@ struct TVTabView: View {
                     .padding(.horizontal).padding(.top, 6)
                 grid(all.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
             }
+            }
+        }
+    }
+
+    private func continueRow(_ cont: [MediaItem]) -> some View {
+        let app = AppModel.shared
+        return Group {
+            if !cont.isEmpty {
+                Row(title: "Continuar viendo") {
+                    ForEach(cont) { item in
+                        Button { app.watching = item } label: {
+                            PosterCard(item: item, title: item.showName ?? item.title, subtitle: item.isEpisode ? item.episodeLabel : "Seguir viendo",
+                                       url: app.api.artURL(item.id), width: 220, progress: app.fraction(of: item.id), aspect: 16.0 / 9.0)
+                        }
+                        .contextMenu { Button("Quitar de Continuar viendo", systemImage: "xmark") { app.hideFromContinue(item) } }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Inicio con las filas en el orden que dejó el administrador en la web; después, Mi lista, Top 10 y géneros.
+    @ViewBuilder
+    private func ordered(_ rows: [Api.HomeRow], all: [TVTitle], byKey: [String: TVTitle], titleOf: @escaping (String) -> TVTitle?,
+                         cont: [MediaItem], genres: [String]) -> some View {
+        let app = AppModel.shared
+        let recRows = app.recommendations.map { row in
+            (row.title, row.titles.compactMap { byKey[($0.type == "show" ? "s:" : "m:") + $0.id] })
+        }.filter { $0.1.count >= 3 }
+        let used = Set(rows.filter { $0.kind == "titulos" }.map(\.title) + recRows.map(\.0))
+        ForEach(rows, id: \.key) { r in
+            switch r.kind {
+            case "continuar": continueRow(cont)
+            case "titulos": posterRow(r.title, (r.items ?? []).compactMap { byKey[($0.type == "show" ? "s:" : "m:") + $0.id] })
+            case "canales": OwnChannelsRow(channels: ownChannels, title: r.title)
+            case "escenas": ScenesRow(scenes: sharedScenes, title: r.title)
+            case "recomendadas":
+                if !recRows.isEmpty {
+                    ForEach(recRows, id: \.0) { title, list in posterRow(title, Array(list.prefix(20))) }
+                } else if let seen = cont.lazy.compactMap({ titleOf($0.id) }).first {
+                    posterRow("Porque viste \(seen.name)", Array(all.filter { $0.key != seen.key && $0.genres.contains(where: seen.genres.contains) }.prefix(15)))
+                }
+            case "recientes": posterRow("Nuevo en TicoVibes", Array(all.sorted { $0.added > $1.added }.prefix(20)), tags: true)
+            default: EmptyView()
+            }
+        }
+        posterRow("Mi lista", app.myList.compactMap { byKey[$0] })
+        let top = (explore?.topVideo ?? []).compactMap(titleOf).reduce(into: [TVTitle]()) { r, t in if !r.contains(t) { r.append(t) } }
+        top10(top.filter(\.isShow), "Top 10 series entre tus amigos")
+        top10(top.filter { !$0.isShow }, "Top 10 películas entre tus amigos")
+        let watching = (explore?.watching ?? []).compactMap { w in titleOf(w.id).map { (w.name, $0) } }
+        if !watching.isEmpty {
+            Row(title: "Lo que están viendo los demás") {
+                ForEach(watching, id: \.1.key) { n, t in
+                    TitleLink(title: t) {
+                        PosterCard(item: nil, title: t.name, subtitle: "Lo está viendo \(n)", url: t.poster(app.api))
+                    }
+                }
+            }
+        }
+        ForEach(Array(genres.prefix(6)).filter { !used.contains($0) }, id: \.self) { g in
+            let list = all.filter { $0.genres.contains(g) }
+            if list.count >= 2 { posterRow(g, list) }
         }
     }
 
@@ -257,7 +340,7 @@ struct TVTabView: View {
         .padding(.horizontal)
     }
 
-    private func posterRow(_ title: String, _ list: [TVTitle], tags: Bool = false) -> some View {
+    private func posterRow(_ title: String, _ list: [TVTitle], tags: Bool = false, subtitles: [String: String] = [:]) -> some View {
         let app = AppModel.shared
         let pal = app.palette
         return Group {
@@ -265,8 +348,9 @@ struct TVTabView: View {
                 Row(title: title) {
                     ForEach(list) { t in
                         TitleLink(title: t) {
-                            PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 116,
-                                       progress: t.movie.map { app.fraction(of: $0.id) } ?? 0)
+                            PosterCard(item: t.movie, title: t.name, subtitle: subtitles[t.key] ?? [t.year.map(String.init), t.ratings].compactMap { $0 }.joined(separator: " · "),
+                                       url: t.poster(app.api), width: 116,
+                                       progress: t.movie.map { app.fraction(of: $0.id) } ?? 0, badges: t.badges)
                                 .overlay(alignment: .topLeading) {
                                     if tags {
                                         Text(t.newTag).font(.system(size: 9, weight: .black)).foregroundStyle(pal.onAccent).lineLimit(1)
@@ -306,7 +390,7 @@ struct TVTabView: View {
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
             ForEach(list) { t in
                 TitleLink(title: t) {
-                    PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 105)
+                    PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 105, badges: t.badges)
                 }
                 .buttonStyle(.plain)
             }

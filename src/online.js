@@ -38,13 +38,28 @@ class Online {
   // DeepL (plan gratis, 500.000 letras al mes): traduce el lema del inglés cuando TMDB no lo tiene en español.
   get deeplKey() { return this.settings.get('deeplKey') || process.env.DEEPL_API_KEY || ''; }
 
-  publicSettings() {
-    return { tmdbConfigured: !!this.tmdbKey, deeplConfigured: !!this.deeplKey, language: this.language, musicMetadata: this.musicEnabled };
+  // Traductor de las letras de canciones: DeepL (con la misma clave) o LibreTranslate (un servidor propio o
+  // uno público; dirección configurable, también con LIBRETRANSLATE_URL para probar con uno falso).
+  get libreUrl() { return this.settings.get('libreUrl') || process.env.LIBRETRANSLATE_URL || ''; }
+  get libreKey() { return this.settings.get('libreKey') || process.env.LIBRETRANSLATE_KEY || ''; }
+  get lyricsTranslator() {
+    const t = this.settings.get('lyricsTranslator');
+    if (t === 'deepl' || t === 'libre' || t === 'off') return t;
+    return this.deeplKey ? 'deepl' : this.libreUrl ? 'libre' : 'off';
   }
 
-  saveSettings({ tmdbKey, deeplKey, language, musicMetadata }) {
+  publicSettings() {
+    return { tmdbConfigured: !!this.tmdbKey, deeplConfigured: !!this.deeplKey, language: this.language, musicMetadata: this.musicEnabled,
+      lyricsTranslator: this.lyricsTranslator, lyricsTranslatorSetting: this.settings.get('lyricsTranslator') || 'auto',
+      libreUrl: this.libreUrl, libreConfigured: !!this.libreUrl, libreKeyConfigured: !!this.libreKey };
+  }
+
+  saveSettings({ tmdbKey, deeplKey, language, musicMetadata, lyricsTranslator, libreUrl, libreKey }) {
     if (typeof tmdbKey === 'string') this.settings.set('tmdbKey', tmdbKey.trim());
     if (typeof deeplKey === 'string') this.settings.set('deeplKey', deeplKey.trim());
+    if (['deepl', 'libre', 'off', 'auto'].includes(lyricsTranslator)) this.settings.set('lyricsTranslator', lyricsTranslator === 'auto' ? '' : lyricsTranslator);
+    if (typeof libreUrl === 'string') this.settings.set('libreUrl', /^https?:\/\/\S+$/.test(libreUrl.trim()) ? libreUrl.trim().replace(/\/+$/, '') : '');
+    if (typeof libreKey === 'string') this.settings.set('libreKey', libreKey.trim());
     if (language) this.settings.set('metadataLanguage', String(language));
     if (typeof musicMetadata === 'boolean') this.settings.set('musicMetadata', musicMetadata);
     this.settings.saveNow();
@@ -101,6 +116,41 @@ class Online {
   async testDeepl() {
     if (!this.deeplKey) return { ok: false, error: 'No hay clave de DeepL guardada' };
     return this.deeplRequest('Free your mind');
+  }
+
+  // Traduce varias líneas (una letra completa) a «es» o «en». Devuelve { ok, texts, from } o { ok: false, error }.
+  async translateLines(texts, target = 'es') {
+    const service = this.lyricsTranslator;
+    if (service === 'off') return { ok: false, error: 'No hay un traductor configurado (⚙ Datos de internet)' };
+    try {
+      if (service === 'deepl') {
+        const key = this.deeplKey;
+        if (!key) return { ok: false, error: 'Falta la clave de DeepL' };
+        const host = process.env.DEEPL_API_URL || (key.endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com');
+        const out = [];
+        let from = null;
+        for (let i = 0; i < texts.length; i += 50) { // DeepL acepta hasta 50 textos por pedido
+          const res = await fetch(`${host}/v2/translate`, { method: 'POST', signal: AbortSignal.timeout(20000),
+            headers: { Authorization: `DeepL-Auth-Key ${key}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: texts.slice(i, i + 50), target_lang: target === 'en' ? 'EN-US' : 'ES' }) });
+          if (res.status === 403) return { ok: false, error: 'DeepL dice que la clave no es válida' };
+          if (res.status === 456) return { ok: false, error: 'Se acabaron las letras gratis de este mes en DeepL' };
+          if (!res.ok) return { ok: false, error: `DeepL respondió ${res.status}` };
+          const j = await res.json();
+          for (const t of j.translations || []) { out.push(String(t.text || '')); from = from || String(t.detected_source_language || '').toLowerCase().slice(0, 2) || null; }
+        }
+        return out.length === texts.length ? { ok: true, texts: out, from } : { ok: false, error: 'DeepL no devolvió la traducción completa' };
+      }
+      const res = await fetch(`${this.libreUrl}/translate`, { method: 'POST', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q: texts, source: 'auto', target, format: 'text', ...(this.libreKey ? { api_key: this.libreKey } : {}) }) });
+      if (!res.ok) return { ok: false, error: `LibreTranslate respondió ${res.status}` };
+      const j = await res.json();
+      const out = [].concat(j.translatedText || []).map(String);
+      const det = [].concat(j.detectedLanguage || [])[0];
+      return out.length === texts.length ? { ok: true, texts: out, from: det && det.language ? String(det.language).slice(0, 2) : null }
+        : { ok: false, error: 'LibreTranslate no devolvió la traducción completa' };
+    } catch (err) { return { ok: false, error: `No se pudo hablar con el traductor (${err.message})` }; }
   }
 
   async deeplRequest(text) {
@@ -172,23 +222,34 @@ class Online {
     // x: 6 = si TMDB no tiene tráiler latino, se busca en YouTube «<título> tráiler español latino».
     // x: 5 = tráiler en español latino antes que el de España (pedido de Hernan, 2026-12-15).
     // x: 4 = si falta, el lema sale de otra variante del idioma o del inglés traducido (2026-12-15).
-    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 6)) return false;
+    // x: 7 = también palabras clave (filas de temporada: Navidad, Halloween…) y la saga (canales 24/7), 2026-12-18.
+    if ((key.startsWith('movie:') || key.startsWith('show:')) && !(e.x >= 7)) return false;
     return true;
   }
 
   // ---------- Búsquedas ----------
   async fetchMovie(item) {
     const key = `movie:${item.id}`;
-    if (this.fresh(key)) return;
+    if (this.fresh(key)) {
+      // Lo buscado antes de las sagas no sabe a cuál pertenece: una consulta corta, una sola vez.
+      const e = this.store.get(key);
+      if (e && !e.notFound && e.tmdbId && e.collection === undefined) {
+        const d = await this.tmdb(`/movie/${e.tmdbId}`).catch(() => null);
+        if (d) this.store.set(key, { ...e, collection: collectionOf(d) });
+      }
+      return;
+    }
     const query = item.parsedTitle || item.title;
     let found = (await this.tmdb('/search/movie', { query, year: item.year })).results || [];
     if (!found.length && item.year) found = (await this.tmdb('/search/movie', { query })).results || [];
     const hit = found[0];
     if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
-    const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations,translations',
+    const details = await this.tmdb(`/movie/${hit.id}`, { append_to_response: 'release_dates,videos,credits,recommendations,translations,keywords',
       include_video_language: 'es,en,null' }).catch(() => hit);
     this.store.set(key, {
-      x: 6,
+      x: 7,
+      keywords: keywordsOf(details),
+      collection: details.belongs_to_collection && details.belongs_to_collection.name ? clipName(details.belongs_to_collection.name) : null,
       tagline: await this.taglineOf(details), // si no hay en ningún idioma, no se muestra
       ...extras(details, 'movie'),
       trailer: await this.trailerFor(details, details.title || hit.title, details.original_title, details.release_date),
@@ -200,10 +261,72 @@ class Online {
       genres: (details.genres || []).map((g) => g.name),
       rating: details.vote_average ? Math.round(details.vote_average * 10) / 10 : null,
       runtime: details.runtime || null,
+      collection: collectionOf(details), // saga (TMDB «belongs_to_collection»)
       poster: await this.download(hit.poster_path && `${TMDB_IMG}/w500${hit.poster_path}`, `m${hit.id}-poster`),
       backdrop: await this.download(hit.backdrop_path && `${TMDB_IMG}/w1280${hit.backdrop_path}`, `m${hit.id}-backdrop`),
       fetchedAt: Date.now(),
     });
+  }
+
+  // Una saga de TMDB: nombre, póster y todas sus películas (para «Te faltan»). Se refresca cada mes.
+  async fetchCollection(id) {
+    const key = `coll:${id}`;
+    const e = this.store.get(key);
+    if (!this.forcing && e && Date.now() - e.fetchedAt < RETRY_MISSES_AFTER) return;
+    const d = await this.tmdb(`/collection/${id}`);
+    this.store.set(key, {
+      id,
+      name: d.name || (e && e.name) || 'Saga',
+      overview: d.overview || null,
+      poster: await this.download(d.poster_path && `${TMDB_IMG}/w500${d.poster_path}`, `c${id}-poster`),
+      backdrop: await this.download(d.backdrop_path && `${TMDB_IMG}/w1280${d.backdrop_path}`, `c${id}-backdrop`),
+      parts: (d.parts || []).filter((x) => x && x.id).map((x) => ({
+        tmdbId: x.id,
+        title: x.title || x.original_title || '',
+        year: Number(String(x.release_date || '').slice(0, 4)) || null,
+        // Las que aún no se estrenan no se ofrecen para pedir.
+        released: !!x.release_date && x.release_date <= new Date().toISOString().slice(0, 10),
+        image: x.poster_path ? `${TMDB_IMG}/w342${x.poster_path}` : null,
+      })).sort((a, b) => (a.year || 9999) - (b.year || 9999)),
+      fetchedAt: Date.now(),
+    });
+  }
+
+  // Sagas con al menos una película en la biblioteca. visible(it): lo que esa persona puede ver.
+  // Cada una: sus películas que hay (ids, en orden) y las que faltan (para pedirlas).
+  sagas(library, visible = () => true) {
+    const byColl = new Map();
+    for (const it of library.items.values()) {
+      if (it.category !== 'movie' || it.versionOf || !it.collectionId || !visible(it)) continue;
+      if (!byColl.has(it.collectionId)) byColl.set(it.collectionId, []);
+      byColl.get(it.collectionId).push(it);
+    }
+    const out = [];
+    for (const [id, movies] of byColl) {
+      const c = this.store.get(`coll:${id}`);
+      const have = new Set(movies.map((m) => m.tmdbId));
+      const parts = c ? c.parts : [];
+      // Una saga de una sola película (y sin datos de las demás) no vale la pena.
+      if (movies.length < 2 && parts.length < 2) continue;
+      movies.sort((a, b) => (a.year || 9999) - (b.year || 9999) || String(a.title).localeCompare(String(b.title), 'es'));
+      out.push({
+        id,
+        name: (c && c.name) || movies[0].collectionName || 'Saga',
+        overview: c ? c.overview : null,
+        poster: c && c.poster ? `/api/sagas/${id}/poster` : null,
+        backdrop: c && c.backdrop ? `/api/sagas/${id}/poster?type=backdrop` : null,
+        items: movies.map((m) => m.id),
+        total: Math.max(parts.length, movies.length),
+        missing: parts.filter((x) => !have.has(x.tmdbId) && x.released)
+          .map(({ tmdbId, title, year, image }) => ({ tmdbId, title, year, image })),
+      });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  }
+
+  sagaImage(id, type) {
+    const c = this.store.get(`coll:${id}`);
+    return c ? (type === 'backdrop' ? c.backdrop : c.poster) || null : null;
   }
 
   async fetchShow(show, episodes) {
@@ -214,7 +337,7 @@ class Online {
       if (!found.length && show.year) found = (await this.tmdb('/search/tv', { query })).results || [];
       const hit = found[0];
       if (!hit) { this.store.set(key, { notFound: true, fetchedAt: Date.now() }); return; }
-      const details = await this.tmdb(`/tv/${hit.id}`, { append_to_response: 'content_ratings,videos,aggregate_credits,recommendations,translations',
+      const details = await this.tmdb(`/tv/${hit.id}`, { append_to_response: 'content_ratings,videos,aggregate_credits,recommendations,translations,keywords',
         include_video_language: 'es,en,null' }).catch(() => hit);
       const seasons = {};
       for (const s of details.seasons || []) {
@@ -224,7 +347,8 @@ class Online {
         };
       }
       this.store.set(key, {
-        x: 6,
+        x: 7,
+        keywords: keywordsOf(details),
         tagline: await this.taglineOf(details),
         ...extras(details, 'tv'),
         trailer: await this.trailerFor(details, details.name || hit.name, details.original_name, details.first_air_date, 'serie'),
@@ -329,8 +453,20 @@ class Online {
     const tasks = [];
     if (this.tmdbKey) {
       for (const it of library.items.values()) {
-        if (it.category === 'movie' && inLib(it)) tasks.push(() => this.fetchMovie(it));
+        // Las otras versiones de una película no se buscan aparte: se muestran dentro de la principal.
+        if (it.category === 'movie' && !it.versionOf && inLib(it)) tasks.push(() => this.fetchMovie(it));
       }
+      // Al final, las sagas de las películas (después de saber a cuál pertenece cada una).
+      tasks.push(async () => {
+        const ids = new Set();
+        for (const it of library.items.values()) {
+          const m = it.category === 'movie' && !it.versionOf && inLib(it) ? this.store.get(`movie:${it.id}`) : null;
+          if (m && m.collection) ids.add(m.collection.id);
+        }
+        for (const id of ids) {
+          try { await this.fetchCollection(id); } catch (err) { if (err.fatal) throw err; console.warn(`[internet] saga ${id}: ${err.message}`); }
+        }
+      });
       for (const sh of library.shows.values()) {
         if (!inLib(sh)) continue;
         const eps = [...library.items.values()].filter((i) => i.showId === sh.id);
@@ -391,7 +527,11 @@ class Online {
         it.tagline = m.tagline || undefined;
         it.cast = m.cast && m.cast.length ? m.cast : undefined;
         it.director = m.director || undefined;
+        it.keywords = m.keywords && m.keywords.length ? m.keywords : undefined; // filas de temporada
+        it.collection = m.collection || undefined; // saga (canales 24/7)
         it.tmdbRecs = m.recs; // privado: para «Porque viste…»
+        it.collectionId = m.collection ? m.collection.id : undefined;
+        it.collectionName = m.collection ? m.collection.name : undefined;
       }
       if (it.category === 'show' && m && !m.notFound) {
         if (!it.fromNfo) {
@@ -419,11 +559,24 @@ class Online {
       sh.tagline = m.tagline || undefined;
       sh.cast = m.cast && m.cast.length ? m.cast : undefined;
       sh.tmdbRecs = m.recs;
+      sh.keywords = m.keywords && m.keywords.length ? m.keywords : undefined;
       sh.onlineSeasonImages = Object.fromEntries(Object.entries(m.seasons || {}).filter(([, s]) => s.poster).map(([n, s]) => [n, s.poster]));
       for (const it of library.items.values()) if (it.showId === sh.id) it.showName = sh.name;
     }
   }
 }
+
+function collectionOf(details) {
+  const c = details && details.belongs_to_collection;
+  return c && c.id ? { id: c.id, name: c.name || null } : null;
+}
+// Palabras clave de TMDB (en inglés: «christmas», «halloween»…): películas en keywords.keywords, series en keywords.results.
+function keywordsOf(details) {
+  const k = details && details.keywords;
+  const list = (k && (k.keywords || k.results)) || [];
+  return list.map((x) => String(x.name || '').toLowerCase()).filter(Boolean).slice(0, 40);
+}
+const clipName = (t) => String(t).replace(/\s*-\s*(colecci[oó]n|collection)$/i, '').replace(/^(colecci[oó]n|saga)\s+/i, '').replace(/\s+(collection|colecci[oó]n)$/i, '').trim().slice(0, 80);
 
 // ---------- Edad recomendada, tráiler, reparto y recomendaciones (de la misma consulta de TMDB) ----------
 // Clasificaciones -> edad mínima. Se prefiere la de Estados Unidos, luego México y España.

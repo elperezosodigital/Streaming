@@ -55,6 +55,10 @@ struct ProfileView: View {
             .listRowBackground(pal.panel)
 
             VideoPrefsSection().listRowBackground(pal.panel).foregroundStyle(pal.fg)
+            // Modo cine, realce de diálogos, pestaña Clips, mis escenas, Trakt y Letterboxd (VideoTvViews.swift).
+            VideoTvSection().listRowBackground(pal.panel).foregroundStyle(pal.fg)
+
+            if app.user != nil && !app.away { TvApproveSection().listRowBackground(pal.panel).foregroundStyle(pal.fg) }
 
             Section {
                 HStack {
@@ -106,7 +110,11 @@ struct ProfileView: View {
 
             DevicesSection().listRowBackground(pal.panel)
 
+            LocutorSection().listRowBackground(pal.panel)
+
             AlexaSection().listRowBackground(pal.panel)
+
+            ScrobbleSection().listRowBackground(pal.panel)
 
             Section {
                 Button("Cerrar sesión") { app.signOut() }
@@ -401,10 +409,122 @@ struct VideoPrefsSection: View {
                                            startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 8))
             Toggle("Siguiente episodio solo", isOn: bind(\.autoNext)).tint(pal.accent)
             Toggle("Saltar las intros solo", isOn: bind(\.autoSkipIntro)).tint(pal.accent)
+            Toggle("Subtítulos solo diálogos (sin [música], (risas), ♪…)", isOn: bind(\.soloDialogos)).tint(pal.accent)
         } header: {
             Text("Películas y series")
         } footer: {
             Text("En los créditos sale el siguiente episodio con una cuenta de 10 segundos. Se guarda en tu perfil: vale para la web, Android y la Fire TV.")
+        }
+    }
+}
+
+/// Perfil → «Entrar en una tele»: se escribe el código de 6 letras que muestra la Fire TV (o la web en la tele)
+/// y la tele queda con la sesión de esta persona. Igual que en Android y la web.
+struct TvApproveSection: View {
+    @State private var code = ""
+    @State private var message: String?
+    @State private var busy = false
+    var body: some View {
+        let pal = AppModel.shared.palette
+        Section {
+            TextField("Código de la tele (ABC123)", text: Binding(get: { code }, set: {
+                code = String($0.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(6))
+            }))
+            .textInputAutocapitalization(.characters)
+            .autocorrectionDisabled()
+            Button(busy ? "Aprobando…" : "Aprobar") { approve() }
+                .buttonStyle(TicoButtonStyle(palette: pal))
+                .disabled(busy || code.count < 6)
+            if let message { Text(message).font(.caption).foregroundStyle(pal.muted) }
+        } header: {
+            Text("Entrar en una tele")
+        } footer: {
+            Text("En la tele toque «Entrar con un código» y escriba aquí las 6 letras que salen. El código vence a los 10 minutos.")
+        }
+    }
+
+    private func approve() {
+        busy = true
+        let api = AppModel.shared.api, c = code
+        Task {
+            do {
+                let device = try await api.approveTvCode(c)
+                message = "Listo: \(device) quedó con su sesión."
+                code = ""
+            } catch ApiError.notFound {
+                message = "Ese código no existe o ya venció"
+            } catch {
+                message = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}
+
+/// Last.fm y ListenBrainz: enviar lo que escucha esta persona (scrobbling). Igual en Android y la web.
+struct ScrobbleSection: View {
+    @State private var st: Api.ScrobbleStatus?
+    @State private var lbToken = ""
+    @State private var error: String?
+    @State private var busy = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let pal = AppModel.shared.palette
+        Section {
+            if let st {
+                // Last.fm
+                if st.lastfm.connected {
+                    Label("Last.fm: conectado como \(st.lastfm.name ?? "")", systemImage: "checkmark.circle.fill")
+                    Button("Desconectar Last.fm", role: .destructive) { run { try await AppModel.shared.api.scrobbleDisconnect("lastfm") } }
+                } else if st.lastfm.available == true {
+                    Button("Conectar con Last.fm") {
+                        Task {
+                            do { if let u = try await AppModel.shared.api.lastfmConnect() { openURL(u) }; await load() }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }
+                    .foregroundStyle(pal.accent)
+                    if st.lastfm.waiting == true {
+                        Text("Toque «Permitir» en Last.fm y después vuelva aquí.").font(.footnote).foregroundStyle(pal.muted)
+                        Button("Ya lo autoricé") { run { try await AppModel.shared.api.lastfmDone() } }.foregroundStyle(pal.accent)
+                    }
+                } else {
+                    Text("Last.fm: el administrador todavía no puso la clave de Last.fm en la web (Ajustes).").font(.footnote).foregroundStyle(pal.muted)
+                }
+                // ListenBrainz
+                if st.listenbrainz.connected {
+                    Label("ListenBrainz: conectado como \(st.listenbrainz.name ?? "")", systemImage: "checkmark.circle.fill")
+                    Button("Desconectar ListenBrainz", role: .destructive) { run { try await AppModel.shared.api.scrobbleDisconnect("listenbrainz") } }
+                } else {
+                    TextField("Token de ListenBrainz", text: $lbToken).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Conectar ListenBrainz") { run { try await AppModel.shared.api.listenbrainzSet(lbToken) } }
+                        .foregroundStyle(pal.accent).disabled(lbToken.count < 20 || busy)
+                }
+                if let n = st.sent, n > 0 { Text("Canciones enviadas: \(n)").font(.footnote).foregroundStyle(pal.muted) }
+            } else if error == nil {
+                Text("Revisando…").font(.callout).foregroundStyle(pal.muted)
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(Color(hex: 0xFF6B6B)) }
+        } header: {
+            Text("Last.fm y ListenBrainz")
+        } footer: {
+            Text("Lo que escuche en TicoVibes (web, iPhone, Android o la tele) se anota en su perfil. El token de ListenBrainz está en listenbrainz.org → su perfil → «User token».")
+        }
+        .foregroundStyle(pal.fg)
+        .task { await load() }
+    }
+
+    private func load() async {
+        do { st = try await AppModel.shared.api.scrobble(); error = nil }
+        catch { self.error = "No se pudo revisar Last.fm: \(error.localizedDescription)" }
+    }
+
+    private func run(_ f: @escaping () async throws -> Api.ScrobbleStatus) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do { st = try await f(); error = nil; lbToken = "" } catch { self.error = error.localizedDescription }
         }
     }
 }

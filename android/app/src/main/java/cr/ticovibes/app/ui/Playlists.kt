@@ -178,14 +178,19 @@ fun ImportPlaylistDialog(api: Api, onOpen: (String) -> Unit, onClose: () -> Unit
 
 /** Pestaña Playlists dentro de Música. */
 @Composable
-fun PlaylistsList(library: Library, api: Api, nav: Nav) {
+fun PlaylistsList(library: Library, api: Api, nav: Nav, onSection: ((String?) -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     var askName by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
-    val lists = MyMusic.playlists
+    // En el celular, las que están en una carpeta se ven dentro de la carpeta.
+    val inFolders = if (onSection != null) cr.ticovibes.app.MusicaStore.folders.flatMap { it.playlists }.toSet() else emptySet()
+    val lists = MyMusic.playlists.filter { it.id !in inFolders }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         item { NewPlaylistRow(60.dp) { askName = true } }
         item { ImportPlaylistRow(60.dp) { importing = true } }
+        // Carpetas de playlists y playlists inteligentes (con reglas, se actualizan solas).
+        if (onSection != null) item { PlaylistExtrasRows(library, api, onSection) }
+        item { DescribePlaylistRow { Ia.describe = true } } // IaUi.kt
         if (lists.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Todavía no tiene playlists", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -295,6 +300,8 @@ fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: ()
                         TvButton("Cambiar nombre", Icons.Filled.Edit, primary = false, modifier = Modifier.weight(1f)) { askName = true }
                         TvButton("Borrar playlist", Icons.Filled.Delete, primary = false, modifier = Modifier.weight(1f)) { askDelete = true }
                     }
+                    // Mover a una carpeta y fijarla arriba en Música.
+                    if (!Device.isTv) { Spacer(Modifier.height(10.dp)); PlaylistMusicaButtons(api, p) }
                     Spacer(Modifier.height(10.dp))
                     // Compartir con la casa: las demás personas la ven y pueden agregar canciones (no borrarla).
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {

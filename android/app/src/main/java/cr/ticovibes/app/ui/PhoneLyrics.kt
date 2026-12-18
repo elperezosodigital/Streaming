@@ -72,9 +72,19 @@ fun PhoneLyrics(player: Player, api: Api, id: String, modifier: Modifier = Modif
     val l = LyricsCache.cache[id]
     Box(modifier) {
         when {
-            l != null && l.synced.isNotEmpty() -> SyncedLyrics(player, l)
+            l != null && l.synced.isNotEmpty() -> SyncedLyrics(player, l, id)
             l != null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 24.dp)) {
-                Text(l.plain ?: "", fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f))
+                if (cr.ticovibes.app.LyricsExtras.mode == null) {
+                    Text(l.plain ?: "", fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f))
+                } else {
+                    // Con traducción o pronunciación: cada línea con lo suyo debajo.
+                    (l.plain ?: "").split("\n").forEachIndexed { i, line ->
+                        Text(line, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f))
+                        cr.ticovibes.app.LyricsExtras.sub(id, i, line)?.let {
+                            Text(it, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = CR.Rojo, modifier = Modifier.padding(bottom = 6.dp))
+                        }
+                    }
+                }
                 Text("Letra sin tiempos · ${l.source ?: ""}", fontSize = 12.sp, color = Color.White.copy(alpha = 0.45f), modifier = Modifier.padding(top = 18.dp))
             }
             id in LyricsCache.loading -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
@@ -90,7 +100,7 @@ fun PhoneLyrics(player: Player, api: Api, id: String, modifier: Modifier = Modif
 }
 
 @Composable
-private fun SyncedLyrics(player: Player, l: Api.Lyrics) {
+private fun SyncedLyrics(player: Player, l: Api.Lyrics, songId: String) {
     val lines = l.synced
     // Cada 50 ms: así el relleno de las palabras se ve suave.
     var position by remember { mutableLongStateOf(player.currentPosition) }
@@ -154,7 +164,8 @@ private fun SyncedLyrics(player: Player, l: Api.Lyrics) {
                         -1 -> 1f
                         else -> 0f
                     })
-                } else if (phase == 0) {
+                } else Column {
+                if (phase == 0) {
                     val k = filledChars(line, next, position)
                     Text(buildAnnotatedString {
                         withStyle(SpanStyle(color = Color.White)) { append(line.text.take(k)) }
@@ -164,10 +175,17 @@ private fun SyncedLyrics(player: Player, l: Api.Lyrics) {
                     Text(line.text, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold,
                         color = Color.White.copy(alpha = if (phase < 0) 0.4f else 0.3f))
                 }
+                // La traducción o la pronunciación de la línea (si se pidió).
+                cr.ticovibes.app.LyricsExtras.sub(songId, i, line.text)?.let {
+                    Text(it, fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
+                        color = CR.Rojo.copy(alpha = if (phase == 0) 1f else 0.6f), modifier = Modifier.padding(top = 4.dp))
+                }
+                }
             }
         }
         item(key = "fuente") {
-            Text(if (l.source == "archivo") "Letra de su archivo .lrc" else "Letra: ${l.source ?: ""}",
+            Text((if (l.source == "archivo") "Letra de su archivo .lrc" else "Letra: ${l.source ?: ""}") +
+                when (l.wordsFrom) { "estimado" -> " · palabras con tiempo aproximado"; "whisper" -> " · palabras medidas con whisper"; else -> "" },
                 fontSize = 12.sp, color = Color.White.copy(alpha = 0.45f), modifier = Modifier.padding(top = 20.dp))
         }
     }

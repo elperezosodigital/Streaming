@@ -45,8 +45,16 @@ function filterLibrary({ items, shows }, maxAge) {
 }
 
 // Para cortar /stream, /hls, /download... de lo que no le toca.
+// showOf(id): la serie con ese id; si además entiende ids de películas (library.get), también sirve para los
+// extras y las otras versiones, que se ven solo si su película o serie se puede ver.
 function allowedItem(item, showOf, maxAge) {
   if (!maxAge || !item || item.kind !== 'video') return true;
+  if (item.extraOf || item.versionOf) {
+    const parent = showOf(item.extraOf || item.versionOf);
+    if (!parent) return false;
+    return parent.file ? allowedItem(parent, showOf, maxAge) : allowedTitle(parent, maxAge);
+  }
+  if (item.category === 'extra') return false;
   if (item.category === 'show') return allowedTitle(showOf(item.showId), maxAge);
   return allowedTitle(item, maxAge);
 }

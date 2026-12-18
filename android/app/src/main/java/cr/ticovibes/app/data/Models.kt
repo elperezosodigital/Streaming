@@ -49,8 +49,35 @@ data class MediaItem(
     val trailerExt: String? = null,
     val cast: List<String> = emptyList(),
     val director: String? = null,
+    /** Otras versiones del mismo título (4K, 1080p, doblada…), la principal primero. Vacío si hay una sola. */
+    val versions: List<MediaItem> = emptyList(),
+    /** Nombre de esta versión («4K», «Doblada», «Edición del director»). */
+    val versionLabel: String? = null,
+    /** Extras para ver desde la ficha (escenas eliminadas, detrás de cámaras…) y su tipo. */
+    val extras: List<MediaItem> = emptyList(),
+    val extraType: String? = null,
+    /** Insignias del póster: 4K, HDR, Dolby Vision, Atmos, Nuevo. */
+    val badges: List<String> = emptyList(),
+    /** Calificación de la familia (la persona y sus amigos): % de 👍 y cuántos votaron. */
+    val familyPct: Int? = null,
+    val familyVotes: Int = 0,
+    /** Saga de TMDB a la que pertenece. */
+    val collectionId: Int? = null,
+    val collectionName: String? = null,
+    /** Capítulos con nombre (para verlos al adelantar). */
+    val chapters: List<Chapter> = emptyList(),
+    /** Volumen parejo (EBU R128): cuánto bajar esta canción y todo su álbum, en dB (lo mide el servidor). */
+    val gainDb: Double? = null,
+    val albumGainDb: Double? = null,
+    /** Música: tempo, tono (rueda Camelot, p. ej. «8A») y el segundo donde baja el volumen al final
+     *  (lo mide el servidor al analizar). Para el modo DJ. */
+    val bpm: Double? = null,
+    val camelot: String? = null,
+    val fadeAt: Double? = null,
 ) {
     val isVideo get() = kind == "video"
+    /** La misma clave de álbum que usa la web (para los fijados, que se comparten entre aparatos). */
+    val webAlbumKey get() = album?.let { "a|${artist ?: ""}|$it" } ?: "d|$folder"
     val isAudio get() = kind == "audio"
     val isEpisode get() = isVideo && series != null
 
@@ -71,6 +98,8 @@ data class MediaItem(
         credits?.let { put("credits", it) }
         audioLang?.let { put("audioLang", it) }
         put("genres", org.json.JSONArray(genres)); rating?.let { put("rating", it) }
+        gainDb?.let { put("gainDb", it) }; albumGainDb?.let { put("albumGainDb", it) }
+        bpm?.let { put("bpm", it) }; camelot?.let { put("camelot", it) }; fadeAt?.let { put("fadeAt", it) }
     }
 
     companion object {
@@ -152,10 +181,31 @@ data class MediaItem(
                 trailerExt = o.optStringOrNull("trailerExt"),
                 cast = o.strings("cast"),
                 director = o.optStringOrNull("director"),
+                versions = o.optJSONArray("versions")?.let { a -> (0 until a.length()).map { i -> fromJson(a.getJSONObject(i)) } } ?: emptyList(),
+                versionLabel = o.optStringOrNull("versionLabel"),
+                extras = o.optJSONArray("extras")?.let { a -> (0 until a.length()).map { i -> fromJson(a.getJSONObject(i)) } } ?: emptyList(),
+                extraType = o.optStringOrNull("extraType"),
+                badges = o.strings("badges"),
+                familyPct = o.optJSONObject("familia")?.optIntOrNull("pct"),
+                familyVotes = o.optJSONObject("familia")?.optInt("n") ?: 0,
+                collectionId = o.optIntOrNull("collectionId"),
+                collectionName = o.optStringOrNull("collectionName"),
+                chapters = o.optJSONArray("chapters")?.let { a ->
+                    (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { c -> Chapter(c.optDouble("start", 0.0), c.optString("title")) } }
+                        .filter { it.title.isNotBlank() }
+                } ?: emptyList(),
+                gainDb = o.optDouble("gainDb").takeIf { !it.isNaN() },
+                albumGainDb = o.optDouble("albumGainDb").takeIf { !it.isNaN() },
+                bpm = o.optDouble("bpm").takeIf { !it.isNaN() && it > 0 },
+                camelot = o.optStringOrNull("camelot"),
+                fadeAt = o.optDouble("fadeAt").takeIf { !it.isNaN() && it > 0 },
             )
         }
     }
 }
+
+/** Un capítulo del archivo: desde qué segundo y su nombre. */
+data class Chapter(val start: Double, val title: String)
 
 data class Subtitle(val index: Int, val lang: String?, val label: String, val forced: Boolean = false)
 
@@ -173,7 +223,18 @@ data class Show(
     val trailerKey: String? = null,
     val tagline: String? = null,
     val cast: List<String> = emptyList(),
+    val badges: List<String> = emptyList(),
+    val familyPct: Int? = null,
+    val familyVotes: Int = 0,
+    /** Extras de la serie (detrás de cámaras, entrevistas…). */
+    val extras: List<MediaItem> = emptyList(),
 )
+
+/** Un título de la fila «Se va pronto». kind: "movie" o "show". hasta: fecha de salida (milisegundos). */
+data class LeavingSoon(val id: String, val kind: String, val hasta: Long) {
+    val dateText: String
+        get() = "Se va el " + java.text.SimpleDateFormat("d 'de' MMMM", java.util.Locale("es", "CR")).format(java.util.Date(hasta))
+}
 
 /** Filas de recomendaciones del servidor: «Recomendado para ti» y «Porque viste…» (type movie|show). */
 data class RecRow(val kind: String, val title: String, val titles: List<Pair<String, String>>)
@@ -185,6 +246,8 @@ data class Library(
     private val showInfo: Map<String, JSONObject> = emptyMap(),
     /** Preferencias de video de la persona (vienen con la biblioteca). */
     val meVideo: JSONObject? = null,
+    /** Fila «Se va pronto» (lo marcado por el administrador; el servidor ya filtró lo que esta persona ve). */
+    val leaving: List<LeavingSoon> = emptyList(),
 ) {
     val videos by lazy { items.filter { it.isVideo } }
     val movies by lazy { videos.filter { !it.isEpisode } }
@@ -210,6 +273,10 @@ data class Library(
                     trailerKey = info?.optStringOrNull("trailerKey"),
                     tagline = info?.optStringOrNull("tagline"),
                     cast = info?.strings("cast") ?: emptyList(),
+                    badges = info?.strings("badges") ?: emptyList(),
+                    familyPct = info?.optJSONObject("familia")?.optIntOrNull("pct"),
+                    familyVotes = info?.optJSONObject("familia")?.optInt("n") ?: 0,
+                    extras = info?.optJSONArray("extras")?.let { a -> (0 until a.length()).map { i -> MediaItem.fromJson(a.getJSONObject(i)) } } ?: emptyList(),
                 )
             }
             .sortedBy { it.second.name.lowercase() }
@@ -221,7 +288,14 @@ data class Library(
         music.groupBy { it.folder }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
     }
 
-    fun byId(id: String) = items.firstOrNull { it.id == id }
+    /** Id de cualquier versión (4K, doblada…) -> el título principal. */
+    private val versionMain: Map<String, MediaItem> by lazy { items.flatMap { m -> m.versions.map { it.id to m } }.toMap() }
+
+    /** Busca por id; el id de otra versión del título lleva al título principal. */
+    fun byId(id: String) = items.firstOrNull { it.id == id } ?: versionMain[id]
+
+    /** Ids de todas las versiones de un título (comparten un solo progreso). */
+    fun versionIds(id: String): List<String> = byId(id)?.versions?.map { it.id }?.ifEmpty { null } ?: listOf(id)
 
     companion object {
         fun fromJson(o: JSONObject): Library {
@@ -233,7 +307,11 @@ data class Library(
             val info = buildMap {
                 if (shows != null) for (i in 0 until shows.length()) shows.getJSONObject(i).let { put(it.optString("id"), it) }
             }
-            return Library(o.optStringOrNull("scannedAt"), list, o.optBoolean("ffmpeg"), info, o.optJSONObject("me")?.optJSONObject("video"))
+            val lv = o.optJSONArray("seVaPronto")
+            val leaving = buildList {
+                if (lv != null) for (i in 0 until lv.length()) lv.getJSONObject(i).let { add(LeavingSoon(it.optString("id"), it.optString("kind"), it.optLong("hasta"))) }
+            }
+            return Library(o.optStringOrNull("scannedAt"), list, o.optBoolean("ffmpeg"), info, o.optJSONObject("me")?.optJSONObject("video"), leaving)
         }
     }
 }
@@ -275,14 +353,17 @@ data class Playlist(
 }
 
 // ---------- Podcasts y audiolibros ----------
-data class BookTrack(val n: Int, val title: String, val duration: Double?)
+/** Capítulo adentro de un archivo (libros de un solo archivo): dónde empieza, en segundos. */
+data class BookChapter(val start: Double, val title: String?)
+data class BookTrack(val n: Int, val title: String, val duration: Double?, val chapters: List<BookChapter>? = null)
 data class AudioBook(val id: String, val title: String, val author: String?, val cover: Boolean, val duration: Double?, val tracks: List<BookTrack>) {
     companion object {
         fun fromJson(o: JSONObject): AudioBook {
             val a = o.optJSONArray("tracks")
             return AudioBook(o.optString("id"), o.optString("title"), o.optStringOrNull("author"), o.optBoolean("cover"),
                 o.optDouble("duration").takeIf { !it.isNaN() },
-                (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { BookTrack(it.optInt("n"), it.optString("title"), it.optDouble("duration").takeIf { d -> !d.isNaN() }) } })
+                (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { BookTrack(it.optInt("n"), it.optString("title"), it.optDouble("duration").takeIf { d -> !d.isNaN() },
+                    it.optJSONArray("chapters")?.let { c -> (0 until c.length()).map { j -> c.getJSONObject(j).let { ch -> BookChapter(ch.optDouble("start", 0.0), ch.optStringOrNull("title")) } } }) } })
         }
     }
 }

@@ -53,15 +53,20 @@ const sha256 = (t) => crypto.createHash('sha256').update(String(t)).digest('hex'
 
 // Cómo le gusta ver a cada persona (igual en todas sus apps): idioma del audio y de los subtítulos,
 // estilo de los subtítulos, y si la intro se salta sola y el siguiente episodio empieza solo.
+// soloDialogos: subtítulos sin descripciones de sonidos ([música], (risas), ♪…).
+// cinema: modo cine (tráilers antes de la película) y cuántos; dialogBoost: realce de diálogos y volumen parejo;
+// clipsFeed: la pestaña «Clips» (feed vertical) en el celular. Todo apagado de entrada.
 const VIDEO_DEFAULTS = { audioLang: '', subLang: 'auto', subSize: 'm', subColor: 'white', subBg: 'shadow',
-  autoNext: true, autoSkipIntro: false };
+  autoNext: true, autoSkipIntro: false, soloDialogos: false,
+  cinema: false, cinemaCount: 2, dialogBoost: false, clipsFeed: false };
 const VIDEO_CHOICES = { audioLang: ['', 'es', 'en', 'pt', 'fr', 'it', 'de', 'ja', 'ko'], subLang: ['auto', 'off', 'es', 'en', 'pt', 'fr'],
   subSize: ['s', 'm', 'l', 'xl'], subColor: ['white', 'yellow', 'cyan', 'green'], subBg: ['none', 'shadow', 'box'] };
 function videoPrefs(v) {
   const out = { ...VIDEO_DEFAULTS };
   if (!v || typeof v !== 'object') return out;
   for (const [k, list] of Object.entries(VIDEO_CHOICES)) if (list.includes(v[k])) out[k] = v[k];
-  for (const k of ['autoNext', 'autoSkipIntro']) if (typeof v[k] === 'boolean') out[k] = v[k];
+  for (const k of ['autoNext', 'autoSkipIntro', 'soloDialogos', 'cinema', 'dialogBoost', 'clipsFeed']) if (typeof v[k] === 'boolean') out[k] = v[k];
+  if ([1, 2, 3].includes(v.cinemaCount)) out.cinemaCount = v.cinemaCount;
   return out;
 }
 
@@ -98,8 +103,10 @@ class Users {
   // needsEmail / needsPin: la app le pide a la persona que complete su cuenta (correo y PIN) al entrar.
   // Los perfiles infantiles no necesitan correo: entran con su nombre y el adulto les pone el PIN.
   private(u) {
+    // libs: bibliotecas que puede ver (null = todas). dosPasos / llaves: si entra con código o con llave de acceso.
     return { ...this.public(u), email: u.email || null, video: videoPrefs(u.video),
-      needsEmail: !u.email && !u.kids, needsPin: !u.hash };
+      needsEmail: !u.email && !u.kids, needsPin: !u.hash, libs: Array.isArray(u.libs) ? u.libs : null,
+      dosPasos: !!(u.totp && u.totp.on), llaves: (u.passkeys || []).length };
   }
 
   // ---------- Correo y recuperar la contraseña ----------
@@ -255,6 +262,10 @@ class Users {
       if (k && !KID_AGES.includes(k)) throw Object.assign(new Error('Edad no válida'), { status: 400 });
       if (k) next.kids = k; else delete next.kids;
     }
+    // Permisos por biblioteca (src/permisos.js): null = todas; una lista = solo esas. El server ya la limpió.
+    if (changes.libs !== undefined) {
+      if (Array.isArray(changes.libs)) next.libs = changes.libs.map(String); else delete next.libs;
+    }
     if (next.admin && next.kids) throw Object.assign(new Error('Un perfil infantil no puede ser administrador'), { status: 400 });
     if (changes.video != null) next.video = videoPrefs({ ...(user.video || {}), ...changes.video });
     if (changes.email !== undefined) {
@@ -291,6 +302,19 @@ class Users {
   login(id, password, device = '') {
     const user = this.get(id);
     if (!user || !checkPassword(user, password)) return null;
+    const token = crypto.randomBytes(24).toString('hex');
+    this.sessions.set(token, { userId: id, device: String(device).slice(0, 60), createdAt: Date.now(), lastSeen: Date.now() });
+    this.sessions.saveNow();
+    return token;
+  }
+
+  // ¿El PIN es correcto? (sin abrir sesión: la verificación en dos pasos puede faltar todavía)
+  checkPin(user, pin) { return !!user && checkPassword(user, pin); }
+
+  // Abre una sesión sin PIN: solo después de entrar con una llave de acceso, con una invitación o con
+  // «Entrar en una tele» (la aprobó la persona desde su celular).
+  startSession(id, device = '') {
+    if (!this.get(id)) return null;
     const token = crypto.randomBytes(24).toString('hex');
     this.sessions.set(token, { userId: id, device: String(device).slice(0, 60), createdAt: Date.now(), lastSeen: Date.now() });
     this.sessions.saveNow();

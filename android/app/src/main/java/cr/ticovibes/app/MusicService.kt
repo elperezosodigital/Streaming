@@ -85,6 +85,7 @@ class MusicService : MediaLibraryService() {
         fun player(context: Context): ExoPlayer {
             instance?.let { return it }
             val app = context.applicationContext
+            appCtx = app
             val factory = DefaultHttpDataSource.Factory().setUserAgent("TicoVibes-Android").setAllowCrossProtocolRedirects(true)
             http = factory
             refreshAuth(app)
@@ -100,11 +101,16 @@ class MusicService : MediaLibraryService() {
                     p.addListener(EndlessShuffle(app, p))
                     KaraokeMode.attach(app, p) // micrófono de la letra: música sin voz + voz aparte
                     LastQueue.watch(app, p) // para seguir con play en los audífonos aunque se cierre la app
+                    CloudQueue.watch(app, p) // «Seguir donde ibas» en otro aparato (la fila se guarda en el servidor)
                     p.addListener(Autoplay(app, p)) // al acabarse la fila, música parecida
                     p.addListener(SoundListener(app, p)) // ecualizador y "al terminar la canción"
                     Crossfade.attach(app, p)
+                    Locutor.attach(app, p) // el locutor presenta la siguiente canción (si la persona lo encendió)
                     Widgets.watch(app, p) // widget «Reproduciendo» de la pantalla de inicio
                     Listen.attach(app, p) // podcasts y audiolibros: velocidad, seguir donde quedó y guardar el avance
+                    p.volume = Loudness.factor(app, p.currentMediaItem?.mediaId) // volumen parejo y volumen de TicoVibes (lo puede cambiar otro aparato)
+                    p.addListener(Aparatos.Listener(app)) // grupos de varios cuartos: avisar al terminar la canción
+                    EqOutputs.start(app) // ecualizador por audífono o parlante
                 }
         }
 
@@ -129,6 +135,10 @@ class MusicService : MediaLibraryService() {
         }
 
         fun pause() { instance?.pause() }
+
+        @Volatile private var appCtx: Context? = null
+        /** Volumen de TicoVibes guardado (0 a 1). */
+        fun appVolume(): Float = appCtx?.let { SoundPrefs.volume(it) } ?: 1f
 
         /**
          * Aleatorio "sin fin" de Mi biblioteca (como en el iPhone): al acabarse la fila se mezcla otra tanda
