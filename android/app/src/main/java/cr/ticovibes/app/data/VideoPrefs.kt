@@ -15,9 +15,12 @@ data class VideoPrefs(
     val subBg: String = "shadow",     // none | shadow | box
     val autoNext: Boolean = true,
     val autoSkipIntro: Boolean = false,
+    /** Subtítulos sin descripciones de sonidos ([música], (risas), ♪…): los limpia el servidor. */
+    val soloDialogos: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().put("audioLang", audioLang).put("subLang", subLang).put("subSize", subSize)
         .put("subColor", subColor).put("subBg", subBg).put("autoNext", autoNext).put("autoSkipIntro", autoSkipIntro)
+        .put("soloDialogos", soloDialogos)
 
     /** Tamaño de la letra respecto del normal. */
     val sizeScale get() = when (subSize) { "s" -> 0.8f; "l" -> 1.3f; "xl" -> 1.6f; else -> 1f }
@@ -31,6 +34,7 @@ data class VideoPrefs(
                 o.optString("audioLang", d.audioLang), o.optString("subLang", d.subLang), o.optString("subSize", d.subSize),
                 o.optString("subColor", d.subColor), o.optString("subBg", d.subBg),
                 o.optBoolean("autoNext", d.autoNext), o.optBoolean("autoSkipIntro", d.autoSkipIntro),
+                o.optBoolean("soloDialogos", d.soloDialogos),
             )
         }
     }

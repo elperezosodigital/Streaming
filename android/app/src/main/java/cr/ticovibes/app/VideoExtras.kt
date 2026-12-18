@@ -132,7 +132,7 @@ class VideoExtras(
         setPadding(dp(3), dp(3), dp(3), dp(3))
         visibility = View.GONE
         addView(thumbImage, LinearLayout.LayoutParams(dp(176), dp(99)))
-        addView(thumbTime)
+        addView(thumbTime, LinearLayout.LayoutParams(dp(176), LinearLayout.LayoutParams.WRAP_CONTENT))
     }
 
     fun attach() {
@@ -197,7 +197,8 @@ class VideoExtras(
         val hasNext = e.isEpisode && player.hasNextMediaItem()
         if (!hasNext || !player.isPlaying) return
         if (t >= creditsAt(e) && nextCard.visibility != View.VISIBLE && nextDismissedFor != e.id && stillCard.visibility != View.VISIBLE) {
-            if (autoNexts >= 3 && System.currentTimeMillis() - lastTouch > 90 * 60 * 1000L) { askStillWatching(); return }
+            // Tres episodios seguidos sin tocar nada: «¿Sigues viendo?» (igual que en la web y el iPhone).
+            if (autoNexts >= 3) { askStillWatching(); return }
             showNext()
         } else if (t < creditsAt(e) - 2 && nextCard.visibility == View.VISIBLE) hideNext()
     }
@@ -356,32 +357,49 @@ class VideoExtras(
         }
     }
 
+    /** Nombre del capítulo en ese segundo (si el archivo trae capítulos con nombre). */
+    private fun chapterAt(e: PlayerActivity.QueueEntry?, sec: Double): String? =
+        e?.chapters?.lastOrNull { it.start <= sec + 0.5 }?.title
+
     private fun showThumb(bar: View, positionMs: Long) {
-        val t = trick ?: return
-        val id = trickId ?: return
-        val n = (positionMs / 1000.0 / t.interval).toInt().coerceIn(0, t.count - 1)
-        val per = t.cols * t.rows
-        val sheetN = n / per; val k = n % per
-        val sheet = sheets[sheetN]
-        if (sheet == null) {
-            if (loading.add(sheetN)) {
-                val api = prefs.api()
-                io.execute { val b = api.trickplaySheetBlocking(id, sheetN); handler.post { if (b != null && trickId == id) sheets[sheetN] = b else loading.remove(sheetN) } }
-            }
-            return
-        }
-        val x = (k % t.cols) * t.width; val y = (k / t.cols) * t.height
-        if (x + t.width > sheet.width || y + t.height > sheet.height) return
-        thumbImage.setImageBitmap(Bitmap.createBitmap(sheet, x, y, t.width, t.height))
-        thumbImage.layoutParams = thumbImage.layoutParams.apply { width = dp(176); height = dp(176) * t.height / t.width }
         val s = positionMs / 1000
-        thumbTime.text = if (s >= 3600) String.format("%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60) else String.format("%d:%02d", s / 60, s % 60)
+        val time = if (s >= 3600) String.format("%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60) else String.format("%d:%02d", s / 60, s % 60)
+        val chapter = chapterAt(current, positionMs / 1000.0)
+        thumbTime.text = if (chapter != null) "$time · $chapter" else time
+        val t = trick
+        val id = trickId
+        var h = dp(26)
+        if (t != null && id != null) {
+            val n = (positionMs / 1000.0 / t.interval).toInt().coerceIn(0, t.count - 1)
+            val per = t.cols * t.rows
+            val sheetN = n / per; val k = n % per
+            val sheet = sheets[sheetN]
+            if (sheet == null) {
+                if (loading.add(sheetN)) {
+                    val api = prefs.api()
+                    io.execute { val b = api.trickplaySheetBlocking(id, sheetN); handler.post { if (b != null && trickId == id) sheets[sheetN] = b else loading.remove(sheetN) } }
+                }
+                if (chapter == null) return
+                thumbImage.visibility = View.GONE
+            } else {
+                val x = (k % t.cols) * t.width; val y = (k / t.cols) * t.height
+                if (x + t.width > sheet.width || y + t.height > sheet.height) return
+                thumbImage.setImageBitmap(Bitmap.createBitmap(sheet, x, y, t.width, t.height))
+                thumbImage.layoutParams = thumbImage.layoutParams.apply { width = dp(176); height = dp(176) * t.height / t.width }
+                thumbImage.visibility = View.VISIBLE
+                h += dp(176) * t.height / t.width
+            }
+        } else {
+            // Sin miniaturas: solo la hora y el nombre del capítulo.
+            if (chapter == null) return
+            thumbImage.visibility = View.GONE
+        }
         // Encima de la barra, en el punto al que se movió.
         val barLoc = IntArray(2); bar.getLocationInWindow(barLoc)
         val rootLoc = IntArray(2); root.getLocationInWindow(rootLoc)
         val dur = player.duration.takeIf { it > 0 } ?: return
         val px = barLoc[0] - rootLoc[0] + bar.width * positionMs / dur
-        val w = dp(182); val h = dp(176) * t.height / t.width + dp(26)
+        val w = dp(182)
         thumbBox.translationX = (px - w / 2f).coerceIn(0f, (root.width - w).toFloat().coerceAtLeast(0f))
         thumbBox.translationY = (barLoc[1] - rootLoc[1] - h - dp(12)).toFloat().coerceAtLeast(0f)
         thumbBox.visibility = View.VISIBLE

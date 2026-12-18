@@ -10,7 +10,7 @@ import java.net.URL
 
 class NotFoundException : Exception("No existe")
 
-data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean, val updatedAt: Long)
+data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean, val updatedAt: Long, val hidden: Boolean = false)
 
 class AuthException(val needsLogin: Boolean = false) : Exception("Contraseña incorrecta")
 
@@ -104,6 +104,49 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val body = JSONObject().put("email", name).put("pin", password).put("device", "App Android")
         val o = JSONObject(request("/api/login", "POST", body, auth = false))
         return Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
+    }
+
+    // ----- Entrar en una tele con un código (se aprueba desde el celular) -----
+    data class TvCode(val code: String, val secret: String, val expiresIn: Int)
+    /** La tele pide un código de 6 letras para mostrarlo en grande. */
+    suspend fun tvCode(device: String): TvCode {
+        val o = JSONObject(request("/api/tele/codigo", "POST", JSONObject().put("device", device), auth = false))
+        return TvCode(o.getString("code"), o.getString("secret"), o.optInt("expiresIn", 600))
+    }
+    /** ¿Ya lo aprobaron? null = todavía no; Login = ya entró; lanza si venció. */
+    suspend fun tvCodeStatus(secret: String): Login? {
+        val o = JSONObject(request("/api/tele/codigo/estado", "POST", JSONObject().put("secret", secret), auth = false))
+        return when (o.optString("status")) {
+            "aprobado" -> Login(o.getString("token"), UserProfile.fromJson(o.getJSONObject("user")))
+            "esperando" -> null
+            else -> throw Exception("El código venció")
+        }
+    }
+    /** Desde el celular: aprobar el código que muestra la tele. Devuelve el nombre de la tele. */
+    suspend fun approveTvCode(code: String): String =
+        JSONObject(request("/api/tele/aprobar", "POST", JSONObject().put("code", code))).optString("device", "la tele")
+
+    // ----- «Quitar de Continuar viendo» (el minuto se guarda) -----
+    suspend fun hideProgress(id: String) { request("/api/progress/$id", "POST", JSONObject().put("hide", true)) }
+
+    // ----- Sagas (colecciones de TMDB) y las películas que faltan -----
+    data class SagaMissing(val tmdbId: Int, val title: String, val year: Int?, val image: String?, val requestStatus: String?)
+    data class Saga(val id: Int, val name: String, val overview: String?, val poster: String?, val backdrop: String?,
+                    val items: List<String>, val total: Int, val missing: List<SagaMissing>)
+    suspend fun sagas(): List<Saga> {
+        val a = getJson("/api/sagas").optJSONArray("sagas") ?: return emptyList()
+        return (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            val ids = o.optJSONArray("items")
+            val miss = o.optJSONArray("missing")
+            Saga(o.getInt("id"), o.optString("name"), o.optStringOrNull("overview"), o.optStringOrNull("poster"), o.optStringOrNull("backdrop"),
+                (0 until (ids?.length() ?: 0)).map { ids!!.optString(it) }, o.optInt("total"),
+                (0 until (miss?.length() ?: 0)).map { j ->
+                    val m = miss!!.getJSONObject(j)
+                    SagaMissing(m.optInt("tmdbId"), m.optString("title"), m.optIntOrNull("year"), m.optStringOrNull("image"),
+                        m.optJSONObject("request")?.optString("status"))
+                })
+        }
     }
 
     /** El usuario propio, con needsEmail / needsPin. */
@@ -267,13 +310,22 @@ class Api(serverUrl: String, private val password: String, private val token: St
     /** Subtítulo convertido a WebVTT por el servidor. */
     fun subtitleUrl(itemId: String, index: Int): String = "$baseUrl/api/subs/$itemId/$index"
 
+    /**
+     * Subtítulo con el ajuste de la persona: [offsetSec] = segundo en que empezó un video convertido a mitad,
+     * [delaySec] = retraso elegido (+ = salen después). El servidor quita los sonidos si eligió «solo diálogos».
+     */
+    fun subtitleUrl(itemId: String, index: Int, offsetSec: Long, delaySec: Double): String {
+        val qs = listOfNotNull(offsetSec.takeIf { it > 0 }?.let { "offset=$it" }, delaySec.takeIf { it != 0.0 }?.let { "retraso=$it" })
+        return subtitleUrl(itemId, index) + if (qs.isEmpty()) "" else "?" + qs.joinToString("&")
+    }
+
     /** Progreso guardado en el servidor: id -> (segundos, duración, terminado, cuándo). */
     suspend fun progress(): Map<String, ServerProgress> {
         val o = getJson("/api/progress")
         return o.keys().asSequence().associateWith { id ->
             val p = o.getJSONObject(id)
             ServerProgress(p.optDouble("t", 0.0).toLong(), p.optDouble("duration", 0.0).toLong(),
-                p.optBoolean("finished"), p.optLong("updatedAt"))
+                p.optBoolean("finished"), p.optLong("updatedAt"), p.optBoolean("hidden"))
         }
     }
 

@@ -253,8 +253,15 @@ fun LoginFormScreen(api: Api, onLoggedIn: (Login) -> Unit, onChangeServer: () ->
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    // En la tele: entrar con un código que se aprueba desde el celular (sin escribir con el control).
+    var withCode by remember { mutableStateOf(false) }
+    if (withCode) { TvCodeLogin(api, onLoggedIn) { withCode = false }; return }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(24.dp))
+        if (Device.isTv) {
+            TvButton("📺  Entrar con un código (desde el celular)", null, modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()) { withCode = true }
+            Spacer(Modifier.height(16.dp))
+        }
         Text("Iniciar sesión", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text("Escribe tu correo y tu PIN de TicoVibes. ¿Todavía no tienes correo en TicoVibes? Escribe tu nombre de usuario.", color = CR.Texto2)
         Spacer(Modifier.height(20.dp))

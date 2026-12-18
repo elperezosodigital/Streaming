@@ -57,7 +57,8 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
     private var view: PlayerView? = null
     private var session: MediaSession? = null
-    private lateinit var queue: List<QueueEntry>
+    /** La fila de lo que se ve. Se puede cambiar la versión (4K, doblada…) de uno sin perder el minuto. */
+    private lateinit var queue: MutableList<QueueEntry>
     private val handler = Handler(Looper.getMainLooper())
     private val fellBack = mutableSetOf<String>()
     /** Calidad del video: "original" o 1080/720/480 (convertida en el servidor por HLS, se puede adelantar). */
@@ -85,7 +86,17 @@ class PlayerActivity : ComponentActivity() {
         val audioLang: String? = null,
         val forcedSubs: Set<Int> = emptySet(),
         val isEpisode: Boolean = false,
-    )
+        /** Versiones del mismo título (4K, 1080p, doblada…) y el nombre de esta; comparten un solo progreso. */
+        val versions: List<QueueEntry> = emptyList(),
+        val versionLabel: String? = null,
+        /** Dónde se recuerda la versión elegida (por película o por serie). */
+        val versionKey: String? = null,
+        /** Capítulos con nombre, para verlos al adelantar. */
+        val chapters: List<cr.ticovibes.app.data.Chapter> = emptyList(),
+    ) {
+        /** Ids de todas las versiones (o solo este). */
+        val group: List<String> get() = versions.map { it.id }.ifEmpty { listOf(id) }
+    }
 
     private val io = Executors.newSingleThreadExecutor()
 
@@ -171,7 +182,7 @@ class PlayerActivity : ComponentActivity() {
         cr.ticovibes.app.ui.Device.isTv = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
             packageManager.hasSystemFeature("amazon.hardware.fire_tv")
         cr.ticovibes.app.ui.Themes.current = cr.ticovibes.app.ui.Themes.byId(prefs.theme)
-        queue = parseQueue(intent.getStringExtra(EXTRA_QUEUE) ?: "[]")
+        queue = parseQueue(intent.getStringExtra(EXTRA_QUEUE) ?: "[]").toMutableList()
 
         // Volver a "Reproduciendo" desde la notificación o el mini reproductor.
         if (intent.getBooleanExtra(EXTRA_ATTACH, false)) {
@@ -375,7 +386,8 @@ class PlayerActivity : ComponentActivity() {
     /** Lo que manda Ver juntos. Devuelve false si ese video no está en la fila (hay que abrirlo de nuevo). */
     fun follow(id: String, seconds: Double, playing: Boolean): Boolean {
         if (!::player.isInitialized || musicMode || updating) return false
-        val idx = queue.indexOfFirst { it.id == id }
+        // Si la otra persona ve otra versión del mismo título, aquí sigue con la propia.
+        val idx = queue.indexOfFirst { it.id == id || id in it.group }
         if (idx < 0) return false
         if (player.currentMediaItemIndex != idx) player.seekTo(idx, (seconds * 1000).toLong())
         else if (abs(jamPosition() - seconds) > 2) seekAbsolute(seconds)
@@ -584,7 +596,81 @@ class PlayerActivity : ComponentActivity() {
     private var fallbackStart = 0L
 
     private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem =
-        buildItem(this, prefs, e, direct, startSeconds, quality, if (e.audio) 0 else extras?.startAudio(e) ?: 0)
+        buildItem(this, prefs, e, direct, startSeconds, quality, if (e.audio) 0 else extras?.startAudio(e) ?: 0, subDelay)
+
+    // ---------- Velocidad, retraso de subtítulos y versión ----------
+    /** Retraso de los subtítulos en segundos (+ = salen después). Vale para todo lo que se ve en esta pantalla. */
+    private var subDelay = 0.0
+    private var speed = 1f
+
+    private fun showSpeedDialog() {
+        val options = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        val labels = options.map { if (it == 1f) "Normal" else "${it.toString().replace('.', ',')}×" }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Velocidad")
+            .setSingleChoiceItems(labels.toTypedArray(), options.indexOf(speed).coerceAtLeast(0)) { d, which ->
+                d.dismiss()
+                speed = options[which]
+                player.setPlaybackSpeed(speed)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun delayLabel(s: Double) = if (s == 0.0) "Sin retraso" else (if (s > 0) "+" else "−") + (if (abs(s) % 1.0 == 0.0) "${abs(s).toInt()}" else abs(s).toString().replace('.', ',')) + " s"
+
+    /** Retraso de los subtítulos: el servidor los corre y se vuelven a cargar desde el mismo minuto. */
+    private fun showSubDelayDialog() {
+        val options = (-10..10).map { it * 0.5 }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Retraso de los subtítulos")
+            .setSingleChoiceItems(options.map { (if (it > 0) "Después " else if (it < 0) "Antes " else "") + delayLabel(it) }.toTypedArray(), options.indexOf(subDelay).coerceAtLeast(0)) { d, which ->
+                d.dismiss()
+                if (options[which] == subDelay) return@setSingleChoiceItems
+                subDelay = options[which]
+                val e = queue.getOrNull(player.currentMediaItemIndex) ?: return@setSingleChoiceItems
+                reloadCurrent(e)
+                Toast.makeText(this, "Subtítulos: ${delayLabel(subDelay)}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Cambiar a otra versión (4K, doblada…) desde el mismo minuto. */
+    private fun showVersionDialog(e: QueueEntry) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Versión")
+            .setSingleChoiceItems(e.versions.map { it.versionLabel ?: it.title }.toTypedArray(), e.versions.indexOfFirst { it.id == e.id }.coerceAtLeast(0)) { d, which ->
+                d.dismiss()
+                val v = e.versions[which]
+                if (v.id == e.id) return@setSingleChoiceItems
+                e.versionKey?.let { prefs.setVersionPref(it, v.versionLabel) }
+                reloadCurrent(v.copy(versions = e.versions, versionKey = e.versionKey))
+                Toast.makeText(this, "Versión: ${v.versionLabel ?: v.title}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Vuelve a cargar lo que se ve (otra versión o subtítulos nuevos) desde el mismo segundo. */
+    private fun reloadCurrent(newE: QueueEntry) {
+        val idx = player.currentMediaItemIndex
+        val old = queue.getOrNull(idx) ?: return
+        val absMs = (jamPosition() * 1000).toLong()
+        queue[idx] = newE
+        if (old.id == newE.id && old.id in fellBack) {
+            val sec = absMs / 1000
+            fallbackStart = sec
+            player.replaceMediaItem(idx, mediaItemFor(newE, direct = false, startSeconds = sec))
+            player.seekTo(idx, C.TIME_UNSET)
+        } else {
+            fellBack.remove(newE.id)
+            player.replaceMediaItem(idx, mediaItemFor(newE, direct = true))
+            player.seekTo(idx, absMs)
+        }
+        player.prepare()
+        player.play()
+    }
 
     /** ☰ Opciones: calidad, idioma del audio, imagen en imagen y Chromecast (Ver juntos tiene su propio botón 👥). */
     private fun showOptions() {
@@ -593,10 +679,13 @@ class PlayerActivity : ComponentActivity() {
         val local = Downloads.localFile(e.id) != null
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         actions += "Calidad: ${qualityLabel(quality)}" to { showQualityDialog() }
+        if (e.versions.size > 1) actions += "Versión: ${e.versionLabel ?: "Original"}" to { showVersionDialog(e) }
         if (e.audioTracks.size > 1 && !local) {
             val cur = e.audioTracks.firstOrNull { it.n == (extras?.audioPick?.get(e.id) ?: 0) }?.label ?: e.audioTracks.first().label
             actions += "Audio: $cur" to { showAudioDialog(e) }
         }
+        actions += "Velocidad: ${if (speed == 1f) "Normal" else speed.toString().replace('.', ',') + "×"}" to { showSpeedDialog() }
+        if (e.subs.isNotEmpty() && !local) actions += "Retraso de los subtítulos: ${delayLabel(subDelay)}" to { showSubDelayDialog() }
         if (canPip()) actions += "Imagen en imagen (ver en una ventanita)" to { enterPip() }
         Cast.init(this)
         if (Cast.available && !local) actions += "Ver en la tele (Chromecast)" to { showCastDialog() }
@@ -707,7 +796,8 @@ class PlayerActivity : ComponentActivity() {
         val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         val pos = player.currentPosition
         if (pos < 5_000) return
-        prefs.savePosition(id, pos, dur)
+        // Las versiones (4K, doblada…) comparten un solo progreso.
+        entry.group.forEach { prefs.savePosition(it, pos, dur) }
         // También en el servidor, para seguir viendo en otro dispositivo.
         val api = prefs.api()
         val now = System.currentTimeMillis()
@@ -749,7 +839,7 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_ENDLESS = "endless"
 
         /** Arma lo que el reproductor toca para una película, episodio o canción. */
-        private fun buildItem(ctx: Context, prefs: Prefs, e: QueueEntry, direct: Boolean, startSeconds: Long, quality: String, audio: Int = 0): MediaItem {
+        private fun buildItem(ctx: Context, prefs: Prefs, e: QueueEntry, direct: Boolean, startSeconds: Long, quality: String, audio: Int = 0, subDelay: Double = 0.0): MediaItem {
             val api = prefs.api()
             val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
                 e.needsTranscode, null, null, null, null, null, null, null)
@@ -759,7 +849,7 @@ class PlayerActivity : ComponentActivity() {
             val subs = e.subs.mapIndexed { i, (lang, label) ->
                 val localSub = Downloads.subFile(e.id, i).takeIf { local != null && it.exists() }
                 val url = localSub?.let { Uri.fromFile(it).toString() }
-                    ?: (api.subtitleUrl(e.id, i) + if (!direct && startSeconds > 0) "?offset=$startSeconds" else "")
+                    ?: api.subtitleUrl(e.id, i, if (!direct) startSeconds else 0L, subDelay)
                 MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
                     .setMimeType(MimeTypes.TEXT_VTT)
                     .setLanguage(lang)
@@ -807,29 +897,42 @@ class PlayerActivity : ComponentActivity() {
             return intent(ctx, order.take(200), 0, false).putExtra(EXTRA_ENDLESS, true)
         }
 
+        /** Lo de un archivo que el reproductor necesita, en JSON. */
+        private fun entryJson(it: Item): JSONObject = JSONObject()
+            .put("id", it.id)
+            .put("title", it.title)
+            .put("subtitle", it.series ?: it.folder)
+            .put("nt", it.needsTranscode)
+            .put("audio", it.isAudio)
+            .put("codec", it.audioCodec ?: "")
+            .put("atmos", it.atmos)
+            .put("ep", it.isEpisode)
+            .put("audioLang", it.audioLang ?: "")
+            .apply {
+                it.intro?.let { i -> put("intro", JSONArray().put(i.first).put(i.second)) }
+                it.credits?.let { c -> put("credits", c) }
+                it.versionLabel?.let { l -> put("label", l) }
+                if (it.chapters.isNotEmpty()) put("chapters", JSONArray().apply {
+                    it.chapters.forEach { c -> put(JSONObject().put("start", c.start).put("title", c.title)) }
+                })
+            }
+            .put("audioTracks", JSONArray().apply {
+                it.audioTracks.forEach { t -> put(JSONObject().put("n", t.n).put("lang", t.lang ?: "").put("label", t.label)) }
+            })
+            .put("subs", JSONArray().apply {
+                it.subtitles.forEach { s -> put(JSONObject().put("lang", s.lang ?: "").put("label", s.label).put("forced", s.forced)) }
+            })
+
         fun intent(ctx: Context, items: List<Item>, index: Int, resume: Boolean): Intent {
+            val prefs = Prefs(ctx)
             val arr = JSONArray()
             items.forEach {
-                arr.put(JSONObject()
-                    .put("id", it.id)
-                    .put("title", it.title)
-                    .put("subtitle", it.series ?: it.folder)
-                    .put("nt", it.needsTranscode)
-                    .put("audio", it.isAudio)
-                    .put("codec", it.audioCodec ?: "")
-                    .put("atmos", it.atmos)
-                    .put("ep", it.isEpisode)
-                    .put("audioLang", it.audioLang ?: "")
-                    .apply {
-                        it.intro?.let { i -> put("intro", JSONArray().put(i.first).put(i.second)) }
-                        it.credits?.let { c -> put("credits", c) }
-                    }
-                    .put("audioTracks", JSONArray().apply {
-                        it.audioTracks.forEach { t -> put(JSONObject().put("n", t.n).put("lang", t.lang ?: "").put("label", t.label)) }
-                    })
-                    .put("subs", JSONArray().apply {
-                        it.subtitles.forEach { s -> put(JSONObject().put("lang", s.lang ?: "").put("label", s.label).put("forced", s.forced)) }
-                    }))
+                if (it.versions.size < 2) { arr.put(entryJson(it)); return@forEach }
+                // Varias versiones: se toca la que la persona eligió (o la mejor) y se puede cambiar mientras se ve.
+                val chosen = prefs.preferredVersion(it)
+                arr.put(entryJson(chosen)
+                    .put("versionKey", prefs.versionKey(it))
+                    .put("versions", JSONArray().apply { it.versions.forEach { v -> put(entryJson(v)) } }))
             }
             return Intent(ctx, PlayerActivity::class.java)
                 .putExtra(EXTRA_QUEUE, arr.toString())
@@ -839,30 +942,40 @@ class PlayerActivity : ComponentActivity() {
 
         private fun parseQueue(json: String): List<QueueEntry> {
             val arr = JSONArray(json)
-            return (0 until arr.length()).map {
-                val o = arr.getJSONObject(it)
-                val subs = o.optJSONArray("subs")
-                val tracks = o.optJSONArray("audioTracks")
-                val intro = o.optJSONArray("intro")
-                QueueEntry(
-                    o.getString("id"), o.optString("title"), o.optString("subtitle"), o.optBoolean("nt"), o.optBoolean("audio"),
-                    (0 until (subs?.length() ?: 0)).map { i ->
-                        val so = subs!!.getJSONObject(i)
-                        so.optString("lang").ifBlank { null } to so.optString("label")
-                    },
-                    o.optString("codec").ifBlank { null },
-                    o.optBoolean("atmos"),
-                    intro = intro?.takeIf { a -> a.length() == 2 }?.let { a -> a.optDouble(0) to a.optDouble(1) },
-                    credits = o.optDouble("credits").takeIf { c -> !c.isNaN() },
-                    audioTracks = (0 until (tracks?.length() ?: 0)).map { i ->
-                        val t = tracks!!.getJSONObject(i)
-                        cr.ticovibes.app.data.AudioTrack(t.optInt("n"), t.optString("lang").ifBlank { null }, t.optString("label"))
-                    },
-                    audioLang = o.optString("audioLang").ifBlank { null },
-                    forcedSubs = (0 until (subs?.length() ?: 0)).filter { i -> subs!!.getJSONObject(i).optBoolean("forced") }.toSet(),
-                    isEpisode = o.optBoolean("ep"),
-                )
-            }
+            return (0 until arr.length()).map { parseEntry(arr.getJSONObject(it)) }
+        }
+
+        private fun parseEntry(o: JSONObject): QueueEntry {
+            val subs = o.optJSONArray("subs")
+            val tracks = o.optJSONArray("audioTracks")
+            val intro = o.optJSONArray("intro")
+            val versions = o.optJSONArray("versions")
+            val chapters = o.optJSONArray("chapters")
+            return QueueEntry(
+                o.getString("id"), o.optString("title"), o.optString("subtitle"), o.optBoolean("nt"), o.optBoolean("audio"),
+                (0 until (subs?.length() ?: 0)).map { i ->
+                    val so = subs!!.getJSONObject(i)
+                    so.optString("lang").ifBlank { null } to so.optString("label")
+                },
+                o.optString("codec").ifBlank { null },
+                o.optBoolean("atmos"),
+                intro = intro?.takeIf { a -> a.length() == 2 }?.let { a -> a.optDouble(0) to a.optDouble(1) },
+                credits = o.optDouble("credits").takeIf { c -> !c.isNaN() },
+                audioTracks = (0 until (tracks?.length() ?: 0)).map { i ->
+                    val t = tracks!!.getJSONObject(i)
+                    cr.ticovibes.app.data.AudioTrack(t.optInt("n"), t.optString("lang").ifBlank { null }, t.optString("label"))
+                },
+                audioLang = o.optString("audioLang").ifBlank { null },
+                forcedSubs = (0 until (subs?.length() ?: 0)).filter { i -> subs!!.getJSONObject(i).optBoolean("forced") }.toSet(),
+                isEpisode = o.optBoolean("ep"),
+                versions = (0 until (versions?.length() ?: 0)).map { i -> parseEntry(versions!!.getJSONObject(i)) },
+                versionLabel = o.optString("label").ifBlank { null },
+                versionKey = o.optString("versionKey").ifBlank { null },
+                chapters = (0 until (chapters?.length() ?: 0)).map { i ->
+                    val c = chapters!!.getJSONObject(i)
+                    cr.ticovibes.app.data.Chapter(c.optDouble("start", 0.0), c.optString("title"))
+                },
+            )
         }
     }
 }

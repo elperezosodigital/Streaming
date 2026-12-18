@@ -49,6 +49,23 @@ data class MediaItem(
     val trailerExt: String? = null,
     val cast: List<String> = emptyList(),
     val director: String? = null,
+    /** Otras versiones del mismo título (4K, 1080p, doblada…), la principal primero. Vacío si hay una sola. */
+    val versions: List<MediaItem> = emptyList(),
+    /** Nombre de esta versión («4K», «Doblada», «Edición del director»). */
+    val versionLabel: String? = null,
+    /** Extras para ver desde la ficha (escenas eliminadas, detrás de cámaras…) y su tipo. */
+    val extras: List<MediaItem> = emptyList(),
+    val extraType: String? = null,
+    /** Insignias del póster: 4K, HDR, Dolby Vision, Atmos, Nuevo. */
+    val badges: List<String> = emptyList(),
+    /** Calificación de la familia (la persona y sus amigos): % de 👍 y cuántos votaron. */
+    val familyPct: Int? = null,
+    val familyVotes: Int = 0,
+    /** Saga de TMDB a la que pertenece. */
+    val collectionId: Int? = null,
+    val collectionName: String? = null,
+    /** Capítulos con nombre (para verlos al adelantar). */
+    val chapters: List<Chapter> = emptyList(),
 ) {
     val isVideo get() = kind == "video"
     val isAudio get() = kind == "audio"
@@ -152,10 +169,26 @@ data class MediaItem(
                 trailerExt = o.optStringOrNull("trailerExt"),
                 cast = o.strings("cast"),
                 director = o.optStringOrNull("director"),
+                versions = o.optJSONArray("versions")?.let { a -> (0 until a.length()).map { i -> fromJson(a.getJSONObject(i)) } } ?: emptyList(),
+                versionLabel = o.optStringOrNull("versionLabel"),
+                extras = o.optJSONArray("extras")?.let { a -> (0 until a.length()).map { i -> fromJson(a.getJSONObject(i)) } } ?: emptyList(),
+                extraType = o.optStringOrNull("extraType"),
+                badges = o.strings("badges"),
+                familyPct = o.optJSONObject("familia")?.optIntOrNull("pct"),
+                familyVotes = o.optJSONObject("familia")?.optInt("n") ?: 0,
+                collectionId = o.optIntOrNull("collectionId"),
+                collectionName = o.optStringOrNull("collectionName"),
+                chapters = o.optJSONArray("chapters")?.let { a ->
+                    (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { c -> Chapter(c.optDouble("start", 0.0), c.optString("title")) } }
+                        .filter { it.title.isNotBlank() }
+                } ?: emptyList(),
             )
         }
     }
 }
+
+/** Un capítulo del archivo: desde qué segundo y su nombre. */
+data class Chapter(val start: Double, val title: String)
 
 data class Subtitle(val index: Int, val lang: String?, val label: String, val forced: Boolean = false)
 
@@ -173,6 +206,11 @@ data class Show(
     val trailerKey: String? = null,
     val tagline: String? = null,
     val cast: List<String> = emptyList(),
+    val badges: List<String> = emptyList(),
+    val familyPct: Int? = null,
+    val familyVotes: Int = 0,
+    /** Extras de la serie (detrás de cámaras, entrevistas…). */
+    val extras: List<MediaItem> = emptyList(),
 )
 
 /** Filas de recomendaciones del servidor: «Recomendado para ti» y «Porque viste…» (type movie|show). */
@@ -210,6 +248,10 @@ data class Library(
                     trailerKey = info?.optStringOrNull("trailerKey"),
                     tagline = info?.optStringOrNull("tagline"),
                     cast = info?.strings("cast") ?: emptyList(),
+                    badges = info?.strings("badges") ?: emptyList(),
+                    familyPct = info?.optJSONObject("familia")?.optIntOrNull("pct"),
+                    familyVotes = info?.optJSONObject("familia")?.optInt("n") ?: 0,
+                    extras = info?.optJSONArray("extras")?.let { a -> (0 until a.length()).map { i -> MediaItem.fromJson(a.getJSONObject(i)) } } ?: emptyList(),
                 )
             }
             .sortedBy { it.second.name.lowercase() }
@@ -221,7 +263,14 @@ data class Library(
         music.groupBy { it.folder }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
     }
 
-    fun byId(id: String) = items.firstOrNull { it.id == id }
+    /** Id de cualquier versión (4K, doblada…) -> el título principal. */
+    private val versionMain: Map<String, MediaItem> by lazy { items.flatMap { m -> m.versions.map { it.id to m } }.toMap() }
+
+    /** Busca por id; el id de otra versión del título lleva al título principal. */
+    fun byId(id: String) = items.firstOrNull { it.id == id } ?: versionMain[id]
+
+    /** Ids de todas las versiones de un título (comparten un solo progreso). */
+    fun versionIds(id: String): List<String> = byId(id)?.versions?.map { it.id }?.ifEmpty { null } ?: listOf(id)
 
     companion object {
         fun fromJson(o: JSONObject): Library {
