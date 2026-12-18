@@ -61,12 +61,16 @@ struct MediaItem: Codable, Identifiable, Hashable {
     var collectionName: String? = nil
     /// Capítulos con nombre (se ven al adelantar).
     var chapters: [Chapter]? = nil
+    /// Volumen parejo (EBU R128): cuánto bajar esta canción y todo su álbum, en dB (lo mide el servidor).
+    var gainDb: Double? = nil
+    var albumGainDb: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
              season, episode, artist, albumArtist, album, track, disc, subtitles, genres, rating, backdrop, width, height, hdr,
              audioCodec, channels, atmos, size, intro, credits, audioTracks, age, trailerKey, trailerExt, cast, director,
-             versions, versionLabel, extras, extraType, badges, familia, collectionId, collectionName, chapters
+             versions, versionLabel, extras, extraType, badges, familia, collectionId, collectionName, chapters,
+             gainDb, albumGainDb
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -112,6 +116,8 @@ struct MediaItem: Codable, Identifiable, Hashable {
         trailerExt = c.lenient(.trailerExt)
         cast = c.lenient(.cast)
         director = c.lenient(.director)
+        gainDb = c.number(.gainDb)
+        albumGainDb = c.number(.albumGainDb)
         versions = c.lenient(.versions)
         versionLabel = c.lenient(.versionLabel)
         extras = c.lenient(.extras)
@@ -127,6 +133,9 @@ struct MediaItem: Codable, Identifiable, Hashable {
     func chapter(at seconds: Double) -> String? {
         chapters?.last(where: { $0.start <= seconds + 0.5 })?.title
     }
+
+    /// La misma clave de álbum que usa la web (para los fijados, que se comparten entre aparatos).
+    var webAlbumKey: String { album.map { "a|\(albumArtist ?? artist ?? "")|\($0)" } ?? "d|\(folder ?? "")" }
 
     /// La intro, si el servidor sabe dónde está.
     var introRange: ClosedRange<Double>? {

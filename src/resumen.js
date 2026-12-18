@@ -1,7 +1,9 @@
 // Escuchas de cada usuario por año y "Tu año en TicoVibes": el resumen anual de lo que escuchó.
 // Se guarda solo lo necesario (contadores), no una lista de cada reproducción, para que el archivo no crezca:
 //   data/escuchas.json  ->  { "<userId>:<año>": { s: { cancion: [veces, segundos] }, m: [12 seg], h: [24 veces],
-//                                               d: { "MMDD": segundos }, r: { emisora: veces }, first: { id, at } } }
+//                                               d: { "MMDD": segundos }, r: { emisora: veces }, first: { id, at },
+//                                               ds: { "MMDD": { cancion: veces } } } }
+// ds (qué sonó cada día) sirve para el resumen de la semana y del mes, y para «Un día como hoy».
 'use strict';
 
 const path = require('path');
@@ -20,7 +22,7 @@ class Escuchas {
   key(userId, year) { return `${userId}:${year}`; }
   year(userId, year) {
     const y = this.store.get(this.key(userId, year)) || {};
-    return { s: y.s || {}, m: y.m || new Array(12).fill(0), h: y.h || new Array(24).fill(0), d: y.d || {}, r: y.r || {}, first: y.first || null };
+    return { s: y.s || {}, m: y.m || new Array(12).fill(0), h: y.h || new Array(24).fill(0), d: y.d || {}, r: y.r || {}, first: y.first || null, ds: y.ds || {} };
   }
 
   // Una canción que empezó a sonar. seconds: lo que de verdad se escuchó, si la app lo sabe; si no, lo que dura.
@@ -37,8 +39,32 @@ class Escuchas {
     y.h[when.getHours()] += 1;
     const day = pad(when.getMonth() + 1) + pad(when.getDate());
     y.d[day] = (y.d[day] || 0) + secs;
+    y.ds[day] = { ...(y.ds[day] || {}), [item.id]: ((y.ds[day] || {})[item.id] || 0) + 1 };
     if (!y.first || at < y.first.at) y.first = { id: item.id, at };
     this.store.set(this.key(userId, when.getFullYear()), y);
+  }
+
+  // «Excluir esta escucha de mis gustos»: deshace la última reproducción de esa canción (la de hoy si hay;
+  // si no, la del año). Devuelve true si había algo que deshacer.
+  unsong(userId, item, at = Date.now()) {
+    if (!item || !isId(item.id)) return false;
+    const when = new Date(at);
+    const y = this.year(userId, when.getFullYear());
+    const cur = y.s[item.id];
+    if (!cur || cur[0] < 1) return false;
+    const secs = Math.round(cur[1] / cur[0]);
+    if (cur[0] <= 1) delete y.s[item.id]; else y.s[item.id] = [cur[0] - 1, Math.max(0, cur[1] - secs)];
+    y.m[when.getMonth()] = Math.max(0, y.m[when.getMonth()] - secs);
+    y.h[when.getHours()] = Math.max(0, y.h[when.getHours()] - 1);
+    const day = pad(when.getMonth() + 1) + pad(when.getDate());
+    if (y.d[day]) y.d[day] = Math.max(0, y.d[day] - secs);
+    if (y.ds[day] && y.ds[day][item.id]) {
+      const left = y.ds[day][item.id] - 1;
+      y.ds[day] = { ...y.ds[day] };
+      if (left > 0) y.ds[day][item.id] = left; else delete y.ds[day][item.id];
+    }
+    this.store.set(this.key(userId, when.getFullYear()), y);
+    return true;
   }
 
   station(userId, id, at = Date.now()) {
@@ -211,4 +237,96 @@ function summary({ escuchas, userId, year, items, radio = null, progress = null,
   };
 }
 
-module.exports = { Escuchas, summary };
+// ---------- Resumen de la semana y del mes ----------
+// kind: 'semana' (de lunes a domingo) o 'mes' (el mes del calendario). offset: 0 = esta, 1 = la anterior…
+function periodRange(kind, offset = 0, now = Date.now()) {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  if (kind === 'mes') {
+    const from = new Date(d.getFullYear(), d.getMonth() - offset, 1);
+    const to = new Date(d.getFullYear(), d.getMonth() - offset + 1, 1);
+    return { from, to };
+  }
+  const monday = new Date(d);
+  monday.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7 * offset);
+  const to = new Date(monday);
+  to.setDate(monday.getDate() + 7);
+  return { from: monday, to };
+}
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'setiembre', 'octubre', 'noviembre', 'diciembre'];
+
+function periodSummary({ escuchas, userId, kind = 'semana', offset = 0, items, now = Date.now() }) {
+  kind = kind === 'mes' ? 'mes' : 'semana';
+  offset = Math.max(0, Math.min(60, Math.floor(Number(offset) || 0)));
+  const { from, to } = periodRange(kind, offset, now);
+  const counts = new Map();
+  let totalSecs = 0;
+  const days = [];
+  for (let day = new Date(from); day < to; day.setDate(day.getDate() + 1)) {
+    const y = escuchas.year(userId, day.getFullYear());
+    const k = pad(day.getMonth() + 1) + pad(day.getDate());
+    const secs = y.d[k] || 0;
+    totalSecs += secs;
+    days.push({ date: `${day.getFullYear()}-${k.slice(0, 2)}-${k.slice(2)}`, minutes: Math.round(secs / 60) });
+    for (const [id, n] of Object.entries(y.ds[k] || {})) counts.set(id, (counts.get(id) || 0) + n);
+  }
+  const songs = [...counts].map(([id, n]) => ({ it: items.get(id), n })).filter((s) => s.it && s.it.kind === 'audio');
+  const plays = songs.reduce((a, s) => a + s.n, 0);
+  const group = (keyOf) => {
+    const map = new Map();
+    for (const s of songs) {
+      const k = keyOf(s.it);
+      if (!k) continue;
+      const g = map.get(k) || { name: k, plays: 0, cover: null, best: 0 };
+      g.plays += s.n;
+      if (s.n > g.best) { g.best = s.n; g.cover = s.it.id; }
+      map.set(k, g);
+    }
+    return [...map.values()].sort((a, b) => b.plays - a.plays).map(({ best, ...g }) => g);
+  };
+  const topSongs = songs.sort((a, b) => b.n - a.n || String(a.it.title).localeCompare(String(b.it.title), 'es')).slice(0, 10)
+    .map((s) => ({ id: s.it.id, title: s.it.title, artist: s.it.artist || artistOf(s.it), album: albumOf(s.it), plays: s.n }));
+  const artists = group(firstArtist);
+  const albums = group((it) => { const a = albumOf(it); return a ? `${a}\u0000${artistOf(it)}` : null; })
+    .map((g) => ({ ...g, name: g.name.split('\u0000')[0], artist: g.name.split('\u0000')[1] }));
+  const last = new Date(to); last.setDate(last.getDate() - 1);
+  const title = kind === 'mes'
+    ? `${MESES[from.getMonth()][0].toUpperCase()}${MESES[from.getMonth()].slice(1)} ${from.getFullYear()}`
+    : `Semana del ${from.getDate()} de ${MESES[from.getMonth()]} al ${last.getDate()} de ${MESES[last.getMonth()]}`;
+  const best = days.reduce((b, d) => (d.minutes > (b ? b.minutes : 0) ? d : b), null);
+  return {
+    kind, offset, title, from: days[0].date, to: days[days.length - 1].date, complete: now >= to.getTime(),
+    minutes: Math.round(totalSecs / 60), plays, songs: songs.length, artists: artists.length,
+    topSongs, topArtists: artists.slice(0, 5), topAlbums: albums.slice(0, 5), days, bestDay: best,
+  };
+}
+
+// ---------- Un día como hoy ----------
+// Lo que escuchó esta misma fecha en años anteriores y los álbumes que cumplen años de salir hoy
+// (cuando la etiqueta trae la fecha completa: 2003-05-12).
+function onThisDay({ escuchas, userId, items, now = Date.now() }) {
+  const d = new Date(now);
+  const k = pad(d.getMonth() + 1) + pad(d.getDate());
+  const years = [];
+  for (const year of escuchas.years(userId)) {
+    if (year >= d.getFullYear()) continue;
+    const y = escuchas.year(userId, year);
+    const songs = Object.entries(y.ds[k] || {}).map(([id, n]) => ({ it: items.get(id), n })).filter((s) => s.it && s.it.kind === 'audio')
+      .sort((a, b) => b.n - a.n).slice(0, 10)
+      .map((s) => ({ id: s.it.id, title: s.it.title, artist: s.it.artist || artistOf(s.it), album: albumOf(s.it), plays: s.n }));
+    const minutes = Math.round((y.d[k] || 0) / 60);
+    if (songs.length || minutes) years.push({ year, ago: d.getFullYear() - year, minutes, songs });
+  }
+  const albums = new Map();
+  for (const it of items.values()) {
+    if (it.kind !== 'audio' || !/^\d{4}-\d{2}-\d{2}$/.test(it.released || '')) continue;
+    const [ry, rm, rd] = it.released.split('-').map(Number);
+    if (rm !== d.getMonth() + 1 || rd !== d.getDate() || ry >= d.getFullYear()) continue;
+    const key = `${albumOf(it)}\u0000${artistOf(it)}`;
+    if (!albums.has(key)) albums.set(key, { album: albumOf(it) || it.title, artist: artistOf(it), released: it.released, years: d.getFullYear() - ry, cover: it.id, songs: [] });
+    albums.get(key).songs.push(it.id);
+  }
+  return { date: `${d.getFullYear()}-${k.slice(0, 2)}-${k.slice(2)}`, years, albums: [...albums.values()].sort((a, b) => b.years - a.years).slice(0, 20) };
+}
+
+module.exports = { Escuchas, summary, periodSummary, periodRange, onThisDay };

@@ -44,6 +44,8 @@ struct ResumenView: View {
                 Text("Todavía no has escuchado música este año en TicoVibes. Dale play y aquí se va armando tu resumen.")
                     .multilineTextAlignment(.center).foregroundStyle(pal.muted)
             }
+            // La semana, el mes y «un día como hoy» (también en Música).
+            ResumenTabs()
             if r.years.count > 1 {
                 HStack(spacing: 14) {
                     ForEach(r.years, id: \.self) { y in

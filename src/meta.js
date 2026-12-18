@@ -51,6 +51,7 @@ class Meta {
     item.track = t.track;
     item.disc = t.disc;
     item.year = t.year;
+    if (t.released) item.released = t.released; else delete item.released;
     // Géneros de la etiqueta ("Pop; Rock" o "Pop/Rock"): Explorar los usa para sugerir lo que no escucha.
     if (t.genre) item.genres = String(t.genre).split(/\s*[;,/]\s*/).map((g) => g.trim()).filter(Boolean).slice(0, 4);
   }
@@ -66,8 +67,8 @@ class Meta {
       const cached = this.tags.get(item.id);
       // v5: también guarda el género de la música; lo leído con versiones anteriores se vuelve a leer.
       // v6 (solo videos): además las pistas de audio y subtítulos con su idioma.
-      // v7 (solo videos): además los capítulos y si es Dolby Vision.
-      const want = item.kind === 'video' ? 7 : 5;
+      // v7: videos con capítulos y Dolby Vision; música con la fecha completa de salida («Un día como hoy»).
+      const want = 7;
       if (cached && cached.v >= want && cached.size === item.size && cached.mtime === item.mtime) this.apply(item, cached);
       else pending.push(item);
     }
@@ -80,7 +81,7 @@ class Meta {
       if (!info) return;
       const { duration, hasEmbeddedArt, tags, width, height, hdr, video, audio, audioProfile, channels, atmos, audioTracks, subStreams,
         dovi, chapters } = info;
-      this.tags.set(item.id, { v: item.kind === 'video' ? 7 : 6, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video,
+      this.tags.set(item.id, { v: 7, size: item.size, mtime: item.mtime, duration, hasEmbeddedArt, tags, width, height, hdr, video,
         audio, audioProfile, channels, atmos, audioTracks, subStreams, dovi, chapters });
       this.apply(item, info);
     }));

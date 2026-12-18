@@ -31,6 +31,9 @@ const sha = (s) => crypto.createHash('sha1').update(String(s)).digest('hex').sli
 const natural = new Intl.Collator('es', { numeric: true, sensitivity: 'base' }).compare;
 const clean = (s, n = 300) => String(s == null ? '' : s).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const err = (m, status = 400) => Object.assign(new Error(m), { status });
+const DAY = 86400000;
+const pad2 = (n) => String(n).padStart(2, '0');
+const dayKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
 
 // ---------- Direcciones de internet seguras (nada de la red de la casa) ----------
 function privateIp(ip) {
@@ -111,13 +114,17 @@ async function scanBooks(root) {
 }
 
 class Escuchar {
-  constructor({ dataDir, personal, fetchImpl, lookup, ffprobe, log } = {}) {
+  constructor({ dataDir, personal, fetchImpl, lookup, ffprobe, log, now } = {}) {
     this.store = new JsonStore(path.join(dataDir, 'escuchar.json'));
     this.personal = personal;
     this.fetch = fetchImpl || globalThis.fetch;
     this.lookup = lookup || dns.lookup;
     this.ffprobe = ffprobe === undefined ? 'ffprobe' : ffprobe;
     this.log = log || ((m) => console.log(`[escuchar] ${m}`));
+    this.now = now || (() => Date.now());
+    this.dataDir = dataDir;
+    this.cacheDir = path.join(dataDir, 'podcasts');
+    this.downloading = null;
     this.books = new Map();
     this.refreshing = new Map();
   }
@@ -159,7 +166,9 @@ class Escuchar {
         await walk(root, 0);
       }
     }
-    // Duración de cada capítulo (ffprobe, guardada por archivo y fecha).
+    // Duración de cada capítulo (ffprobe, guardada por archivo y fecha). Un libro de un solo archivo (.m4b)
+    // trae sus capítulos por dentro: se leen también, para «parar al terminar el capítulo».
+    const chapters = this.store.get('chapters') || {};
     for (const b of books.values()) {
       for (const t of b.tracks) {
         let st;
@@ -169,11 +178,16 @@ class Escuchar {
         const key = `${t.file}|${Math.round(st.mtimeMs)}|${st.size}`;
         if (!(key in durations)) durations[key] = await this.probe(t.file);
         t.duration = durations[key];
+        if (b.tracks.length === 1 && /\.(m4b|m4a|mp3)$/i.test(t.file)) {
+          if (!(key in chapters)) chapters[key] = await this.probeChapters(t.file);
+          if (chapters[key] && chapters[key].length > 1) t.chapters = chapters[key];
+        }
       }
       b.duration = b.tracks.reduce((s, t) => s + (t.duration || 0), 0) || null;
       b.mtime = Math.max(0, ...await Promise.all(b.tracks.map((t) => fs.promises.stat(t.file).then((s) => s.mtimeMs).catch(() => 0))));
     }
     this.store.set('durations', durations);
+    this.store.set('chapters', chapters);
     this.books = books;
     this.log(`${books.size} audiolibros`);
     return books.size;
@@ -187,10 +201,23 @@ class Escuchar {
       });
     });
   }
+  // Capítulos dentro de un archivo: [{ start (segundos), title }].
+  probeChapters(file) {
+    if (!this.ffprobe) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      execFile(this.ffprobe, ['-v', 'quiet', '-print_format', 'json', '-show_chapters', file], { timeout: 30000, maxBuffer: 4 * 1024 * 1024 }, (e, out) => {
+        try {
+          const list = (JSON.parse(String(out || '{}')).chapters || []).map((c, i) => ({ start: Math.round(Number(c.start_time) || 0),
+            title: clean((c.tags && (c.tags.title || c.tags.TITLE)) || `Capítulo ${i + 1}`, 200) }));
+          resolve(!e && list.length ? list.slice(0, 1000) : null);
+        } catch { resolve(null); }
+      });
+    });
+  }
   bookList() {
     return [...this.books.values()].sort((a, b) => natural(a.author + a.title, b.author + b.title)).map((b) => ({
       id: b.id, title: b.title, author: b.author || null, cover: !!b.cover, duration: b.duration, mtime: b.mtime,
-      tracks: b.tracks.map((t) => ({ n: t.n, title: t.title, duration: t.duration || null })) }));
+      tracks: b.tracks.map((t) => ({ n: t.n, title: t.title, duration: t.duration || null, ...(t.chapters ? { chapters: t.chapters } : {}) })) }));
   }
   bookTrack(id, n) {
     const b = this.books.get(id);
@@ -281,7 +308,9 @@ class Escuchar {
     const ids = this.subscriptions(userId);
     // Los viejos se ponen al día sin hacer esperar demasiado.
     await Promise.race([Promise.all(ids.map((id) => this.refresh(id))), new Promise((r) => setTimeout(r, 8000))]);
-    return ids.map((id) => this.publicFeed(this.feed(id), 100));
+    const off = new Set(this.autoOff(userId));
+    // auto: si el server baja solo el episodio más nuevo; downloaded: los que ya están guardados en el server.
+    return ids.map((id) => ({ ...this.publicFeed(this.feed(id), 100), auto: !off.has(id), downloaded: this.downloaded(id) }));
   }
   episodeUrl(feedId, epId) {
     const f = this.feed(feedId);
@@ -330,8 +359,18 @@ class Escuchar {
       const listen = { ...(d.listen || {}) };
       const pos = Math.max(0, Number(body.pos) || 0);
       const dur = Math.max(0, Number(body.dur) || 0);
+      // Meta diaria: lo que avanzó desde el aviso anterior cuenta como escuchado (si cuadra con el tiempo que pasó;
+      // un salto para adelante no cuenta). A 1,5x, 15 minutos del libro son 10 minutos de escuchar.
+      const prev = listen[key];
+      const now = this.now();
+      if (prev && prev.at && (key.startsWith('e:') || (prev.track || 0) === Math.max(0, Math.floor(Number(body.track) || 0)))) {
+        const moved = pos - (prev.pos || 0);
+        const elapsed = (now - prev.at) / 1000;
+        const speed = d.listenSpeed || 1;
+        if (moved > 0 && moved <= elapsed * Math.max(speed, 1) * 1.2 + 15) this.addListened(d, moved / speed, now);
+      }
       listen[key] = { pos: Math.round(pos), dur: Math.round(dur) || null, done: !!body.done || (dur > 60 && pos >= dur - 30),
-        ...(key.startsWith('b:') ? { track: Math.max(0, Math.floor(Number(body.track) || 0)) } : {}), at: Date.now() };
+        ...(key.startsWith('b:') ? { track: Math.max(0, Math.floor(Number(body.track) || 0)) } : {}), at: now };
       // Solo los 2000 más recientes.
       const keys = Object.keys(listen);
       if (keys.length > 2000) for (const k of keys.sort((a, b) => listen[a].at - listen[b].at).slice(0, keys.length - 2000)) delete listen[k];
@@ -339,6 +378,184 @@ class Escuchar {
     }
     this.personal.put(userId, d);
     return this.progress(userId);
+  }
+
+  // ---------- Meta diaria de minutos y racha ----------
+  addListened(d, secs, now = this.now()) {
+    const day = dayKey(now);
+    const days = { ...(d.listenDays || {}) };
+    days[day] = Math.round((days[day] || 0) + secs);
+    // Solo el último año y algo.
+    const keys = Object.keys(days).sort();
+    for (const k of keys.slice(0, Math.max(0, keys.length - 400))) delete days[k];
+    d.listenDays = days;
+  }
+  goal(userId) {
+    const d = this.personal.of(userId);
+    const goal = Math.max(0, Number(d.listenGoal) || 0);
+    const days = d.listenDays || {};
+    const now = this.now();
+    const mins = (t) => Math.round((days[dayKey(t)] || 0) / 60);
+    const met = (t) => goal > 0 && mins(t) >= goal;
+    // Racha: días seguidos cumpliendo la meta. Hoy cuenta si ya se cumplió; si no, la racha sigue viva desde ayer.
+    let streak = 0;
+    let t = met(now) ? now : now - DAY;
+    while (goal > 0 && met(t) && streak < 400) { streak++; t -= DAY; }
+    const week = [];
+    for (let i = 6; i >= 0; i--) { const at = now - i * DAY; week.push({ date: dayKey(at), minutes: mins(at), done: met(at) }); }
+    return { goal, today: mins(now), streak, doneToday: met(now), week };
+  }
+  setGoal(userId, minutes) {
+    const m = Math.round(Number(minutes));
+    if (!Number.isFinite(m) || m < 0 || m > 600) throw err('La meta va de 0 a 600 minutos');
+    const d = this.personal.of(userId);
+    d.listenGoal = m;
+    this.personal.put(userId, d);
+    return this.goal(userId);
+  }
+
+  // ---------- Marcadores con notas ----------
+  // { key: «b:<libro>» o «e:<feed>:<episodio>», t (segundos), track (capítulo del libro), note }
+  bookmarks(userId, key = null) {
+    const all = this.personal.of(userId).bookmarks || [];
+    return key ? all.filter((b) => b.key === key).sort((a, b) => (a.track || 0) - (b.track || 0) || a.t - b.t) : all;
+  }
+  addBookmark(userId, body = {}) {
+    const key = String(body.key || '');
+    if (!/^(b:[a-f0-9]{12}|e:[a-f0-9]{12}:[a-f0-9]{12})$/.test(key)) throw err('Marcador no válido');
+    const d = this.personal.of(userId);
+    const list = d.bookmarks || [];
+    if (list.length >= 2000) throw err('Ya hay demasiados marcadores');
+    const b = { id: crypto.randomBytes(6).toString('hex'), key, t: Math.max(0, Math.round(Number(body.t) || 0)),
+      ...(key.startsWith('b:') ? { track: Math.max(0, Math.floor(Number(body.track) || 0)) } : {}),
+      note: clean(body.note, 500), title: clean(body.title, 200), at: this.now() };
+    d.bookmarks = [...list, b];
+    this.personal.put(userId, d);
+    return b;
+  }
+  editBookmark(userId, id, body = {}) {
+    const d = this.personal.of(userId);
+    const b = (d.bookmarks || []).find((x) => x.id === id);
+    if (!b) throw err('Ese marcador ya no existe', 404);
+    if (body.note !== undefined) b.note = clean(body.note, 500);
+    this.personal.put(userId, d);
+    return b;
+  }
+  deleteBookmark(userId, id) {
+    const d = this.personal.of(userId);
+    d.bookmarks = (d.bookmarks || []).filter((x) => x.id !== id);
+    this.personal.put(userId, d);
+  }
+
+  // ---------- Descarga automática del último episodio ----------
+  // El server baja el episodio más nuevo de cada podcast que alguien sigue (y no apagó), y lo guarda en
+  // data/podcasts/<podcast>/. Así se escucha sin esperar a que el sitio del podcast responda. Se guardan los
+  // 2 más nuevos de cada uno; los de podcasts que ya nadie sigue se borran.
+  autoOff(userId) { return this.personal.of(userId).podcastAutoOff || []; }
+  setAuto(userId, feedId, on) {
+    const d = this.personal.of(userId);
+    const off = new Set(d.podcastAutoOff || []);
+    if (on) off.delete(feedId); else off.add(feedId);
+    d.podcastAutoOff = [...off];
+    this.personal.put(userId, d);
+    return { feedId, auto: !!on };
+  }
+  wantedFeeds() {
+    const out = new Set();
+    for (const u of this.personal.everyone()) {
+      const off = new Set(u.podcastAutoOff || []);
+      for (const id of u.podcasts || []) if (!off.has(id) && this.feed(id)) out.add(id);
+    }
+    return out;
+  }
+  localEpisode(feedId, epId) {
+    if (!/^[a-f0-9]{12}$/.test(feedId) || !/^[a-f0-9]{12}$/.test(epId)) return null;
+    const dir = path.join(this.cacheDir, feedId);
+    let names;
+    try { names = fs.readdirSync(dir); } catch { return null; }
+    const name = names.find((n) => n.startsWith(epId + '.') && !n.endsWith('.part'));
+    if (!name) return null;
+    const file = path.join(dir, name);
+    try {
+      const st = fs.statSync(file);
+      const ext = path.extname(name).toLowerCase();
+      return { file, size: st.size, mime: AUDIO_EXT[ext] || 'audio/mpeg' };
+    } catch { return null; }
+  }
+  downloaded(feedId) {
+    try { return fs.readdirSync(path.join(this.cacheDir, feedId)).filter((n) => !n.endsWith('.part')).map((n) => n.split('.')[0]); } catch { return []; }
+  }
+  async autoDownload({ keep = 2, maxBytes = 600 * 1024 * 1024 } = {}) {
+    if (this.downloading) return this.downloading;
+    this.downloading = (async () => {
+      const wanted = this.wantedFeeds();
+      let got = 0;
+      for (const id of wanted) {
+        const f = await this.refresh(id).catch(() => this.feed(id));
+        const eps = ((f && f.episodes) || []).slice(0, keep);
+        const latest = eps[0];
+        if (!latest) continue;
+        if (!this.localEpisode(id, latest.id)) {
+          try { await this.downloadEpisode(id, latest, maxBytes); got++; } catch (e) { this.log(`no se pudo bajar «${latest.title}»: ${e.message}`); }
+        }
+        const keepIds = new Set(eps.map((e) => e.id));
+        for (const n of fs.existsSync(path.join(this.cacheDir, id)) ? fs.readdirSync(path.join(this.cacheDir, id)) : []) {
+          if (!keepIds.has(n.split('.')[0])) fs.rmSync(path.join(this.cacheDir, id, n), { force: true });
+        }
+      }
+      // Podcasts que ya nadie sigue: fuera.
+      for (const n of fs.existsSync(this.cacheDir) ? fs.readdirSync(this.cacheDir) : []) {
+        if (!wanted.has(n)) fs.rmSync(path.join(this.cacheDir, n), { recursive: true, force: true });
+      }
+      if (got) this.log(`${got} episodio(s) nuevo(s) guardado(s) para escuchar sin esperar`);
+      return got;
+    })().finally(() => { this.downloading = null; });
+    return this.downloading;
+  }
+  async downloadEpisode(feedId, ep, maxBytes) {
+    let cur = ep.url;
+    let res;
+    for (let i = 0; i < 8; i++) {
+      await checkUrl(cur, this.lookup);
+      res = await this.fetch(cur, { redirect: 'manual', signal: AbortSignal.timeout(30 * 60000), headers: { 'User-Agent': 'TicoVibes/1.0 (podcasts)' } });
+      if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { cur = new URL(res.headers.get('location'), cur).toString(); res = null; continue; }
+      break;
+    }
+    if (!res || !res.ok) throw err(`El podcast respondió ${res ? res.status : 'con demasiadas redirecciones'}`, 502);
+    const len = Number(res.headers.get('content-length')) || 0;
+    if (len > maxBytes) throw err('El episodio es demasiado grande');
+    const type = String(res.headers.get('content-type') || '');
+    const ext = (/\.(mp3|m4a|aac|ogg|opus)(\?|$)/i.exec(ep.url) || [])[1] || (/mp4|m4a/.test(type) ? 'm4a' : /ogg|opus/.test(type) ? 'ogg' : 'mp3');
+    const dir = path.join(this.cacheDir, feedId);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${ep.id}.${ext.toLowerCase()}`);
+    const part = file + '.part';
+    const out = fs.createWriteStream(part);
+    let size = 0;
+    try {
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (size > maxBytes) { reader.cancel().catch(() => {}); throw err('El episodio es demasiado grande'); }
+          if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
+        }
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer());
+        size = buf.length;
+        if (size > maxBytes) throw err('El episodio es demasiado grande');
+        out.write(buf);
+      }
+      await new Promise((resolve, reject) => out.end((e) => (e ? reject(e) : resolve())));
+      fs.renameSync(part, file);
+      return { file, size };
+    } catch (e) {
+      out.destroy();
+      fs.rmSync(part, { force: true });
+      throw e;
+    }
   }
 }
 

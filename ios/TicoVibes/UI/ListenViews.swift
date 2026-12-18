@@ -48,6 +48,7 @@ struct PodcastsView: View {
                 }
             }
             .listRowBackground(pal.bg)
+            ListenGoalCard().listRowBackground(pal.bg)
             // Lo nuevo sin escuchar de lo que sigue.
             let fresh = mine.flatMap { f in f.episodes.prefix(5).map { (f, $0) } }
                 .filter { f, e in listen.progress["e:\(f.id):\(e.id)"]?.done != true }
@@ -159,11 +160,18 @@ struct PodcastView: View {
                 if let d = f.description { Text(d).font(.footnote).foregroundStyle(pal.muted).lineLimit(4).multilineTextAlignment(.center) }
             }
             .frame(maxWidth: .infinity).listRowBackground(pal.bg).listRowSeparator(.hidden)
+            PodcastAutoToggle(feedId: f.id).listRowBackground(pal.bg)
             let queue = f.episodes.map { Listen.shared.episodeItem($0, of: f) }
             ForEach(Array(f.episodes.enumerated()), id: \.element.id) { i, e in
                 PodcastEpisodeRow(feed: f, episode: e) { AudioPlayer.shared.play(queue, startAt: i) }
                     .listRowBackground(pal.bg)
             }
+            Section("Mis marcadores") {
+                BookmarkRows(prefix: "e:\(f.id):") { bm in
+                    if let i = queue.firstIndex(where: { $0.listenKey == bm.key }) { AudioPlayer.shared.play(queue, startAt: i); AudioPlayer.shared.seek(to: bm.t) }
+                }
+            }
+            .listRowBackground(pal.bg)
         }
         .listStyle(.plain)
         .toolbar {
@@ -193,6 +201,7 @@ struct AudiobooksView: View {
         let listen = Listen.shared
         let started = books.filter { if let p = listen.progress["b:\($0.id)"] { return p.done != true } else { return false } }
         List {
+            ListenGoalCard().listRowBackground(pal.bg)
             if books.isEmpty && !loading {
                 Text(app.user?.isAdmin == true
                      ? "Todavía no hay audiolibros. En la página web del servidor, ⚙ Bibliotecas, cree una biblioteca de tipo «Audiolibros» con la carpeta donde los tiene (una carpeta por libro)."
@@ -261,6 +270,7 @@ struct AudiobookView: View {
                 .padding(.top, 8)
             }
             .frame(maxWidth: .infinity).listRowBackground(pal.bg).listRowSeparator(.hidden)
+            ListenGoalCard().listRowBackground(pal.bg)
             ForEach(Array(book.tracks.enumerated()), id: \.element.n) { i, t in
                 Button { AudioPlayer.shared.play(items, startAt: i) } label: {
                     HStack {
@@ -272,6 +282,14 @@ struct AudiobookView: View {
                 }
                 .listRowBackground(pal.bg)
             }
+            Section("Mis marcadores") {
+                BookmarkRows(key: "b:\(book.id)") { bm in
+                    let i = min(bm.track ?? 0, max(0, items.count - 1))
+                    AudioPlayer.shared.play(items, startAt: i)
+                    AudioPlayer.shared.seek(to: bm.t)
+                }
+            }
+            .listRowBackground(pal.bg)
         }
         .listStyle(.plain)
         .hidesMiniPlayerAtBottom()

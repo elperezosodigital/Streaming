@@ -21,6 +21,22 @@ function gainFor(r) {
   return Math.round(Math.min(0, g) * 10) / 10;
 }
 
+// El álbum de una canción (mismo criterio que las mezclas y las apps).
+const albumKeyOf = (it) => `${String(it.albumArtist || it.artist || String(it.folder || '').split(' / ')[0] || '').trim().toLowerCase()}|${String(it.album || String(it.folder || '').split(' / ')[1] || '').trim().toLowerCase()}`;
+
+// Ganancia de un álbum: volumen promedio por energía (pesado por la duración de cada canción) y, como en
+// la de canción, solo baja. tracks: [{ lufs, seconds }] (null = canción sin analizar todavía: se espera a que
+// esté todo el álbum). Las que no se pudieron medir (archivo dañado) no cuentan.
+function albumGainFor(tracks) {
+  if (!tracks.length || tracks.some((t) => !t)) return null;
+  const ok = tracks.filter((t) => t.lufs != null);
+  if (!ok.length) return null;
+  let e = 0, w = 0;
+  for (const t of ok) { const s = t.seconds > 0 ? t.seconds : 180; e += s * Math.pow(10, t.lufs / 10); w += s; }
+  const lufs = 10 * Math.log10(e / w);
+  return Math.round(Math.min(0, TARGET_LUFS - lufs) * 10) / 10;
+}
+
 class AudioAnalysis {
   constructor({ dataDir, acoustid = null }) {
     this.store = new JsonStore(path.join(dataDir, 'audio-analysis.json'));
@@ -61,6 +77,23 @@ class AudioAnalysis {
 
   applyAll(library) {
     for (const it of library.items.values()) if (it.kind === 'audio') this.apply(it);
+    this.applyAlbums(library);
+  }
+
+  // Volumen parejo «por álbum» (como ReplayGain de álbum): todo el álbum baja lo mismo, así se respeta que una
+  // canción suave del disco siga sonando más suave que las otras. Sale de la energía promedio de sus canciones.
+  applyAlbums(library) {
+    const groups = new Map();
+    for (const it of library.items.values()) {
+      if (it.kind !== 'audio') continue;
+      const k = albumKeyOf(it);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(it);
+    }
+    for (const songs of groups.values()) {
+      const g = albumGainFor(songs.map((it) => { const r = this.store.get(it.id); return this.fresh(it, r) ? { lufs: r.lufs, seconds: r.decodedSeconds || it.duration } : null; }));
+      for (const it of songs) { if (g != null) it.albumGainDb = g; else delete it.albumGainDb; }
+    }
   }
 
   // Arma la cola con lo que falta (nuevo o cambiado) y empieza, si no está en pausa.
@@ -146,6 +179,7 @@ class AudioAnalysis {
         this.store.set(id, r);
         this.apply(item);
         this.status.done++;
+        if (this.status.done % 25 === 0 && this.library) this.applyAlbums(this.library);
         if (this.fondo) this.fondo.free('audio');
       }
     } finally {
@@ -154,6 +188,7 @@ class AudioAnalysis {
       this.status.current = null;
       this.status.waiting = false;
       this.store.saveNow();
+      if (count && this.library) this.applyAlbums(this.library);
       if (count) console.log(`[análisis] ${count} canciones analizadas`);
     }
   }
@@ -194,4 +229,4 @@ class AudioAnalysis {
   }
 }
 
-module.exports = { AudioAnalysis, gainFor, TARGET_LUFS, VERSION };
+module.exports = { AudioAnalysis, gainFor, albumGainFor, TARGET_LUFS, VERSION };

@@ -258,7 +258,7 @@ final class AudioPlayer {
     }
 
     func pause() {
-        wantsToPlay = false; finishFade(); player.pause(); voice.pause(); saveQueue()
+        wantsToPlay = false; finishFade(); player.pause(); voice.pause(); saveQueue(); CloudQueue.shared.push(force: true)
         if let cur = current, cur.isListen { Listen.shared.tick(cur, position: position, duration: duration, force: true) }
     }
 
@@ -481,6 +481,7 @@ final class AudioPlayer {
         liveTitle = nil
         watch(playerItem, id: item.id)
         player.replaceCurrentItem(with: playerItem)
+        player.volume = Self.level(item)
         if sing { startVoice(item) }
         // Podcast o audiolibro: desde donde quedó (si no se está retomando otra cosa) y a su velocidad.
         let listenAt = item.isListen && resumeAt <= 1 ? Listen.shared.resumePoint(item) : 0
@@ -647,11 +648,11 @@ final class AudioPlayer {
         if secs > 0 {
             np.volume = 0
             np.play()
-            fade(from: old, to: np, seconds: secs)
+            fade(from: old, to: np, seconds: secs, oldLevel: old.volume, newLevel: Self.level(item))
         } else {
             old.pause()
             old.replaceCurrentItem(with: nil)
-            np.volume = 1
+            np.volume = Self.level(item)
             np.play()
         }
         position = 0
@@ -666,19 +667,19 @@ final class AudioPlayer {
     }
 
     /// Curva de igual potencia: no se siente el hueco en el medio.
-    private func fade(from old: AVPlayer, to new: AVPlayer, seconds: Double) {
+    private func fade(from old: AVPlayer, to new: AVPlayer, seconds: Double, oldLevel: Float = 1, newLevel: Float = 1) {
         fadingPlayer = old
         fadeTask?.cancel()
         fadeTask = Task { [weak self] in
             let start = Date()
             while !Task.isCancelled {
                 let x = min(1, Date().timeIntervalSince(start) / max(0.1, seconds))
-                new.volume = Float(sin(x * .pi / 2))
-                old.volume = Float(cos(x * .pi / 2))
+                new.volume = Float(sin(x * .pi / 2)) * newLevel
+                old.volume = Float(cos(x * .pi / 2)) * oldLevel
                 if x >= 1 { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            new.volume = 1
+            new.volume = newLevel
             guard let self, self.fadingPlayer === old else { return }
             self.fadingPlayer = nil
             old.pause()
@@ -691,8 +692,21 @@ final class AudioPlayer {
         fadeTask?.cancel()
         fadeTask = nil
         if let f = fadingPlayer { f.pause(); f.replaceCurrentItem(with: nil); f.volume = 1; fadingPlayer = nil }
-        player.volume = 1
+        player.volume = Self.level(current)
     }
+
+    // MARK: Volumen parejo (EBU R128)
+
+    /// apagado, cancion o album (se elige en Sonido; igual que la web y Android).
+    static var levelMode: String { UserDefaults.standard.string(forKey: "levelMode") ?? "cancion" }
+    /// Cuánto bajar esta canción (0…1). El servidor mide cada canción y su álbum (gainDb y albumGainDb).
+    static func level(_ item: MediaItem?) -> Float {
+        guard let item, item.isAudio, levelMode != "apagado" else { return 1 }
+        let db = (levelMode == "album" ? item.albumGainDb ?? item.gainDb : item.gainDb) ?? 0
+        return Float(min(1, pow(10, db / 20)))
+    }
+    /// Cambió el modo en Sonido: la que suena lo toma ya (si no se está fundiendo con otra).
+    func levelChanged() { if fadingPlayer == nil { player.volume = Self.level(current) } }
 
     // MARK: Autoplay
 
@@ -745,18 +759,28 @@ final class AudioPlayer {
 
     func cancelSleepTimer() { sleepEnd = nil; sleepAtEndOfSong = false }
 
+    /// Audiolibro: se detiene al terminar el capítulo. Si el archivo trae capítulos adentro, donde empieza el
+    /// siguiente (10 s antes, lo que dura en apagarse); si cada capítulo es un archivo, al terminar este.
+    func setSleepAtChapterEnd() {
+        guard let end = Listen.shared.chapterEnd(current, at: position, duration: duration) else { setSleepAtEndOfSong(); return }
+        sleepAtEndOfSong = false
+        let speed = max(0.5, Listen.shared.speed)
+        sleepEnd = Date().addingTimeInterval(max(0, (end - position) / speed - 10))
+    }
+
     /// Baja el volumen poco a poco (10 s) y pausa, como Apple Music.
     private func sleepFadeOut() {
         sleepEnd = nil
         let p = player
+        let base = p.volume
         Task {
             for i in 1...20 {
                 guard self.player === p, self.isPlaying else { break }
-                p.volume = Float(1 - Double(i) / 20)
+                p.volume = base * Float(1 - Double(i) / 20)
                 try? await Task.sleep(for: .milliseconds(500))
             }
             if self.player === p { self.pause() }
-            p.volume = 1
+            p.volume = base
         }
     }
 
@@ -915,6 +939,7 @@ final class AudioPlayer {
 
     func saveQueue() {
         lastSave = Date()
+        CloudQueue.shared.push(force: !isPlaying)
         guard queue.indices.contains(index) else { UserDefaults.standard.removeObject(forKey: Self.savedKey); return }
         // Filas muy largas (Aleatorio sin fin): se guarda un tramo alrededor de la que suena.
         let from = max(0, index - 20), to = min(queue.count, from + 300)

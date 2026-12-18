@@ -57,7 +57,9 @@ struct PlaylistsView: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let list = app.playlists
+        // Las que están en una carpeta se ven dentro de la carpeta.
+        let inFolders = Set(MusicaStore.shared.folders.flatMap(\.playlists))
+        let list = app.playlists.filter { !inFolders.contains($0.id) }
         // El buscador es el mismo de Música (MusicSearch.swift): con algo escrito muestra sus resultados.
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
         List {
@@ -92,6 +94,9 @@ struct PlaylistsView: View {
                 }
                 .listRowBackground(pal.bg)
             }
+            // Carpetas de playlists y playlists inteligentes (con reglas, se actualizan solas).
+            PlaylistFolderRows()
+            SmartPlaylistRows()
             ForEach(list) { p in
                 NavigationLink(value: PlaylistRef(id: p.id)) {
                     HStack(spacing: 14) {
@@ -252,6 +257,11 @@ struct PlaylistView: View {
                                 : Label("Compartir con mis amigos", systemImage: "person.2")
                         }
                         Button { newName = p.name; askName = true } label: { Label("Cambiar nombre", systemImage: "pencil") }
+                        MoveToFolderMenu(playlistId: p.id)
+                        let pin = MusicPin(type: "playlist", id: p.id, name: p.name)
+                        Button { Task { await MusicaStore.shared.togglePin(pin) } } label: {
+                            MusicaStore.shared.isPinned(pin) ? Label("Quitar de arriba", systemImage: "pin.slash") : Label("Fijar arriba", systemImage: "pin")
+                        }
                         Button(role: .destructive) { askDelete = true } label: { Label("Borrar playlist", systemImage: "trash") }
                     } label: { Image(systemName: "ellipsis.circle") }
                 } }

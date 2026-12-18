@@ -555,6 +555,7 @@ function render() {
   $('#search').hidden = !['musica', 'peliculas', 'series', 'radio'].includes(view) || ((view === 'series' || view === 'peliculas') && !!arg);
   $('#search').placeholder = view === 'musica' ? (sub === 'artistas' ? 'Buscar artistas' : sub === 'albumes' ? 'Buscar álbumes' : sub === 'canciones' ? 'Buscar canciones' : 'Artistas, álbumes, canciones…') : view === 'radio' ? 'Buscar emisora de radio' : view === 'series' ? 'Buscar series' : 'Buscar películas';
   if (view === 'perfil') renderProfile(main);
+  else if (view === 'resumen' && ['semana', 'mes', 'hoy'].includes(arg)) renderPeriodo(main, arg);
   else if (view === 'resumen') renderResumen(main, arg);
   else if (view === 'bibliotecas' && state.me && state.me.isAdmin) return renderLibraries(main);
   else if (view === 'estadisticas' && state.me && state.me.isAdmin) return renderStats(main);
@@ -962,8 +963,9 @@ function renderMusic(main, q, sub, arg) {
   const links = [['recientes', 'Agregado recientemente', '🕒'], ['playlists', 'Playlists', '☰'], ['artistas', 'Artistas', '🎤'], ['albumes', 'Álbumes', '💿'], ['canciones', 'Canciones', '♪']];
   if (all.some((a) => a.atmos)) links.push(['atmos', 'Dolby Atmos', '🎧']);
   links.push(['podcasts', 'Podcasts', '🎙'], ['audiolibros', 'Audiolibros', '📚']);
+  links.push(['filas', 'Filas anteriores', '⏮'], ['fiesta', 'Fiesta y karaoke', '🎤']);
   links.push(['pedidos', state.requestsPending ? `Hacer un pedido (${state.requestsPending})` : 'Hacer un pedido', '📝']);
-  const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : sub === 'playlist' ? 'playlists' : sub === 'podcast' ? 'podcasts' : sub === 'audiolibro' ? 'audiolibros' : (sub || 'recientes');
+  const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : sub === 'playlist' || sub === 'inteligente' ? 'playlists' : sub === 'podcast' ? 'podcasts' : sub === 'audiolibro' ? 'audiolibros' : (sub || 'recientes');
   side.append(el('div', { class: 'side-title' }, 'Música'));
   for (const [k, label, icon] of links) {
     const link = el('a', { class: 'side-link' + (current === k ? ' active' : ''), href: `#/musica/${k}` },
@@ -981,6 +983,9 @@ function renderMusic(main, q, sub, arg) {
   if (sub === 'podcast') return renderPodcast(body, arg);
   if (sub === 'audiolibros') return renderBooks(body);
   if (sub === 'audiolibro') return renderBook(body, arg);
+  if (sub === 'fiesta') return renderFiesta(body);
+  if (sub === 'filas') return renderQueues(body);
+  if (sub === 'inteligente') return renderSmart(body, arg);
   if (!all.length) {
     body.append(el('p', { class: 'card-sub' }, 'Todavía no hay música en TicoVibes.'));
     return;
@@ -1059,7 +1064,9 @@ function renderMusic(main, q, sub, arg) {
     return;
   }
   if (sub === 'albumes') {
-    body.append(el('h2', { class: 'music-h' }, 'Álbumes'));
+    body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Álbumes'),
+      el('div', { class: 'music-actions' }, el('button', { class: 'secondary', title: 'Los álbumes en desorden, cada uno completo y en su orden',
+        onclick: () => playAlbumShuffle(src === mine) }, '⤮ Álbumes completos al azar'))));
     if (!src.length) return q ? noMatch() : empty();
     const hits = src.filter((al) => !q || matches(q, al.title, al.artist));
     if (!hits.length) return noMatch();
@@ -1068,6 +1075,8 @@ function renderMusic(main, q, sub, arg) {
     body.append(grid);
     return;
   }
+  // Lo fijado arriba (hasta 6 playlists, álbumes o artistas) y «Seguir donde ibas en otro aparato».
+  renderPinned(body);
   // Agregado recientemente a TicoVibes (todo el servidor), para descubrir y agregar.
   body.append(el('h2', { class: 'music-h' }, 'Agregado recientemente'));
   const grid = el('div', { class: 'grid square' });
@@ -1714,6 +1723,7 @@ function renderAlbum(body, al) {
           have ? '✓ En mi biblioteca (tocar para quitar)' : '+ Agregar a mi biblioteca');
       })(),
       el('button', { class: 'link-btn', onclick: () => openAddToPlaylist(al.songs.map((x) => x.id)) }, '☰ Agregar a una playlist'),
+      pinButton({ type: 'album', id: al.key, name: al.title }),
       state.me && state.me.isAdmin && !state.publicMode ? refreshAlbumButton(al) : null));
   body.append(head, songTable(al.songs, { numbered: true }));
 }
@@ -1761,7 +1771,8 @@ function renderArtist(body, name, albums) {
   body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h big' }, name),
     el('div', { class: 'music-actions' },
       el('button', { class: 'primary', onclick: () => playItem(songs[0], songs) }, '▶ Reproducir'),
-      el('button', { class: 'secondary', onclick: () => shufflePlay(songs) }, '⤮ Aleatorio'))));
+      el('button', { class: 'secondary', onclick: () => shufflePlay(songs) }, '⤮ Aleatorio'),
+      pinButton({ type: 'artista', id: name, name }))));
   body.append(el('h3', { class: 'music-h3' }, 'Álbumes'));
   const grid = el('div', { class: 'grid square' });
   als.forEach((al) => grid.append(albumCard(al)));
@@ -1836,6 +1847,7 @@ function renderPlaylists(body, q) {
       onclick: openImportPlaylist }, '⇩ Importar playlist'))));
   const list = (state.playlists || []).filter((pl) => !q || matches(q, pl.name));
   const shared = (state.sharedPlaylists || []).filter((pl) => !q || matches(q, pl.name));
+  renderSmartRow(body, q); // playlists inteligentes (con reglas, se actualizan solas)
   if (shared.length) {
     // Playlists que otras personas de la casa compartieron: cualquiera les agrega canciones.
     const g = el('div', { class: 'grid square' });
@@ -1854,14 +1866,12 @@ function renderPlaylists(body, q) {
         el('p', { class: 'card-sub' }, 'Toque "+ Nueva playlist", o el botón + de cualquier canción para agregarla a una.')));
     return;
   }
-  const grid = el('div', { class: 'grid square' });
-  for (const pl of list) {
-    grid.append(activate(el('div', { class: 'card album-card' }, playlistCover(pl, byId),
-      el('div', { class: 'card-title' }, pl.shared ? '👥 ' : '', pl.name),
-      el('div', { class: 'card-sub' }, plural(playlistSongs(pl, byId).length, 'canción', 'canciones'))),
-    () => { location.hash = `#/musica/playlist/${pl.id}`; }));
-  }
-  body.append(grid);
+  const card = (pl) => activate(el('div', { class: 'card album-card' }, playlistCover(pl, byId),
+    el('div', { class: 'card-title' }, pl.shared ? '👥 ' : '', pl.name),
+    el('div', { class: 'card-sub' }, plural(playlistSongs(pl, byId).length, 'canción', 'canciones'))),
+  () => { location.hash = `#/musica/playlist/${pl.id}`; });
+  // Carpetas de playlists (como en Apple Music): cada carpeta con las suyas; las demás, sueltas abajo.
+  renderPlaylistFolders(body, list, card);
 }
 
 function renderPlaylist(body, id) {
@@ -1885,6 +1895,8 @@ function renderPlaylist(body, id) {
       !own ? null : el('div', { class: 'playlist-tools' },
         el('button', { class: 'link-btn', title: 'Como las colaborativas de Spotify: tus amigos la ven y le agregan canciones',
           onclick: () => save({ shared: !pl.shared }) }, pl.shared ? '👥 Dejar de compartir' : '👥 Compartir con mis amigos'),
+        pinButton({ type: 'playlist', id: pl.id, name: pl.name }),
+        folderButton(pl),
         el('button', { class: 'link-btn', onclick: () => {
           const name = prompt('Nombre de la playlist:', pl.name);
           if (name !== null && name.trim() && name.trim() !== pl.name) save({ name: name.trim() });
@@ -2058,7 +2070,8 @@ async function renderResumen(main, arg) {
   const wrap = el('div', { class: 'resumen' });
   const sec = (cls, ...kids) => { const s = el('section', { class: `rs ${cls}` }, el('div', { class: 'rs-in' }, ...kids)); wrap.append(s); return s; };
   const kicker = (t) => el('div', { class: 'rs-kicker' }, t);
-  const years = r.years.length > 1 ? el('div', { class: 'rs-years' }, ...r.years.map((y) => el('a', { href: `#/resumen/${y}`, class: y === r.year ? 'on' : '' }, String(y)))) : null;
+  const years = el('div', {}, r.years.length > 1 ? el('div', { class: 'rs-years' }, ...r.years.map((y) => el('a', { href: `#/resumen/${y}`, class: y === r.year ? 'on' : '' }, String(y)))) : null,
+    resumenTabs('anio'));
 
   // 1. Portada
   sec('rs-cover', el('img', { class: 'rs-logo', src: themeLogo(state.me && state.me.theme || 'volcan'), alt: '' }),
@@ -2194,10 +2207,8 @@ function renderProfile(main) {
   renderVideoPrefs(main);
   if (!state.publicMode && typeof renderVideoTvPrefs === 'function') renderVideoTvPrefs(main); // modo cine, diálogos, clips, Trakt
   main.append(el('h2', { class: 'row-title' }, 'Música'));
-  const level = el('input', { type: 'checkbox', checked: levelOn() });
-  level.addEventListener('change', () => { localStorage.setItem('levelVolume', level.checked ? '1' : '0'); applyVolume(); });
-  main.append(el('div', { class: 'form' }, el('label', { class: 'check' }, level, ' Igualar volumen: que todas las canciones suenen igual de fuerte al escucharlas seguidas'),
-    el('p', { class: 'card-sub' }, 'Baja un poco las canciones que vienen muy fuertes. Se guarda en este aparato.')));
+  main.append(el('div', { class: 'form' }, el('label', {}, 'Volumen parejo: ', levelSelect()),
+    el('p', { class: 'card-sub' }, 'Baja un poco las canciones que vienen muy fuertes, para que todas suenen parecido seguidas. «Por álbum» baja todo el disco por igual. Se guarda en este aparato.')));
   renderAlexaLink(main);
 }
 
@@ -2936,6 +2947,11 @@ function renderMetadataSettings(main, md) {
   const lang = el('select', {}, ...[['es-MX', 'Español (Latinoamérica)'], ['es-ES', 'Español (España)'], ['en-US', 'Inglés']]
     .map(([v, l]) => el('option', { value: v, selected: md.language === v }, l)));
   const music = el('input', { type: 'checkbox', checked: md.musicMetadata });
+  // Traducción de letras de canciones: DeepL (la misma clave de arriba) o un LibreTranslate propio.
+  const trans = el('select', {}, ...[['auto', 'Automático (DeepL si hay clave; si no, LibreTranslate)'], ['deepl', 'DeepL'], ['libre', 'LibreTranslate'], ['off', 'Apagado']]
+    .map(([v, l]) => el('option', { value: v, selected: (md.lyricsTranslatorSetting || 'auto') === v }, l)));
+  const libreUrl = el('input', { type: 'url', placeholder: 'Ej.: http://192.168.1.20:5000', value: md.libreUrl || '' });
+  const libreKey = el('input', { type: 'password', autocomplete: 'off', placeholder: md.libreKeyConfigured ? 'Clave guardada ✓ (opcional)' : 'Opcional: clave de LibreTranslate' });
   const msg = el('p', { class: 'card-sub' }, md.status.error ? `⚠ ${md.status.error}` : '');
   const form = el('form', { class: 'form' },
     el('p', { class: 'card-sub' },
@@ -2955,6 +2971,10 @@ function renderMetadataSettings(main, md) {
       const r = await fetch('/api/metadata/deepl-test', { method: 'POST' });
       msg.textContent = deeplMsg(r.ok ? await r.json() : { ok: false, error: 'No se pudo probar' });
     } }, 'Probar DeepL')),
+    el('label', {}, 'Traducir letras de canciones con'), trans,
+    el('p', { class: 'card-sub' }, `Ahora: ${md.lyricsTranslator === 'deepl' ? 'DeepL' : md.lyricsTranslator === 'libre' ? 'LibreTranslate' : 'apagado'}. Cada letra se traduce una sola vez y queda guardada en el server. `,
+      'LibreTranslate es gratis y se puede instalar en la misma compu (', el('a', { href: 'https://github.com/LibreTranslate/LibreTranslate', target: '_blank', rel: 'noopener' }, 'cómo instalarlo'), ').'),
+    el('label', {}, 'Dirección de LibreTranslate (opcional)'), libreUrl, libreKey,
     el('label', {}, 'Idioma de los datos'), lang,
     el('label', { class: 'check' }, music, ' Bajar portadas de álbumes de MusicBrainz (no necesita clave)'),
     msg,
@@ -2963,12 +2983,13 @@ function renderMetadataSettings(main, md) {
       el('button', { type: 'button', onclick: () => refreshMetadata(null, true) }, 'Volver a descargar todo')));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const body = { language: lang.value, musicMetadata: music.checked };
+    const body = { language: lang.value, musicMetadata: music.checked, lyricsTranslator: trans.value, libreUrl: libreUrl.value.trim() };
+    if (libreKey.value.trim()) body.libreKey = libreKey.value.trim();
     if (key.value.trim()) body.tmdbKey = key.value.trim();
     if (deepl.value.trim()) body.deeplKey = deepl.value.trim();
     const r = await fetch('/api/metadata', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const saved = r.ok ? await r.json() : {};
-    key.value = ''; deepl.value = '';
+    key.value = ''; deepl.value = ''; libreKey.value = '';
     msg.textContent = saved.deeplTest ? deeplMsg(saved.deeplTest) : (r.ok ? '✓ Guardado. Descargando datos…' : '⚠ No se pudo guardar');
     if (saved.deeplConfigured) deepl.placeholder = 'Clave guardada ✓ (escribe otra para cambiarla)';
     refreshMetadata(null, false);
@@ -3436,13 +3457,29 @@ function needsStereo(it) {
   return !type || !audio.canPlayType(type);
 }
 
-// Igualar volumen: el servidor mide cada canción y dice cuánto bajarla (gainDb) para que todas suenen parecido.
-// Cada quien lo apaga en su perfil (se guarda en este aparato).
-function levelOn() { return localStorage.getItem('levelVolume') !== '0'; }
+// Volumen parejo (EBU R128, como ReplayGain): el servidor mide cada canción y dice cuánto bajarla (gainDb), y
+// también cuánto bajar todo su álbum junto (albumGainDb). Se elige en Sonido: apagado, por canción o por álbum
+// (por álbum respeta que una canción suave del disco siga siendo suave). Se guarda en este aparato.
+function levelMode() {
+  const m = localStorage.getItem('levelMode');
+  if (['apagado', 'cancion', 'album'].includes(m)) return m;
+  return localStorage.getItem('levelVolume') === '0' ? 'apagado' : 'cancion'; // lo que se guardaba antes
+}
+function setLevelMode(m) { localStorage.setItem('levelMode', m); applyVolume(); }
+function levelOn() { return levelMode() !== 'apagado'; }
+function levelGainDb(it) {
+  if (!it || it.kind !== 'audio' || !levelOn()) return 0;
+  return (levelMode() === 'album' && it.albumGainDb != null ? it.albumGainDb : it.gainDb) || 0;
+}
+function levelSelect() {
+  return el('select', { 'aria-label': 'Volumen parejo', onchange: (e) => setLevelMode(e.target.value) },
+    ...[['apagado', 'Apagado'], ['cancion', 'Por canción'], ['album', 'Por álbum']].map(([v, l]) => el('option', { value: v, selected: levelMode() === v }, l)));
+}
 function applyVolume() {
   const base = Number(localStorage.getItem('volume') || 1);
   const it = state.current;
-  const g = levelOn() && it && it.kind === 'audio' && it.gainDb ? Math.pow(10, it.gainDb / 20) : 1;
+  const g = Math.pow(10, levelGainDb(it) / 20);
+  audio._lv = g; // para que en el crossfade la que se apaga siga con su propio nivel
   setElVolume(audio, Math.max(0, Math.min(1, base * g)) * (audio._fade == null ? 1 : audio._fade));
 }
 
@@ -3805,7 +3842,7 @@ function startCrossfade(secs) {
     old._fade = Math.cos(x * Math.PI / 2);
     const base = Number(localStorage.getItem('volume') || 1);
     if (audio === next) applyVolume();
-    setElVolume(old, Math.max(0, Math.min(1, base)) * old._fade);
+    setElVolume(old, Math.max(0, Math.min(1, base * (old._lv || 1))) * old._fade);
     if (x >= 1) { clearInterval(fadeTimer); fadeTimer = null; if (fadingFrom === old) { fadingFrom = null; old.pause(); old.removeAttribute('src'); old.load(); } old._fade = 1; }
   }, 50);
 }
@@ -3905,7 +3942,10 @@ let sleepTimer = null; // { until } o { endOfSong: true }
 let sleepTick = null;
 function setSleep(minutes) {
   clearInterval(sleepTick);
-  sleepTimer = minutes === 'song' ? { endOfSong: true } : minutes ? { until: Date.now() + minutes * 60000 } : null;
+  // 'chapter': audiolibro de un solo archivo con capítulos adentro: se detiene donde empieza el siguiente.
+  const ch = minutes === 'chapter' ? chapterEnd() : null;
+  sleepTimer = ch ? { until: Date.now() + Math.max(0, ((ch - audio.currentTime) / (audio.playbackRate || 1)) * 1000 - 10000), chapter: true } // 10 s antes: lo que dura en apagarse
+    : minutes === 'song' || minutes === 'chapter' ? { endOfSong: true } : minutes ? { until: Date.now() + minutes * 60000 } : null;
   if (sleepTimer && sleepTimer.until) sleepTick = setInterval(() => { if (Date.now() >= sleepTimer.until) finishSleep(); else syncSleepButton(); }, 1000);
   if (sleepTimer) dropPreload();
   syncSleepButton();
@@ -3929,7 +3969,8 @@ function syncSleepButton() {
   const b = $('#m-sleep');
   if (!b) return;
   b.classList.toggle('on', !!sleepTimer);
-  b.title = !sleepTimer ? 'Temporizador para dormir' : sleepTimer.endOfSong ? 'Se detiene al terminar la canción'
+  const what = state.current && state.current.kind === 'listen' ? 'el capítulo' : 'la canción';
+  b.title = !sleepTimer ? 'Temporizador para dormir' : sleepTimer.endOfSong || sleepTimer.chapter ? `Se detiene al terminar ${what}`
     : `Se detiene en ${fmtTime((sleepTimer.until - Date.now()) / 1000)}`;
 }
 function openSleepDialog() {
@@ -3937,9 +3978,10 @@ function openSleepDialog() {
   const close = () => { dlg.close(); dlg.remove(); };
   const opt = (label, v) => el('button', { class: 'secondary', onclick: () => { setSleep(v); close(); } }, label);
   dlg.append(el('h3', {}, 'Temporizador para dormir'),
-    el('p', { class: 'card-sub' }, sleepTimer ? (sleepTimer.endOfSong ? 'Se detiene al terminar la canción.' : `La música se detiene en ${fmtTime((sleepTimer.until - Date.now()) / 1000)}.`) : 'La música baja poco a poco y se detiene sola.'),
+    el('p', { class: 'card-sub' }, sleepTimer ? (sleepTimer.endOfSong ? `Se detiene al terminar ${state.current && state.current.kind === 'listen' ? 'el capítulo' : 'la canción'}.` : `La música se detiene en ${fmtTime((sleepTimer.until - Date.now()) / 1000)}.`) : 'La música baja poco a poco y se detiene sola.'),
     el('div', { class: 'sleep-options' }, opt('5 minutos', 5), opt('15 minutos', 15), opt('30 minutos', 30), opt('45 minutos', 45), opt('1 hora', 60),
-      opt('Al terminar la canción', 'song'), sleepTimer ? opt('Apagar el temporizador', 0) : null),
+      opt(state.current && state.current.kind === 'listen' ? 'Al terminar el capítulo' : 'Al terminar la canción', state.current && state.current.kind === 'listen' && chapterEnd() ? 'chapter' : 'song'),
+      sleepTimer ? opt('Apagar el temporizador', 0) : null),
     el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Cerrar')));
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   document.body.append(dlg);
@@ -3975,6 +4017,8 @@ function openSoundDialog() {
     el('p', { class: 'card-sub' }, 'Funde el final de una canción con el principio de la siguiente. En 0, las canciones van seguidas, sin pausa.'),
     el('label', { class: 'sound-row' }, ap, el('strong', {}, 'Autoplay')),
     el('p', { class: 'card-sub' }, 'Al terminar un álbum o una playlist, sigue sonando música parecida.'),
+    el('label', { class: 'sound-row' }, el('strong', {}, 'Volumen parejo'), levelSelect()),
+    el('p', { class: 'card-sub' }, 'Que todas las canciones suenen igual de fuerte (EBU R128). «Por álbum» baja todo el disco por igual y respeta las canciones suaves.'),
     el('div', { class: 'sound-row' }, el('strong', {}, 'Ecualizador'), preset), sliders,
     el('p', { class: 'card-sub' }, 'El ecualizador se guarda en este aparato. Con el ecualizador, el Dolby Atmos suena en estéreo.'),
     el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: close }, 'Listo')));
@@ -4016,6 +4060,8 @@ function closePlayer() {
 
 onAudio('ended', () => {
   if (state.current && state.current.kind === 'listen') saveListen(true);
+  // Temporizador «al terminar el capítulo» en un libro de un archivo por capítulo: no sigue con el próximo.
+  if (state.current && state.current.kind === 'listen' && sleepTimer && sleepTimer.endOfSong) { finishSleep(); return; }
   // Radio: si la emisora corta la señal, se vuelve a sintonizar.
   if (state.current && state.current.kind === 'radio') return radioRetry();
   if (repeat === 'one') { audio.currentTime = 0; audio.play(); } else step(1);
@@ -4347,6 +4393,7 @@ async function renderPodcasts(body) {
     el('div', { class: 'music-actions' }, q, el('button', { class: 'primary', onclick: search }, 'Buscar')), msg, found);
   const r = await fetch('/api/me/podcasts').then((x) => x.json()).catch(() => ({ podcasts: [] }));
   const mine = r.podcasts || [];
+  renderListenGoal(body);
   if (!mine.length) { body.append(el('p', { class: 'card-sub' }, 'Todavía no sigue ningún podcast. Búsquelo arriba y tóquelo para suscribirse.')); return; }
   // Lo nuevo sin escuchar de todos los que sigue.
   const fresh = mine.flatMap((f) => f.episodes.slice(0, 5).map((e) => ({ f, e }))).filter(({ f, e }) => !(listenState.progress[`e:${f.id}:${e.id}`] || {}).done)
@@ -4385,17 +4432,22 @@ async function renderPodcast(body, id) {
   body.append(el('div', { class: 'album-hero' }, el('div', { class: 'album-hero-art' }, el('img', { src: f.image || '/icon-192.png', alt: '' })),
     el('div', { class: 'album-hero-info' }, el('h2', {}, f.title), el('div', { class: 'card-sub' }, f.author || ''),
       f.description ? el('p', { class: 'card-sub' }, f.description) : null, speedPicker(),
-      el('div', { class: 'playlist-tools' }, el('button', { class: 'link-btn danger', onclick: async () => {
+      el('div', { class: 'playlist-tools' }, podcastAutoButton(f.id), el('button', { class: 'link-btn danger', onclick: async () => {
         await fetch(`/api/me/podcasts/${f.id}`, { method: 'DELETE' }).catch(() => {});
         location.hash = '#/musica/podcasts';
       } }, 'Dejar de seguir')))));
   body.append(episodeList(f.episodes.map((e) => ({ f, e }))));
+  renderBookmarkList(body, null, (bm) => {
+    const e = f.episodes.find((x) => `e:${f.id}:${x.id}` === bm.key);
+    if (e) { const it = { ...episodeItem(f, e), start: bm.t }; playItem(it, [it]); }
+  }, (bm) => bm.key.startsWith(`e:${f.id}:`));
 }
 
 async function renderBooks(body) {
   await loadListen();
   const r = await fetch('/api/audiolibros').then((x) => x.json()).catch(() => ({ books: [] }));
   body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Audiolibros')));
+  renderListenGoal(body);
   if (!r.books.length) {
     body.append(el('p', { class: 'card-sub' }, state.me && state.me.admin ? 'Todavía no hay audiolibros. En ⚙ Bibliotecas cree una biblioteca de tipo «Audiolibros» con la carpeta donde los tiene (una carpeta por libro).'
       : 'Todavía no hay audiolibros en TicoVibes.'));
@@ -4417,7 +4469,7 @@ async function renderBooks(body) {
 function bookQueue(b, from = 0, start = 0) {
   const art = b.cover ? `/api/audiolibros/${b.id}/portada` : null;
   return b.tracks.slice(from).map((t, i) => ({ id: `bk:${b.id}:${t.n}`, kind: 'listen', key: `b:${b.id}`, track: t.n, title: t.title, sub: [b.title, b.author].filter(Boolean).join(' · '),
-    art, stream: `/audiolibro/${b.id}/${t.n}`, dur: t.duration, start: i === 0 ? start : 0 }));
+    art, stream: `/audiolibro/${b.id}/${t.n}`, dur: t.duration, start: i === 0 ? start : 0, chapters: t.chapters || null }));
 }
 async function renderBook(body, id) {
   await loadListen();
@@ -4430,6 +4482,8 @@ async function renderBook(body, id) {
     el('div', { class: 'album-hero-info' }, el('h2', {}, b.title), el('div', { class: 'card-sub' }, [b.author, b.duration ? fmtDuration(b.duration) : '', `${b.tracks.length} capítulos`].filter(Boolean).join(' · ')),
       el('div', { class: 'music-actions' }, el('button', { class: 'primary', onclick: () => { const q = bookQueue(b, resume, p && !p.done ? p.pos : 0); playItem(q[0], q); } },
         p && !p.done && (p.pos > 5 || resume > 0) ? `▶ Seguir (capítulo ${resume + 1})` : '▶ Escuchar')), speedPicker())));
+  renderListenGoal(body);
+  renderBookmarkList(body, `b:${b.id}`, (bm) => { const q = bookQueue(b, Math.min(bm.track || 0, b.tracks.length - 1), bm.t); playItem(q[0], q); });
   const list = el('div', { class: 'song-table' });
   b.tracks.forEach((t, i) => list.append(activate(el('div', { class: 'playlist-pick-row' },
     el('span', {}, el('strong', {}, `${i + 1}. ${t.title}`), el('span', { class: 'card-sub' }, t.duration ? ` · ${fmtDuration(t.duration)}` : '', p && !p.done && resume === i ? ' · aquí va' : ''))),

@@ -34,6 +34,8 @@ struct MusicHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ConnectionBanner().padding(.bottom, 8)
+                    // «Seguir donde ibas en …» y lo fijado arriba (playlists, álbumes, artistas).
+                    if !lib.music.isEmpty { MusicaHomeTop() }
                     if lib.music.isEmpty {
                         Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
                             .foregroundStyle(pal.muted).padding()
@@ -57,6 +59,11 @@ struct MusicHomeView: View {
 
                         listenLink(pal, "Podcasts", "mic") { PodcastsView() }
                         listenLink(pal, "Audiolibros", "book.closed") { AudiobooksView() }
+                        listenLink(pal, "Filas anteriores", "clock.arrow.circlepath") { QueuesView() }
+                        listenLink(pal, "Fiesta y karaoke", "music.mic.circle") { FiestaView() }
+                        listenLink(pal, "Mi semana", "calendar") { PeriodView(kind: "semana") }
+                        listenLink(pal, "Mi mes", "calendar.badge.clock") { PeriodView(kind: "mes") }
+                        listenLink(pal, "Un día como hoy", "gift") { OnThisDayView() }
                         requestsLink(pal, lib)
 
                         // Debajo de la lista va todo lo que era Explorar (pedido de Hernan, 2026-12-12).
@@ -173,6 +180,10 @@ struct AlbumsView: View {
                 else {
                     VStack(alignment: .leading) {
                         if mine { SectionButtons(items: albums.flatMap(\.tracks)).padding(.horizontal) }
+                        // Cada álbum completo y en su orden, con los álbumes en desorden.
+                        Button { Task { await playAlbumShuffle(mine: mine) } } label: { Label("Álbumes completos al azar", systemImage: "square.stack") }
+                            .buttonStyle(TicoButtonStyle(palette: AppModel.shared.palette, filled: false))
+                            .padding(.horizontal)
                         AlbumGrid(albums: albums)
                     }
                     .padding(.vertical)
@@ -233,6 +244,7 @@ struct ArtistView: View {
                         .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                 }
                 .padding(.horizontal)
+                PinButton(pin: MusicPin(type: "artista", id: name, name: name)).padding(.horizontal)
                 AlbumGrid(albums: albums, onTap: { openAlbum = $0 })
             }
             .padding(.top)
@@ -345,6 +357,7 @@ struct AlbumView: View {
                           systemImage: inMine ? "checkmark" : "plus")
                 }
                 .buttonStyle(TicoButtonStyle(palette: pal, filled: !inMine))
+                PinButton(pin: MusicPin(type: "album", id: album.cover.webAlbumKey, name: album.title))
                 Button { app.playlistPick = PlaylistPick(songs: ids) } label: {
                     Label("Agregar a una playlist", systemImage: "text.badge.plus")
                 }
@@ -440,6 +453,8 @@ struct NowPlayingView: View {
                         SleepTimerMenu()
                         if !player.isRadio && !player.isListen { JamButton() }
                         Spacer()
+                        // Calificar, posponer o excluir la canción; en libros y podcasts, un marcador con nota.
+                        if !player.isRadio { NowPlayingMoreMenu() }
                         if !player.isRadio && !player.isListen {
                             Button { showSound = true } label: {
                                 Image(systemName: "slider.vertical.3").font(.title3).foregroundStyle(pal.fg.opacity(0.7))
@@ -468,6 +483,7 @@ struct NowPlayingView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         NowPlayingLibraryButtons(song: song)
                     }
+                    LyricsExtrasBar(songId: song.id)
                     LyricsView(songId: song.id)
                         .frame(maxHeight: .infinity)
                         .transition(.opacity)

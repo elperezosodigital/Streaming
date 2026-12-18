@@ -33,6 +33,13 @@ object SoundPrefs {
     fun autoplay(ctx: Context): Boolean = sp(ctx).getBoolean("autoplay", true)
     fun setAutoplay(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("autoplay", on).apply()
 
+    /** Volumen parejo (EBU R128): "apagado", "cancion" (cada una por su lado) o "album" (todo el disco igual). */
+    fun levelMode(ctx: Context): String = sp(ctx).getString("levelMode", "cancion").takeIf { it == "apagado" || it == "album" } ?: "cancion"
+    fun setLevelMode(ctx: Context, m: String) {
+        sp(ctx).edit().putString("levelMode", m).apply()
+        Loudness.apply(ctx)
+    }
+
     /** Ganancias del ecualizador (dB, -12 a 12) en las 10 bandas de [Eq.BANDS]. */
     fun eq(ctx: Context): List<Int> {
         val g = sp(ctx).getString("eq", "").orEmpty().split(',').mapNotNull { it.trim().toIntOrNull() }
@@ -112,6 +119,29 @@ object Eq {
     }
 }
 
+/**
+ * Volumen parejo (como «Normalizar volumen» de Spotify): el servidor midió cada canción (src/audio.js) y aquí
+ * solo se baja el volumen de las más fuertes, nunca se sube. Igual que el iPhone y la web.
+ */
+object Loudness {
+    /** Cuánto bajar la canción [mediaId] (1 = tal cual). */
+    fun factor(ctx: Context, mediaId: String?): Float {
+        if (mediaId == null) return 1f
+        val mode = SoundPrefs.levelMode(ctx)
+        if (mode == "apagado") return 1f
+        val item = RemoteControl.library?.byId(mediaId) ?: return 1f
+        if (!item.isAudio) return 1f
+        val db = (if (mode == "album") item.albumGainDb ?: item.gainDb else item.gainDb) ?: return 1f
+        return Math.pow(10.0, db / 20).toFloat().coerceIn(0.05f, 1f)
+    }
+
+    /** Cambió el modo en Sonido: la que suena lo toma ya (si no se está fundiendo con otra). */
+    fun apply(ctx: Context) {
+        val p = MusicService.instance ?: return
+        if (!Crossfade.fading) p.volume = factor(ctx, p.currentMediaItem?.mediaId)
+    }
+}
+
 /** Temporizador para dormir: baja la música poco a poco y la pausa (o la detiene al terminar la canción). */
 object SleepTimer {
     private val main = Handler(Looper.getMainLooper())
@@ -127,6 +157,14 @@ object SleepTimer {
         if (minutes <= 0) return
         endsAt = System.currentTimeMillis() + minutes * 60_000L
         main.postDelayed(fire, minutes * 60_000L)
+    }
+
+    /** Detener en [ms] milisegundos (al terminar el capítulo de un audiolibro). */
+    fun setMillis(ms: Long) {
+        cancel()
+        if (ms <= 0) { fadeOut(); return }
+        endsAt = System.currentTimeMillis() + ms
+        main.postDelayed(fire, ms)
     }
 
     fun atEndOfSong() {
@@ -153,12 +191,13 @@ object SleepTimer {
     private fun fadeOut() {
         endsAt = null
         val p = MusicService.instance ?: return
+        val base = p.volume.takeIf { it > 0f } ?: 1f // con volumen parejo, la canción ya va más baja
         var step = 0
         val tick = object : Runnable {
             override fun run() {
                 step++
-                p.volume = (1f - step / 20f).coerceAtLeast(0f)
-                if (step < 20 && p.isPlaying) main.postDelayed(this, 500) else { p.pause(); p.volume = 1f }
+                p.volume = (base * (1f - step / 20f)).coerceAtLeast(0f)
+                if (step < 20 && p.isPlaying) main.postDelayed(this, 500) else { p.pause(); p.volume = base }
             }
         }
         main.post(tick)
@@ -175,7 +214,8 @@ object Crossfade {
     private val main = Handler(Looper.getMainLooper())
     private var tail: ExoPlayer? = null
     private var tailFor: String? = null
-    private var fading = false
+    var fading = false
+        private set
     private var app: Context? = null
     private var p: ExoPlayer? = null
 
@@ -221,20 +261,22 @@ object Crossfade {
 
     private fun start(p: ExoPlayer, t: ExoPlayer, leftMs: Long) {
         fading = true
-        val base = p.volume.takeIf { it > 0f } ?: 1f
+        // Cada una con su volumen parejo: la que se apaga sigue con el suyo y la que entra sube hasta el de ella.
+        val oldBase = p.volume.takeIf { it > 0f } ?: 1f
         // El final ya está cargado desde donde empieza el crossfade (se repiten como mucho 0,1 s).
-        t.volume = base
+        t.volume = oldBase
         t.play()
         p.volume = 0f
         p.seekToNextMediaItem()
         p.play()
+        val base = app?.let { Loudness.factor(it, p.currentMediaItem?.mediaId) } ?: 1f
         val t0 = System.currentTimeMillis()
         val total = leftMs.coerceAtLeast(500)
         val ramp = object : Runnable {
             override fun run() {
                 val x = ((System.currentTimeMillis() - t0).toFloat() / total).coerceIn(0f, 1f)
                 p.volume = base * sin(x * PI / 2).toFloat()
-                t.volume = base * cos(x * PI / 2).toFloat()
+                t.volume = oldBase * cos(x * PI / 2).toFloat()
                 if (x < 1f && fading) main.postDelayed(this, 50) else finish(base)
             }
         }
@@ -255,7 +297,7 @@ object Crossfade {
 
     /** Pausa, otra canción o fila nueva a mitad del crossfade: se corta y queda solo la principal. */
     fun cancel() {
-        if (fading) { fading = false; p?.volume = 1f }
+        if (fading) { fading = false; p?.let { pl -> pl.volume = app?.let { Loudness.factor(it, pl.currentMediaItem?.mediaId) } ?: 1f } }
         dropTail()
     }
 }
@@ -330,5 +372,7 @@ class SoundListener(private val app: Context, private val p: ExoPlayer) : Player
     override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
         // Se eligió otra canción a mano (no la siguiente del crossfade): se corta el que se apagaba.
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) Crossfade.cancel()
+        // Volumen parejo: cada canción con lo suyo (en el crossfade lo pone la rampa).
+        if (!Crossfade.fading) p.volume = Loudness.factor(app, mediaItem?.mediaId)
     }
 }

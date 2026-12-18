@@ -28,6 +28,7 @@ fun SoundSettings() {
     var crossfade by remember { mutableIntStateOf(SoundPrefs.crossfade(ctx)) }
     var autoplay by remember { mutableStateOf(SoundPrefs.autoplay(ctx)) }
     var gains by remember { mutableStateOf(SoundPrefs.eq(ctx)) }
+    var level by remember { mutableStateOf(SoundPrefs.levelMode(ctx)) }
     val sliderColors = SliderDefaults.colors(thumbColor = CR.Rojo, activeTrackColor = CR.Rojo, inactiveTrackColor = CR.Texto2.copy(alpha = 0.35f))
     fun setGains(g: List<Int>) { gains = g; SoundPrefs.setEq(ctx, g) }
 
@@ -48,6 +49,22 @@ fun SoundSettings() {
             Switch(autoplay, { autoplay = it; SoundPrefs.setAutoplay(ctx, it) },
                 colors = SwitchDefaults.colors(checkedThumbColor = CR.Blanco, checkedTrackColor = CR.Rojo))
         }
+        Spacer(Modifier.height(14.dp))
+        Text("Volumen parejo", fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Row {
+            listOf("apagado" to "Apagado", "cancion" to "Por canción", "album" to "Por álbum").forEach { (k, label) ->
+                val on = k == level
+                Text(label, color = if (on) CR.OnAcento else CR.Blanco, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.padding(end = 8.dp)
+                        .tvFocusable(RoundedCornerShape(6.dp)) { level = k; SoundPrefs.setLevelMode(ctx, k) }
+                        .background(if (on) CR.Rojo else CR.AzulPanel, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("Hace que todas suenen igual de fuerte (EBU R128). «Por álbum» baja todo el disco por igual y respeta las canciones suaves.",
+            style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
         Spacer(Modifier.height(14.dp))
         Text("Ecualizador", fontWeight = FontWeight.Bold)
         val current = Eq.PRESETS.firstOrNull { it.second == gains }?.first ?: "Personalizado"
@@ -96,6 +113,8 @@ fun SoundDialog(onDismiss: () -> Unit) {
 fun SleepTimerButton(radio: Boolean) {
     var open by remember { mutableStateOf(false) }
     val on = SleepTimer.endsAt != null || SleepTimer.endOfSong
+    // En libros y podcasts se para al terminar el capítulo (o el episodio).
+    val listen = cr.ticovibes.app.Listen.isListen(cr.ticovibes.app.MusicService.instance?.currentMediaItem)
     // Cuenta regresiva en el menú.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(open) { while (open) { now = System.currentTimeMillis(); delay(1000) } }
@@ -105,7 +124,7 @@ fun SleepTimerButton(radio: Boolean) {
         }
         DropdownMenu(open, { open = false }) {
             if (on) {
-                Text(SleepTimer.endsAt?.let { "Se detiene en ${formatTime((it - now).coerceAtLeast(0))}" } ?: "Se detiene al terminar la canción",
+                Text(SleepTimer.endsAt?.let { "Se detiene en ${formatTime((it - now).coerceAtLeast(0))}" } ?: if (listen) "Se detiene al terminar el capítulo" else "Se detiene al terminar la canción",
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = CR.Texto2)
                 DropdownMenuItem({ Text("Apagar el temporizador") }, { SleepTimer.cancel(); open = false })
                 HorizontalDivider()
@@ -113,7 +132,8 @@ fun SleepTimerButton(radio: Boolean) {
             listOf(5, 15, 30, 45, 60).forEach { m ->
                 DropdownMenuItem({ Text(if (m == 60) "1 hora" else "$m minutos") }, { SleepTimer.set(m); open = false })
             }
-            if (!radio) DropdownMenuItem({ Text("Al terminar la canción") }, { SleepTimer.atEndOfSong(); open = false })
+            if (listen) DropdownMenuItem({ Text("Al terminar el capítulo") }, { cr.ticovibes.app.Listen.sleepAtChapterEnd(); open = false })
+            else if (!radio) DropdownMenuItem({ Text("Al terminar la canción") }, { SleepTimer.atEndOfSong(); open = false })
         }
     }
 }
