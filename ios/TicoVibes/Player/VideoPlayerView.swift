@@ -53,6 +53,19 @@ final class VideoModel {
     @ObservationIgnored weak var pip: AVPictureInPictureController?
     var prefs: VideoPrefs { AppModel.shared.videoPrefs }
 
+    // MARK: Video y TV en vivo
+    /// Realce de diálogos y volumen parejo: el server rearma el audio (HLS con ?voz=1).
+    private(set) var voz = false
+    /// Canal propio 24/7 que se está viendo: al terminar sigue con lo que toca.
+    @ObservationIgnored private var canal: String?
+    /// Modo cine: título del tráiler que pasa antes de la película (nil = ya no hay tráilers).
+    private(set) var cinemaTitle: String?
+    @ObservationIgnored private var trailers: [Api.CinemaTrailer] = []
+    @ObservationIgnored private var cinemaResume: Double = 0
+    /// Escena que se está marcando (segundo de inicio) y la que falta guardar (inicio, fin).
+    private(set) var sceneStart: Double?
+    var pendingScene: (Double, Double)?
+
     var nextEpisode: MediaItem? {
         guard let sid = item.showId, let show = AppModel.shared.library.show(sid),
               let i = show.episodes.firstIndex(of: item), i + 1 < show.episodes.count else { return nil }
@@ -63,6 +76,7 @@ final class VideoModel {
         self.item = item
         self.quality = quality
         duration = item.seconds
+        voz = AppModel.shared.videoPrefs.dialogBoost
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
                                                       queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
@@ -80,9 +94,27 @@ final class VideoModel {
         AudioPlayer.shared.pause()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        let resume = AppModel.shared.position(of: item.id)
+        let app = AppModel.shared
+        let resume = app.position(of: item.id)
+        canal = app.watchingCanal
+        let forced = app.watchingStart
+        app.watchingCanal = nil
+        app.watchingStart = nil
         prepareExtras()
-        load(at: resume > 15 ? resume : 0)
+        let at = forced ?? (resume > 15 ? resume : 0)
+        // Modo cine: antes de una película (desde el principio) pasan tráilers de otras películas de la biblioteca.
+        if canal == nil, forced == nil, prefs.cinema, !item.isEpisode, at < 60, LocalFiles.shared.file(for: item.id) == nil, !app.away {
+            cinemaResume = at
+            cinemaTitle = "Próximamente en TicoVibes"
+            let id = item.id
+            Task {
+                let list = await app.api.cinema(id)
+                guard !self.closed, self.item.id == id else { return }
+                if list.isEmpty { self.endCinema() } else { self.trailers = list; self.playTrailer(0) }
+            }
+        } else {
+            load(at: at)
+        }
         scheduleHide()
         watchServer()
         VerJuntos.shared.attach(self)
@@ -323,8 +355,9 @@ final class VideoModel {
         let liviana = AppModel.shared.library.livianaReady.contains(item.id)
         Task {
             let audio = self.audioPick
-            let (url, note) = await api.playbackURL(item, quality: quality, livianaReady: liviana, audio: audio)
-            guard self.item.id == item.id, self.quality == quality, self.audioPick == audio else { return }
+            let voz = self.voz
+            let (url, note) = await api.playbackURL(item, quality: quality, livianaReady: liviana, audio: audio, voz: voz)
+            guard self.item.id == item.id, self.quality == quality, self.audioPick == audio, self.voz == voz else { return }
             self.sourceNote = note
             self.play(url, at: seconds)
         }
@@ -355,6 +388,7 @@ final class VideoModel {
                 self.showControls = true
                 self.save(force: true)
                 DownloadManager.shared.episodeFinished(self.item)
+                if let c = self.canal { self.nextOnChannel(c); return }
                 // Series: al terminar pasa solo al siguiente (si la persona lo tiene así y no pidió ver los créditos).
                 if self.prefs.autoNext, self.nextEpisode != nil, !self.stillWatching {
                     self.autoNexts += 1
@@ -369,15 +403,16 @@ final class VideoModel {
     }
 
     private func tick(_ t: Double) {
-        guard t.isFinite, !updating else { return }
+        guard t.isFinite, !updating, cinemaTitle == nil else { return }
         position = t
+        if let s = sceneStart, t - s >= 60 { sceneStart = nil; pendingScene = (s, s + 60); player.pause() }
         subtitleText = cues.isEmpty ? nil : WebVTT.cue(at: t, in: cues)
         if abs(t - lastSaved) >= 10 { save() }
         checkMarkers(t)
     }
 
     func save(force: Bool = false) {
-        guard !updating, duration > 0, force || position > 15 else { return }
+        guard !updating, cinemaTitle == nil, duration > 0, force || position > 15 else { return }
         lastSaved = position
         AppModel.shared.saveProgress(item, seconds: finished ? duration : position, duration: duration)
     }
@@ -433,6 +468,73 @@ final class VideoModel {
                 sourceNote = (error as? ApiError)?.errorDescription ?? error.localizedDescription
             }
         }
+    }
+
+    // MARK: Realce de diálogos
+
+    func toggleVoz() {
+        touched()
+        voz.toggle()
+        var p = AppModel.shared.videoPrefs
+        p.dialogBoost = voz
+        AppModel.shared.saveVideoPrefs(p)
+        if updating || cinemaTitle != nil { return }
+        load(at: position)
+    }
+
+    // MARK: Modo cine
+
+    private func playTrailer(_ i: Int) {
+        guard i < trailers.count, !closed else { endCinema(); return }
+        let t = trailers[i]
+        cinemaTitle = "Tráiler \(i + 1) de \(trailers.count) · \(t.title)" + (t.year.map { " (\($0))" } ?? "")
+        let pi = AVPlayerItem(url: AppModel.shared.api.url(t.url))
+        itemObs = pi.observe(\.status, options: [.new]) { [weak self] it, _ in
+            let failed = it.status == .failed
+            Task { @MainActor in if failed { self?.playTrailer(i + 1) } }
+        }
+        if let endObs { NotificationCenter.default.removeObserver(endObs) }
+        endObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: pi, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.playTrailer(i + 1) }
+        }
+        player.replaceCurrentItem(with: pi)
+        player.play()
+    }
+
+    /// «Saltar tráilers» o se acabaron: empieza la película.
+    func endCinema() {
+        guard cinemaTitle != nil else { return }
+        cinemaTitle = nil
+        trailers = []
+        load(at: cinemaResume)
+    }
+
+    // MARK: Canales propios 24/7
+
+    /// Terminó el programa: el server dice qué toca ahora en el canal y desde qué segundo.
+    private func nextOnChannel(_ c: String) {
+        Task {
+            let app = AppModel.shared
+            guard let on = try? await app.api.ownChannelNow(c), let next = app.library.item(on.itemId), !self.closed else { return }
+            self.cancelNextUp()
+            self.item = next
+            self.duration = next.seconds
+            self.prepareExtras()
+            self.load(at: on.offset)
+        }
+    }
+
+    // MARK: Guardar una escena
+
+    func markScene() { touched(); sceneStart = position }
+    func cancelScene() { sceneStart = nil }
+    func finishScene() {
+        guard let s = sceneStart else { return }
+        sceneStart = nil
+        let end = min(position, s + 60)
+        guard end - s >= 2 else { return }
+        player.pause()
+        pendingScene = (s, end)
     }
 
     func playNextEpisode() {
@@ -636,11 +738,55 @@ struct VideoPlayerView: View {
             }
 
             if model.showControls { controls(pal).transition(.opacity) }
+
+            // Modo cine: qué tráiler pasa y «Saltar tráilers».
+            if let t = model.cinemaTitle {
+                VStack {
+                    HStack {
+                        Text(t).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+                        Spacer()
+                    }
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button { model.endCinema() } label: { Label("Saltar tráilers", systemImage: "forward.end.fill") }
+                            .buttonStyle(TicoButtonStyle(palette: pal)).frame(maxWidth: 220)
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 24).padding(.vertical, 60)
+            }
+
+            // Marcando una escena: cuánto lleva (máximo un minuto).
+            if let s = model.sceneStart {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Button { model.finishScene() } label: {
+                            Label("Escena \(formatTime(max(0, model.position - s))) de 1:00 · Terminar", systemImage: "record.circle")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(Color(red: 0.69, green: 0, blue: 0.13).opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .foregroundStyle(.white)
+                        Spacer()
+                    }
+                }
+                .padding(.leading, 20).padding(.bottom, model.showControls ? 110 : 30)
+            }
         }
         .statusBarHidden(!model.showControls)
         .persistentSystemOverlays(.hidden)
         .onAppear { model.start() }
         .onDisappear { model.close() }
+        .sheet(isPresented: Binding(get: { model.pendingScene != nil }, set: { if !$0 { model.pendingScene = nil } })) {
+            if let sc = model.pendingScene {
+                NavigationStack { SceneSaveSheet(itemId: model.item.id, start: sc.0, end: sc.1) { model.pendingScene = nil; model.player.play() } }
+                    .presentationDetents([.medium, .large])
+            }
+        }
         .sheet(isPresented: $verJuntos) {
             NavigationStack {
                 VerJuntosSheet(model: model)
@@ -762,6 +908,24 @@ struct VideoPlayerView: View {
                     ForEach(tracks, id: \.n) { t in
                         Button { model.selectAudio(t.n) } label: {
                             if model.audioPick == t.n { Label(t.label, systemImage: "checkmark") } else { Text(t.label) }
+                        }
+                    }
+                }
+            }
+            if LocalFiles.shared.file(for: model.item.id) == nil {
+                Section("Sonido") {
+                    Button { model.toggleVoz() } label: {
+                        if model.voz { Label("Realce de diálogos y volumen parejo", systemImage: "checkmark") } else { Text("Realce de diálogos y volumen parejo") }
+                    }
+                }
+                // Guardar una escena (máximo 60 s) y compartirla con los amigos: solo en casa o por Tailscale.
+                if !AppModel.shared.away {
+                    Section("Escena") {
+                        if model.sceneStart == nil {
+                            Button { model.markScene() } label: { Label("Guardar una escena (marcar el inicio)", systemImage: "record.circle") }
+                        } else {
+                            Button { model.finishScene() } label: { Label("Terminar la escena aquí", systemImage: "stop.circle") }
+                            Button(role: .destructive) { model.cancelScene() } label: { Label("Cancelar la escena", systemImage: "xmark") }
                         }
                     }
                 }

@@ -142,7 +142,7 @@ test('canales 24/7: el admin los arma, aparecen con lo que pasa ahora y se entra
   assert.equal(list.length, 1);
   assert.ok(list[0].now.title.startsWith('Robots'));
   const now = (await call('Ana', 'GET', `/api/canales/${c.id}/ahora`)).data;
-  assert.ok(now.offset >= 0 && now.offset < 20, `offset ${now.offset}`);
+  assert.ok(now.offset >= 0 && now.offset < Math.ceil(now.item.duration), `offset ${now.offset}`);
   assert.ok(['Robots', 'Robots Dos'].includes(now.item.title));
   assert.equal(now.item.file, undefined, 'sin rutas del disco');
   const again = (await call('Beto', 'GET', `/api/canales/${c.id}/ahora`)).data;

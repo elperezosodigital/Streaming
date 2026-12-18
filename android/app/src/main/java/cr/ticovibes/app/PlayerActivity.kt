@@ -19,6 +19,8 @@ import android.widget.ImageButton
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.activity.compose.setContent
 import cr.ticovibes.app.ui.NowPlaying
 import cr.ticovibes.app.ui.TicoTheme
@@ -68,6 +70,13 @@ class PlayerActivity : ComponentActivity() {
     /** Omitir intro, siguiente episodio, miniaturas, idiomas (VideoExtras.kt). */
     private var extras: VideoExtras? = null
     private var isTvDevice = false
+    /** Realce de diálogos y volumen parejo: el server rearma el audio (HLS con ?voz=1). */
+    private var voz = false
+    /** Canal propio 24/7 que se está viendo: al terminar el programa sigue con el que toca. */
+    private var canalId: String? = null
+    /** Escena que se está marcando: segundo de inicio (null = no se marca). */
+    private var sceneStart: Double? = null
+    private var sceneView: android.widget.TextView? = null
 
     /** Lo mínimo de cada archivo que el reproductor necesita. */
     data class QueueEntry(
@@ -181,9 +190,20 @@ class PlayerActivity : ComponentActivity() {
         }
         if (queue.isEmpty()) { finish(); return }
         if (queue.all { it.audio }) { startMusic(); return }
-        MusicService.pause() // un video pausa la música
         val start = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(queue.indices)
         val resume = intent.getBooleanExtra(EXTRA_RESUME, true)
+        canalId = intent.getStringExtra(EXTRA_CANAL)
+        voz = prefs.videoPrefs.dialogBoost
+        // Modo cine: antes de una película (desde el principio) pasan tráilers de otras películas de la biblioteca.
+        val first = queue[start]
+        if (!intent.getBooleanExtra(EXTRA_NO_CINE, false) && prefs.videoPrefs.cinema && !first.isEpisode && !first.audio && canalId == null &&
+            intent.getLongExtra(EXTRA_START_SECONDS, 0L) == 0L && (!resume || prefs.position(first.id) < 60_000) &&
+            Downloads.localFile(first.id) == null && !cr.ticovibes.app.data.Route.away) {
+            startActivity(CineActivity.intent(this, intent))
+            finish()
+            return
+        }
+        MusicService.pause() // un video pausa la música
         val api = prefs.api()
 
         val http = DefaultHttpDataSource.Factory()
@@ -304,6 +324,18 @@ class PlayerActivity : ComponentActivity() {
         root.addView(updatingView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
         ))
+        // Mientras se marca una escena: «● Escena 0:12 de 1:00» abajo a la izquierda.
+        sceneView = android.widget.TextView(this).apply {
+            textSize = 16f
+            setTextColor(android.graphics.Color.WHITE)
+            val pad = (10 * density).toInt()
+            setPadding(pad, pad / 2, pad, pad / 2)
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(0xCCB00020.toInt()); cornerRadius = 4 * density }
+            visibility = View.GONE
+        }
+        root.addView(sceneView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START,
+        ).apply { val m = (24 * density).toInt(); setMargins(m, m, m, (110 * density).toInt()) })
         setContentView(root)
         isTvDevice = isTv
         extras = VideoExtras(this, player, view!!, root, queue, prefs, isTv).also { it.attach() }
@@ -339,6 +371,8 @@ class PlayerActivity : ComponentActivity() {
                 if (state == Player.STATE_ENDED) {
                     savePosition()
                     player.currentMediaItem?.mediaId?.let { Downloads.episodeFinished(this@PlayerActivity, it) }
+                    val canal = canalId
+                    if (canal != null) { nextOnChannel(canal); return }
                     finish()
                 }
             }
@@ -584,7 +618,7 @@ class PlayerActivity : ComponentActivity() {
     private var fallbackStart = 0L
 
     private fun mediaItemFor(e: QueueEntry, direct: Boolean, startSeconds: Long = 0): MediaItem =
-        buildItem(this, prefs, e, direct, startSeconds, quality, if (e.audio) 0 else extras?.startAudio(e) ?: 0)
+        buildItem(this, prefs, e, direct, startSeconds, quality, if (e.audio) 0 else extras?.startAudio(e) ?: 0, voz = voz && !e.audio)
 
     /** ☰ Opciones: calidad, idioma del audio, imagen en imagen y Chromecast (Ver juntos tiene su propio botón 👥). */
     private fun showOptions() {
@@ -597,6 +631,15 @@ class PlayerActivity : ComponentActivity() {
             val cur = e.audioTracks.firstOrNull { it.n == (extras?.audioPick?.get(e.id) ?: 0) }?.label ?: e.audioTracks.first().label
             actions += "Audio: $cur" to { showAudioDialog(e) }
         }
+        if (!local) actions += (if (voz) "Realce de diálogos: encendido" else "Realce de diálogos y volumen parejo") to { toggleVoz() }
+        if (!local && !cr.ticovibes.app.data.Route.away) {
+            val s0 = sceneStart
+            if (s0 == null) actions += "Guardar una escena (marcar el inicio)" to { startScene() }
+            else {
+                actions += "Terminar la escena aquí" to { finishScene() }
+                actions += "Cancelar la escena" to { cancelScene() }
+            }
+        }
         if (canPip()) actions += "Imagen en imagen (ver en una ventanita)" to { enterPip() }
         Cast.init(this)
         if (Cast.available && !local) actions += "Ver en la tele (Chromecast)" to { showCastDialog() }
@@ -605,6 +648,115 @@ class PlayerActivity : ComponentActivity() {
             .setItems(actions.map { it.first }.toTypedArray()) { d, which -> d.dismiss(); actions[which].second() }
             .setNegativeButton("Cerrar", null)
             .show()
+    }
+
+    // ---------- Realce de diálogos ----------
+    /** Encender o apagar el realce: el server manda el audio con el canal de las voces más alto y el volumen parejo. */
+    private fun toggleVoz() {
+        voz = !voz
+        val p = prefs.videoPrefs.copy(dialogBoost = voz)
+        prefs.videoPrefs = p
+        val api = prefs.api()
+        lifecycleScopeLaunch { runCatching { api.saveVideoPrefs(p) } }
+        val idx = player.currentMediaItemIndex
+        val e = queue.getOrNull(idx) ?: return
+        val pos = if (e.id in fellBack) player.currentPosition + fallbackStart * 1000 else player.currentPosition
+        fellBack.remove(e.id)
+        queue.forEachIndexed { i, other -> if (i != idx && Downloads.localFile(other.id) == null && !other.audio) player.replaceMediaItem(i, mediaItemFor(other, direct = true)) }
+        player.replaceMediaItem(idx, mediaItemFor(e, direct = true))
+        player.seekTo(idx, pos)
+        player.prepare()
+        player.play()
+        Toast.makeText(this, if (voz) "Realce de diálogos encendido (tarda unos segundos)" else "Audio normal", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun lifecycleScopeLaunch(block: suspend () -> Unit) {
+        lifecycleScope.launch { block() }
+    }
+
+    // ---------- Canales propios 24/7 ----------
+    /** Terminó el programa: se pregunta al server qué toca ahora en el canal y se sigue desde ese minuto. */
+    private fun nextOnChannel(canal: String) {
+        val api = prefs.api()
+        io.execute {
+            val on = api.ownChannelNowBlocking(canal)
+            handler.post {
+                if (isFinishing || isDestroyed) return@post
+                val item = on?.let { RemoteControl.library?.byId(it.itemId) }
+                if (on == null || item == null) { finish(); return@post }
+                startActivity(PlayerActivity.intent(this, listOf(item), 0, false).putExtra(EXTRA_START_SECONDS, on.offset).putExtra(EXTRA_CANAL, canal))
+                finish()
+            }
+        }
+    }
+
+    // ---------- Guardar una escena ----------
+    private val sceneTicker = object : Runnable {
+        override fun run() {
+            val s0 = sceneStart ?: return
+            val now = player.currentPosition / 1000.0
+            val len = (now - s0).coerceAtLeast(0.0)
+            sceneView?.text = "●  Escena ${formatSec(len)} de 1:00  ·  ☰ para terminar"
+            if (len >= 60) { finishScene(); return }
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    private fun formatSec(s: Double): String { val t = s.toInt(); return "${t / 60}:${(t % 60).toString().padStart(2, '0')}" }
+
+    private fun startScene() {
+        sceneStart = player.currentPosition / 1000.0
+        sceneView?.visibility = View.VISIBLE
+        handler.post(sceneTicker)
+        Toast.makeText(this, "Inicio marcado. Abra ☰ Opciones para terminar (máximo 60 segundos).", Toast.LENGTH_LONG).show()
+    }
+
+    private fun cancelScene() {
+        sceneStart = null
+        handler.removeCallbacks(sceneTicker)
+        sceneView?.visibility = View.GONE
+    }
+
+    /** Terminar: nota opcional y con cuáles amigos compartirla. El server la corta con ffmpeg (sin convertir si se puede). */
+    private fun finishScene() {
+        val s0 = sceneStart ?: return
+        val e = queue.getOrNull(player.currentMediaItemIndex) ?: return cancelScene()
+        var end = player.currentPosition / 1000.0
+        if (e.id in fellBack) { cancelScene(); Toast.makeText(this, "En este modo no se pueden guardar escenas", Toast.LENGTH_LONG).show(); return }
+        end = end.coerceAtMost(s0 + 60)
+        cancelScene()
+        if (end - s0 < 2) { Toast.makeText(this, "La escena es demasiado corta", Toast.LENGTH_SHORT).show(); return }
+        player.pause()
+        val api = prefs.api()
+        lifecycleScopeLaunch {
+            val friends = runCatching { api.friends().friends }.getOrDefault(emptyList())
+            val density = resources.displayMetrics.density
+            val note = android.widget.EditText(this).apply { hint = "Una nota (opcional)"; setSingleLine(true) }
+            val box = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                val pad = (20 * density).toInt(); setPadding(pad, pad / 2, pad, 0)
+                addView(note)
+            }
+            val checks = friends.map { f -> android.widget.CheckBox(this).apply { text = f.name; isChecked = true; box.addView(this) } }
+            if (friends.isEmpty()) box.addView(android.widget.TextView(this).apply {
+                text = "Todavía no tiene amigos en TicoVibes: la escena queda solo para usted."; setPadding(0, (8 * density).toInt(), 0, 0)
+            })
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Guardar escena de ${formatSec(end - s0)}")
+                .setView(box)
+                .setPositiveButton("Guardar") { _, _ ->
+                    val to = friends.filterIndexed { i, _ -> checks[i].isChecked }.map { it.id }
+                    io.execute {
+                        val err = api.saveSceneBlocking(e.id, s0, end, note.text.toString(), to)
+                        handler.post {
+                            Toast.makeText(this, err ?: if (to.isEmpty()) "Escena guardada: se está cortando en el server" else "Escena guardada y compartida", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    player.play()
+                }
+                .setNegativeButton("Cancelar") { _, _ -> player.play() }
+                .show()
+        }
     }
 
     private fun showAudioDialog(e: QueueEntry) {
@@ -708,6 +860,8 @@ class PlayerActivity : ComponentActivity() {
         val pos = player.currentPosition
         if (pos < 5_000) return
         prefs.savePosition(id, pos, dur)
+        // Fire TV / Android TV: «Continuar viendo» en la pantalla principal del aparato.
+        if (isTvDevice && canalId == null) WatchNext.update(this, entry, pos, dur)
         // También en el servidor, para seguir viendo en otro dispositivo.
         val api = prefs.api()
         val now = System.currentTimeMillis()
@@ -741,15 +895,20 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val EXTRA_QUEUE = "queue"
-        private const val EXTRA_INDEX = "index"
+        internal const val EXTRA_QUEUE = "queue"
+        internal const val EXTRA_INDEX = "index"
         private const val EXTRA_RESUME = "resume"
         const val EXTRA_START_SECONDS = "startSeconds"
         private const val EXTRA_ATTACH = "attach"
         private const val EXTRA_ENDLESS = "endless"
+        /** Ya pasaron los tráilers del modo cine (o no se quieren). */
+        const val EXTRA_NO_CINE = "noCine"
+        /** Canal propio 24/7 que se está viendo. */
+        const val EXTRA_CANAL = "canal"
 
         /** Arma lo que el reproductor toca para una película, episodio o canción. */
-        private fun buildItem(ctx: Context, prefs: Prefs, e: QueueEntry, direct: Boolean, startSeconds: Long, quality: String, audio: Int = 0): MediaItem {
+        private fun buildItem(ctx: Context, prefs: Prefs, e: QueueEntry, direct: Boolean, startSeconds: Long, quality: String, audio: Int = 0,
+                              voz: Boolean = false): MediaItem {
             val api = prefs.api()
             val item = Item(e.id, if (e.audio) "audio" else "video", e.title, e.subtitle, "", "", 0, 0,
                 e.needsTranscode, null, null, null, null, null, null, null)
@@ -768,10 +927,13 @@ class PlayerActivity : ComponentActivity() {
             }
             // Música: si el aparato no puede con Atmos/TrueHD/AC-3, el servidor manda AAC estéreo.
             // Descargado: se reproduce del archivo, sin conexión.
-            val hls = local == null && !e.audio && direct && quality != "original"
+            // Realce de diálogos: el audio se rearma en el server, así que va por HLS (en «Original», a 1080p).
+            val q = if (voz && local == null && quality == "original") "1080" else quality
+            val hls = local == null && !e.audio && direct && q != "original"
+            val query = listOfNotNull(if (audio > 0) "a=$audio" else null, if (voz && hls) "voz=1" else null).joinToString("&")
             val url = if (local != null) Uri.fromFile(local).toString()
                 else if (e.audio && !AudioSupport.canPlay(ctx, e.audioCodec)) "${api.baseUrl}/stream/${e.id}?stereo=1"
-                else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$quality/index.m3u8" + if (audio > 0) "?a=$audio" else "")
+                else if (hls) api.withToken("${api.baseUrl}/hls/${e.id}/$q/index.m3u8" + if (query.isNotEmpty()) "?$query" else "")
                 else api.streamUrl(item, direct, startSeconds)
             return MediaItem.Builder()
                 .setMediaId(e.id)

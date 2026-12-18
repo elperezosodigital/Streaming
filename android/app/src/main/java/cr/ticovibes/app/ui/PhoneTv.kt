@@ -138,9 +138,13 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
             if (like.isEmpty()) null else seen to like
         }
         val cols = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp / 132).coerceIn(2, 8)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-            item { PhoneHero(hero, api, prefs, nav, hero.key in myList) { toggle(hero) } }
-            if (continuing.isNotEmpty()) item {
+        // Inicio: las filas en el orden que dejó el administrador (con las de temporada, canales 24/7 y escenas).
+        // Si el server es viejo y no las manda, queda como antes. Igual que el iPhone.
+        val serverRows = if (which == null) rememberHomeRows(api, refreshTick) else null
+        val own = if (which == null) rememberOwnChannels(api, refreshTick) else emptyList()
+        val scenes = if (which == null) rememberSharedScenes(api, refreshTick) else emptyList()
+        val continuingRow: LazyListScope.() -> Unit = {
+            if (continuing.isNotEmpty()) item(key = "continuar") {
                 SectionTitle("Continuar viendo")
                 LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
                     items(continuing, key = { "c" + it.id }) { item ->
@@ -149,6 +153,48 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                     }
                 }
             }
+        }
+        val recsRows: LazyListScope.() -> Unit = {
+            if (recs.isNotEmpty()) recs.forEach { (title, list) -> posterRow(title, list.take(20), api, nav) }
+            else because?.let { (seen, like) -> posterRow("Porque viste ${seen.name}", like, api, nav) }
+        }
+        val rows = serverRows
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+            item { PhoneHero(hero, api, prefs, nav, hero.key in myList) { toggle(hero) } }
+            if (which == null && rows != null) {
+                val used = mutableSetOf("Mi lista", "Nuevo en TicoVibes", "Continuar viendo")
+                rows.forEach { r ->
+                    when (r.kind) {
+                        "continuar" -> continuingRow()
+                        "titulos" -> if (used.add(r.title)) posterRow(r.title, r.ids.mapNotNull { byKey["m:$it"] ?: byKey["s:$it"] }, api, nav)
+                        "canales" -> if (own.isNotEmpty()) item(key = "own") { OwnChannelsRow(api, own, r.title) }
+                        "escenas" -> if (scenes.isNotEmpty()) item(key = "escenas") {
+                            SectionTitle(r.title)
+                            LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) { items(scenes, key = { "e" + it.id }) { SceneCard(it, api, 220.dp) } }
+                        }
+                        "recomendadas" -> { recs.forEach { used.add(it.first) }; recsRows() }
+                        "recientes" -> posterRow("Nuevo en TicoVibes", newest, api, nav, tags = true)
+                    }
+                }
+                posterRow("Mi lista", mine, api, nav)
+                phoneTop10(topIds.filter { it.isShow }, "Top 10 series entre tus amigos", api, nav)
+                phoneTop10(topIds.filter { !it.isShow }, "Top 10 películas entre tus amigos", api, nav)
+                val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }
+                if (watching.isNotEmpty()) item(key = "watching") {
+                    SectionTitle("Lo que están viendo los demás")
+                    LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        items(watching, key = { (n, t) -> "w$n${t.key}" }) { (n, t) ->
+                            MediaCard(t.name, "Lo está viendo $n", t.poster(api), api) { t.open(nav) }
+                        }
+                    }
+                }
+                genres.take(6).filter { it !in used }.forEach { gn ->
+                    val list = all.filter { gn in it.genres }
+                    if (list.size >= 2) posterRow(gn, list, api, nav)
+                }
+                return@LazyColumn
+            }
+            continuingRow()
             posterRow("Mi lista", mine, api, nav)
             if (which != false) phoneTop10(topIds.filter { it.isShow }, "Top 10 series entre tus amigos", api, nav)
             if (which != true) phoneTop10(topIds.filter { !it.isShow }, "Top 10 películas entre tus amigos", api, nav)

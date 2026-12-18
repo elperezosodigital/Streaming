@@ -16,7 +16,9 @@ struct LiveTvRows: View {
         let app = AppModel.shared
         let pal = app.palette
         VStack(alignment: .leading, spacing: 8) {
-            Text("TV en vivo").font(.title2.weight(.bold)).foregroundStyle(pal.fg).padding(.horizontal).padding(.top, 18)
+            if !channels.isEmpty {
+                Text("TV en vivo").font(.title2.weight(.bold)).foregroundStyle(pal.fg).padding(.horizontal).padding(.top, 18)
+            }
             ForEach([("Al aire siempre", channels.filter(\.always)), ("Cuando transmiten", channels.filter { !$0.always })], id: \.0) { title, group in
                 if !group.isEmpty {
                     Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(pal.muted).padding(.horizontal).padding(.top, 4)
@@ -31,7 +33,13 @@ struct LiveTvRows: View {
                                             .overlay(alignment: .topLeading) { if c.always { LiveBadge().padding(6) } }
                                             .overlay { if busy == c.id { ProgressView().tint(.white) } }
                                         Text(c.label).font(.subheadline).lineLimit(1).foregroundStyle(pal.fg)
-                                        Text(c.subtitle).font(.caption).lineLimit(1).foregroundStyle(pal.muted)
+                                        // Con guía (XMLTV): qué pasa ahora y qué sigue; sin guía, lo de siempre.
+                                        if let n = c.now {
+                                            Text("Ahora: \(n.title)").font(.caption).lineLimit(1).foregroundStyle(pal.fg)
+                                            if let x = c.next { Text("\(hourLabel(x.start)): \(x.title)").font(.caption).lineLimit(1).foregroundStyle(pal.muted) }
+                                        } else {
+                                            Text(c.subtitle).font(.caption).lineLimit(1).foregroundStyle(pal.muted)
+                                        }
                                     }
                                     .frame(width: 120)
                                 }
@@ -42,8 +50,12 @@ struct LiveTvRows: View {
                     }
                 }
             }
-            Text("Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.")
-                .font(.footnote).foregroundStyle(pal.muted).padding(.horizontal).padding(.top, 4)
+            if !channels.isEmpty {
+                Text("Señales oficiales y gratis de cada canal. Teletica y Repretel no transmiten su señal completa por internet: aquí salen cuando están en vivo en YouTube.")
+                    .font(.footnote).foregroundStyle(pal.muted).padding(.horizontal).padding(.top, 4)
+            }
+            // Canales TicoVibes 24/7, guía, ver varios, grabaciones y trivia (VideoTvViews.swift).
+            LiveExtras(channels: channels)
         }
         .fullScreenCover(item: $playing) { p in LivePlayerView(playback: p) }
         .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {

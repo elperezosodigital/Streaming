@@ -65,6 +65,9 @@ final class AppModel {
     var loading = false
     /// Video abierto en pantalla completa.
     var watching: MediaItem?
+    /// Canal propio 24/7: desde qué segundo empieza lo que se abre (y de qué canal es, para seguir con lo que toca).
+    var watchingStart: Double?
+    var watchingCanal: String?
     /// Pantalla grande de "Reproduciendo" (música).
     var showNowPlaying = false
     /// La página que se está viendo llegó al fondo: el mini reproductor se esconde para no tapar la última fila.

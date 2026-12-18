@@ -668,11 +668,15 @@ struct Api {
     /// (MP4 con el video intacto, HEVC/HDR, de /api/download); 4. la versión liviana 1080p ya preparada;
     /// 5. si nada de eso existe, HLS convertido al vuelo.
     /// audio: pista de audio elegida (otro idioma). Si no es la primera, siempre va por HLS con ?a=.
-    func playbackURL(_ item: MediaItem, quality: VideoQuality, livianaReady: Bool, audio: Int = 0) async -> (URL, String?) {
+    func playbackURL(_ item: MediaItem, quality: VideoQuality, livianaReady: Bool, audio: Int = 0, voz: Bool = false) async -> (URL, String?) {
         if let local = LocalFiles.shared.file(for: item.id) { return (local, nil) }
-        if audio > 0 {
+        // Otro idioma o realce de diálogos: el audio se rearma en el server, así que va por HLS (?a= y ?voz=1).
+        if audio > 0 || voz {
             let q = quality == .original ? "1080" : quality.rawValue
-            return (url("/hls/\(item.id)/\(q)/index.m3u8", [URLQueryItem(name: "a", value: String(audio))]), nil)
+            var query: [URLQueryItem] = []
+            if audio > 0 { query.append(URLQueryItem(name: "a", value: String(audio))) }
+            if voz { query.append(URLQueryItem(name: "voz", value: "1")) }
+            return (url("/hls/\(item.id)/\(q)/index.m3u8", query), voz ? "Realce de diálogos encendido." : nil)
         }
         if quality == .original && item.playsDirectly { return (url("/stream/\(item.id)"), nil) }
         if quality == .original, let s = try? await downloadStatus(item.id, quality: "original"), s.ready {
@@ -697,10 +701,104 @@ struct Api {
         return url("/hls/\(item.id)/\(q)/index.m3u8")
     }
 
+    // MARK: Video y TV en vivo: guía, canales 24/7, filas de Inicio, escenas, clips, modo cine, trivia, grabar y Trakt
+
+    struct GuideRow: Codable, Hashable { let id: String; var name: String? = nil; let programs: [TvProgram] }
+    struct Guide: Codable { let from: Double; let to: Double; let channels: [GuideRow]; var propios: [GuideRow]? = nil }
+    /// Grilla de la guía: canales con guía XMLTV y los canales propios 24/7.
+    func tvGuide(hours: Int = 6) async throws -> Guide { try await get("/api/tv/guia/grilla?horas=\(hours)") }
+
+    /// Canal propio 24/7 que arma el administrador (una serie, un género, una década o una saga).
+    struct ChannelProg: Codable, Hashable { let id: String; let title: String; let start: Double; let stop: Double }
+    struct OwnChannel: Codable, Identifiable, Hashable {
+        let id: String; let name: String; var number: String? = nil; let count: Int; var poster: String? = nil
+        var now: ChannelProg? = nil; var next: ChannelProg? = nil
+    }
+    func ownChannels() async throws -> [OwnChannel] { struct R: Codable { let channels: [OwnChannel] }; return (try await get("/api/canales") as R).channels }
+    /// Qué toca ahora en el canal y desde qué segundo (horario fijo según la hora).
+    struct OnAir: Codable { let itemId: String; let title: String; let offset: Double; let endsAt: Double }
+    func ownChannelNow(_ id: String) async throws -> OnAir { try await get("/api/canales/\(id)/ahora") }
+
+    /// Filas de Inicio en el orden del administrador. kind: continuar | titulos | canales | escenas | recomendadas | recientes.
+    struct HomeTitle: Codable, Hashable { let id: String; let type: String }
+    struct HomeRow: Codable, Hashable { let key: String; let kind: String; let title: String; var items: [HomeTitle]? = nil }
+    func homeRows() async throws -> [HomeRow] { struct R: Codable { let rows: [HomeRow] }; return (try await get("/api/inicio") as R).rows }
+
+    /// Escena guardada (máximo 60 s): mía o de un amigo.
+    struct Scene: Codable, Identifiable, Hashable {
+        let id: String; let itemId: String; let title: String; var sub: String? = nil; let length: Int; var note: String? = nil
+        let status: String; let mine: Bool; var from: String? = nil; var url: String? = nil; var poster: String? = nil; var error: String? = nil
+    }
+    struct Scenes: Codable { let mine: [Scene]; let shared: [Scene] }
+    func scenes() async throws -> Scenes { try await get("/api/escenas") }
+    func saveScene(itemId: String, start: Double, end: Double, note: String, to: [String]) async throws {
+        let _: Okay = try await send("/api/escenas", method: "POST", body: ["itemId": itemId, "start": start, "end": end, "note": note, "to": to])
+    }
+    func deleteScene(_ id: String) async throws { _ = try await raw("/api/escenas/\(id)", method: "DELETE") }
+    func sceneURL(_ s: Scene) -> URL? { s.url.map { url($0) } }
+
+    /// Feed vertical de clips: escenas que me compartieron y pedazos de tráileres propios.
+    struct Clip: Codable, Identifiable, Hashable { let kind: String; let id: String; let itemId: String; let title: String; var sub: String? = nil; let url: String; var poster: String? = nil }
+    func clips() async throws -> [Clip] { struct R: Codable { let clips: [Clip] }; return (try await get("/api/clips") as R).clips }
+
+    /// Modo cine: tráilers de otras películas para antes de la película.
+    struct CinemaTrailer: Codable, Hashable { let id: String; let title: String; var year: Int? = nil; let url: String }
+    func cinema(_ movieId: String) async -> [CinemaTrailer] {
+        struct R: Codable { let on: Bool; let trailers: [CinemaTrailer] }
+        guard let r: R = try? await get("/api/cine/\(movieId)"), r.on else { return [] }
+        return r.trailers
+    }
+
+    /// Trivia de la biblioteca: la tele muestra el código y los celulares contestan.
+    struct TriviaPlayer: Codable, Hashable { let name: String; let score: Int; let me: Bool; let answered: Bool; var ok: Bool? = nil }
+    struct TriviaQuestion: Codable, Hashable { let text: String; var detail: String? = nil; let options: [String]; var itemId: String? = nil; var answer: Int? = nil; var endsAt: Double? = nil }
+    struct TriviaMe: Codable, Hashable { let joined: Bool; var score: Int? = nil; var answered: Int? = nil }
+    struct Trivia: Codable, Hashable {
+        let code: String; let state: String; let isHost: Bool; let hostName: String; let index: Int; let total: Int
+        var question: TriviaQuestion? = nil; var timeLeft: Int? = nil; let players: [TriviaPlayer]; let me: TriviaMe
+    }
+    func triviaCreate(count: Int = 10) async throws -> Trivia { try await send("/api/trivia", method: "POST", body: ["count": count]) }
+    func trivia(_ code: String) async throws -> Trivia { try await get("/api/trivia/\(code)") }
+    func triviaJoin(_ code: String) async throws -> Trivia { try await send("/api/trivia/\(code)/unirse", method: "POST", body: [:]) }
+    func triviaLeave(_ code: String) async { let _: Okay? = try? await send("/api/trivia/\(code)/salir", method: "POST", body: [:]) }
+    func triviaAnswer(_ code: String, q: Int, choice: Int) async throws -> Trivia {
+        try await send("/api/trivia/\(code)/responder", method: "POST", body: ["q": q, "choice": choice])
+    }
+    /// empezar | siguiente | otra (solo quien armó el juego).
+    func triviaControl(_ code: String, _ action: String) async throws -> Trivia { try await send("/api/trivia/\(code)/\(action)", method: "POST", body: [:]) }
+
+    /// Grabaciones de TV en vivo (se copian sin convertir y entran a la biblioteca «Grabaciones de TV»).
+    struct Recording: Codable, Identifiable, Hashable {
+        let id: String; let channelName: String; let title: String; let start: Double; let end: Double; let status: String
+        var by: String? = nil; var error: String? = nil
+    }
+    struct RecChannel: Codable, Hashable { let id: String; let name: String }
+    struct Recordings: Codable { let recordings: [Recording]; let channels: [RecChannel]; let ffmpeg: Bool }
+    func recordings() async throws -> Recordings { try await get("/api/grabaciones") }
+    func record(channelId: String, start: Double, end: Double, title: String) async throws {
+        _ = try await raw("/api/grabaciones", method: "POST",
+                          body: try JSONSerialization.data(withJSONObject: ["channelId": channelId, "start": start, "end": end, "title": title]))
+    }
+    func cancelRecording(_ id: String) async throws { _ = try await raw("/api/grabaciones/\(id)", method: "DELETE") }
+
+    /// Trakt (lo visto se marca solo) y Letterboxd (CSV para importar).
+    struct TraktPending: Codable, Hashable { let code: String; let url: String; let expiresAt: Double }
+    struct TraktStatus: Codable, Hashable {
+        let configured: Bool; let connected: Bool; var name: String? = nil; var lastSync: Double? = nil; var pending: TraktPending? = nil; var error: String? = nil
+    }
+    func trakt() async throws -> TraktStatus { try await get("/api/me/trakt") }
+    func traktConnect() async throws -> TraktStatus { try await send("/api/me/trakt", method: "POST", body: [:]) }
+    func traktDisconnect() async throws -> TraktStatus { try await get("/api/me/trakt", method: "DELETE") }
+    func traktSync() async throws { _ = try await raw("/api/me/trakt/sincronizar", method: "POST", body: Data("{}".utf8)) }
+    var letterboxdURL: URL { url("/api/me/letterboxd.csv") }
+
+    /// Fondos de películas y series (para el protector de pantalla de la web y la tele).
+    struct Backdrop: Codable, Hashable { let id: String; let title: String; var year: Int? = nil; var tagline: String? = nil; let image: String }
+
     // MARK: Red
 
-    private func get<T: Decodable>(_ path: String, auth: Bool = true) async throws -> T {
-        try JSONDecoder().decode(T.self, from: try await raw(path, auth: auth))
+    private func get<T: Decodable>(_ path: String, method: String = "GET", auth: Bool = true) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await raw(path, method: method, auth: auth))
     }
 
     private func send<T: Decodable>(_ path: String, method: String, body: [String: Any], auth: Bool = true) async throws -> T {

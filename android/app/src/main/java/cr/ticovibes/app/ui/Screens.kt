@@ -47,6 +47,8 @@ enum class Tab(val label: String, val icon: ImageVector) {
     Radio("En vivo", Icons.Filled.Radio), // TV en vivo + radio (antes «Radio», Hernan 2026-12-12)
     Musica("Música", Icons.Filled.LibraryMusic),
     Ajustes("Ajustes", Icons.Filled.Settings),
+    // Feed vertical de clips: solo si la persona lo enciende en su perfil (igual que en el iPhone).
+    Clips("Clips", Icons.Filled.Slideshow),
 }
 
 /** ¿Es la tele (Fire TV / Android TV)? Allí no se descarga nada. */
@@ -144,6 +146,7 @@ fun HomeScreen(
         when {
             tab == Tab.Ajustes -> SettingsTab(library, api, prefs, onReload, onChangeServer, onDeviceName, onTheme, onSwitchUser, onCheckUpdate)
             tab == Tab.Radio -> RadioTab(api)
+            tab == Tab.Clips -> ClipsFeed(api, library, nav)
             library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
             library == null -> ErrorBox(error ?: "No se pudo cargar la biblioteca", onReload)
             tab == Tab.Tv -> PhoneTvTab(videoLib ?: library, api, prefs, refreshTick, nav)
@@ -202,7 +205,8 @@ fun HomeScreen(
                 Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp).widthIn(max = 520.dp).fillMaxWidth()
                     .clip(RoundedCornerShape(32.dp)).background(Color(0xE6303038)).padding(5.dp),
             ) {
-                listOf(Tab.Tv, Tab.Radio, Tab.Musica).forEach { t ->
+                val clips = prefs.videoPrefs.clipsFeed && !Route.away
+                (if (clips) listOf(Tab.Tv, Tab.Radio, Tab.Clips, Tab.Musica) else listOf(Tab.Tv, Tab.Radio, Tab.Musica)).forEach { t ->
                     val on = t == tab
                     Column(
                         Modifier.weight(1f).clip(RoundedCornerShape(26.dp)).background(if (on) Color.White.copy(alpha = 0.13f) else Color.Transparent)

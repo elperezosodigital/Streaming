@@ -169,6 +169,13 @@ struct VideoPrefs: Codable, Equatable {
     var subBg: String = "shadow"      // none | shadow | box
     var autoNext: Bool = true
     var autoSkipIntro: Bool = false
+    /// Modo cine: tráilers de otras películas de la biblioteca antes de la película (1 a 3).
+    var cinema: Bool = false
+    var cinemaCount: Int = 2
+    /// Realce de diálogos y volumen parejo (el server rearma el audio con ffmpeg).
+    var dialogBoost: Bool = false
+    /// Pestaña «Clips» (apagada si la persona no la enciende).
+    var clipsFeed: Bool = false
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -181,11 +188,16 @@ struct VideoPrefs: Codable, Equatable {
         subBg = (try? c.decodeIfPresent(String.self, forKey: .subBg)) ?? d.subBg
         autoNext = (try? c.decodeIfPresent(Bool.self, forKey: .autoNext)) ?? d.autoNext
         autoSkipIntro = (try? c.decodeIfPresent(Bool.self, forKey: .autoSkipIntro)) ?? d.autoSkipIntro
+        cinema = (try? c.decodeIfPresent(Bool.self, forKey: .cinema)) ?? d.cinema
+        cinemaCount = min(3, max(1, (try? c.decodeIfPresent(Int.self, forKey: .cinemaCount)) ?? d.cinemaCount))
+        dialogBoost = (try? c.decodeIfPresent(Bool.self, forKey: .dialogBoost)) ?? d.dialogBoost
+        clipsFeed = (try? c.decodeIfPresent(Bool.self, forKey: .clipsFeed)) ?? d.clipsFeed
     }
 
     var dict: [String: Any] {
         ["audioLang": audioLang, "subLang": subLang, "subSize": subSize, "subColor": subColor, "subBg": subBg,
-         "autoNext": autoNext, "autoSkipIntro": autoSkipIntro]
+         "autoNext": autoNext, "autoSkipIntro": autoSkipIntro,
+         "cinema": cinema, "cinemaCount": cinemaCount, "dialogBoost": dialogBoost, "clipsFeed": clipsFeed]
     }
 }
 
@@ -276,6 +288,17 @@ struct OptimizedJob: Codable { let status: String? }
 
 /// Emisora de radio en vivo (la agrega el administrador en la web). La señal pasa por el servidor.
 /// Canal de TV en vivo (señal propia del canal o su canal de YouTube).
+/// Un programa de la guía o de un canal propio 24/7 (horas en milisegundos).
+struct TvProgram: Codable, Hashable {
+    let title: String
+    var sub: String? = nil
+    let start: Double
+    let stop: Double
+    var itemId: String? = nil
+    var startDate: Date { Date(timeIntervalSince1970: start / 1000) }
+    var stopDate: Date { Date(timeIntervalSince1970: stop / 1000) }
+}
+
 struct TvChannel: Codable, Identifiable, Hashable {
     let id: String
     let name: String
@@ -285,6 +308,11 @@ struct TvChannel: Codable, Identifiable, Hashable {
     let logo: String?       // /api/tv/<id>/logo
     let always: Bool        // tiene señal propia: siempre al aire
     let homepage: String?
+    /// Guía (XMLTV): lo que pasa ahora y lo que sigue (nil si el server no tiene guía).
+    var now: TvProgram? = nil
+    var next: TvProgram? = nil
+    /// El administrador dejó grabar este canal (solo los de señal propia).
+    var grabable: Bool? = nil
 
     var label: String { number.map { "\(name) · \($0)" } ?? name }
     var subtitle: String {

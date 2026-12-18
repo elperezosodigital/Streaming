@@ -35,6 +35,12 @@ struct MainTabs: View {
                     NavigationStack { RadioView() }.withMiniPlayer()
                 }
             }
+            // Feed vertical de clips: solo si la persona lo enciende en su perfil (igual que Android).
+            if app.videoPrefs.clipsFeed && !app.away {
+                Tab("Clips", systemImage: "play.rectangle.on.rectangle", value: 4) {
+                    NavigationStack { ClipsFeedView() }
+                }
+            }
             Tab("Música", systemImage: "music.note.house.fill", value: 2) {
                 TabStack(path: $libPath) { MusicHomeView().libraryDestinations() }.withMiniPlayer()
             }

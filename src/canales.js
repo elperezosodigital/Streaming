@@ -29,7 +29,9 @@ function shuffled(list, seed) {
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
 }
-const lenOf = (it) => Math.max(60, Math.round(it.duration || (it.category === 'show' ? DEFAULT_EP : DEFAULT_MOVIE)));
+// Lo que dura cada programa en el horario: su duración real (redondeada hacia arriba, para no empezar después
+// del final); si todavía no se sabe, un largo típico de episodio o de película.
+const lenOf = (it) => (it.duration > 0 ? Math.max(1, Math.ceil(it.duration)) : (it.category === 'show' ? DEFAULT_EP : DEFAULT_MOVIE));
 
 class Canales {
   constructor({ dataDir, now = () => Date.now() } = {}) {
