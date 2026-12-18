@@ -55,19 +55,22 @@ final class WatchLink: NSObject, WCSessionDelegate {
         return ["servers": servers, "token": app.token, "user": app.user?.name ?? ""]
     }
 
-    private var catalogSentAt = Date.distantPast
-    private var catalogKey = ""
+    private var catalogCheckedAt = Date.distantPast
+    private var lastCatalog: Data?
 
     /// Lista de lo que el reloj puede poner solo: Para ti, playlists y los álbumes de Mi biblioteca.
-    /// Va como archivo (el contexto tiene límite de tamaño). Se manda al cambiar algo o cada 30 min.
+    /// Va como archivo (el contexto tiene límite de tamaño). Se revisa cada 5 min y solo se manda si cambió
+    /// (antes se armaba cada minuto y se mandaba igual cada 30 min: el reloj volvía a leer miles de canciones).
     private func sendCatalogIfNeeded() {
         let app = AppModel.shared
-        guard !app.library.albums.isEmpty, Date().timeIntervalSince(catalogSentAt) > 60 else { return }
+        guard !app.library.albums.isEmpty, Date().timeIntervalSince(catalogCheckedAt) > 300 else { return }
+        catalogCheckedAt = Date()
         Task {
             let mixes = (try? await app.api.mixes()) ?? []
             func song(_ m: MediaItem) -> [String: Any] {
                 var d: [String: Any] = ["id": m.id, "t": m.title, "a": m.songArtist, "d": m.seconds]
                 if !m.playsDirectly { d["q"] = "stereo=1" } // Dolby Atmos: copia estéreo
+                if let o = Self.watchDirect(m) { d["o"] = o }
                 return d
             }
             func list(_ id: String, _ name: String, _ sub: String?, _ songs: [MediaItem]) -> [String: Any] {
@@ -80,18 +83,28 @@ final class WatchLink: NSObject, WCSessionDelegate {
                 .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }.prefix(400)
             let albumLists = albums.map { list("al:" + $0.id, $0.title, $0.artist, $0.tracks) }
             let catalog: [String: Any] = ["lists": lists, "albums": albumLists]
-            guard let data = try? JSONSerialization.data(withJSONObject: catalog) else { return }
-            let key = String(data.hashValue)
-            guard key != catalogKey || Date().timeIntervalSince(catalogSentAt) > 1800 else { return }
+            // El JSON (varios MB) se arma fuera de la pantalla del iPhone, con las llaves en orden fijo para poder comparar.
+            let data = await Task.detached(priority: .utility) {
+                try? JSONSerialization.data(withJSONObject: catalog, options: [.sortedKeys])
+            }.value
+            guard let data, data != lastCatalog else { return }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("reloj-catalogo.json")
             guard (try? data.write(to: url, options: .atomic)) != nil else { return }
             let s = WCSession.default
             guard s.activationState == .activated, s.isPaired, s.isWatchAppInstalled else { return }
             s.outstandingFileTransfers.forEach { $0.cancel() } // solo vale la más nueva
             s.transferFile(url, metadata: ["kind": "catalog"])
-            catalogKey = key
-            catalogSentAt = Date()
+            lastCatalog = data
         }
+    }
+
+    /// MP3 y AAC el reloj los suena tal cual, sin esperar a que el servidor haga la copia estéreo.
+    nonisolated private static func watchDirect(_ m: MediaItem) -> String? {
+        let e = (m.ext ?? "").lowercased()
+        let codec = (m.audioCodec ?? "").lowercased()
+        if e == "mp3", codec.isEmpty || codec == "mp3" { return "mp3" }
+        if ["m4a", "aac", "mp4"].contains(e), codec == "aac", m.atmos != true { return "m4a" }
+        return nil
     }
 
     private func run(_ command: String) {
@@ -107,8 +120,13 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
-        Task { @MainActor in self.lastKey = ""; self.push() }
+        Task { @MainActor in self.lastKey = ""; self.resendCatalog(); self.push() }
     }
+    /// Reloj nuevo o app del reloj recién instalada: se le vuelve a mandar el catálogo.
+    nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
+        Task { @MainActor in self.lastKey = ""; self.resendCatalog(); self.push() }
+    }
+    private func resendCatalog() { lastCatalog = nil; catalogCheckedAt = .distantPast }
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
     nonisolated func sessionDidDeactivate(_ session: WCSession) { session.activate() }
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
