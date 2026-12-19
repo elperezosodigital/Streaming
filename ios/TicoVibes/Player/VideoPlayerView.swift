@@ -132,6 +132,13 @@ final class VideoModel {
         if isPlaying { player.rate = s }
     }
 
+    /// Ver juntos: corre un poquito más rápido o más lento (1,05 / 0,95) para alcanzar a los demás sin brincar.
+    func jamRate(_ f: Float) {
+        let r = speed * f
+        player.defaultRate = r
+        if isPlaying, abs(player.rate - r) > 0.001 { player.rate = r }
+    }
+
     func setSubDelay(_ d: Double) {
         touched()
         subDelay = d

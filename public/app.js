@@ -4263,7 +4263,7 @@ async function jamLeave() {
   jamStop();
   if (code) await fetch(`/api/jam/${code}/leave`, { method: 'POST' }).catch(() => {});
 }
-function jamStop() { jam.code = null; jam.view = null; jam.loop++; jam.kind = 'music'; syncJamButton(); }
+function jamStop() { jamRate(1); jam.code = null; jam.view = null; jam.loop++; jam.kind = 'music'; syncJamButton(); }
 function jamFollow(v) {
   const first = jam.code !== v.code;
   jam.code = v.code;
@@ -4343,17 +4343,29 @@ video.addEventListener('playing', () => {
 });
 // Cada segundo: si este aparato se quedó atrás o adelante (se trabó cargando), se pone solo en el segundo de la
 // sesión sin avisar a los demás. Antes no se corregía y al primer toque de alguien los demás brincaban.
+// Ver juntos: un poquito más rápido o más lento (1,05 / 0,95) para alcanzar a los demás sin brincar.
+function jamRate(f) {
+  const base = video.defaultPlaybackRate || 1;
+  if (Math.abs(video.playbackRate - base * f) > 0.001) video.playbackRate = base * f;
+}
 setInterval(() => {
   const v = jam.view;
-  if (!jam.code || jam.kind !== 'video' || !v || !v.playing || !watchingVideo() || video.paused || video.readyState < 3) return;
+  if (!jam.code || jam.kind !== 'video' || !v || !v.playing || !watchingVideo() || video.paused || video.readyState < 3) { jamRate(1); return; }
   const now = Date.now();
-  if (now - jam.applying < 2500 || now < jam.settleUntil || now - jam.corrected < 8000 || !jamSameTitle(state.current.id, v.current)) return;
+  if (now - jam.applying < 2500 || now < jam.settleUntil || !jamSameTitle(state.current.id, v.current)) return;
   const target = jamNow(v);
-  if (Math.abs(position() - target) <= 3) return;
-  jam.corrected = now;
-  jam.applying = now;
-  jam.settleUntil = now + 15000;
-  seekTo(Math.max(0, target));
+  const drift = position() - target; // + = este aparato va adelantado
+  if (Math.abs(drift) > 3) {
+    jamRate(1);
+    if (now - jam.corrected < 8000) return;
+    jam.corrected = now;
+    jam.applying = now;
+    jam.settleUntil = now + 15000;
+    seekTo(Math.max(0, target));
+    return;
+  }
+  // Desfase chico: se alcanza sin brincar, hasta quedar a menos de 0,15 s.
+  if (drift < -0.4) jamRate(1.05); else if (drift > 0.4) jamRate(0.95); else if (Math.abs(drift) < 0.15) jamRate(1);
 }, 1000);
 onAudio('playing', () => { if (jam.code && jam.view && state.current && state.current.id !== jam.view.current) jamPush(); });
 function syncJamButton() {
