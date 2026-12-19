@@ -41,7 +41,8 @@ class JsonStore {
     if (bak) {
       this.data = bak;
       console.warn(`[datos] ${path.basename(this.file)} estaba dañado: se recuperó de la copia anterior (.bak). El dañado quedó en ${path.basename(aside)}.`);
-      try { this.write(); } catch (err) { console.warn(`[datos] No se pudo reponer ${this.file}: ${err.message}`); }
+      // Se repone el archivo bueno sin tocar la copia anterior (el que está en el disco es el dañado).
+      try { this.write(false); } catch (err) { console.warn(`[datos] No se pudo reponer ${this.file}: ${err.message}`); }
     } else {
       console.warn(`[datos] ${path.basename(this.file)} estaba dañado y no hay copia anterior: empieza vacío. El dañado quedó en ${path.basename(aside)}.`);
     }
@@ -88,7 +89,7 @@ class JsonStore {
     }
   }
 
-  write() {
+  write(refreshBak = true) {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     // Si el temporal de siempre está bloqueado, se prueba con otro nombre.
     const tmp = this.fails % 2 ? `${this.file}.${process.pid}.tmp` : `${this.file}.tmp`;
@@ -103,7 +104,7 @@ class JsonStore {
     // chicos (cuentas, sesiones, avance) la refrescan en cada guardado; los grandes, cada 5 minutos.
     let small = false;
     try { small = fs.statSync(this.file).size < BAK_ALWAYS_UNDER; } catch {}
-    if (small || Date.now() - this.bakAt > BAK_EVERY) {
+    if (refreshBak && (small || Date.now() - this.bakAt > BAK_EVERY)) {
       try { fs.copyFileSync(this.file, `${this.file}.bak`); this.bakAt = Date.now(); } catch {}
     }
     fs.renameSync(tmp, this.file);
