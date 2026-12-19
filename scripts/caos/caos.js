@@ -278,7 +278,7 @@ async function main() {
       rq.on('error', (e) => resolve(`error ${e.code}`));
       setTimeout(() => { rq.destroy(); resolve('sin terminar en 8 s (cortado por la prueba)'); }, 8000);
     });
-    return { ok: true, detalle: res };
+    return { ok: !/sin terminar/.test(res), detalle: res };
   });
   await prueba('Archivo de 0 bytes', 'contesta sin caerse (vacío o 416)', async () => {
     const a = await f(`/stream/${vacia.id}?direct=1`, { headers: H() });

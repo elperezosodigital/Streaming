@@ -919,7 +919,7 @@ function serveFile(file, req, res, extraHeaders = {}) {
     const etag = `"${st.size}-${Math.round(st.mtimeMs)}"`;
     if (req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, ETag: etag, ...extraHeaders });
-    pipeFile(file, res);
+    pipeFile(file, res, undefined, st.size);
   });
 }
 
@@ -1139,14 +1139,22 @@ async function findFile(file) {
 
 // Los archivos grandes (películas) se leen de a 1 MB en vez de 64 KB: muchas menos idas al disco por segundo.
 const BIG_FILE = 32 * 1024 * 1024;
-function pipeFile(file, res, opts) {
+// expected: cuántos bytes se prometieron. Si el archivo se acaba antes (lo recortaron o lo borraron a media
+// reproducción), se corta la conexión: si no, el reproductor se queda esperando bytes que nunca van a llegar.
+function pipeFile(file, res, opts, expected = null) {
   const stream = fs.createReadStream(file, opts);
   stream.on('error', (e) => {
     console.error(`No se pudo leer ${file}: ${e.message}`);
     if (!res.headersSent) sendJSON(res, 404, { error: 'El archivo ya no está en el disco' });
     else res.destroy();
   });
-  stream.pipe(res);
+  stream.on('end', () => {
+    if (expected !== null && stream.bytesRead < expected) {
+      console.error(`${file} se acabó antes de tiempo (${stream.bytesRead} de ${expected} bytes): se corta esa reproducción.`);
+      res.destroy();
+    } else res.end();
+  });
+  stream.pipe(res, { end: false });
   return stream;
 }
 
@@ -1174,7 +1182,7 @@ function sendRange(item, req, res) {
   if (!range) {
     res.writeHead(200, { ...headers, 'Content-Length': size });
     if (req.method === 'HEAD' || size === 0) return res.end();
-    const stream = pipeFile(item.file, res, big);
+    const stream = pipeFile(item.file, res, big, size);
     req.on('close', () => stream.destroy());
     return;
   }
@@ -1192,7 +1200,7 @@ function sendRange(item, req, res) {
 
   res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
   if (req.method === 'HEAD') return res.end();
-  const stream = pipeFile(item.file, res, { start, end, ...(end - start > BIG_FILE ? big : {}) });
+  const stream = pipeFile(item.file, res, { start, end, ...(end - start > BIG_FILE ? big : {}) }, end - start + 1);
   req.on('close', () => stream.destroy());
 }
 
