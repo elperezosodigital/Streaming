@@ -93,6 +93,7 @@ final class VerJuntos {
     }
 
     private func stop() {
+        model?.jamRate(1)
         listenTask?.cancel(); listenTask = nil
         watchTask?.cancel(); watchTask = nil
         code = nil
@@ -184,13 +185,20 @@ final class VerJuntos {
             }
             return
         }
-        // Desfase: corre igual que la sesión pero en otro segundo. Se corrige aquí solo (cada 8 s como mucho).
-        guard m.isPlaying, s.playing == true, now.timeIntervalSince(correctedAt) > 8 else { return }
+        guard m.isPlaying, s.playing == true else { m.jamRate(1); return }
         let target = sessionNow(s)
-        guard abs(m.position - target) > 3 else { return }
-        correctedAt = now
-        appliedAt = now
-        m.seek(to: target)
-        lastPosition = m.position
+        let drift = m.position - target // + = este aparato va adelantado
+        // Desfase grande: se brinca al segundo de la sesión (cada 8 s como mucho).
+        if abs(drift) > 3 {
+            m.jamRate(1)
+            guard now.timeIntervalSince(correctedAt) > 8 else { return }
+            correctedAt = now
+            appliedAt = now
+            m.seek(to: target)
+            lastPosition = m.position
+            return
+        }
+        // Desfase chico: se alcanza sin brincar, corriendo un 5 % más rápido o más lento hasta quedar a menos de 0,15 s.
+        if drift < -0.4 { m.jamRate(1.05) } else if drift > 0.4 { m.jamRate(0.95) } else if abs(drift) < 0.15 { m.jamRate(1) }
     }
 }

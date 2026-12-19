@@ -7,10 +7,8 @@
 // completa y puede saltar a cualquier punto. Los trozos se convierten a pedido: si piden uno que no
 // existe y queda lejos de lo que ffmpeg está haciendo, se reinicia ffmpeg justo en ese trozo.
 //
-// Cada video y calidad tiene dos «carriles» (dos ffmpeg posibles, cada uno en su carpeta). Antes había uno
-// solo: si dos personas veían la misma película en la misma calidad (Ver juntos) y una adelantaba, el ffmpeg
-// se reiniciaba donde ella pedía, la otra pedía su trozo, se reiniciaba otra vez donde la otra… y así,
-// matándose uno al otro: las dos se quedaban cargando y Ver juntos las hacía brincar.
+// Cada video y calidad puede tener dos ffmpeg a la vez (cada uno en su carpeta), para dos personas en partes
+// distintas (Ver juntos): antes había uno solo y se reiniciaban uno al otro.
 'use strict';
 
 const fs = require('fs');
@@ -103,7 +101,14 @@ function playlist(duration, query = '') {
 class Hls {
   constructor(config) {
     this.root = path.join(config.dataDir, 'hls');
-    this.jobs = new Map(); // clave "id-calidad#carril" -> { proc, start, dir, lastUse }
+    // Cada «corrida» de ffmpeg: clave "id-calidad#n" -> { proc, key, start, dir, lastUse, alive }.
+    // Cada corrida escribe en SU PROPIA carpeta: dos ffmpeg nunca comparten carpeta. Antes, si dos pedidos
+    // llegaban juntos (p. ej. los dos aparatos de Ver juntos al volver de una actualización del servidor), se
+    // arrancaban dos ffmpeg en minutos distintos sobre la misma carpeta y los trozos se mezclaban: el contador
+    // iba bien pero se veía una toma de otra parte de la película. Lo mismo con un ffmpeg que quedó vivo de la
+    // corrida anterior del servidor (en Windows no se cierra cuando se cierra el servidor).
+    this.jobs = new Map();
+    this.seq = 0;
     this.softItems = new Set(); // videos con los que Quick Sync falló: van por el camino normal
     fs.rmSync(this.root, { recursive: true, force: true }); // restos de una corrida anterior
     this.timer = setInterval(() => this.sweep(), 15000);
@@ -121,27 +126,28 @@ class Hls {
     return (info && info.duration) || 0;
   }
 
+  runsOf(key) { return [...this.jobs.values()].filter((j) => j.key === key); }
+
   // Devuelve la ruta del trozo cuando esté listo, o null si no se pudo.
   async segment(item, quality, n, audioTrack = 0, voz = false) {
     const key = this.key(item, quality, audioTrack, voz);
-    const base = path.join(this.root, key);
-    const lanes = [];
-    for (let l = 0; l < LANES; l++) lanes.push({ key: `${key}#${l}`, dir: path.join(base, `L${l}`), job: this.jobs.get(`${key}#${l}`) });
-    // Ya hecho en cualquier carril.
-    for (const ln of lanes) {
-      const f = path.join(ln.dir, `seg-${n}.ts`);
-      if (fs.existsSync(f)) { if (ln.job) ln.job.lastUse = Date.now(); return f; }
+    const runs = this.runsOf(key);
+    // Ya hecho en alguna corrida.
+    for (const r of runs) {
+      const f = path.join(r.dir, `seg-${n}.ts`);
+      if (fs.existsSync(f)) { r.lastUse = Date.now(); return f; }
     }
-    // Un ffmpeg que ya va por ahí (o está por llegar).
-    let ln = lanes.find((x) => x.job && x.job.alive && n >= x.job.start && n <= this.produced(x.job) + AHEAD);
-    let job = ln && ln.job;
+    // Una corrida que ya va por ahí (o está por llegar). Todo esto es sin esperas: dos pedidos que llegan
+    // juntos ven la misma corrida y no arrancan dos.
+    let job = runs.find((r) => r.alive && n >= r.start && n <= this.produced(r) + AHEAD);
     if (!job) {
-      // Si no, se arranca en un carril libre; si los dos trabajan, en el que lleva más rato sin usarse.
-      ln = lanes.find((x) => !x.job || !x.job.alive) || lanes.slice().sort((a, b) => a.job.lastUse - b.job.lastUse)[0];
-      job = await this.start(item, quality, n, ln.key, ln.dir, audioTrack, voz);
+      // Hasta LANES ffmpeg por video y calidad (dos personas en partes distintas); si no, se apaga el más olvidado.
+      const alive = runs.filter((r) => r.alive).sort((a, b) => a.lastUse - b.lastUse);
+      while (alive.length >= LANES) this.stop(alive.shift().id);
+      job = this.start(item, quality, n, key, audioTrack, voz);
     }
     job.lastUse = Date.now();
-    return this.waitFor(path.join(ln.dir, `seg-${n}.ts`), job);
+    return this.waitFor(path.join(job.dir, `seg-${n}.ts`), job);
   }
 
   // Último trozo que ffmpeg ya terminó en este trabajo.
@@ -151,43 +157,54 @@ class Hls {
     return n;
   }
 
-  async start(item, quality, n, key, dir, audioTrack = 0, voz = false) {
-    this.stop(key);
-    this.jobs.delete(key); // se reemplaza; así no cuenta (ni se borra su carpeta) al hacer espacio abajo
-    while (this.jobs.size >= MAX_JOBS) {
-      const oldest = [...this.jobs.entries()].sort((a, b) => a[1].lastUse - b[1].lastUse)[0];
-      this.stop(oldest[0], true);
+  // Aparta la corrida al instante (carpeta propia) y arranca ffmpeg cuando termina de leer el archivo.
+  start(item, quality, n, key, audioTrack = 0, voz = false) {
+    // Corridas viejas de este video ya apagadas: se guardan unas pocas (sus trozos sirven al retroceder).
+    const dead = this.runsOf(key).filter((r) => !r.alive).sort((a, b) => a.lastUse - b.lastUse);
+    while (dead.length > 2) this.stop(dead.shift().id, true);
+    while ([...this.jobs.values()].filter((r) => r.alive).length >= MAX_JOBS) {
+      const oldest = [...this.jobs.values()].filter((r) => r.alive).sort((a, b) => a.lastUse - b.lastUse)[0];
+      this.stop(oldest.id, true);
     }
+    const id = `${key}#${++this.seq}`;
+    const dir = path.join(this.root, key, `r${this.seq}`);
     fs.mkdirSync(dir, { recursive: true });
-    const info = (await probe(item.file)) || {};
-    return this.launch(item, info, quality, n, key, dir, this.softItems.has(item.id), audioTrack, voz);
+    const job = { id, key, proc: null, start: n, dir, lastUse: Date.now(), alive: true, killed: false };
+    this.jobs.set(id, job);
+    probe(item.file).catch(() => null).then((info) => {
+      if (job.killed) return;
+      this.launch(job, item, info || {}, quality, this.softItems.has(item.id), audioTrack, voz);
+    });
+    return job;
   }
 
-  launch(item, info, quality, n, key, dir, soft, audioTrack = 0, voz = false) {
-    const proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, n, dir, soft, audioTrack, voz), { stdio: ['ignore', 'ignore', 'pipe'] });
-    const job = { proc, start: n, dir, lastUse: Date.now(), alive: true, next: null };
+  launch(job, item, info, quality, soft, audioTrack = 0, voz = false) {
+    let proc;
+    try {
+      proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, job.start, job.dir, soft, audioTrack, voz), { stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch { job.alive = false; return; }
+    job.proc = proc;
+    job.alive = true;
     proc.stderr.on('data', (d) => console.warn(`[hls] ${String(d).trim()}`));
     proc.on('close', (code) => {
+      if (job.proc !== proc) return;
       job.alive = false;
       // Si Quick Sync no pudo con este archivo y no salió ni un trozo, se repite por el camino normal.
       if (code && !job.killed && !soft && useQsv(item, info, false) && this.produced(job) < job.start) {
         console.warn(`[hls] Quick Sync no pudo con "${item.title}"; sigo con el método normal`);
         this.softItems.add(item.id);
-        job.next = this.launch(item, info, quality, n, key, dir, true, audioTrack, voz);
+        this.launch(job, item, info, quality, true, audioTrack, voz);
       }
     });
-    proc.on('error', () => { job.alive = false; });
-    this.jobs.set(key, job);
-    return job;
+    proc.on('error', () => { if (job.proc === proc) job.alive = false; });
   }
 
   waitFor(file, job, timeoutMs = 60000) {
     return new Promise((resolve) => {
       const t0 = Date.now();
       const tick = () => {
-        while (job.next) job = job.next;
         if (fs.existsSync(file)) return resolve(file);
-        if (Date.now() - t0 > timeoutMs || (!job.alive && !fs.existsSync(file))) return resolve(null);
+        if (Date.now() - t0 > timeoutMs || !job.alive) return resolve(fs.existsSync(file) ? file : null);
         job.lastUse = Date.now();
         setTimeout(tick, 150);
       };
@@ -195,29 +212,30 @@ class Hls {
     });
   }
 
-  stop(key, remove = false) {
-    const job = this.jobs.get(key);
+  // Apaga una corrida; con `remove` también la saca de la lista y borra sus trozos.
+  stop(id, remove = false) {
+    const job = this.jobs.get(id);
     if (!job) return;
     job.killed = true;
-    if (job.alive) try { job.proc.kill('SIGKILL'); } catch { /* ya terminó */ }
+    if (job.alive && job.proc) try { job.proc.kill('SIGKILL'); } catch { /* ya terminó */ }
     job.alive = false;
     if (remove) {
-      this.jobs.delete(key);
+      this.jobs.delete(id);
       setTimeout(() => fs.rmSync(job.dir, { recursive: true, force: true }), 500);
     }
   }
 
   sweep() {
     const now = Date.now();
-    for (const [key, job] of this.jobs) {
-      if (now - job.lastUse > IDLE_MS) { this.stop(key, true); continue; }
-      // Carril abandonado (la persona brincó y sigue en el otro): se apaga ya para no gastar la PC en balde.
-      const other = this.jobs.get(key.replace(/#(\d+)$/, (_, l) => `#${(Number(l) + 1) % LANES}`));
-      if (job.alive && now - job.lastUse > LANE_IDLE_MS && other && other !== job && now - other.lastUse < LANE_IDLE_MS) this.stop(key, true);
+    for (const job of [...this.jobs.values()]) {
+      if (now - job.lastUse > IDLE_MS) { this.stop(job.id, true); continue; }
+      // Corrida abandonada (la persona brincó y sigue en otra del mismo video): se apaga ya para no gastar la PC.
+      if (job.alive && now - job.lastUse > LANE_IDLE_MS &&
+          this.runsOf(job.key).some((r) => r !== job && r.alive && now - r.lastUse < LANE_IDLE_MS)) this.stop(job.id);
     }
   }
 
-  stopAll() { for (const key of [...this.jobs.keys()]) this.stop(key, true); }
+  stopAll() { for (const id of [...this.jobs.keys()]) this.stop(id, true); }
 }
 
 module.exports = { Hls, playlist, buildHlsArgs, SEG };

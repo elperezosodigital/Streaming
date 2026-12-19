@@ -125,6 +125,7 @@ object VerJuntos {
     }
 
     private fun stop() {
+        player.get()?.jamRate(1f)
         listenJob?.cancel(); listenJob = null
         watchJob?.cancel(); watchJob = null
         state = null
@@ -215,14 +216,25 @@ object VerJuntos {
             }
             return
         }
-        // Desfase: corre igual que la sesión pero en otro segundo. Se corrige aquí solo (cada 8 s como mucho,
-        // para no quedar brincando si el servidor tarda en dar ese pedazo).
-        if (!playing || !s.playing || now - correctedAt < 8000) return
-        val target = sessionNow(s)
-        if (abs(pos - target) <= 3) return
-        val id = s.current ?: return
-        correctedAt = now
-        appliedAt = now
-        if (p.follow(id, target, true)) lastPos = p.jamPosition()
+        if (!playing || !s.playing) { p.jamRate(1f); return }
+        val drift = pos - sessionNow(s) // + = este aparato va adelantado
+        // Desfase grande: se brinca al segundo de la sesión (cada 8 s como mucho, para no quedar brincando si el
+        // servidor tarda en dar ese pedazo).
+        if (abs(drift) > 3) {
+            p.jamRate(1f)
+            if (now - correctedAt < 8000) return
+            val id = s.current ?: return
+            correctedAt = now
+            appliedAt = now
+            if (p.follow(id, pos - drift, true)) lastPos = p.jamPosition()
+            return
+        }
+        // Desfase chico (unos segundos o menos): se alcanza sin brincar, corriendo un 5 % más rápido o más lento
+        // hasta quedar a menos de 0,15 s. No se nota y deja las dos pantallas iguales aunque estén en el mismo cuarto.
+        when {
+            drift < -0.4 -> p.jamRate(1.05f)
+            drift > 0.4 -> p.jamRate(0.95f)
+            abs(drift) < 0.15 -> p.jamRate(1f)
+        }
     }
 }

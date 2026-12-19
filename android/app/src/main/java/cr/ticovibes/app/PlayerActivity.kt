@@ -31,6 +31,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -427,6 +428,10 @@ class PlayerActivity : ComponentActivity() {
         return player.currentPosition / 1000.0 + if (id != null && id in fellBack) fallbackStart.toDouble() else 0.0
     }
     fun jamPlaying(): Boolean = ::player.isInitialized && player.playWhenReady
+    /** Ver juntos: corre un poquito más rápido o más lento (1,05 / 0,95) para alcanzar a los demás sin brincar. */
+    fun jamRate(rate: Float) {
+        if (::player.isInitialized && abs(player.playbackParameters.speed - rate) > 0.001f) player.playbackParameters = PlaybackParameters(rate)
+    }
     /** ¿El id de la sesión es lo que suena aquí? Cuenta cualquier versión del mismo título (4K, 1080p, doblada…). */
     fun jamSameTitle(id: String?): Boolean {
         if (id == null || !::player.isInitialized) return false
