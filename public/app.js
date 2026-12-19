@@ -4355,17 +4355,22 @@ setInterval(() => {
   if (now - jam.applying < 2500 || now < jam.settleUntil || !jamSameTitle(state.current.id, v.current)) return;
   const target = jamNow(v);
   const drift = position() - target; // + = este aparato va adelantado
-  if (Math.abs(drift) > 3) {
+  if (Math.abs(drift) <= 3) {
+    if (drift < -0.4) jamRate(1.05); else if (drift > 0.4) jamRate(0.95); else if (Math.abs(drift) < 0.15) jamRate(1);
+    if (video.playbackRate === (video.defaultPlaybackRate || 1)) { jam.nudgeSince = 0; return; }
+    if (!jam.nudgeSince) jam.nudgeSince = now;
+    // Respaldo: si en 12 s no lo logró, se brinca al segundo de la sesión.
+    if (Math.abs(drift) < 1 || now - jam.nudgeSince < 12000) return;
+  }
+  {
     jamRate(1);
+    jam.nudgeSince = 0;
     if (now - jam.corrected < 8000) return;
     jam.corrected = now;
     jam.applying = now;
     jam.settleUntil = now + 15000;
     seekTo(Math.max(0, target));
-    return;
   }
-  // Desfase chico: se alcanza sin brincar, hasta quedar a menos de 0,15 s.
-  if (drift < -0.4) jamRate(1.05); else if (drift > 0.4) jamRate(0.95); else if (Math.abs(drift) < 0.15) jamRate(1);
 }, 1000);
 onAudio('playing', () => { if (jam.code && jam.view && state.current && state.current.id !== jam.view.current) jamPush(); });
 function syncJamButton() {
