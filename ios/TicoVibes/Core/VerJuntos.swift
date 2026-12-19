@@ -26,6 +26,10 @@ final class VerJuntos {
     @ObservationIgnored private var correctedAt = Date.distantPast
     /// Desde cuándo se está alcanzando corriendo más rápido o más lento.
     @ObservationIgnored private var nudgeSince: Date?
+    /// Cuánto tarda este aparato en arrancar después de brincar: se brinca esa cantidad más adelante para caer justo
+    /// con los demás. Se aprende solo después de cada brinco (antes quedaba otra vez atrás lo que tardaba en cargar).
+    @ObservationIgnored private var lead: Double = 0
+    @ObservationIgnored private var learnLead = false
     /// Cuántos segundos va este aparato adelante (+) o atrás (−) de la sesión; nil si no aplica. Sale en la hoja de Ver juntos.
     private(set) var drift: Double?
 
@@ -192,9 +196,12 @@ final class VerJuntos {
         let d = m.position - sessionNow(s) // + = este aparato va adelantado
         drift = m.isPlaying == (s.playing ?? false) ? d : nil
         guard m.isPlaying, s.playing == true else { m.jamRate(1); nudgeSince = nil; return }
+        // Primera medida después de un brinco (ya cargó y corre): cuánto quedó atrás o adelante es lo que tarda en arrancar.
+        if learnLead { learnLead = false; lead = min(10, max(0, lead - d)) }
         // Desfase chico: se alcanza sin brincar, corriendo un 5 % más rápido o más lento hasta quedar a menos de 0,15 s.
         if abs(d) <= 3 {
-            if d < -0.4 { m.jamRate(1.05) } else if d > 0.4 { m.jamRate(0.95) } else if abs(d) < 0.15 { m.jamRate(1) }
+            if d < -1.5 { m.jamRate(1.1) } else if d < -0.4 { m.jamRate(1.05) } else if d > 1.5 { m.jamRate(0.9) }
+            else if d > 0.4 { m.jamRate(0.95) } else if abs(d) < 0.15 { m.jamRate(1) }
             guard m.jamFactor != 1 else { nudgeSince = nil; return }
             if nudgeSince == nil { nudgeSince = now }
             // Respaldo: si en 12 s no lo logró, se brinca al segundo de la sesión.
@@ -212,8 +219,11 @@ final class VerJuntos {
         guard let s = state, let m = model else { return }
         correctedAt = Date()
         appliedAt = Date()
-        m.seek(to: sessionNow(s))
+        m.jamRate(1)
+        let playing = s.playing ?? false
+        m.seek(to: sessionNow(s) + (playing ? lead : 0))
         lastPosition = m.position
         lastCheck = Date()
+        learnLead = playing
     }
 }

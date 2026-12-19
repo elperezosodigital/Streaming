@@ -44,6 +44,13 @@ object VerJuntos {
     private var correctedAt = 0L
     /** Desde cuándo se está alcanzando corriendo más rápido o más lento (0 = no se está). */
     private var nudgeSince = 0L
+    /**
+     * Cuánto tarda este aparato en arrancar después de brincar (el server tiene que convertir ese pedazo): se brinca
+     * esa cantidad más adelante para caer justo con los demás. Se aprende solo después de cada brinco. Antes brincaba
+     * al segundo exacto, tardaba ~3 s en cargar, quedaba otra vez 3 s atrás y así se quedaba.
+     */
+    private var lead = 0.0
+    private var learnLead = false
     /** Cuántos segundos va este aparato adelante (+) o atrás (−) de la sesión; null si no aplica. Sale en la ventana de Ver juntos. */
     var drift by mutableStateOf<Double?>(null)
         private set
@@ -224,10 +231,12 @@ object VerJuntos {
         val d = pos - sessionNow(s) // + = este aparato va adelantado
         drift = if (s.playing == playing) d else null
         if (!playing || !s.playing) { p.jamRate(1f); nudgeSince = 0; return }
+        // Primera medida después de un brinco (ya cargó y corre): cuánto quedó atrás o adelante es lo que tarda en arrancar.
+        if (learnLead) { learnLead = false; lead = (lead - d).coerceIn(0.0, 10.0) }
         // Desfase chico: se alcanza sin brincar, corriendo un 5 % más rápido o más lento hasta quedar a menos de 0,15 s.
         // No se nota y deja las dos pantallas iguales aunque estén en el mismo cuarto.
         if (abs(d) <= 3) {
-            val want = when { d < -0.4 -> 1.05f; d > 0.4 -> 0.95f; abs(d) < 0.15 -> 1f; else -> null }
+            val want = when { d < -1.5 -> 1.1f; d < -0.4 -> 1.05f; d > 1.5 -> 0.9f; d > 0.4 -> 0.95f; abs(d) < 0.15 -> 1f; else -> null }
             if (want != null) p.jamRate(want)
             val nudging = p.jamRateNow() != 1f
             if (!nudging) { nudgeSince = 0; if (want == null || want == 1f) return }
@@ -252,6 +261,8 @@ object VerJuntos {
         val now = SystemClock.elapsedRealtime()
         correctedAt = now
         appliedAt = now
-        if (p.follow(id, sessionNow(s), s.playing)) { lastPos = p.jamPosition(); lastCheck = now }
+        p.jamRate(1f)
+        val target = sessionNow(s) + if (s.playing) lead else 0.0
+        if (p.follow(id, target, s.playing)) { lastPos = p.jamPosition(); lastCheck = now; learnLead = s.playing }
     }
 }
