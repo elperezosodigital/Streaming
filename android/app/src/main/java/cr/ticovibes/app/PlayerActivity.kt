@@ -427,6 +427,12 @@ class PlayerActivity : ComponentActivity() {
         return player.currentPosition / 1000.0 + if (id != null && id in fellBack) fallbackStart.toDouble() else 0.0
     }
     fun jamPlaying(): Boolean = ::player.isInitialized && player.playWhenReady
+    /** ¿El id de la sesión es lo que suena aquí? Cuenta cualquier versión del mismo título (4K, 1080p, doblada…). */
+    fun jamSameTitle(id: String?): Boolean {
+        if (id == null || !::player.isInitialized) return false
+        val e = queue.getOrNull(player.currentMediaItemIndex) ?: return false
+        return e.id == id || id in e.group
+    }
     fun jamBuffering(): Boolean = !::player.isInitialized || updating || player.playbackState == Player.STATE_BUFFERING
 
     /** Lo que manda Ver juntos. Devuelve false si ese video no está en la fila (hay que abrirlo de nuevo). */

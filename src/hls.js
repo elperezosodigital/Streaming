@@ -6,6 +6,11 @@
 // La lista se arma de una vez con la duración del archivo (tipo VOD), así el iPhone muestra la barra
 // completa y puede saltar a cualquier punto. Los trozos se convierten a pedido: si piden uno que no
 // existe y queda lejos de lo que ffmpeg está haciendo, se reinicia ffmpeg justo en ese trozo.
+//
+// Cada video y calidad tiene dos «carriles» (dos ffmpeg posibles, cada uno en su carpeta). Antes había uno
+// solo: si dos personas veían la misma película en la misma calidad (Ver juntos) y una adelantaba, el ffmpeg
+// se reiniciaba donde ella pedía, la otra pedía su trozo, se reiniciaba otra vez donde la otra… y así,
+// matándose uno al otro: las dos se quedaban cargando y Ver juntos las hacía brincar.
 'use strict';
 
 const fs = require('fs');
@@ -17,6 +22,8 @@ const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const SEG = 6; // segundos por trozo
 const AHEAD = 5; // si el trozo pedido está a menos de esto de lo que ffmpeg hace, se espera
 const IDLE_MS = 90 * 1000; // sin pedidos en este tiempo, se apaga y se borra
+const LANES = 2; // ffmpeg por video y calidad, para dos personas en partes distintas
+const LANE_IDLE_MS = 20 * 1000; // un carril que nadie usa mientras el otro sí se apaga antes (la PC es débil)
 const MAX_JOBS = 3;
 
 function encoderArgs(kbps) {
@@ -96,7 +103,7 @@ function playlist(duration, query = '') {
 class Hls {
   constructor(config) {
     this.root = path.join(config.dataDir, 'hls');
-    this.jobs = new Map(); // clave "id-calidad" -> { proc, start, dir, lastUse }
+    this.jobs = new Map(); // clave "id-calidad#carril" -> { proc, start, dir, lastUse }
     this.softItems = new Set(); // videos con los que Quick Sync falló: van por el camino normal
     fs.rmSync(this.root, { recursive: true, force: true }); // restos de una corrida anterior
     this.timer = setInterval(() => this.sweep(), 15000);
@@ -117,17 +124,24 @@ class Hls {
   // Devuelve la ruta del trozo cuando esté listo, o null si no se pudo.
   async segment(item, quality, n, audioTrack = 0, voz = false) {
     const key = this.key(item, quality, audioTrack, voz);
-    const dir = path.join(this.root, key);
-    const file = path.join(dir, `seg-${n}.ts`);
-    let job = this.jobs.get(key);
-    if (job) job.lastUse = Date.now();
-    if (fs.existsSync(file)) return file;
-
-    const doing = job && job.alive ? this.produced(job) : -1;
-    if (!job || !job.alive || n < job.start || n > doing + AHEAD) {
-      job = await this.start(item, quality, n, key, dir, audioTrack, voz);
+    const base = path.join(this.root, key);
+    const lanes = [];
+    for (let l = 0; l < LANES; l++) lanes.push({ key: `${key}#${l}`, dir: path.join(base, `L${l}`), job: this.jobs.get(`${key}#${l}`) });
+    // Ya hecho en cualquier carril.
+    for (const ln of lanes) {
+      const f = path.join(ln.dir, `seg-${n}.ts`);
+      if (fs.existsSync(f)) { if (ln.job) ln.job.lastUse = Date.now(); return f; }
     }
-    return this.waitFor(file, job);
+    // Un ffmpeg que ya va por ahí (o está por llegar).
+    let ln = lanes.find((x) => x.job && x.job.alive && n >= x.job.start && n <= this.produced(x.job) + AHEAD);
+    let job = ln && ln.job;
+    if (!job) {
+      // Si no, se arranca en un carril libre; si los dos trabajan, en el que lleva más rato sin usarse.
+      ln = lanes.find((x) => !x.job || !x.job.alive) || lanes.slice().sort((a, b) => a.job.lastUse - b.job.lastUse)[0];
+      job = await this.start(item, quality, n, ln.key, ln.dir, audioTrack, voz);
+    }
+    job.lastUse = Date.now();
+    return this.waitFor(path.join(ln.dir, `seg-${n}.ts`), job);
   }
 
   // Último trozo que ffmpeg ya terminó en este trabajo.
@@ -139,6 +153,7 @@ class Hls {
 
   async start(item, quality, n, key, dir, audioTrack = 0, voz = false) {
     this.stop(key);
+    this.jobs.delete(key); // se reemplaza; así no cuenta (ni se borra su carpeta) al hacer espacio abajo
     while (this.jobs.size >= MAX_JOBS) {
       const oldest = [...this.jobs.entries()].sort((a, b) => a[1].lastUse - b[1].lastUse)[0];
       this.stop(oldest[0], true);
@@ -194,7 +209,12 @@ class Hls {
 
   sweep() {
     const now = Date.now();
-    for (const [key, job] of this.jobs) if (now - job.lastUse > IDLE_MS) this.stop(key, true);
+    for (const [key, job] of this.jobs) {
+      if (now - job.lastUse > IDLE_MS) { this.stop(key, true); continue; }
+      // Carril abandonado (la persona brincó y sigue en el otro): se apaga ya para no gastar la PC en balde.
+      const other = this.jobs.get(key.replace(/#(\d+)$/, (_, l) => `#${(Number(l) + 1) % LANES}`));
+      if (job.alive && now - job.lastUse > LANE_IDLE_MS && other && other !== job && now - other.lastUse < LANE_IDLE_MS) this.stop(key, true);
+    }
   }
 
   stopAll() { for (const key of [...this.jobs.keys()]) this.stop(key, true); }

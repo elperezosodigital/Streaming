@@ -20,6 +20,10 @@ final class VerJuntos {
     @ObservationIgnored private var appliedAt = Date.distantPast
     @ObservationIgnored private var lastPosition: Double = 0
     @ObservationIgnored private var lastCheck = Date()
+    @ObservationIgnored private var lastPlaying = false
+    /// Cuándo llegó `state`: la posición de la sesión se calcula desde ahí.
+    @ObservationIgnored private var receivedAt = Date()
+    @ObservationIgnored private var correctedAt = Date.distantPast
 
     private var api: Api { AppModel.shared.api }
     var isHost: Bool { state?.hostId != nil && state?.hostId == AppModel.shared.user?.id }
@@ -67,7 +71,18 @@ final class VerJuntos {
     /// El reproductor de video se abrió: si hay sesión, se pone igual que ella.
     func attach(_ m: VideoModel) {
         model = m
-        if let s = state { apply(s) }
+        if let s = state { apply(s, fresh: false) } // en el segundo de ahora, no el de cuando llegó
+    }
+
+    /// Por dónde va la sesión ahora mismo: lo que dijo el servidor más lo que ha corrido desde que llegó.
+    private func sessionNow(_ s: Api.JamState) -> Double {
+        max(0, s.position ?? 0) + ((s.playing ?? false) ? Date().timeIntervalSince(receivedAt) : 0)
+    }
+
+    /// ¿El id de la sesión es este mismo título? Cuenta cualquier versión (4K, 1080p, doblada…).
+    private func sameTitle(_ a: String?, _ b: String) -> Bool {
+        guard let a else { return false }
+        return a == b || AppModel.shared.library.versionIds(a).contains(b)
     }
 
     /// Se cerró el reproductor: quien cierra la película sale de Ver juntos.
@@ -117,14 +132,16 @@ final class VerJuntos {
     }
 
     /// Pone este aparato igual que la sesión: la misma película, el mismo segundo, en pausa o corriendo.
-    private func apply(_ s: Api.JamState) {
+    private func apply(_ s: Api.JamState, fresh: Bool = true) {
+        if fresh { receivedAt = Date() }
         state = s
         version = s.version ?? version
         guard let curId = s.current, let item = AppModel.shared.library.item(curId) else { return }
         appliedAt = Date()
-        let pos = max(0, s.position ?? 0)
+        let pos = sessionNow(s)
         lastPosition = pos
         lastCheck = Date()
+        lastPlaying = s.playing ?? false
         guard let m = model else {
             // Abre el reproductor; cuando arranque llama a attach() y se acomoda al segundo de los demás.
             if AppModel.shared.watching?.id != item.id {
@@ -135,27 +152,45 @@ final class VerJuntos {
             }
             return
         }
-        m.follow(item: item, position: pos, playing: s.playing ?? true)
+        // Otra versión del mismo título (4K aquí, 1080p allá): se sigue con la de este aparato.
+        m.follow(item: sameTitle(curId, m.item.id) ? m.item : item, position: pos, playing: s.playing ?? true)
+        lastPosition = m.position
     }
 
-    /// Cada segundo: si alguien hizo algo en este aparato (pausa, adelantó, otro episodio), se manda a los demás.
+    /// Cada segundo:
+    /// - Si alguien hizo algo en este aparato (pausa, adelantó, otro episodio), se manda a los demás.
+    /// - Si no, y este aparato se quedó atrás o se adelantó (se trabó cargando), se pone solo en el segundo de la
+    ///   sesión, sin avisar a nadie. Antes, al volver de cargar, el iPhone creía que la persona había retrocedido
+    ///   y mandaba su segundo atrasado a todos: los demás brincaban hacia atrás y veían partes repetidas.
+    /// Ver otra versión del mismo título cuenta como lo mismo (antes los aparatos se peleaban la versión cada 2,5 s).
     private func watchLocal() {
-        guard let c = code, let s = state, let m = model, !m.buffering else { return }
+        guard let c = code, let s = state, let m = model else { return }
         let now = Date()
-        let elapsed = now.timeIntervalSince(lastCheck)
-        let expected = lastPosition + ((s.playing ?? false) ? elapsed : 0)
+        let expected = lastPosition + (lastPlaying ? now.timeIntervalSince(lastCheck) : 0)
         lastCheck = now
         lastPosition = m.position
-        guard now.timeIntervalSince(appliedAt) > 2.5 else { return }
-        let changed = m.item.id != s.current || m.isPlaying != (s.playing ?? false) || abs(m.position - expected) > 4
-        guard changed else { return }
-        appliedAt = now
-        let id = m.item.id, pos = m.position, playing = m.isPlaying
-        Task {
-            if let r = try? await api.jamUpdate(c, queue: [id], index: 0, position: pos, playing: playing) {
-                state = r
-                version = r.version ?? version
+        lastPlaying = m.isPlaying
+        guard !m.buffering, now.timeIntervalSince(appliedAt) > 2.5 else { return }
+        let touched = !sameTitle(s.current, m.item.id) || m.isPlaying != (s.playing ?? false) || abs(m.position - expected) > 4
+        if touched {
+            appliedAt = now
+            let id = m.item.id, pos = m.position, playing = m.isPlaying
+            Task {
+                if let r = try? await api.jamUpdate(c, queue: [id], index: 0, position: pos, playing: playing), code == c {
+                    state = r
+                    version = r.version ?? version
+                    receivedAt = Date()
+                }
             }
+            return
         }
+        // Desfase: corre igual que la sesión pero en otro segundo. Se corrige aquí solo (cada 8 s como mucho).
+        guard m.isPlaying, s.playing == true, now.timeIntervalSince(correctedAt) > 8 else { return }
+        let target = sessionNow(s)
+        guard abs(m.position - target) > 3 else { return }
+        correctedAt = now
+        appliedAt = now
+        m.seek(to: target)
+        lastPosition = m.position
     }
 }

@@ -4232,7 +4232,12 @@ async function renderMix(body, id) {
 // Cada aparato toca la música por su cuenta y sigue lo que dice el servidor: la misma canción, en el mismo
 // segundo, en pausa o sonando. Cualquiera pone pausa, salta, elige otra canción o agrega a la fila.
 // También Ver juntos (kind 'video'): la misma película o episodio, cada quien en su pantalla.
-const jam = { code: null, view: null, version: -1, applying: 0, loop: 0, kind: 'music' };
+const jam = { code: null, view: null, version: -1, applying: 0, loop: 0, kind: 'music', receivedAt: 0, settleUntil: 0, corrected: 0 };
+// El título principal de cualquier versión (4K, 1080p, doblada…): dos versiones cuentan como la misma película.
+const jamMain = (id) => { const m = id && state.versionMain.get(id); return m ? m.id : id; };
+const jamSameTitle = (a, b) => !!a && !!b && jamMain(a) === jamMain(b);
+// Por dónde va la sesión ahora: lo que dijo el servidor más lo que ha corrido desde que llegó (con el reloj de aquí).
+const jamNow = (v) => (v.playing ? v.position + (Date.now() - jam.receivedAt) / 1000 : v.position);
 const watchingVideo = () => !!(state.current && state.current.kind === 'video');
 async function jamCall(url, body) {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
@@ -4280,13 +4285,14 @@ async function jamListen(loop) {
 function jamApply(v) {
   jam.version = v.version;
   jam.view = v;
+  jam.receivedAt = Date.now();
   syncJamButton();
-  const cur = v.current && state.byId.get(v.current);
+  const cur = v.current && (state.byId.get(v.current) || (v.kind === 'video' && state.versionMain.get(v.current)));
   // La biblioteca todavía no llegó (recién abierta la página): se intenta otra vez en un momento.
   if (!cur) { if (v.current && !state.byId.size) setTimeout(() => { if (jam.view === v) jamApply(v); }, 1000); return; }
   jam.applying = Date.now();
   if (v.kind === 'video') return videoJamApply(v, cur);
-  const pos = v.playing ? v.position + (Date.now() - (v.serverTime || Date.now())) / 1000 : v.position;
+  const pos = jamNow(v);
   const seek = () => { if (Math.abs(audio.currentTime - pos) > 1.5) audio.currentTime = Math.max(0, pos); };
   if (!state.current || state.current.id !== cur.id) {
     const songs = v.queue.map((x) => state.byId.get(x)).filter((x) => x && x.kind === 'audio');
@@ -4306,29 +4312,49 @@ function jamApply(v) {
 let jamPushTimer = null;
 function jamPush() {
   if (!jam.code || Date.now() - jam.applying < 1500) return;
+  // Un salto que pidió la sesión todavía cargando (en videos convertidos tarda): no es algo que hizo la persona.
+  if (jam.kind === 'video' && Date.now() < jam.settleUntil) return;
   clearTimeout(jamPushTimer);
   jamPushTimer = setTimeout(() => {
     fetch(`/api/jam/${jam.code}/state`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(jamState()) })
-      .then((r) => r.json()).then((v) => { if (v && v.version) { jam.version = v.version; jam.view = v; syncJamButton(); } }).catch(() => {});
+      .then((r) => r.json()).then((v) => { if (v && v.version) { jam.version = v.version; jam.view = v; jam.receivedAt = Date.now(); syncJamButton(); } }).catch(() => {});
   }, 300);
 }
 for (const ev of ['play', 'pause', 'seeked']) onAudio(ev, () => { if (jam.kind === 'music') jamPush(); });
 // Ver juntos: la película sigue a la sesión; pausar o adelantar aquí les llega a los demás.
 function videoJamApply(v, cur) {
-  const pos = v.playing ? v.position + (Date.now() - (v.serverTime || Date.now())) / 1000 : v.position;
   const sync = () => {
     jam.applying = Date.now();
-    if (Math.abs(position() - pos) > 2) seekTo(Math.max(0, pos));
+    const pos = jamNow(v);
+    if (Math.abs(position() - pos) > 2) { jam.settleUntil = Date.now() + 15000; seekTo(Math.max(0, pos)); }
     if (v.playing && video.paused) video.play().catch(() => {});
     if (!v.playing && !video.paused) video.pause();
   };
-  if (!state.current || state.current.id !== cur.id) {
+  // Otra versión del mismo título (4K aquí, 1080p allá): se sigue con la de este aparato.
+  if (!state.current || !jamSameTitle(state.current.id, v.current)) {
     playItem(cur, [cur]);
     video.addEventListener('loadedmetadata', sync, { once: true });
   } else sync();
 }
 for (const ev of ['play', 'pause', 'seeked']) video.addEventListener(ev, () => { if (jam.kind === 'video' && watchingVideo()) jamPush(); });
-video.addEventListener('playing', () => { if (jam.kind === 'video' && jam.view && watchingVideo() && state.current.id !== jam.view.current) jamPush(); });
+video.addEventListener('playing', () => {
+  if (jam.settleUntil > Date.now()) jam.settleUntil = Date.now() + 500; // ya cargó el salto que pidió la sesión
+  if (jam.kind === 'video' && jam.view && watchingVideo() && !jamSameTitle(state.current.id, jam.view.current)) jamPush();
+});
+// Cada segundo: si este aparato se quedó atrás o adelante (se trabó cargando), se pone solo en el segundo de la
+// sesión sin avisar a los demás. Antes no se corregía y al primer toque de alguien los demás brincaban.
+setInterval(() => {
+  const v = jam.view;
+  if (!jam.code || jam.kind !== 'video' || !v || !v.playing || !watchingVideo() || video.paused || video.readyState < 3) return;
+  const now = Date.now();
+  if (now - jam.applying < 2500 || now < jam.settleUntil || now - jam.corrected < 8000 || !jamSameTitle(state.current.id, v.current)) return;
+  const target = jamNow(v);
+  if (Math.abs(position() - target) <= 3) return;
+  jam.corrected = now;
+  jam.applying = now;
+  jam.settleUntil = now + 15000;
+  seekTo(Math.max(0, target));
+}, 1000);
 onAudio('playing', () => { if (jam.code && jam.view && state.current && state.current.id !== jam.view.current) jamPush(); });
 function syncJamButton() {
   const vb = $('#v-jam');
