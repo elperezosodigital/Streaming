@@ -2,6 +2,7 @@ package cr.ticovibes.app
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -37,6 +38,10 @@ object VerJuntos {
     private var appliedAt = 0L
     private var lastPos = 0.0
     private var lastCheck = 0L
+    private var lastPlaying = false
+    /** Cuándo llegó `state` (reloj del aparato): la posición de la sesión se calcula desde ahí. */
+    private var receivedAt = 0L
+    private var correctedAt = 0L
     private var app: Context? = null
     private var player = WeakReference<PlayerActivity>(null)
 
@@ -102,11 +107,15 @@ object VerJuntos {
         scope.launch { withContext(Dispatchers.IO) { api().jamLeave(c) } }
     }
 
-    /** El reproductor de video se abrió: si hay sesión, se pone igual que ella. */
+    /** El reproductor de video se abrió: si hay sesión, se pone igual que ella (en el segundo de ahora, no el de cuando llegó). */
     fun attach(activity: PlayerActivity) {
         player = WeakReference(activity)
-        state?.let { apply(it) }
+        state?.let { apply(it, fresh = false) }
     }
+
+    /** Por dónde va la sesión ahora mismo: lo que dijo el servidor más lo que ha corrido desde que llegó. */
+    private fun sessionNow(s: Api.JamState): Double =
+        s.position + if (s.playing) (SystemClock.elapsedRealtime() - receivedAt) / 1000.0 else 0.0
 
     /** Se cerró el reproductor (no por cambiar de episodio): quien cierra sale de Ver juntos. */
     fun detach(activity: PlayerActivity, leaving: Boolean) {
@@ -149,44 +158,71 @@ object VerJuntos {
     }
 
     /** Pone este aparato igual que la sesión: la misma película, el mismo segundo, en pausa o corriendo. */
-    private fun apply(s: Api.JamState) {
+    private fun apply(s: Api.JamState, fresh: Boolean = true) {
+        val now = SystemClock.elapsedRealtime()
+        if (fresh) receivedAt = now
         state = s
         version = s.version
         val ctx = app ?: return
         val id = s.current ?: return
         val item = RemoteControl.library?.byId(id) ?: return
-        appliedAt = System.currentTimeMillis()
-        lastPos = s.position
-        lastCheck = appliedAt
+        val pos = sessionNow(s)
+        appliedAt = now
+        lastCheck = now
+        lastPlaying = s.playing
+        lastPos = pos
         val p = player.get()
-        if (p != null && !p.isFinishing && p.follow(id, s.position, s.playing)) return
+        if (p != null && !p.isFinishing && p.follow(id, pos, s.playing)) { lastPos = p.jamPosition(); return }
         // Otra película o el reproductor está cerrado: se abre en el segundo de los demás.
         p?.finishForJam()
         val i = PlayerActivity.intent(ctx, listOf(item), 0, false)
-            .putExtra(PlayerActivity.EXTRA_START_SECONDS, s.position.toLong().coerceAtLeast(1))
+            .putExtra(PlayerActivity.EXTRA_START_SECONDS, pos.toLong().coerceAtLeast(1))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(i)
     }
 
-    /** Cada segundo: si alguien hizo algo en este aparato (pausa, adelantó, otro episodio), se manda a los demás. */
+    /**
+     * Cada segundo:
+     * - Si alguien hizo algo en este aparato (pausa, adelantó, otro episodio), se manda a los demás.
+     * - Si no, y este aparato se quedó atrás o se adelantó (se trabó cargando, el aparato es más lento), se pone
+     *   solo en el segundo de la sesión, sin avisar a nadie. Antes no se corregía nunca, y al primer toque de
+     *   cualquiera los demás brincaban a ese segundo atrasado: unos veían partes repetidas y otros se las saltaban.
+     *
+     * Ver otra versión del mismo título (4K en uno y 1080p en otro) cuenta como lo mismo. Antes contaba como
+     * «cambió de película»: los dos aparatos se mandaban su versión cada 2,5 s y se hacían brincar uno al otro.
+     */
     private fun watchLocal() {
         val c = code ?: return
         val s = state ?: return
         val p = player.get() ?: return
-        val id = p.jamItemId() ?: return
-        val now = System.currentTimeMillis()
+        p.jamItemId() ?: return
+        val now = SystemClock.elapsedRealtime()
         val pos = p.jamPosition()
-        val expected = lastPos + if (s.playing) (now - lastCheck) / 1000.0 else 0.0
+        val playing = p.jamPlaying()
+        // Lo que este aparato debería marcar si nadie tocó nada aquí (según cómo iba él, no la sesión).
+        val expected = lastPos + if (lastPlaying) (now - lastCheck) / 1000.0 else 0.0
         lastPos = pos
         lastCheck = now
+        lastPlaying = playing
         if (now - appliedAt < 2500 || p.jamBuffering()) return
-        val playing = p.jamPlaying()
-        val changed = id != s.current || playing != s.playing || abs(pos - expected) > 4
-        if (!changed) return
-        appliedAt = now
-        scope.launch {
-            runCatching { withContext(Dispatchers.IO) { api().jamUpdate(c, listOf(id), 0, pos, playing) } }
-                .onSuccess { state = it; version = it.version }
+        val touched = !p.jamSameTitle(s.current) || playing != s.playing || abs(pos - expected) > 4
+        if (touched) {
+            appliedAt = now
+            val id = p.jamItemId() ?: return
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { api().jamUpdate(c, listOf(id), 0, pos, playing) } }
+                    .onSuccess { if (code == c) { state = it; version = it.version; receivedAt = SystemClock.elapsedRealtime() } }
+            }
+            return
         }
+        // Desfase: corre igual que la sesión pero en otro segundo. Se corrige aquí solo (cada 8 s como mucho,
+        // para no quedar brincando si el servidor tarda en dar ese pedazo).
+        if (!playing || !s.playing || now - correctedAt < 8000) return
+        val target = sessionNow(s)
+        if (abs(pos - target) <= 3) return
+        val id = s.current ?: return
+        correctedAt = now
+        appliedAt = now
+        if (p.follow(id, target, true)) lastPos = p.jamPosition()
     }
 }
