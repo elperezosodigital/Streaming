@@ -212,6 +212,31 @@ struct Api {
         return (try JSONDecoder().decode(LibraryResponse.self, from: data), data)
     }
 
+    /// La biblioteca solo si cambió. El servidor le pone una huella (ETag) a cada respuesta: si la app manda la
+    /// huella de la que ya tiene y es la misma, contesta 304 y no se baja ni se vuelve a armar nada.
+    /// Devuelve nil cuando no cambió.
+    func library(ifChangedFrom etag: String?) async throws -> (LibraryResponse, Data, String?)? {
+        var req = URLRequest(url: url("/api/library"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await URLSession.shared.data(for: req) }
+        catch { throw ApiError.offline(error.localizedDescription) }
+        let http = resp as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        switch code {
+        case 304: return nil
+        case 200..<300:
+            return (try JSONDecoder().decode(LibraryResponse.self, from: data), data, http?.value(forHTTPHeaderField: "ETag"))
+        case 401: throw ApiError.unauthorized
+        case 404: throw ApiError.notFound
+        default:
+            let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw ApiError.server(code, msg)
+        }
+    }
+
     func progress() async throws -> [String: ServerProgress] { try await get("/api/progress") }
 
     /// Devuelve false si no se pudo (sin conexión): la app lo guarda y lo manda después.

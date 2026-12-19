@@ -477,17 +477,31 @@ function schedulePoll() {
   clearTimeout(pollTimer);
   pollTimer = setTimeout(poll, route().view === 'bibliotecas' ? 2000 : 4000);
 }
+let pollEtag = null; // huella de la última biblioteca leída por poll()
+let pollLib = null;
 async function poll() {
   pollTimer = null;
   let lib = null;
-  try { const r = await fetch('/api/library'); if (r.ok) lib = await r.json(); } catch { /* sin conexión: reintenta */ }
+  // Mientras hay trabajos se pregunta cada pocos segundos. Si el servidor contesta que la biblioteca es la misma
+  // de la vez pasada (misma huella ETag), no se vuelve a leer ni a armar: antes se releía entera cada 4 segundos.
+  let same = false;
+  try {
+    const r = await fetch('/api/library');
+    if (r.ok) {
+      const tag = r.headers.get('ETag');
+      if (tag && tag === pollEtag && pollLib) { same = true; lib = pollLib; if (r.body) r.body.cancel().catch(() => {}); }
+      else { lib = await r.json(); pollEtag = tag; pollLib = lib; }
+    }
+  } catch { /* sin conexión: reintenta */ }
   if (!lib) { pollTimer = setTimeout(poll, 5000); return; }
-  state.items = lib.items;
-  state.byId = new Map(lib.items.map((i) => [i.id, i]));
-  state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
-  state.showById = new Map(lib.shows.map((x) => [x.id, x]));
-  state.libraryCount = lib.libraryCount;
-  state.optimized = lib.optimized || {};
+  if (!same) {
+    state.items = lib.items;
+    state.byId = new Map(lib.items.map((i) => [i.id, i]));
+    state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
+    state.showById = new Map(lib.shows.map((x) => [x.id, x]));
+    state.libraryCount = lib.libraryCount;
+    state.optimized = lib.optimized || {};
+  }
   const sig = jobsSignature(lib);
   if (sig !== lastSig && !isInteracting()) {
     lastSig = sig;

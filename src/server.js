@@ -94,6 +94,8 @@ const { Palabras } = require('./palabras');
 const dj = require('./dj');
 const { crearIa } = require('./ia-rutas');
 const zlib = require('zlib');
+const { Memo, noteChange } = require('./memo');
+const { createStatic } = require('./estaticos');
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -219,6 +221,9 @@ const jams = new Jams({ file: path.join(config.dataDir, 'juntos.json') });
 const lyrics = new Lyrics({ dataDir: config.dataDir });
 const karaoke = new Karaoke({ dataDir: config.dataDir });
 const escuchas = new Escuchas(config.dataDir);
+// Estos almacenes cambian a cada rato mientras alguien ve o escucha algo y no alteran lo que se ve de la
+// biblioteca: sus cambios no botan la biblioteca ya armada (src/memo.js).
+for (const st of [meta.progress, users.sessions, control.history, control.log, escuchas.store]) st.quiet = true;
 // Lo nuevo de la música: seguir en otro aparato, fijados, carpetas, posponer, playlists inteligentes (musica.js),
 // traducción y pronunciación de letras (traducir.js) y la fiesta con karaoke en la tele (fiesta.js).
 const musica = new Musica({ dataDir: config.dataDir });
@@ -236,6 +241,7 @@ const audioAnalysis = new AudioAnalysis({ dataDir: config.dataDir, acoustid });
 // reparto al pausar, canciones parecidas por sonido y playlists por descripción.
 const ia = new Ia({ dataDir: config.dataDir });
 const frases = new Frases({ dataDir: config.dataDir });
+frases.store.quiet = true; // el índice de frases no cambia lo que se ve de la biblioteca
 const significado = new Significado({ dataDir: config.dataDir, ia, online });
 const subgen = new SubGen({ dataDir: config.dataDir, dialogo });
 const sincronizar = new Sincronizar({ dataDir: config.dataDir });
@@ -373,30 +379,59 @@ const STATIC_TYPES = {
 
 // Para respuestas grandes que las apps piden seguido (la biblioteca entera): con ETag, si no cambió nada se contesta
 // 304 sin volver a mandarla; y comprimida con gzip si el cliente lo acepta (todas las apps y navegadores lo hacen).
-// La última versión comprimida se guarda para no comprimirla otra vez en cada pedido.
-const gzCache = new Map(); // etag -> Buffer
-function sendBigJSON(req, res, body) {
-  const text = JSON.stringify(body);
-  const etag = `"${crypto.createHash('sha1').update(text).digest('base64url').slice(0, 22)}"`;
+// Las últimas versiones comprimidas se guardan para no comprimirlas otra vez en cada pedido, y se comprime fuera
+// del hilo principal: mientras tanto el servidor sigue atendiendo a los demás.
+const gzCache = new Map(); // etag -> Promise<Buffer>
+function gzipCached(etag, buf) {
+  let gz = gzCache.get(etag);
+  if (!gz) {
+    gz = new Promise((resolve, reject) => zlib.gzip(buf, { level: 5 }, (err, out) => (err ? reject(err) : resolve(out))));
+    gz.catch(() => gzCache.delete(etag));
+    gzCache.set(etag, gz);
+    while (gzCache.size > 12) gzCache.delete(gzCache.keys().next().value);
+  }
+  return gz;
+}
+const acceptsGzip = (req) => /\bgzip\b/.test((req && req.headers['accept-encoding']) || '');
+// body: un Buffer con el JSON ya armado, y su ETag.
+async function sendBigBuffer(req, res, buf, etag) {
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-cache', ETag: etag, Vary: 'Accept-Encoding' };
   if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
-  if (text.length > 4096 && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
-    let gz = gzCache.get(etag);
-    if (!gz) {
-      gz = zlib.gzipSync(text, { level: 6 });
-      gzCache.set(etag, gz);
-      while (gzCache.size > 8) gzCache.delete(gzCache.keys().next().value);
-    }
+  if (buf.length > 4096 && acceptsGzip(req)) {
+    const gz = await gzipCached(etag, buf);
     res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
-    return res.end(gz);
+    return res.end(req.method === 'HEAD' ? undefined : gz);
   }
-  res.writeHead(200, { ...headers, 'Content-Length': Buffer.byteLength(text) });
-  res.end(text);
+  res.writeHead(200, { ...headers, 'Content-Length': buf.length });
+  res.end(req.method === 'HEAD' ? undefined : buf);
+}
+const etagOf = (...parts) => { const h = crypto.createHash('sha1'); for (const x of parts) h.update(x); return `"${h.digest('base64url').slice(0, 22)}"`; };
+function sendBigJSON(req, res, body) {
+  const buf = Buffer.from(JSON.stringify(body));
+  return sendBigBuffer(req, res, buf, etagOf(buf));
 }
 
+// Las respuestas medianas y grandes van comprimidas (fuera de casa, por Tailscale o Cloudflare, se nota).
 function sendJSON(res, status, body) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(body));
+  const text = JSON.stringify(body);
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+  if (text.length > 1400 && acceptsGzip(res.req)) {
+    headers.Vary = 'Accept-Encoding';
+    if (text.length < 200000) {
+      const gz = zlib.gzipSync(text, { level: 4 });
+      res.writeHead(status, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
+      return res.end(gz);
+    }
+    // Las muy grandes se comprimen aparte para no frenar a los demás.
+    return zlib.gzip(text, { level: 4 }, (err, gz) => {
+      if (res.headersSent || res.destroyed) return;
+      if (err) { res.writeHead(status, headers); return res.end(text); }
+      res.writeHead(status, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
+      res.end(gz);
+    });
+  }
+  res.writeHead(status, headers);
+  res.end(text);
 }
 
 // ---------- Usuarios y sesiones ----------
@@ -406,7 +441,10 @@ function parseCookies(req) {
   const out = {};
   for (const part of (req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i <= 0) continue;
+    const v = part.slice(i + 1).trim();
+    // Una cookie mal escrita (de otra página del mismo dominio, o a propósito) no debe dar error interno.
+    try { out[part.slice(0, i).trim()] = decodeURIComponent(v); } catch { out[part.slice(0, i).trim()] = v; }
   }
   return out;
 }
@@ -802,7 +840,7 @@ async function handlePublic(req, res, url, publicMode = false) {
   }
   // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
   if (p === '/tele' && req.method === 'GET') { res.writeHead(302, { Location: '/tele/' + url.search }); res.end(); return true; }
-  if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/tv/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/') && !p.startsWith('/escena/') && !p.startsWith('/foto/') && !p.startsWith('/locutor/')) {
+  if ((req.method === 'GET' || req.method === 'HEAD') && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/tv/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/') && !p.startsWith('/escena/') && !p.startsWith('/foto/') && !p.startsWith('/locutor/')) {
     serveStatic(p, res);
     return true;
   }
@@ -820,6 +858,9 @@ const BOOT_ID = crypto.randomBytes(6).toString('hex');
 
 // Cuántas reproducciones hay abiertas y cuándo fue la última petición de video/audio.
 const activity = { open: 0, last: 0, transcoding: 0, videoLast: 0 };
+// Un ffmpeg por núcleo como mucho (y al menos 4, para que cambiar de minuto no choque con el pedido anterior).
+const MAX_LIVE_TRANSCODES = Math.max(4, os.cpus().length);
+const playLogged = new Map(); // id -> última vez que se anotó en el registro
 function trackActivity(p, res) {
   // Una descarga en curso también cuenta: la actualización nocturna no la corta.
   if (!p.startsWith('/stream/') && !p.startsWith('/hls/') && !p.startsWith('/download/')) return;
@@ -832,7 +873,14 @@ function trackActivity(p, res) {
   if (p.startsWith('/stream/') || p.endsWith('/index.m3u8')) {
     const id = p.split('/')[2];
     const it = library.items.get(id);
+    // Un reproductor pide el mismo archivo por pedacitos, cientos de veces: se anota una vez cada 2 minutos
+    // por título (antes, una línea por pedacito: el registro crecía sin parar).
+    const now = Date.now();
+    if (now - (playLogged.get(id) || 0) > 120000) {
+      playLogged.set(id, now);
+      if (playLogged.size > 500) for (const [k, at] of playLogged) if (now - at > 120000) playLogged.delete(k);
     console.log(`[reproducción] ${new Date().toLocaleString('es-CR')} ${it ? it.title : id} ${p.startsWith('/hls/') ? `HLS ${p.split('/')[3]}` : 'directo'}`);
+    }
   }
   res.on('close', () => { activity.open--; activity.last = Date.now(); });
 }
@@ -858,16 +906,10 @@ function needsAdmin(p, method) {
   return false;
 }
 
+// La página y sus archivos: guardados en memoria ya comprimidos, con ETag (ver src/estaticos.js).
+const estaticos = createStatic({ root: PUBLIC, types: STATIC_TYPES });
 function serveStatic(urlPath, res) {
-  // /tele/ (app de tele: Samsung, LG, Vega) y cualquier carpeta sirven su index.html.
-  const rel = urlPath === '/' ? 'index.html' : urlPath.endsWith('/') ? `${urlPath.slice(1)}index.html` : urlPath.slice(1);
-  const file = path.normalize(path.join(PUBLIC, rel));
-  if (!file.startsWith(PUBLIC + path.sep)) return sendJSON(res, 403, { error: 'Prohibido' });
-  fs.readFile(file, (err, data) => {
-    if (err) return sendJSON(res, 404, { error: 'No encontrado' });
-    res.writeHead(200, { 'Content-Type': STATIC_TYPES[path.extname(file)] || 'application/octet-stream' });
-    res.end(data);
-  });
+  return estaticos.serve(urlPath, res.req, res, (status, error) => sendJSON(res, status, { error }));
 }
 
 function serveFile(file, req, res, extraHeaders = {}) {
@@ -877,7 +919,7 @@ function serveFile(file, req, res, extraHeaders = {}) {
     const etag = `"${st.size}-${Math.round(st.mtimeMs)}"`;
     if (req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, ETag: etag, ...extraHeaders });
-    pipeFile(file, res);
+    pipeFile(file, res, undefined, st.size);
   });
 }
 
@@ -1032,11 +1074,44 @@ function saveUpload(req, file, max) {
   });
 }
 
+// Lee el cuerpo JSON de un pedido (hasta 100 KB). Un JSON mal escrito cuenta como vacío, igual que siempre.
+// Si el cuerpo es demasiado grande, o la persona deja de mandarlo a medias, se contesta de una vez (413 o 408)
+// y el pedido se suelta: antes quedaba esperando para siempre, sin respuesta.
+const BODY_MAX = 1e5;
+const BODY_IDLE_MS = 20000;
 function readBody(req) {
   return new Promise((resolve) => {
-    let data = '';
-    req.on('data', (c) => { data += c; if (data.length > 1e5) req.destroy(); });
-    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
+    const res = req.res;
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    const stop = (status, error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(idle);
+      if (res && !res.headersSent && !res.destroyed) {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'close' });
+        res.end(JSON.stringify({ error }), () => req.destroy());
+      } else req.destroy();
+      // No se resuelve: quien esperaba el cuerpo no sigue trabajando con un pedido que ya se contestó.
+    };
+    let idle = setTimeout(() => stop(408, 'El pedido llegó incompleto'), BODY_IDLE_MS);
+    if (Number(req.headers['content-length']) > BODY_MAX) { req.resume(); return stop(413, 'El pedido es demasiado grande'); }
+    req.on('data', (c) => {
+      if (done) return;
+      size += c.length;
+      if (size > BODY_MAX) return stop(413, 'El pedido es demasiado grande');
+      chunks.push(c);
+      clearTimeout(idle);
+      idle = setTimeout(() => stop(408, 'El pedido llegó incompleto'), BODY_IDLE_MS);
+    });
+    req.on('end', () => {
+      if (done) return;
+      done = true;
+      clearTimeout(idle);
+      try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); resolve(v && typeof v === 'object' ? v : {}); } catch { resolve({}); }
+    });
+    req.on('close', () => { clearTimeout(idle); });
   });
 }
 
@@ -1050,33 +1125,64 @@ function existingPath(file) {
   }
   return null;
 }
+// Lo mismo sin frenar el servidor: si el disco está dormido o es de red, mirar el archivo puede tardar segundos,
+// y mientras tanto los demás siguen siendo atendidos. Devuelve { file, size } o null.
+async function findFile(file) {
+  const seen = new Set();
+  for (const f of [file, file.normalize('NFC'), file.normalize('NFD')]) {
+    if (seen.has(f)) continue;
+    seen.add(f);
+    try { const st = await fs.promises.stat(f); if (st.isFile()) return { file: f, size: st.size }; } catch {}
+  }
+  return null;
+}
 
-function pipeFile(file, res, opts) {
+// Los archivos grandes (películas) se leen de a 1 MB en vez de 64 KB: muchas menos idas al disco por segundo.
+const BIG_FILE = 32 * 1024 * 1024;
+// expected: cuántos bytes se prometieron. Si el archivo se acaba antes (lo recortaron o lo borraron a media
+// reproducción), se corta la conexión: si no, el reproductor se queda esperando bytes que nunca van a llegar.
+function pipeFile(file, res, opts, expected = null) {
   const stream = fs.createReadStream(file, opts);
   stream.on('error', (e) => {
     console.error(`No se pudo leer ${file}: ${e.message}`);
     if (!res.headersSent) sendJSON(res, 404, { error: 'El archivo ya no está en el disco' });
     else res.destroy();
   });
-  stream.pipe(res);
+  stream.on('end', () => {
+    if (expected !== null && stream.bytesRead < expected) {
+      console.error(`${file} se acabó antes de tiempo (${stream.bytesRead} de ${expected} bytes): se corta esa reproducción.`);
+      res.destroy();
+    } else res.end();
+  });
+  stream.pipe(res, { end: false });
   return stream;
 }
 
 function streamFile(item, req, res) {
-  const file = existingPath(item.file);
-  if (!file) {
-    console.error(`Falta el archivo: ${item.file}`);
-    return sendJSON(res, 404, { error: 'El archivo ya no está en el disco. Vuelve a escanear la biblioteca.' });
-  }
-  item = { ...item, file };
+  findFile(item.file).then((found) => {
+    if (res.destroyed) return;
+    if (!found) {
+      console.error(`Falta el archivo: ${item.file}`);
+      return sendJSON(res, 404, { error: 'El archivo ya no está en el disco. Vuelve a escanear la biblioteca.' });
+    }
+    // El tamaño real de ahora (si reemplazaron el archivo después de escanear, el viejo cortaba la reproducción).
+    sendRange({ ...item, file: found.file, size: found.size }, req, res);
+  }).catch((err) => {
+    console.error(`No se pudo leer ${item.file}: ${err.message}`);
+    if (!res.headersSent) sendJSON(res, 500, { error: 'Error interno' }); else res.destroy();
+  });
+}
+
+function sendRange(item, req, res) {
   const size = item.size;
   const range = req.headers.range;
   const headers = { 'Content-Type': item.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  const big = size > BIG_FILE ? { highWaterMark: 1024 * 1024 } : {};
 
   if (!range) {
     res.writeHead(200, { ...headers, 'Content-Length': size });
-    if (req.method === 'HEAD') return res.end();
-    const stream = pipeFile(item.file, res);
+    if (req.method === 'HEAD' || size === 0) return res.end();
+    const stream = pipeFile(item.file, res, big, size);
     req.on('close', () => stream.destroy());
     return;
   }
@@ -1084,7 +1190,8 @@ function streamFile(item, req, res) {
   const m = /^bytes=(\d*)-(\d*)$/.exec(range);
   let start = m && m[1] !== '' ? Number(m[1]) : NaN;
   let end = m && m[2] !== '' ? Number(m[2]) : size - 1;
-  if (m && m[1] === '' && m[2] !== '') { start = size - Number(m[2]); end = size - 1; } // bytes=-500
+  // bytes=-500: los últimos 500 (si pide más de lo que hay, todo el archivo).
+  if (m && m[1] === '' && m[2] !== '' && Number(m[2]) > 0) { start = Math.max(0, size - Number(m[2])); end = size - 1; }
   if (!m || Number.isNaN(start) || start < 0 || start >= size || end < start) {
     res.writeHead(416, { 'Content-Range': `bytes */${size}` });
     return res.end();
@@ -1093,7 +1200,7 @@ function streamFile(item, req, res) {
 
   res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
   if (req.method === 'HEAD') return res.end();
-  const stream = pipeFile(item.file, res, { start, end });
+  const stream = pipeFile(item.file, res, { start, end, ...(end - start > BIG_FILE ? big : {}) }, end - start + 1);
   req.on('close', () => stream.destroy());
 }
 
@@ -1195,9 +1302,19 @@ function musicRoutes() {
   return rutasMusica;
 }
 
+// Pedidos que llegan muy seguido mientras alguien ve o escucha algo (guardar el avance, sincronizar una sala,
+// el control remoto): no cambian lo que se ve de la biblioteca, así que no botan las respuestas guardadas.
+const TELEMETRY = /^\/api\/(?:progress\/|ping$|remote\/|jam\/|juntos\/|fiesta\/|maintenance$)/;
 async function handle(req, res, { publicMode = false } = {}) {
-  const url = new URL(req.url, 'http://localhost');
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch { return sendJSON(res, 400, { error: 'Dirección mal escrita' }); }
   const p = url.pathname;
+  if (!req.res) req.res = res; // readBody contesta solo si el cuerpo viene mal (demasiado grande o a medias)
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !TELEMETRY.test(p)) {
+    // Lo guardado (biblioteca, Explorar) se vuelve a armar después de cualquier cambio: al empezar y al terminar.
+    noteChange();
+    res.once('close', noteChange);
+  }
   if (publicMode && !publicAllowed(req, p)) return sendJSON(res, 404, { error: 'No disponible desde internet', publicMode: true });
   if (!config.radio && (p.startsWith('/api/radio') || p.startsWith('/radio/') || p.startsWith('/api/me/radio'))) {
     return sendJSON(res, 404, { error: 'La radio está apagada en este servidor' });
@@ -1217,10 +1334,13 @@ async function handle(req, res, { publicMode = false } = {}) {
   if (!user) return sendJSON(res, 401, { error: 'Entra con tu correo y tu PIN', needsLogin: true, needsSetup: users.needsSetup });
   // Permisos por biblioteca (src/permisos.js): null = ve todas.
   const libsOk = permisos.allowedLibs(user);
-  if (publicMode && p === '/api/library') {
+  if (publicMode && p === '/api/library' && (req.method === 'GET' || req.method === 'HEAD')) {
     // Desde internet solo se ve la música (y solo la de sus bibliotecas).
-    const all = library.toJSON();
-    return sendBigJSON(req, res, { ...all, items: all.items.filter((i) => i.kind === 'audio' && permisos.canSeeItem(i, libsOk)), shows: [],
+    const heavy = libraryMemo.get(`pub|${user.id}`, libSig(libsOk), () => {
+      const all = libraryBase();
+      return heavyPart({ scannedAt: all.scannedAt, items: all.items.filter((i) => i.kind === 'audio' && permisos.canSeeItem(i, libsOk)), shows: [] });
+    });
+    return sendLibrary(req, res, heavy, {
       ffmpeg: ffmpegAvailable, publicMode: true, onlineStatus: online.status, tagStatus: meta.status,
       libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } });
   }
@@ -1764,13 +1884,18 @@ async function handle(req, res, { publicMode = false } = {}) {
   })) return;
   if (p === '/api/admin/letras' && req.method === 'GET') return sendJSON(res, 200, palabras.info());
 
-  if (p === '/api/library' && req.method === 'GET') {
-    const all = withFamilyRatings(library.toJSON(), user);
-    const mineLibs = permisos.filterLibrary(all, libsOk);
-    const seen = kidAge ? ninos.filterLibrary(mineLibs, kidAge) : mineLibs;
-    // «Se va pronto»: lo que el administrador marcó en la limpieza, solo lo que esta persona puede ver.
-    const visible = new Set([...seen.items.map((i) => i.id), ...seen.shows.map((x) => x.id)]);
-    return sendBigJSON(req, res, { ...all, ...seen, seVaPronto: limpieza.leaving((id) => visible.has(id)), ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
+  if (p === '/api/library' && (req.method === 'GET' || req.method === 'HEAD')) {
+    // Lo pesado (títulos, series y «Se va pronto») se arma una vez por persona y se guarda mientras nada cambie
+    // (src/memo.js); lo liviano (estado de los trabajos, datos de la persona) se arma en cada pedido.
+    const heavy = libraryMemo.get(`${user.id}|${kidAge || ''}`, libSig(libsOk), () => {
+      const all = withFamilyRatings(libraryBase(), user);
+      const mineLibs = permisos.filterLibrary(all, libsOk);
+      const seen = kidAge ? ninos.filterLibrary(mineLibs, kidAge) : mineLibs;
+      // «Se va pronto»: lo que el administrador marcó en la limpieza, solo lo que esta persona puede ver.
+      const visible = new Set([...seen.items.map((i) => i.id), ...seen.shows.map((x) => x.id)]);
+      return heavyPart({ scannedAt: all.scannedAt, items: seen.items, shows: seen.shows, seVaPronto: limpieza.leaving((id) => visible.has(id)) });
+    });
+    return sendLibrary(req, res, heavy, { ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), calidadMaxima: control.capFor(user.id, remote) || null, video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
       requestsPending: user.admin ? requests.pendingCount() : undefined });
@@ -2636,16 +2761,20 @@ async function handle(req, res, { publicMode = false } = {}) {
     return sendJSON(res, 200, { songs });
   }
   if (p === '/api/explore' && req.method === 'GET') {
-    let items = [...library.items.values()].filter((i) => Library.isMain(i) && permisos.canSeeItem(i, libsOk));
-    if (publicMode) items = items.filter((i) => i.kind === 'audio');
-    if (kidAge) items = items.filter((i) => ninos.allowedItem(i, (id) => library.get(id), kidAge));
-    // Explorar solo mezcla lo de la persona y sus amigos (lo más escuchado, lo que ven, sus bibliotecas).
-    const circle = circleOf(user.id);
-    const list = users.list().filter((u) => circle.has(u.id)).map((u) => ({ id: u.id, name: u.name }));
-    const out = explore({ userId: user.id, items, personal, progressOf: (id) => meta.progressFor(id), userList: list,
-      only: circle });
-    if (publicMode) { out.topVideo = []; out.watching = []; }
-    out.charts = charts.summary();
+    // Recorre y ordena toda la biblioteca: se guarda por persona un momento (20 s) mientras nada cambie.
+    const out = exploreMemo.get(`${user.id}|${kidAge || ''}|${publicMode ? 1 : 0}`, libSig(libsOk), () => {
+      let items = [...library.items.values()].filter((i) => Library.isMain(i) && permisos.canSeeItem(i, libsOk));
+      if (publicMode) items = items.filter((i) => i.kind === 'audio');
+      if (kidAge) items = items.filter((i) => ninos.allowedItem(i, (id) => library.get(id), kidAge));
+      // Explorar solo mezcla lo de la persona y sus amigos (lo más escuchado, lo que ven, sus bibliotecas).
+      const circle = circleOf(user.id);
+      const list = users.list().filter((u) => circle.has(u.id)).map((u) => ({ id: u.id, name: u.name }));
+      const r = explore({ userId: user.id, items, personal, progressOf: (id) => meta.progressFor(id), userList: list,
+        only: circle });
+      if (publicMode) { r.topVideo = []; r.watching = []; }
+      r.charts = charts.summary();
+      return r;
+    });
     return sendJSON(res, 200, out);
   }
   // Top 100 de Apple Music y Spotify: la lista completa, con qué canciones ya están en la biblioteca.
@@ -2827,10 +2956,36 @@ async function handle(req, res, { publicMode = false } = {}) {
 }
 
 // Progreso de una persona como lo ven las apps: un solo progreso por título aunque haya varias versiones.
+// Los grupos de versiones solo cambian al escanear: se guardan en vez de recorrer toda la biblioteca cada vez.
+const groupsMemo = new Memo({ max: 1, ttl: 60000 });
 function progressView(userId) {
-  const groups = [];
-  for (const it of library.items.values()) if (it.versionIds) groups.push(it.versionIds);
+  const groups = groupsMemo.get('g', `${library.scannedAt}|${library.items.size}`, () => {
+    const out = [];
+    for (const it of library.items.values()) if (it.versionIds) out.push(it.versionIds);
+    return out;
+  });
   return meta.progressView(userId, groups);
+}
+
+// ---------- La biblioteca ya armada (src/memo.js) ----------
+// La biblioteca «pública» de todos (sin filtros por persona) se arma una vez y sirve para todas las personas.
+const baseMemo = new Memo({ max: 1, ttl: 30000 });
+const exploreMemo = new Memo({ max: 12, ttl: 20000, counter: 'all' });
+const libraryMemo = new Memo({ max: 6, ttl: 30000 });
+const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${JSON.stringify(meta.status)}|${JSON.stringify(online.status)}`;
+const libSig = (libsOk) => `${statusSig()}|${libsOk ? [...libsOk].join(',') : '*'}`;
+function libraryBase() { return baseMemo.get('base', statusSig(), () => library.toJSON()); }
+// Lo pesado, ya como texto JSON (sin la llave que cierra, para pegarle después lo liviano) y con su huella.
+function heavyPart(obj) {
+  const buf = Buffer.from(JSON.stringify(obj).slice(0, -1));
+  return { buf, hash: crypto.createHash('sha1').update(buf).digest() };
+}
+function sendLibrary(req, res, heavy, light) {
+  const tail = Buffer.from(`,${JSON.stringify(light).slice(1)}`);
+  const etag = etagOf(heavy.hash, tail);
+  // Si la app ya tiene esta misma biblioteca, no hace falta ni armar el texto completo.
+  if (req.headers['if-none-match'] === etag) return sendBigBuffer(req, res, tail, etag);
+  return sendBigBuffer(req, res, Buffer.concat([heavy.buf, tail]), etag);
 }
 
 // Dos calificaciones a la vez: la de TMDB (rating) y la de la familia (familia: { pct, n }), que sale de los
@@ -3147,6 +3302,12 @@ async function streamItem(item, req, res, url) {
   if (item.needsTranscode || quality !== 'original' || audioTrack > 0 || voz) {
     if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
     const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
+    // Tope de conversiones de video en vivo a la vez: sin esto, una docena de pedidos juntos abría una docena
+    // de ffmpeg y el servidor quedaba sin procesador para todos (incluso para quien ya estaba viendo).
+    if (item.kind === 'video' && activity.transcoding >= MAX_LIVE_TRANSCODES) {
+      res.setHeader('Retry-After', '5');
+      return sendJSON(res, 503, { error: 'El servidor ya está convirtiendo varios videos a la vez. Prueba de nuevo en un momento o elige la calidad «Original».', ocupado: true });
+    }
     if (item.kind === 'video') { activity.transcoding++; res.on('close', () => { activity.transcoding--; }); }
     return streamTranscoded(item, t, req, res, quality, audioTrack, voz);
   }
@@ -3295,31 +3456,48 @@ async function main() {
   setTimeout(bajarPodcasts, 2 * 60000).unref();
   setInterval(bajarPodcasts, 3600 * 1000).unref();
 
-  http.createServer((req, res) => {
-    handle(req, res).catch((err) => {
-      console.error(err);
-      if (!res.headersSent) sendJSON(res, 500, { error: 'Error interno' });
-      else res.end();
-    });
-  }).listen(config.port, config.host, () => {
-    console.log(`TicoVibes listo: abre http://localhost:${config.port} en tu navegador`);
-  });
-
-  if (config.publicPort) {
-    http.createServer((req, res) => {
-      handle(req, res, { publicMode: true }).catch((err) => {
+  // Un servidor por puerto. Las conexiones quedan abiertas un minuto entre pedidos: las apps las reutilizan
+  // en vez de abrir una nueva cada vez (fuera de casa, cada conexión nueva cuesta varios viajes de ida y vuelta).
+  const listen = (port, host, opts, onReady) => {
+    const srv = http.createServer((req, res) => {
+      handle(req, res, opts).catch((err) => {
         console.error(err);
         if (!res.headersSent) sendJSON(res, 500, { error: 'Error interno' });
         else res.end();
       });
-    }).listen(config.publicPort, '127.0.0.1', () => {
+    });
+    srv.keepAliveTimeout = 65000;
+    srv.headersTimeout = 70000;
+    // Una conexión que manda basura en vez de HTTP: se le contesta 400 y se cierra, sin ruido.
+    srv.on('clientError', (err, socket) => {
+      if (socket.writable && !socket.destroyed) socket.end(`HTTP/1.1 ${err.code === 'HPE_HEADER_OVERFLOW' ? '431 Request Header Fields Too Large' : '400 Bad Request'}\r\nConnection: close\r\n\r\n`);
+      else socket.destroy();
+    });
+    // Sin puerto no hay servidor: se dice claro y se sale (el arranque automático lo vuelve a intentar).
+    srv.on('error', (err) => {
+      console.error(err.code === 'EADDRINUSE' ? `El puerto ${port} ya está ocupado por otro programa (¿otra copia de TicoVibes?).` : `No se pudo abrir el puerto ${port}: ${err.message}`);
+      process.exit(1);
+    });
+    srv.listen(port, host, onReady);
+    return srv;
+  };
+  listen(config.port, config.host, {}, () => {
+    console.log(`TicoVibes listo: abre http://localhost:${config.port} en tu navegador`);
+  });
+  if (config.publicPort) {
+    listen(config.publicPort, '127.0.0.1', { publicMode: true }, () => {
       console.log(`Puerto público (música y voz, para Cloudflare) en http://127.0.0.1:${config.publicPort}` +
         (config.voiceToken ? '' : ' (falta voiceToken: la voz está apagada)'));
     });
   }
 }
 
+// Aunque un paso falle, el servidor se apaga (antes un error aquí lo dejaba encendido a medias).
 function shutdown() {
+  try { shutdownSteps(); } catch (err) { console.error('[apagar]', err); }
+  process.exit(0);
+}
+function shutdownSteps() {
   hls.stopAll();
   optimizer.stop();
   downloads.stop();
@@ -3349,6 +3527,19 @@ function shutdown() {
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
+// Un error suelto en un trabajo de fondo (un disco que se desconecta a media lectura, un programa externo que
+// falla raro) no debe cortarle la película a toda la casa: se anota y el servidor sigue. Si los errores llegan
+// en ráfaga (más de 30 en un minuto), algo anda mal de verdad: se cierra y el arranque automático lo levanta.
+const sueltos = [];
+function errorSuelto(kind, err) {
+  console.error(`[error] ${kind}:`, err && err.stack ? err.stack : err);
+  const now = Date.now();
+  sueltos.push(now);
+  while (sueltos.length && now - sueltos[0] > 60000) sueltos.shift();
+  if (sueltos.length > 30) { console.error('[error] Demasiados errores seguidos: el servidor se reinicia.'); try { shutdown(); } finally { process.exit(1); } }
+}
+process.on('uncaughtException', (err) => errorSuelto('sin atrapar', err));
+process.on('unhandledRejection', (err) => errorSuelto('promesa sin atrapar', err));
 process.on('SIGTERM', shutdown);
 
-main();
+main().catch((err) => { console.error('No se pudo arrancar:', err); process.exit(1); });

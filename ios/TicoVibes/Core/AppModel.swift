@@ -215,6 +215,8 @@ final class AppModel {
         if let data = try? Data(contentsOf: Self.libraryCache),
            let r = try? JSONDecoder().decode(LibraryResponse.self, from: data) {
             library = Library(response: r)
+            // La huella de esa copia: si el servidor tiene la misma, al abrir no se baja otra vez.
+            libraryEtag = ud.string(forKey: Self.libraryEtagKey)
         }
         SharedState.defaults?.set(palette.id, forKey: "theme")
     }
@@ -269,6 +271,8 @@ final class AppModel {
     private func signOutLocally() {
         token = ""
         user = nil
+        libraryEtag = nil
+        ud.removeObject(forKey: Self.libraryEtagKey)
         progress = [:]
         mySongs = []
         playlists = []
@@ -279,6 +283,9 @@ final class AppModel {
     // MARK: Datos
 
     @ObservationIgnored private var lastRefresh = Date.distantPast
+    /// Huella (ETag) de la biblioteca que la app tiene cargada; nil = hay que bajarla entera.
+    @ObservationIgnored private var libraryEtag: String?
+    private static let libraryEtagKey = "libraryEtag"
 
     /// Al volver a la app: solo si pasó un rato. Antes se recargaba todo (pruebas de red, biblioteca,
     /// progreso) cada vez que se entraba, y esa ráfaga de datos le quitaba red a la canción que sonaba.
@@ -294,14 +301,22 @@ final class AppModel {
         defer { loading = false }
         await pickRoute()
         do {
-            let (resp, data) = try await api.library()
-            library = Library(response: resp)
-            // Quien entró antes de que se pidiera el correo también ve la ventana.
-            if let me = resp.me, me.needsEmail == true || me.needsPin == true { needsCompletion = true }
-            maxQuality = resp.me?.calidadMaxima.flatMap { VideoQuality(rawValue: $0) }
-            if let p = resp.me?.video, p != videoPrefs {
-                videoPrefs = p
-                ud.set(try? JSONEncoder().encode(p), forKey: "videoPrefs")
+            // Si la biblioteca es la misma que ya está cargada (304), no se baja, no se vuelve a armar y la
+            // pantalla no se redibuja: antes, cada vuelta a la app la bajaba y la ordenaba completa.
+            var fresh: Data?
+            var freshEtag: String?
+            if let (resp, data, etag) = try await api.library(ifChangedFrom: libraryEtag) {
+                library = Library(response: resp)
+                libraryEtag = nil // la del disco ya no corresponde hasta guardar la nueva
+                fresh = data
+                freshEtag = etag
+                // Quien entró antes de que se pidiera el correo también ve la ventana.
+                if let me = resp.me, me.needsEmail == true || me.needsPin == true { needsCompletion = true }
+                maxQuality = resp.me?.calidadMaxima.flatMap { VideoQuality(rawValue: $0) }
+                if let p = resp.me?.video, p != videoPrefs {
+                    videoPrefs = p
+                    ud.set(try? JSONEncoder().encode(p), forKey: "videoPrefs")
+                }
             }
             if let mine = try? await api.myMusic() { mySongs = mine }
             if !away {
@@ -312,7 +327,13 @@ final class AppModel {
             await JamClient.shared.resume()
             Aparatos.shared.start() // Mis aparatos: este iPhone se puede controlar desde otro
             HomePodSiri.saveCatalog() // «Oye Siri, pon … en TicoVibes» en el HomePod
-            if !away { try? data.write(to: Self.libraryCache, options: .atomic) } // afuera solo llega la música
+            if let fresh {
+                if !away { // afuera solo llega la música: la copia del disco sigue siendo la de casa
+                    try? fresh.write(to: Self.libraryCache, options: .atomic)
+                    ud.set(freshEtag, forKey: Self.libraryEtagKey)
+                }
+                libraryEtag = freshEtag
+            }
             TicoShortcuts.updateAppShortcutParameters()
             await flushPendingProgress()
             if let p = try? await api.progress() {

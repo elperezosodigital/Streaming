@@ -69,6 +69,12 @@ sealed interface ServerKind {
 }
 
 /** Cliente del servidor TicoVibes (src/server.js). */
+/** La última biblioteca bajada, con su huella (ETag) y de qué servidor y cuenta es. Vive mientras la app esté abierta. */
+internal object LibraryCache {
+    class Entry(val key: String, val etag: String, val library: Library)
+    @Volatile var last: Entry? = null
+}
+
 class Api(serverUrl: String, private val password: String, private val token: String = "") {
 
     val baseUrl: String = normalize(serverUrl)
@@ -350,7 +356,44 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     val headers: Map<String, String> get() = authHeader?.let { mapOf("Authorization" to it) } ?: emptyMap()
 
-    suspend fun library(): Library = Library.fromJson(getJson("/api/library"))
+    /**
+     * La biblioteca. El servidor le pone una huella (ETag) a cada respuesta: si es la misma que la app ya tiene,
+     * contesta 304 y aquí se devuelve la que ya estaba armada, sin bajarla ni leerla otra vez.
+     * (Antes, cada vuelta a la app la bajaba y la armaba completa.)
+     */
+    suspend fun library(): Library = withContext(Dispatchers.IO) {
+        val key = "$baseUrl|$authHeader"
+        val had = LibraryCache.last?.takeIf { it.key == key }
+        val conn = URL("$baseUrl/api/library").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 6000
+            conn.readTimeout = 60000
+            authHeader?.let { conn.setRequestProperty("Authorization", it) }
+            conn.setRequestProperty("Accept", "application/json")
+            had?.let { conn.setRequestProperty("If-None-Match", it.etag) }
+            when (val code = conn.responseCode) {
+                304 -> had?.library ?: throw Exception("El servidor respondió 304")
+                401 -> {
+                    val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                    throw AuthException(err?.contains("needsLogin") == true || token.isNotEmpty())
+                }
+                404 -> throw NotFoundException()
+                in 200..299 -> {
+                    val lib = Library.fromJson(JSONObject(conn.inputStream.bufferedReader().use { it.readText() }))
+                    val etag = conn.getHeaderField("ETag")
+                    LibraryCache.last = if (etag.isNullOrBlank()) null else LibraryCache.Entry(key, etag, lib)
+                    lib
+                }
+                else -> {
+                    val msg = runCatching { JSONObject(conn.errorStream.bufferedReader().use { it.readText() }).optString("error") }.getOrNull()
+                    throw Exception(msg?.takeIf { it.isNotBlank() } ?: "El servidor respondió $code")
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     // ---------- Bibliotecas (solo administrador): escanear cada una por separado ----------
 
