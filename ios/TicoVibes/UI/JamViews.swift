@@ -123,6 +123,14 @@ struct VerJuntosSheet: View {
                     }
                 }
                 Section {
+                    if let d = vj.drift {
+                        Text(abs(d) < 0.3 ? "En sincronía con los demás."
+                             : "Este aparato va \(String(format: "%.1f", abs(d)).replacingOccurrences(of: ".", with: ",")) s \(d > 0 ? "adelante" : "atrás"); se está acomodando solo.")
+                            .font(.footnote)
+                    }
+                    Button("Sincronizar ahora") { vj.syncNow() }
+                }
+                Section {
                     Button(role: .destructive) { Task { await vj.leave() } } label: {
                         Text(vj.isHost ? "Terminar Ver juntos para todos" : "Salir de Ver juntos")
                     }

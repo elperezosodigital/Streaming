@@ -42,6 +42,18 @@ object VerJuntos {
     /** Cuándo llegó `state` (reloj del aparato): la posición de la sesión se calcula desde ahí. */
     private var receivedAt = 0L
     private var correctedAt = 0L
+    /** Desde cuándo se está alcanzando corriendo más rápido o más lento (0 = no se está). */
+    private var nudgeSince = 0L
+    /**
+     * Cuánto tarda este aparato en arrancar después de brincar (el server tiene que convertir ese pedazo): se brinca
+     * esa cantidad más adelante para caer justo con los demás. Se aprende solo después de cada brinco. Antes brincaba
+     * al segundo exacto, tardaba ~3 s en cargar, quedaba otra vez 3 s atrás y así se quedaba.
+     */
+    private var lead = 0.0
+    private var learnLead = false
+    /** Cuántos segundos va este aparato adelante (+) o atrás (−) de la sesión; null si no aplica. Sale en la ventana de Ver juntos. */
+    var drift by mutableStateOf<Double?>(null)
+        private set
     private var app: Context? = null
     private var player = WeakReference<PlayerActivity>(null)
 
@@ -216,25 +228,41 @@ object VerJuntos {
             }
             return
         }
-        if (!playing || !s.playing) { p.jamRate(1f); return }
-        val drift = pos - sessionNow(s) // + = este aparato va adelantado
+        val d = pos - sessionNow(s) // + = este aparato va adelantado
+        drift = if (s.playing == playing) d else null
+        if (!playing || !s.playing) { p.jamRate(1f); nudgeSince = 0; return }
+        // Primera medida después de un brinco (ya cargó y corre): cuánto quedó atrás o adelante es lo que tarda en arrancar.
+        if (learnLead) { learnLead = false; lead = (lead - d).coerceIn(0.0, 10.0) }
+        // Desfase chico: se alcanza sin brincar, corriendo un 5 % más rápido o más lento hasta quedar a menos de 0,15 s.
+        // No se nota y deja las dos pantallas iguales aunque estén en el mismo cuarto.
+        if (abs(d) <= 3) {
+            val want = when { d < -1.5 -> 1.1f; d < -0.4 -> 1.05f; d > 1.5 -> 0.9f; d > 0.4 -> 0.95f; abs(d) < 0.15 -> 1f; else -> null }
+            if (want != null) p.jamRate(want)
+            val nudging = p.jamRateNow() != 1f
+            if (!nudging) { nudgeSince = 0; if (want == null || want == 1f) return }
+            if (nudgeSince == 0L) nudgeSince = now
+            // Respaldo: si con el sonido directo a una barra (Dolby/DTS) el aparato no puede cambiar la velocidad,
+            // o en 12 s no lo logró, se brinca al segundo de la sesión.
+            if (abs(d) < 1 || (nudging && now - nudgeSince < 12_000)) return
+        }
         // Desfase grande: se brinca al segundo de la sesión (cada 8 s como mucho, para no quedar brincando si el
         // servidor tarda en dar ese pedazo).
-        if (abs(drift) > 3) {
-            p.jamRate(1f)
-            if (now - correctedAt < 8000) return
-            val id = s.current ?: return
-            correctedAt = now
-            appliedAt = now
-            if (p.follow(id, pos - drift, true)) lastPos = p.jamPosition()
-            return
-        }
-        // Desfase chico (unos segundos o menos): se alcanza sin brincar, corriendo un 5 % más rápido o más lento
-        // hasta quedar a menos de 0,15 s. No se nota y deja las dos pantallas iguales aunque estén en el mismo cuarto.
-        when {
-            drift < -0.4 -> p.jamRate(1.05f)
-            drift > 0.4 -> p.jamRate(0.95f)
-            abs(drift) < 0.15 -> p.jamRate(1f)
-        }
+        p.jamRate(1f)
+        nudgeSince = 0
+        if (now - correctedAt < 8000) return
+        syncNow()
+    }
+
+    /** «Sincronizar ahora»: este aparato brinca al segundo de la sesión (no mueve a los demás). */
+    fun syncNow() {
+        val s = state ?: return
+        val p = player.get() ?: return
+        val id = s.current ?: return
+        val now = SystemClock.elapsedRealtime()
+        correctedAt = now
+        appliedAt = now
+        p.jamRate(1f)
+        val target = sessionNow(s) + if (s.playing) lead else 0.0
+        if (p.follow(id, target, s.playing)) { lastPos = p.jamPosition(); lastCheck = now; learnLead = s.playing }
     }
 }

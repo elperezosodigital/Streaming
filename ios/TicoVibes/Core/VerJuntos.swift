@@ -24,6 +24,14 @@ final class VerJuntos {
     /// Cuándo llegó `state`: la posición de la sesión se calcula desde ahí.
     @ObservationIgnored private var receivedAt = Date()
     @ObservationIgnored private var correctedAt = Date.distantPast
+    /// Desde cuándo se está alcanzando corriendo más rápido o más lento.
+    @ObservationIgnored private var nudgeSince: Date?
+    /// Cuánto tarda este aparato en arrancar después de brincar: se brinca esa cantidad más adelante para caer justo
+    /// con los demás. Se aprende solo después de cada brinco (antes quedaba otra vez atrás lo que tardaba en cargar).
+    @ObservationIgnored private var lead: Double = 0
+    @ObservationIgnored private var learnLead = false
+    /// Cuántos segundos va este aparato adelante (+) o atrás (−) de la sesión; nil si no aplica. Sale en la hoja de Ver juntos.
+    private(set) var drift: Double?
 
     private var api: Api { AppModel.shared.api }
     var isHost: Bool { state?.hostId != nil && state?.hostId == AppModel.shared.user?.id }
@@ -185,20 +193,37 @@ final class VerJuntos {
             }
             return
         }
-        guard m.isPlaying, s.playing == true else { m.jamRate(1); return }
-        let target = sessionNow(s)
-        let drift = m.position - target // + = este aparato va adelantado
-        // Desfase grande: se brinca al segundo de la sesión (cada 8 s como mucho).
-        if abs(drift) > 3 {
-            m.jamRate(1)
-            guard now.timeIntervalSince(correctedAt) > 8 else { return }
-            correctedAt = now
-            appliedAt = now
-            m.seek(to: target)
-            lastPosition = m.position
-            return
-        }
+        let d = m.position - sessionNow(s) // + = este aparato va adelantado
+        drift = m.isPlaying == (s.playing ?? false) ? d : nil
+        guard m.isPlaying, s.playing == true else { m.jamRate(1); nudgeSince = nil; return }
+        // Primera medida después de un brinco (ya cargó y corre): cuánto quedó atrás o adelante es lo que tarda en arrancar.
+        if learnLead { learnLead = false; lead = min(10, max(0, lead - d)) }
         // Desfase chico: se alcanza sin brincar, corriendo un 5 % más rápido o más lento hasta quedar a menos de 0,15 s.
-        if drift < -0.4 { m.jamRate(1.05) } else if drift > 0.4 { m.jamRate(0.95) } else if abs(drift) < 0.15 { m.jamRate(1) }
+        if abs(d) <= 3 {
+            if d < -1.5 { m.jamRate(1.1) } else if d < -0.4 { m.jamRate(1.05) } else if d > 1.5 { m.jamRate(0.9) }
+            else if d > 0.4 { m.jamRate(0.95) } else if abs(d) < 0.15 { m.jamRate(1) }
+            guard m.jamFactor != 1 else { nudgeSince = nil; return }
+            if nudgeSince == nil { nudgeSince = now }
+            // Respaldo: si en 12 s no lo logró, se brinca al segundo de la sesión.
+            if abs(d) < 1 || now.timeIntervalSince(nudgeSince ?? now) < 12 { return }
+        }
+        // Desfase grande: se brinca al segundo de la sesión (cada 8 s como mucho).
+        m.jamRate(1)
+        nudgeSince = nil
+        guard now.timeIntervalSince(correctedAt) > 8 else { return }
+        syncNow()
+    }
+
+    /// «Sincronizar ahora»: este aparato brinca al segundo de la sesión (no mueve a los demás).
+    func syncNow() {
+        guard let s = state, let m = model else { return }
+        correctedAt = Date()
+        appliedAt = Date()
+        m.jamRate(1)
+        let playing = s.playing ?? false
+        m.seek(to: sessionNow(s) + (playing ? lead : 0))
+        lastPosition = m.position
+        lastCheck = Date()
+        learnLead = playing
     }
 }

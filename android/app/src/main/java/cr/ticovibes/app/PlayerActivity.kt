@@ -432,6 +432,8 @@ class PlayerActivity : ComponentActivity() {
     fun jamRate(rate: Float) {
         if (::player.isInitialized && abs(player.playbackParameters.speed - rate) > 0.001f) player.playbackParameters = PlaybackParameters(rate)
     }
+    /** La velocidad que de verdad lleva (con el sonido directo a una barra no se puede cambiar y se queda en 1). */
+    fun jamRateNow(): Float = if (::player.isInitialized) player.playbackParameters.speed else 1f
     /** ¿El id de la sesión es lo que suena aquí? Cuenta cualquier versión del mismo título (4K, 1080p, doblada…). */
     fun jamSameTitle(id: String?): Boolean {
         if (id == null || !::player.isInitialized) return false
@@ -498,7 +500,13 @@ class PlayerActivity : ComponentActivity() {
         } else {
             val code = android.widget.TextView(this).apply {
                 val d = resources.displayMetrics.density
-                text = "Código\n${s.code}\n\nLa otra persona abre TV → Ver juntos y escribe este código.\n\nViendo: ${s.members.joinToString(", ") { it.name }}\n\nCualquiera puede pausar o adelantar; a los demás les pasa igual."
+                val dr = VerJuntos.drift
+                val sync = when {
+                    dr == null -> ""
+                    abs(dr) < 0.3 -> "\n\nEn sincronía con los demás."
+                    else -> "\n\nEste aparato va ${"%.1f".format(abs(dr)).replace('.', ',')} s ${if (dr > 0) "adelante" else "atrás"}; se está acomodando solo."
+                }
+                text = "Código\n${s.code}\n\nLa otra persona abre TV → Ver juntos y escribe este código.\n\nViendo: ${s.members.joinToString(", ") { it.name }}$sync\n\nCualquiera puede pausar o adelantar; a los demás les pasa igual."
                 gravity = Gravity.CENTER
                 textSize = 16f
                 setPadding((24 * d).toInt(), (16 * d).toInt(), (24 * d).toInt(), 0)
@@ -511,6 +519,7 @@ class PlayerActivity : ComponentActivity() {
             }
             b.setView(code)
                 .setPositiveButton("Listo", null)
+                .setNeutralButton("Sincronizar ahora") { _, _ -> VerJuntos.syncNow() }
                 .setNegativeButton(if (VerJuntos.isHost) "Terminar para todos" else "Salir") { _, _ -> VerJuntos.leave(); updateTogetherButton() }
         }
         togetherDialog = b.show()

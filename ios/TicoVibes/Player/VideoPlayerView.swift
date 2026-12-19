@@ -133,7 +133,9 @@ final class VideoModel {
     }
 
     /// Ver juntos: corre un poquito más rápido o más lento (1,05 / 0,95) para alcanzar a los demás sin brincar.
+    private(set) var jamFactor: Float = 1
     func jamRate(_ f: Float) {
+        jamFactor = f
         let r = speed * f
         player.defaultRate = r
         if isPlaying, abs(player.rate - r) > 0.001 { player.rate = r }
