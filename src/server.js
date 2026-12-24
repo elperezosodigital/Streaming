@@ -217,7 +217,7 @@ const escuchar = new Escuchar({ dataDir: config.dataDir, personal });
 const importer = new Importer({ library, personal, requests, listas, shazam, newId: () => crypto.randomBytes(6).toString('hex') });
 // Amigos: sin amistad nadie ve el nombre, la foto ni lo que escucha o ve otra persona.
 const amigos = new Amigos(config.dataDir);
-const jams = new Jams({ file: path.join(config.dataDir, 'juntos.json') });
+const jams = new Jams({ file: path.join(config.dataDir, 'juntos.json'), logFile: path.join(config.dataDir, 'applogs', 'ver-juntos-servidor.txt') });
 const lyrics = new Lyrics({ dataDir: config.dataDir });
 const karaoke = new Karaoke({ dataDir: config.dataDir });
 const escuchas = new Escuchas(config.dataDir);
@@ -1266,7 +1266,7 @@ function publicAllowed(req, p) {
   // Canciones parecidas por sonido, radio de una canción, camino entre dos y playlists por descripción (solo música).
   if (/^\/api\/sonido\/(parecidas|radio)\/[a-f0-9]{16}$/.test(p) || p === '/api/sonido/camino') return m === 'GET';
   if (p === '/api/me/playlist-ia') return m === 'POST';
-  if (p === '/api/jam' || /^\/api\/jam\/\d{4}(\/(join|leave|state|add))?$/.test(p)) return true; // Escuchar juntos
+  if (p === '/api/jam' || /^\/api\/jam\/\d{4}(\/(join|leave|state|add|note))?$/.test(p)) return true; // Escuchar juntos
   // Mis aparatos, grupos de varios cuartos y la hora del server (solo música).
   if (p === '/api/hora' || p === '/api/aparatos' || p === '/api/aparatos/estado' || p === '/api/aparatos/pasar' || /^\/api\/aparatos\/[A-Za-z0-9_-]{6,40}\/(orden|retraso)$/.test(p)) return true;
   if (p === '/api/grupos' || /^\/api\/grupos\/[a-f0-9]{10}(\/orden)?$/.test(p)) return true;
@@ -2678,7 +2678,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     const body = await readBody(req).catch(() => ({}));
     return sendJSON(res, 200, jams.start(user, body));
   }
-  m = /^\/api\/jam\/(\d{4})(?:\/(join|leave|state|add))?$/.exec(p);
+  m = /^\/api\/jam\/(\d{4})(?:\/(join|leave|state|add|note))?$/.exec(p);
   if (m) {
     // Una sesión ajena solo la ve o la une un amigo de quien la abrió (el código solo no basta).
     const js = jams.sessions.get(m[1]);
@@ -2705,6 +2705,7 @@ async function handle(req, res, { publicMode = false } = {}) {
         if (m[2] === 'leave') return sendJSON(res, 200, jams.leave(user, m[1]));
         if (m[2] === 'add') return sendJSON(res, 200, jams.add(user, m[1], body.ids || body.id));
         if (m[2] === 'state') return sendJSON(res, 200, jams.update(user, m[1], body));
+        if (m[2] === 'note') return sendJSON(res, 200, jams.note(user, m[1], body.text));
       }
     } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
   }

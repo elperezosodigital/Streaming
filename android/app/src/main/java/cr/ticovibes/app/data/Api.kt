@@ -758,6 +758,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val position: Double, val playing: Boolean,
         /** "music" (Escuchar juntos) o "video" (Ver juntos). */
         val kind: String = "music",
+        /** Quién hizo el último cambio. */
+        val by: String? = null,
     ) {
         val isVideo: Boolean get() = kind == "video"
 
@@ -771,7 +773,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
                     (0 until (q?.length() ?: 0)).map { q!!.optString(it) }, o.optInt("index"),
                     if (o.isNull("current")) null else o.optString("current").ifEmpty { null },
                     o.optDouble("position", 0.0).let { if (it.isNaN()) 0.0 else it }, o.optBoolean("playing"),
-                    o.optString("kind").ifEmpty { "music" })
+                    o.optString("kind").ifEmpty { "music" }, o.optString("by").ifEmpty { null })
             }
         }
     }
@@ -794,6 +796,10 @@ class Api(serverUrl: String, private val password: String, private val token: St
         JamState.fromJson(JSONObject(request("/api/jam/$code/add", "POST", JSONObject().put("ids", JSONArray(ids)))))
     /** Espera hasta 25 s a que cambie algo en la sesión (el servidor contesta apenas alguien hace algo). */
     suspend fun jamWait(code: String, version: Int) = JamState.fromJson(getJson("/api/jam/$code?v=$version"))
+    /** Cómo va la sesión ahora mismo (sin esperar cambios). */
+    suspend fun jamNow(code: String) = JamState.fromJson(getJson("/api/jam/$code"))
+    /** Le cuenta al servidor algo que este aparato hizo solo en Ver juntos (sale en el registro de Ver juntos). */
+    suspend fun jamNote(code: String, text: String) { runCatching { request("/api/jam/$code/note", "POST", JSONObject().put("text", text)) } }
 
     /** Tu año en TicoVibes: resumen anual de lo que escuchó este usuario (el JSON tal cual del servidor). */
     suspend fun resumen(year: Int? = null): JSONObject = getJson(if (year == null) "/api/me/resumen" else "/api/me/resumen?year=$year")

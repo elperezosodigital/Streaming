@@ -4340,6 +4340,7 @@ function videoJamApply(v, cur) {
   const sync = () => {
     jam.applying = Date.now();
     const pos = jamNow(v);
+    if (Math.abs(position() - pos) > 30 && state.current && jamSameTitle(state.current.id, v.current)) jamNote(`sigue a ${v.by || 'la sesión'}: de ${jamHms(position())} a ${jamHms(pos)}`);
     if (Math.abs(position() - pos) > 2) { jam.settleUntil = Date.now() + 15000; seekTo(Math.max(0, pos)); }
     if (v.playing && video.paused) video.play().catch(() => {});
     if (!v.playing && !video.paused) video.pause();
@@ -4381,11 +4382,29 @@ setInterval(() => {
     jam.nudgeSince = 0;
     if (now - jam.corrected < 8000) return;
     jam.corrected = now;
+    // Más de 30 s: antes de brincar se pregunta al servidor por dónde va de verdad (lo guardado aquí puede ser viejo).
+    if (Math.abs(drift) > 30) { jamRecheck(jam.code, position()); return; }
     jam.applying = now;
     jam.settleUntil = now + 15000;
     seekTo(Math.max(0, target));
   }
 }, 1000);
+function jamHms(sec) {
+  const t = Math.max(0, Math.floor(sec || 0));
+  const p = (n) => String(n).padStart(2, '0');
+  return t >= 3600 ? `${Math.floor(t / 3600)}:${p(Math.floor(t / 60) % 60)}:${p(t % 60)}` : `${Math.floor(t / 60)}:${p(t % 60)}`;
+}
+// Anota en el registro de Ver juntos del servidor algo que este aparato hizo por su cuenta (brincos para alcanzar).
+function jamNote(text) {
+  if (!jam.code) return;
+  fetch(`/api/jam/${jam.code}/note`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }).catch(() => {});
+}
+async function jamRecheck(code, mine) {
+  const v = await fetch(`/api/jam/${code}`).then((r) => r.json()).catch(() => null);
+  if (!v || v.ended || jam.code !== code) return;
+  if (Math.abs(mine - v.position) > 30) jamNote(`iba en ${jamHms(mine)} y la sesión en ${jamHms(v.position)}: brinca para alcanzarla`);
+  jamApply(v);
+}
 onAudio('playing', () => { if (jam.code && jam.view && state.current && state.current.id !== jam.view.current) jamPush(); });
 function syncJamButton() {
   const vb = $('#v-jam');

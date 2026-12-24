@@ -34,6 +34,18 @@ final class VerJuntos {
     private(set) var drift: Double?
 
     private var api: Api { AppModel.shared.api }
+
+    private func hms(_ sec: Double) -> String {
+        let t = max(0, Int(sec))
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+    }
+
+    /// Anota en el registro de Ver juntos del servidor algo que este aparato hizo por su cuenta (brincos para alcanzar),
+    /// para ver después qué pasó si alguien brinca.
+    func note(_ text: String) {
+        guard let c = code else { return }
+        Task { await api.jamNote(c, text: text) }
+    }
     var isHost: Bool { state?.hostId != nil && state?.hostId == AppModel.shared.user?.id }
     var members: [Api.JamMember] { state?.members ?? [] }
 
@@ -161,6 +173,9 @@ final class VerJuntos {
             }
             return
         }
+        if sameTitle(curId, m.item.id), abs(m.position - pos) > 30 {
+            note("sigue a \(s.by ?? "la sesión"): de \(hms(m.position)) a \(hms(pos))")
+        }
         // Otra versión del mismo título (4K aquí, 1080p allá): se sigue con la de este aparato.
         m.follow(item: sameTitle(curId, m.item.id) ? m.item : item, position: pos, playing: s.playing ?? true)
         lastPosition = m.position
@@ -179,7 +194,8 @@ final class VerJuntos {
         lastCheck = now
         lastPosition = m.position
         lastPlaying = m.isPlaying
-        guard !m.buffering, now.timeIntervalSince(appliedAt) > 2.5 else { return }
+        // Cargando, con error o terminado: no se compara ni se manda su segundo (movería a los demás a un segundo falso).
+        guard !m.buffering, m.failed == nil, !m.finished, now.timeIntervalSince(appliedAt) > 2.5 else { return }
         let touched = !sameTitle(s.current, m.item.id) || m.isPlaying != (s.playing ?? false) || abs(m.position - expected) > 4
         if touched {
             appliedAt = now
@@ -211,7 +227,19 @@ final class VerJuntos {
         m.jamRate(1)
         nudgeSince = nil
         guard now.timeIntervalSince(correctedAt) > 8 else { return }
+        // Más de 30 s: antes de brincar se pregunta al servidor por dónde va de verdad. Lo que este aparato tiene
+        // guardado puede ser viejo (se perdió un aviso) y no debe brincar minutos por eso.
+        if abs(d) > 30 { correctedAt = now; recheck(c, mine: m.position); return }
         syncNow()
+    }
+
+    private func recheck(_ c: String, mine: Double) {
+        Task {
+            guard let s = try? await api.jamNow(c), code == c, s.ended != true else { return }
+            let there = s.position ?? 0
+            if abs(mine - there) > 30 { note("iba en \(hms(mine)) y la sesión en \(hms(there)): brinca para alcanzarla") }
+            apply(s)
+        }
     }
 
     /// «Sincronizar ahora»: este aparato brinca al segundo de la sesión (no mueve a los demás).

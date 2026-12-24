@@ -440,7 +440,8 @@ class PlayerActivity : ComponentActivity() {
         val e = queue.getOrNull(player.currentMediaItemIndex) ?: return false
         return e.id == id || id in e.group
     }
-    fun jamBuffering(): Boolean = !::player.isInitialized || updating || player.playbackState == Player.STATE_BUFFERING
+    /** Todavía no está corriendo de verdad (cargando, detenido por un error o terminado): no se compara ni se manda su segundo. */
+    fun jamBuffering(): Boolean = !::player.isInitialized || updating || player.playbackState != Player.STATE_READY
 
     /** Lo que manda Ver juntos. Devuelve false si ese video no está en la fila (hay que abrirlo de nuevo). */
     fun follow(id: String, seconds: Double, playing: Boolean): Boolean {
@@ -959,8 +960,10 @@ class PlayerActivity : ComponentActivity() {
     private fun handleError(error: PlaybackException) {
         val idx = player.currentMediaItemIndex
         val e = queue.getOrNull(idx)
+        Diag.log("video", "error ${error.errorCodeName} en ${e?.title ?: "?"} (${player.currentPosition / 1000} s): ${error.message}")
         if (e != null && e.needsTranscode && fellBack.add(e.id)) {
             val sec = player.currentPosition / 1000
+            if (VerJuntos.code != null) VerJuntos.note("error del video (${error.errorCodeName}) en el segundo $sec: pasa a la conversión en vivo")
             fallbackStart = sec
             Toast.makeText(this, "Convirtiendo en el servidor…", Toast.LENGTH_SHORT).show()
             player.replaceMediaItem(idx, mediaItemFor(e, direct = false, startSeconds = sec))

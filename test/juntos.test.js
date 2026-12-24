@@ -100,3 +100,34 @@ test('Juntos: las sesiones sobreviven a un reinicio del servidor (se guardan en 
   assert.ok(Math.abs(run.position - 15) < 1, 'avanzó lo que había corrido antes del reinicio');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('Ver juntos: registro de quién movió qué y de los brincos que cuenta cada aparato', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'juntos-log-'));
+  const logFile = path.join(dir, 'applogs', 'ver-juntos-servidor.txt');
+  let t = Date.UTC(2026, 11, 24, 2, 0, 0);
+  const j = new Jams({ now: () => t, logFile });
+  const v = j.start(ana, { queue: [s(7)], index: 0, position: 600, playing: true, kind: 'video' });
+  j.join(beto, v.code);
+  t += 10000;
+  j.update(ana, v.code, { position: 1150, playing: true }); // brinca 9 minutos
+  t += 1000;
+  j.update(beto, v.code, { position: 1151, playing: false });
+  j.note(beto, v.code, 'iba en 19:11 y la sesión en 10:11: brinca para alcanzarla');
+  assert.throws(() => j.note({ id: 'x', name: 'X' }, v.code, 'hola'), /No está/);
+  const text = fs.readFileSync(logFile, 'utf8');
+  const lines = text.split('\n');
+  assert.match(lines[0], /Ver juntos/);
+  assert.match(lines[1], /Beto \(aparato\): iba en 19:11/, 'lo más nuevo arriba');
+  assert.match(text, /Ana: movió \+9:00 → 19:10 ▶ \(sesión iba en 10:10\)/);
+  assert.match(text, /Beto: pausó → 19:11 ⏸/);
+  assert.match(text, /Beto se unió/);
+  // Otro arranque del servidor sigue el mismo archivo sin duplicar ni invertir.
+  const k = new Jams({ now: () => t, logFile });
+  const w = k.start(beto, { queue: [s(8)], index: 0, position: 0, playing: false, kind: 'video' });
+  k.update(beto, w.code, { playing: true });
+  const again = fs.readFileSync(logFile, 'utf8').split('\n');
+  assert.match(again[1], /Beto: siguió/);
+  assert.strictEqual(again.filter((l) => /Ana: movió/.test(l)).length, 1);
+  assert.match(again[again.length - 1], /se unió|Ana: al día|Ana:/, 'lo más viejo abajo');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

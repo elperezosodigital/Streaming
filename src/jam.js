@@ -11,13 +11,24 @@ const crypto = require('crypto');
 const MAX_QUEUE = 500;
 const IDLE_MS = 6 * 3600000; // sin nadie tocando nada en 6 horas, se cierra sola
 const isSong = (v) => typeof v === 'string' && /^[a-f0-9]{16}$/.test(v);
+const LOG_LINES = 400;
+// 1:02:03 (o 2:03) para el registro.
+const hms = (sec) => {
+  const t = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(t / 3600); const m = Math.floor((t % 3600) / 60); const s = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+};
 
 class Jams {
   // file: dónde se guardan las sesiones abiertas. Así una actualización o un reinicio del servidor (que pasa
   // justo cuando nadie está transmitiendo, p. ej. con Ver juntos en pausa) no las cierra: al volver siguen igual.
-  constructor({ now = () => Date.now(), file = null } = {}) {
+  // logFile: registro de Ver juntos (quién pausó o movió qué, y los brincos que hizo cada aparato por su cuenta).
+  // Se guarda en data/applogs, así sale en ⚙ → «Registro de fallas de las apps» junto a los de los aparatos.
+  constructor({ now = () => Date.now(), file = null, logFile = null } = {}) {
     this.now = now;
     this.file = file;
+    this.logFile = logFile;
+    this.logLines = null;
     this.sessions = new Map(); // code -> sesión
     this.waiters = new Map();  // code -> [resolve]
     this.saveTimer = null;
@@ -112,6 +123,7 @@ class Jams {
     const old = this.of(user.id);
     if (old && old.code !== s.code) this.leave(user, old.code);
     if (!s.members.some((m) => m.userId === user.id)) s.members.push({ userId: user.id, name: user.name, joinedAt: this.now() });
+    if (s.kind === 'video') this.log(s, `${user.name || '?'} se unió · sesión en ${hms(this.view(s).position)} ${s.playing ? '▶' : '⏸'}`);
     this.bump(s, user);
     return this.view(s);
   }
@@ -120,6 +132,7 @@ class Jams {
     const s = this.sessions.get(String(code));
     if (!s) return { ok: true };
     s.members = s.members.filter((m) => m.userId !== user.id);
+    if (s.kind === 'video') this.log(s, `${user.name || '?'} salió`);
     if (!s.members.length || s.hostId === user.id) { this.end(s.code); return { ok: true, ended: true }; }
     this.bump(s, user);
     return { ok: true };
@@ -162,6 +175,7 @@ class Jams {
   }
 
   apply(s, user, { queue, index, position, playing }) {
+    const before = s.kind === 'video' ? { cur: s.queue[s.index], pos: this.view(s).position, playing: s.playing } : null;
     if (Array.isArray(queue)) {
       const q = queue.filter(isSong).slice(0, MAX_QUEUE);
       if (q.length) { s.queue = q; s.addedBy = {}; }
@@ -173,7 +187,41 @@ class Jams {
     if (typeof position === 'number' && position >= 0 && Number.isFinite(position)) s.position = position;
     if (typeof playing === 'boolean') s.playing = playing;
     s.updatedAt = this.now();
+    if (before) {
+      const moved = s.position - before.pos;
+      const parts = [];
+      if (before.cur !== s.queue[s.index]) parts.push(`otro video ${s.queue[s.index] || '-'}`);
+      if (before.playing !== s.playing) parts.push(s.playing ? 'siguió' : 'pausó');
+      if (Math.abs(moved) > 4) parts.push(`movió ${moved > 0 ? '+' : '−'}${hms(Math.abs(moved))}`);
+      const user0 = user && user.name ? user.name : '?';
+      this.log(s, `${user0}: ${parts.join(', ') || 'al día'} → ${hms(s.position)} ${s.playing ? '▶' : '⏸'} (sesión iba en ${hms(before.pos)})`, Math.abs(moved) > 30);
+    }
     this.bump(s, user);
+  }
+
+  /** Lo que un aparato cuenta que hizo solo (brincos para alcanzar a la sesión, errores del video). */
+  note(user, code, text) {
+    const s = this.get(code);
+    if (!s.members.some((m) => m.userId === user.id)) throw Object.assign(new Error('No está en esta sesión'), { status: 403 });
+    this.log(s, `${user.name || '?'} (aparato): ${String(text || '').replace(/\s+/g, ' ').slice(0, 300)} · sesión en ${hms(this.view(s).position)} ${s.playing ? '▶' : '⏸'}`, true);
+    return { ok: true };
+  }
+
+  log(s, msg, loud = false) {
+    const d = new Date(this.now());
+    const line = `${d.toISOString().slice(5, 19).replace('T', ' ')} [${s.code}] ${msg}`;
+    if (loud) console.log(`[juntos] ${line}`);
+    if (!this.logFile) return;
+    try {
+      if (!this.logLines) {
+        // El archivo va con lo más nuevo arriba (debajo del título).
+        try { this.logLines = fs.readFileSync(this.logFile, 'utf8').split('\n').slice(1).filter(Boolean).reverse().slice(-LOG_LINES); } catch { this.logLines = []; }
+      }
+      this.logLines.push(line);
+      if (this.logLines.length > LOG_LINES) this.logLines.splice(0, this.logLines.length - LOG_LINES);
+      fs.mkdirSync(path.dirname(this.logFile), { recursive: true });
+      fs.writeFileSync(this.logFile, `Ver juntos · servidor (hora UTC)\n${[...this.logLines].reverse().join('\n')}`);
+    } catch { /* el registro no debe romper Ver juntos */ }
   }
 
   bump(s, user) {

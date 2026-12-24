@@ -489,6 +489,10 @@ struct Api {
     func jamWait(_ code: String, version: Int) async throws -> JamState {
         try await get("/api/jam/\(code)?v=\(version)")
     }
+    /// Cómo va la sesión ahora mismo (sin esperar cambios).
+    func jamNow(_ code: String) async throws -> JamState { try await get("/api/jam/\(code)") }
+    /// Le cuenta al servidor algo que este aparato hizo solo en Ver juntos (sale en el registro de Ver juntos).
+    func jamNote(_ code: String, text: String) async { struct Ok: Codable {}; let _: Ok? = try? await send("/api/jam/\(code)/note", method: "POST", body: ["text": text]) }
 
     /// Autoplay: canciones parecidas a las últimas que sonaron (`seeds`, la más reciente primero).
     /// `dj`: modo DJ: el servidor las ordena por tono y tempo compatibles (rueda Camelot).
