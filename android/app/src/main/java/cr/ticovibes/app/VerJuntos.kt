@@ -58,6 +58,22 @@ object VerJuntos {
     private var player = WeakReference<PlayerActivity>(null)
 
     private fun api(): Api = Prefs(app!!).api()
+
+    private fun hms(sec: Double): String {
+        val t = sec.coerceAtLeast(0.0).toLong()
+        return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t / 60 % 60, t % 60) else "%d:%02d".format(t / 60, t % 60)
+    }
+
+    /**
+     * Anota algo que hizo este aparato por su cuenta (brincos para alcanzar, errores del video): queda en el
+     * registro de fallas de la app y en el de Ver juntos del servidor, para ver después qué pasó si alguien brinca.
+     */
+    fun note(text: String) {
+        Diag.log("juntos", text)
+        val c = code ?: return
+        val ctx = app ?: return
+        scope.launch { withContext(Dispatchers.IO) { Prefs(ctx).api().jamNote(c, text) } }
+    }
     val isHost: Boolean get() = state?.hostId != null && state?.hostId == runCatching { Prefs(app!!).userId }.getOrNull()
 
     suspend fun openSessions(context: Context): List<Api.JamState> {
@@ -185,6 +201,10 @@ object VerJuntos {
         lastPlaying = s.playing
         lastPos = pos
         val p = player.get()
+        if (p != null && !p.isFinishing && p.jamSameTitle(id)) {
+            val mine = p.jamPosition()
+            if (abs(mine - pos) > 30) note("sigue a ${s.by ?: "la sesión"}: de ${hms(mine)} a ${hms(pos)}")
+        }
         if (p != null && !p.isFinishing && p.follow(id, pos, s.playing)) { lastPos = p.jamPosition(); return }
         // Otra película o el reproductor está cerrado: se abre en el segundo de los demás.
         p?.finishForJam()
@@ -214,10 +234,14 @@ object VerJuntos {
         val playing = p.jamPlaying()
         // Lo que este aparato debería marcar si nadie tocó nada aquí (según cómo iba él, no la sesión).
         val expected = lastPos + if (lastPlaying) (now - lastCheck) / 1000.0 else 0.0
+        val wasPlaying = lastPlaying
         lastPos = pos
         lastCheck = now
         lastPlaying = playing
         if (now - appliedAt < 2500 || p.jamBuffering()) return
+        // Un brinco grande que nadie pidió aquí (el reproductor volvió a cargar o se cayó a la conversión en vivo):
+        // se anota, porque si se manda a los demás los mueve a todos.
+        if (abs(pos - expected) > 30 && playing == wasPlaying) Diag.log("juntos", "este aparato pasó de ${hms(expected)} a ${hms(pos)} sin la sesión")
         val touched = !p.jamSameTitle(s.current) || playing != s.playing || abs(pos - expected) > 4
         if (touched) {
             appliedAt = now
@@ -250,7 +274,21 @@ object VerJuntos {
         p.jamRate(1f)
         nudgeSince = 0
         if (now - correctedAt < 8000) return
+        // Más de 30 s: antes de brincar se pregunta al servidor por dónde va de verdad. Lo que este aparato tiene
+        // guardado puede ser viejo (se perdió un aviso) y no debe brincar minutos por eso.
+        if (abs(d) > 30) { correctedAt = now; recheck(c, pos); return }
         syncNow()
+    }
+
+    private fun recheck(c: String, mine: Double) {
+        scope.launch {
+            val s = runCatching { withContext(Dispatchers.IO) { api().jamNow(c) } }.getOrNull() ?: return@launch
+            if (code != c || s.ended) return@launch
+            val there = s.position
+            if (abs(mine - there) <= 30) { apply(s); return@launch }
+            note("iba en ${hms(mine)} y la sesión en ${hms(there)}: brinca para alcanzarla")
+            apply(s)
+        }
     }
 
     /** «Sincronizar ahora»: este aparato brinca al segundo de la sesión (no mueve a los demás). */
