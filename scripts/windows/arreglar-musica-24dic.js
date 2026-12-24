@@ -31,14 +31,14 @@ async function plan(){const mv=[];for(const a of await ls(M,1)){let to=null;if(a
   if(fase==='ver')return;if(mv.length>90)throw Error('demasiados');const hechos=[],dirs=new Set();
   for(const x of mv){if(x.x)continue;try{if(x.a){await f.mkdir(path.dirname(x.a),{recursive:true});await X.moverArchivo(x.de,x.a)}else if((await ls(path.dirname(x.de))).some(aud))continue;else await X.aPapelera(x.de);hechos.push(x);dirs.add(path.dirname(x.de))}catch(e){console.log('ERROR',x.de,e.message)}await J({hechos})}
   for(const d of dirs){await f.rmdir(d).catch(()=>{});await f.rmdir(path.dirname(d)).catch(()=>{})}console.log('MOVIDOS',hechos.length)}
- if(fase==='ver2'||fase==='etiquetas'){const nuevos=new Set((JSON.parse(await f.readFile(REG,'utf8')).hechos||[]).filter(x=>x.a).map(x=>x.a)),et=[];let n=0;
+ if(fase==='ver2'||fase==='etiquetas'){const hs=JSON.parse(await f.readFile(REG,'utf8')).hechos.filter(x=>x.a),deComp=new Set(hs.filter(x=>comp[x.de.slice(M.length+1).split(path.sep)[0]]).map(x=>x.a)),et=[];let n=0;
   for(const a of await ls(M,1))for(const al of await ls(path.join(M,a),1))for(const g of await ls(path.join(M,a,al))){if(!aud(g))continue;const r=path.join(M,a,al,g),rel=r.slice(M.length+1),t=await X.etiquetas(r),c={};n++;
    if(T[rel])Object.assign(c,T[rel]);else{const A=t.artist||'',B=t.albumartist||'';
-    if(A.includes(S))c.ARTIST=A.split(S).map(s=>s.trim()).join('; ');if(B.includes(S))c.ALBUMARTIST=a;
+    if(A.includes(S))c.ARTIST=[...new Set(A.split(S).map(s=>s.trim().normalize('NFC')))].join('; ');if(B.includes(S))c.ALBUMARTIST=a;
     if(a==='Maná'){if(/^Mana\b/.test(A))c.ARTIST=A.replace(/^Mana\b/,'Maná');if(B!=='Maná')c.ALBUMARTIST='Maná'}
     if(a==='Korn'&&B!=='Korn')c.ALBUMARTIST='Korn';if(B==='Maisak;Jay Wheeler')c.ALBUMARTIST='Maisak';
     if(a==='Vicente Fernández'&&B!==a)c.ALBUMARTIST=a;if(a==='Tainy & Yandel'&&B!==a)c.ALBUMARTIST=a;
-    if(nuevos.has(r)&&/^(Various Artists|TIDAL|V\. A)$/.test(B)){c.ALBUMARTIST=a;c.ALBUM=t.title;c.TRACKNUMBER=null;c.TRACKTOTAL=null;c.TOTALTRACKS=null;c.DISCNUMBER=null;c.COMPILATION=null}
+    if(deComp.has(r)&&B!==a){c.ALBUMARTIST=a;c.ALBUM=t.title;c.TRACKNUMBER=null;c.TRACKTOTAL=null;c.TOTALTRACKS=null;c.DISCNUMBER=null;c.COMPILATION=null}
     if(!B&&(a==='Ash Ra Tempel'||a==='Rata Blanca'))c.ALBUMARTIST=a}
    if(Object.keys(c).length)et.push({r,rel,c})}
   for(const x of et)console.log(x.rel,JSON.stringify(x.c));console.log('TOTAL',et.length,'de',n);if(fase==='ver2')return;if(et.length>120)throw Error('demasiados');let k=0;
