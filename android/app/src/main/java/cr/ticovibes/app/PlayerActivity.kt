@@ -663,6 +663,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private var fallbackStart = 0L
+    /** Videos cuyo original falló aquí y ya se pasaron a HLS (si HLS también falla, va la conversión ?t=). */
+    private val triedHls = mutableSetOf<String>()
 
     /** Los subtítulos se ajustaron en el server: se vuelve a cargar el video en el mismo minuto, con esa pista elegida. */
     private fun reloadSubtitles(label: String) {
@@ -961,6 +963,22 @@ class PlayerActivity : ComponentActivity() {
         val idx = player.currentMediaItemIndex
         val e = queue.getOrNull(idx)
         Diag.log("video", "error ${error.errorCodeName} en ${e?.title ?: "?"} (${player.currentPosition / 1000} s): ${error.message}")
+        // El original no se pudo leer (p. ej. un 4K HDR que este Fire TV no decodifica): se pasa a la conversión HLS
+        // en 1080p, la misma que usan los demás en Ver juntos, así el server convierte una sola vez para todos.
+        // Antes abría otra conversión aparte (?t=) y con dos pantallas el server no daba abasto.
+        if (e != null && !e.audio && quality == "original" && e.id !in fellBack && e.id !in triedHls && Downloads.localFile(e.id) == null) {
+            triedHls.add(e.id)
+            val pos = player.currentPosition
+            quality = cr.ticovibes.app.ui.capQuality("1080", prefs.maxQuality)
+            updateQualityButton()
+            if (VerJuntos.code != null) VerJuntos.note("error del video (${error.errorCodeName}) en el segundo ${pos / 1000}: pasa a ${qualityLabel(quality)}")
+            Toast.makeText(this, "Este aparato no puede con el original: cambiando a ${qualityLabel(quality)}…", Toast.LENGTH_SHORT).show()
+            player.replaceMediaItem(idx, mediaItemFor(e, direct = true))
+            player.seekTo(idx, pos)
+            player.prepare()
+            player.play()
+            return
+        }
         if (e != null && e.needsTranscode && fellBack.add(e.id)) {
             val sec = player.currentPosition / 1000
             if (VerJuntos.code != null) VerJuntos.note("error del video (${error.errorCodeName}) en el segundo $sec: pasa a la conversión en vivo")
