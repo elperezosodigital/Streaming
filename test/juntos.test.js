@@ -141,3 +141,25 @@ test('Ver juntos: registro de quién movió qué y de los brincos que cuenta cad
   assert.match(again[again.length - 1], /se unió|Ana: al día|Ana:/, 'lo más viejo abajo');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('Ver juntos: un aparato que se recarga y manda 0:00 no arrastra a todos al principio', () => {
+  let t = 1000000;
+  const j = new Jams({ now: () => t });
+  const v = j.start(ana, { queue: [s(7)], index: 0, position: 0, playing: true, kind: 'video' });
+  j.join(beto, v.code);
+  t += 57000;
+  const r = j.update(ana, v.code, { queue: [s(7)], index: 0, position: 0, playing: true });
+  assert.ok(Math.abs(r.position - 57) < 1, 'la sesión sigue en 0:57');
+  assert.strictEqual(r.playing, true);
+  // Pausar en 0:00 tras recargar tampoco la manda al principio, pero sí pausa.
+  const p = j.update(beto, v.code, { position: 1, playing: false });
+  assert.ok(Math.abs(p.position - 57) < 1);
+  assert.strictEqual(p.playing, false);
+  // Antes de los 30 s, volver al principio sí cuenta (alguien lo pidió al empezar).
+  const w = j.start(beto, { queue: [s(8)], index: 0, position: 20, playing: false, kind: 'video' });
+  assert.strictEqual(j.update(beto, w.code, { position: 0 }).position, 0);
+  // Otro video en 0:00 sí cambia.
+  const x = j.update(beto, w.code, { queue: [s(9)], index: 0, position: 0 });
+  assert.strictEqual(x.current, s(9));
+  assert.strictEqual(x.position, 0);
+});
