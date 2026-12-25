@@ -63,7 +63,7 @@ function heroTrailer(box, t) {
         allow: 'autoplay', tabindex: '-1', title: '', 'aria-hidden': 'true' });
       setTimeout(() => media.remove(), 150000); // que no se quede para siempre
     }
-    box.prepend(media);
+    box.prepend(el('div', { class: 'hero-frame' }, media)); // el marco recorta el tráiler al tamaño del cuadro
     box.classList.add('with-trailer');
     if (t.trailerExt) {
       const btn = el('button', { class: 'hero-mute', title: 'Sonido', onclick: (e) => { e.stopPropagation(); media.muted = !media.muted; btn.textContent = media.muted ? '🔇' : '🔊'; } }, '🔇');
