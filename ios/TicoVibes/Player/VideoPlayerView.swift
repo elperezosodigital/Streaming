@@ -1047,6 +1047,13 @@ struct VideoPlayerView: View {
         .sheet(isPresented: Binding(get: { resumenEn != nil }, set: { if !$0 { resumenEn = nil } })) {
             IaResumenSheet(id: model.item.id, t: resumenEn, titulo: model.item.showName.map { "\($0) · \(model.item.episodeLabel)" } ?? model.item.title)
         }
+        .overlay(alignment: .top) {
+            if let a = VerJuntos.shared.aviso {
+                Text(a).font(.subheadline.bold()).padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10)).foregroundStyle(.white)
+                    .padding(.top, 50).allowsHitTesting(false)
+            }
+        }
         .sheet(isPresented: $verJuntos) {
             NavigationStack {
                 VerJuntosSheet(model: model)

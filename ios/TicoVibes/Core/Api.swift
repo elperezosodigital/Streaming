@@ -480,7 +480,8 @@ struct Api {
         try await send("/api/jam", method: "POST", body: ["queue": queue, "index": index, "position": position, "playing": playing, "kind": kind])
     }
     func jamJoin(_ code: String) async throws -> JamState { try await send("/api/jam/\(code)/join", method: "POST", body: [:]) }
-    func jamLeave(_ code: String) async { struct Ok: Codable {}; let _: Ok? = try? await send("/api/jam/\(code)/leave", method: "POST", body: [:]) }
+    /// all: «Terminar para todos» (solo cuenta si la empezó esta persona; si no, la sesión sigue para los demás).
+    func jamLeave(_ code: String, all: Bool = false) async { struct Ok: Codable {}; let _: Ok? = try? await send("/api/jam/\(code)/leave", method: "POST", body: ["all": all]) }
     func jamUpdate(_ code: String, queue: [String], index: Int, position: Double, playing: Bool) async throws -> JamState {
         try await send("/api/jam/\(code)/state", method: "POST", body: ["queue": queue, "index": index, "position": position, "playing": playing])
     }

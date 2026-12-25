@@ -34,11 +34,21 @@ test('Jam: una persona empieza, otra entra, cualquiera controla y agrega', async
   assert.deepStrictEqual(after.queue, [s(1), s(9), s(8), s(2), s(3)]);
   assert.strictEqual(after.addedBy[1], 'Beto');
   assert.strictEqual(j.of(beto.id).code, v.code);
-  // Si sale quien la empezó, se termina para todos.
-  const end = j.wait(v.code, after.version, 5000);
+  // Si sale quien la empezó, la sesión sigue para los demás y la lleva el siguiente.
   j.leave(ana, v.code);
+  const left = j.view(j.get(v.code));
+  assert.strictEqual(left.hostId, beto.id);
+  assert.deepStrictEqual(left.members.map((m) => m.name), ['Beto']);
+  // «Terminar para todos» de quien la lleva sí la cierra.
+  j.join(ana, v.code);
+  const end = j.wait(v.code, j.get(v.code).version, 5000);
+  j.leave(beto, v.code, { all: true });
   assert.strictEqual((await end).ended, true);
-  assert.strictEqual(j.of(beto.id), null);
+  assert.strictEqual(j.of(ana.id), null);
+  // El último que sale la cierra.
+  const w = j.start(ana, { queue: [s(1)] });
+  j.leave(ana, w.code);
+  assert.strictEqual(j.sessions.has(w.code), false);
 });
 
 test('Jam: quien no está en la sesión no la puede cambiar', () => {

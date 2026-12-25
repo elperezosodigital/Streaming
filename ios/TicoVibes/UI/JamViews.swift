@@ -48,7 +48,7 @@ struct JamSheet: View {
                     }
                 }
                 Section {
-                    Button(role: .destructive) { Task { await jam.leave() } } label: {
+                    Button(role: .destructive) { Task { await jam.leave(all: jam.isHost) } } label: {
                         Text(jam.isHost ? "Terminar la sesión para todos" : "Salir de la sesión")
                     }
                 }
@@ -131,7 +131,7 @@ struct VerJuntosSheet: View {
                     Button("Sincronizar ahora") { vj.syncNow() }
                 }
                 Section {
-                    Button(role: .destructive) { Task { await vj.leave() } } label: {
+                    Button(role: .destructive) { Task { await vj.leave(all: vj.isHost) } } label: {
                         Text(vj.isHost ? "Terminar Ver juntos para todos" : "Salir de Ver juntos")
                     }
                 }

@@ -55,6 +55,8 @@ object VerJuntos {
     var drift by mutableStateOf<Double?>(null)
         private set
     private var app: Context? = null
+    /** El último video que Ver juntos abrió en este aparato. */
+    private var openedFor: String? = null
     private var player = WeakReference<PlayerActivity>(null)
 
     private fun api(): Api = Prefs(app!!).api()
@@ -129,30 +131,52 @@ object VerJuntos {
         follow(s)
     }
 
-    fun leave() {
+    /** all: «Terminar para todos» (quien la empezó). Si no, sale solo este aparato y los demás siguen. */
+    fun leave(all: Boolean = false) {
         val c = code ?: return
         stop()
-        scope.launch { withContext(Dispatchers.IO) { api().jamLeave(c) } }
+        scope.launch { withContext(Dispatchers.IO) { api().jamLeave(c, all) } }
     }
 
-    /** El reproductor de video se abrió: si hay sesión, se pone igual que ella (en el segundo de ahora, no el de cuando llegó). */
+    /** Aviso en pantalla (sale encima de cualquier pantalla de la app, también en la tele). */
+    private fun toast(text: String) {
+        val ctx = app ?: return
+        android.widget.Toast.makeText(ctx, text, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * El reproductor de video se abrió: si hay sesión, se pone igual que ella (en el segundo de ahora, no el de cuando llegó).
+     * Si la persona abrió otra película o serie por su cuenta, sale de Ver juntos (los demás siguen); antes la
+     * mandaba a todos.
+     */
     fun attach(activity: PlayerActivity) {
         player = WeakReference(activity)
-        state?.let { apply(it, fresh = false) }
+        val s = state ?: return
+        if (s.current != null && !activity.jamSameTitle(s.current)) {
+            leave()
+            toast("Saliste de Ver juntos porque abriste otro video.")
+            return
+        }
+        apply(s, fresh = false)
     }
 
     /** Por dónde va la sesión ahora mismo: lo que dijo el servidor más lo que ha corrido desde que llegó. */
     private fun sessionNow(s: Api.JamState): Double =
         s.position + if (s.playing) (SystemClock.elapsedRealtime() - receivedAt) / 1000.0 else 0.0
 
-    /** Se cerró el reproductor (no por cambiar de episodio): quien cierra sale de Ver juntos. */
+    /**
+     * Se cerró el reproductor. Ya no saca de Ver juntos: antes, al salir de la película (para cambiar algo o porque
+     * se trabó) se cerraba la sesión para todos sin avisar y cada quien seguía solo. Al volver a abrirla, se pone
+     * otra vez en el segundo de los demás. Para salir de verdad está «Salir de Ver juntos».
+     */
     fun detach(activity: PlayerActivity, leaving: Boolean) {
         if (player.get() !== activity) return
         player = WeakReference(null)
-        if (leaving && code != null) leave()
+        if (leaving && code != null) Diag.log("juntos", "cerró el reproductor; sigue en Ver juntos")
     }
 
     private fun stop() {
+        openedFor = null
         player.get()?.jamRate(1f)
         listenJob?.cancel(); listenJob = null
         watchJob?.cancel(); watchJob = null
@@ -177,7 +201,11 @@ object VerJuntos {
             if (code != c) return
             r.onSuccess { s ->
                 misses = 0
-                if (s.ended) { stop(); error = "Terminó Ver juntos."; return }
+                if (s.ended) { stop(); error = "Terminó Ver juntos."; toast("Terminó Ver juntos."); return }
+                val before = state?.members.orEmpty().map { it.name }.toSet()
+                val now = s.members.map { it.name }.toSet()
+                (before - now).forEach { toast("$it salió de Ver juntos.") }
+                (now - before).takeIf { before.isNotEmpty() }?.forEach { toast("$it se unió a Ver juntos.") }
                 apply(s)
             }.onFailure {
                 misses++
@@ -201,6 +229,10 @@ object VerJuntos {
         lastPlaying = s.playing
         lastPos = pos
         val p = player.get()
+        // Con el reproductor cerrado solo se vuelve a abrir si los demás pusieron otro video (o al unirse): una pausa
+        // o un adelanto de otro no abre la película encima de lo que esta persona esté haciendo.
+        if (p == null && openedFor == id) return
+        openedFor = id
         if (p != null && !p.isFinishing && p.jamSameTitle(id)) {
             val mine = p.jamPosition()
             if (abs(mine - pos) > 30) note("sigue a ${s.by ?: "la sesión"}: de ${hms(mine)} a ${hms(pos)}")
