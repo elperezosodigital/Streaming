@@ -88,10 +88,10 @@ object Jam {
         }
     }
 
-    fun leave() {
+    fun leave(all: Boolean = false) {
         val c = code ?: return
         leaveLocal()
-        scope.launch { withContext(Dispatchers.IO) { api().jamLeave(c) } }
+        scope.launch { withContext(Dispatchers.IO) { api().jamLeave(c, all) } }
     }
 
     /** Deja de seguir la sesión en este aparato (p. ej. al cambiar de usuario). */

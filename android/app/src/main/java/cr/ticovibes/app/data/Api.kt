@@ -789,7 +789,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun jamStart(queue: List<String>, index: Int, position: Double, playing: Boolean, kind: String = "music") =
         JamState.fromJson(JSONObject(request("/api/jam", "POST", jamBody(queue, index, position, playing).put("kind", kind))))
     suspend fun jamJoin(code: String) = JamState.fromJson(JSONObject(request("/api/jam/$code/join", "POST", JSONObject())))
-    suspend fun jamLeave(code: String) { runCatching { request("/api/jam/$code/leave", "POST", JSONObject()) } }
+    /** all: «Terminar para todos» (solo cuenta si la empezó esta persona; si no, la sesión sigue para los demás). */
+    suspend fun jamLeave(code: String, all: Boolean = false) { runCatching { request("/api/jam/$code/leave", "POST", JSONObject().put("all", all)) } }
     suspend fun jamUpdate(code: String, queue: List<String>, index: Int, position: Double, playing: Boolean) =
         JamState.fromJson(JSONObject(request("/api/jam/$code/state", "POST", jamBody(queue, index, position, playing))))
     suspend fun jamAdd(code: String, ids: List<String>) =

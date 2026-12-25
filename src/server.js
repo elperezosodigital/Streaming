@@ -2702,7 +2702,7 @@ async function handle(req, res, { publicMode = false } = {}) {
       if (req.method === 'POST') {
         const body = await readBody(req).catch(() => ({}));
         if (m[2] === 'join') return sendJSON(res, 200, jams.join(user, m[1]));
-        if (m[2] === 'leave') return sendJSON(res, 200, jams.leave(user, m[1]));
+        if (m[2] === 'leave') return sendJSON(res, 200, jams.leave(user, m[1], { all: body.all === true }));
         if (m[2] === 'add') return sendJSON(res, 200, jams.add(user, m[1], body.ids || body.id));
         if (m[2] === 'state') return sendJSON(res, 200, jams.update(user, m[1], body));
         if (m[2] === 'note') return sendJSON(res, 200, jams.note(user, m[1], body.text));

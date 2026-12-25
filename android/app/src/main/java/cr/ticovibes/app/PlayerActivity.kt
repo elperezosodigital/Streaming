@@ -521,7 +521,7 @@ class PlayerActivity : ComponentActivity() {
             b.setView(code)
                 .setPositiveButton("Listo", null)
                 .setNeutralButton("Sincronizar ahora") { _, _ -> VerJuntos.syncNow() }
-                .setNegativeButton(if (VerJuntos.isHost) "Terminar para todos" else "Salir") { _, _ -> VerJuntos.leave(); updateTogetherButton() }
+                .setNegativeButton(if (VerJuntos.isHost) "Terminar para todos" else "Salir") { _, _ -> VerJuntos.leave(all = VerJuntos.isHost); updateTogetherButton() }
         }
         togetherDialog = b.show()
     }

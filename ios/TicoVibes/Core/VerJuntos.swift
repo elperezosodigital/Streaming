@@ -12,6 +12,10 @@ final class VerJuntos {
     private(set) var code: String?
     private(set) var state: Api.JamState?
     var error: String?
+    /// Aviso corto en el reproductor (alguien salió o se unió, terminó Ver juntos). Se borra solo.
+    private(set) var aviso: String?
+    /// El último video que Ver juntos abrió en este aparato.
+    @ObservationIgnored private var openedFor: String?
 
     @ObservationIgnored private weak var model: VideoModel?
     @ObservationIgnored private var version = -1
@@ -82,16 +86,32 @@ final class VerJuntos {
     /// Ya unida (también desde Escuchar juntos con un código de video).
     func joined(_ s: Api.JamState) { follow(s) }
 
-    func leave() async {
+    /// all: «Terminar para todos» (quien la empezó). Si no, sale solo este aparato y los demás siguen.
+    func leave(all: Bool = false) async {
         guard let c = code else { return }
         stop()
-        await api.jamLeave(c)
+        await api.jamLeave(c, all: all)
+    }
+
+    private func avisar(_ text: String) {
+        aviso = text
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if self?.aviso == text { self?.aviso = nil }
+        }
     }
 
     /// El reproductor de video se abrió: si hay sesión, se pone igual que ella.
+    /// Si la persona abrió otra película o serie por su cuenta, sale de Ver juntos (los demás siguen); antes la mandaba a todos.
     func attach(_ m: VideoModel) {
         model = m
-        if let s = state { apply(s, fresh: false) } // en el segundo de ahora, no el de cuando llegó
+        guard let s = state else { return }
+        if let cur = s.current, !sameTitle(cur, m.item.id) {
+            Task { await leave() }
+            avisar("Saliste de Ver juntos porque abriste otro video.")
+            return
+        }
+        apply(s, fresh: false) // en el segundo de ahora, no el de cuando llegó
     }
 
     /// Por dónde va la sesión ahora mismo: lo que dijo el servidor más lo que ha corrido desde que llegó.
@@ -106,13 +126,15 @@ final class VerJuntos {
     }
 
     /// Se cerró el reproductor: quien cierra la película sale de Ver juntos.
+    /// Se cerró el reproductor. Ya no saca de Ver juntos: antes, al salir de la película se cerraba la sesión para
+    /// todos sin avisar y cada quien seguía solo. Al volver a abrirla, se pone otra vez en el segundo de los demás.
     func detach(_ m: VideoModel) {
         guard model === m else { return }
         model = nil
-        if code != nil { Task { await leave() } }
     }
 
     private func stop() {
+        openedFor = nil
         model?.jamRate(1)
         listenTask?.cancel(); listenTask = nil
         watchTask?.cancel(); watchTask = nil
@@ -143,7 +165,11 @@ final class VerJuntos {
             do {
                 let s = try await api.jamWait(c, version: version)
                 misses = 0
-                if s.ended == true { stop(); error = "Terminó Ver juntos."; return }
+                if s.ended == true { stop(); error = "Terminó Ver juntos."; avisar("Terminó Ver juntos."); return }
+                let before = Set((state?.members ?? []).map(\.name))
+                let now = Set((s.members ?? []).map(\.name))
+                for n in before.subtracting(now) { avisar("\(n) salió de Ver juntos.") }
+                if !before.isEmpty { for n in now.subtracting(before) { avisar("\(n) se unió a Ver juntos.") } }
                 apply(s)
             } catch {
                 misses += 1
@@ -163,6 +189,10 @@ final class VerJuntos {
         lastPosition = pos
         lastCheck = Date()
         lastPlaying = s.playing ?? false
+        // Con el reproductor cerrado solo se vuelve a abrir si los demás pusieron otro video (o al unirse): una pausa
+        // o un adelanto de otro no abre la película encima de lo que esta persona esté haciendo.
+        if model == nil && openedFor == curId { return }
+        openedFor = curId
         guard let m = model else {
             // Abre el reproductor; cuando arranque llama a attach() y se acomoda al segundo de los demás.
             if AppModel.shared.watching?.id != item.id {

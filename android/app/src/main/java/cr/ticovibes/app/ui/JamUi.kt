@@ -62,7 +62,7 @@ fun JamDialog(onClose: () -> Unit) {
                         }
                     }
                     TvButton(if (Jam.isHost) "Terminar la sesión para todos" else "Salir de la sesión", Icons.Filled.Close, primary = false,
-                        modifier = Modifier.fillMaxWidth()) { Jam.leave() }
+                        modifier = Modifier.fillMaxWidth()) { Jam.leave(all = Jam.isHost) }
                 } else {
                     Text("Escuchen la misma música al mismo tiempo, cada quien en su aparato (como Jam de Spotify).",
                         color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
@@ -126,7 +126,7 @@ fun VerJuntosDialog(onClose: () -> Unit) {
                         color = CR.Rojo, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                     Text("Viendo: " + s.members.joinToString(", ") { it.name })
                     TvButton(if (VerJuntos.isHost) "Terminar Ver juntos para todos" else "Salir de Ver juntos", Icons.Filled.Close, primary = false,
-                        modifier = Modifier.fillMaxWidth()) { VerJuntos.leave() }
+                        modifier = Modifier.fillMaxWidth()) { VerJuntos.leave(all = VerJuntos.isHost) }
                 } else {
                     Text("Vean la misma película o serie al mismo tiempo, cada quien en su pantalla (como Teleparty). Para empezar, ponga una película, pause y toque 👥 Ver juntos.",
                         color = CR.Texto2, style = MaterialTheme.typography.bodySmall)

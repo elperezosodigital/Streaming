@@ -57,10 +57,10 @@ final class JamClient {
         catch { self.error = "No se pudo unir: \(error.localizedDescription)" }
     }
 
-    func leave() async {
+    func leave(all: Bool = false) async {
         guard let c = code else { return }
         stop()
-        await api.jamLeave(c)
+        await api.jamLeave(c, all: all)
     }
 
     func add(_ ids: [String]) async {

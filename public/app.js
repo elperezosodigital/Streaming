@@ -4272,10 +4272,11 @@ function jamState() {
 }
 function jamStart() { jam.kind = watchingVideo() ? 'video' : 'music'; return jamCall('/api/jam', jamState()); }
 function jamJoin(code) { return jamCall(`/api/jam/${code}/join`); }
-async function jamLeave() {
+// all: «Terminar para todos» (quien la empezó). Si no, sale solo este aparato y los demás siguen.
+async function jamLeave(all = false) {
   const code = jam.code;
   jamStop();
-  if (code) await fetch(`/api/jam/${code}/leave`, { method: 'POST' }).catch(() => {});
+  if (code) await fetch(`/api/jam/${code}/leave`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ all }) }).catch(() => {});
 }
 function jamStop() { jamRate(1); jam.code = null; jam.view = null; jam.loop++; jam.kind = 'music'; syncJamButton(); }
 function jamFollow(v) {
@@ -4434,7 +4435,7 @@ async function openJamDialog(forVideo) {
         el('div', { class: 'jam-code' }, v.code),
         el('p', {}, el('strong', {}, v.kind === 'video' ? 'Viendo: ' : 'Escuchando: '), v.members.map((m) => m.name).join(', ')),
         el('p', { class: 'card-sub' }, v.kind === 'video' ? 'Todos pueden poner pausa o adelantar; a los demás les pasa igual.' : 'Todos pueden poner pausa, saltar, elegir otra canción o agregar a la fila (botón + de cada canción).'),
-        el('button', { class: 'secondary', onclick: async () => { await jamLeave(); close(); } }, host ? 'Terminar para todos' : 'Salir'));
+        el('button', { class: 'secondary', onclick: async () => { await jamLeave(host); close(); } }, host ? 'Terminar para todos' : 'Salir'));
       return;
     }
     const code = el('input', { type: 'text', inputmode: 'numeric', maxlength: 4, placeholder: '1234', 'aria-label': 'Código', class: 'jam-input' });

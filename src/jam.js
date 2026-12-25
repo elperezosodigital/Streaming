@@ -128,12 +128,16 @@ class Jams {
     return this.view(s);
   }
 
-  leave(user, code) {
+  // all: quien la empezó pidió «Terminar para todos». Si no, al salir quien la empezó la sesión sigue para los
+  // demás y la lleva el siguiente (antes se cerraba para todos sin avisar, p. ej. al salir del reproductor).
+  leave(user, code, { all = false } = {}) {
     const s = this.sessions.get(String(code));
     if (!s) return { ok: true };
     s.members = s.members.filter((m) => m.userId !== user.id);
-    if (s.kind === 'video') this.log(s, `${user.name || '?'} salió`);
-    if (!s.members.length || s.hostId === user.id) { this.end(s.code); return { ok: true, ended: true }; }
+    const endAll = !s.members.length || (all && s.hostId === user.id);
+    if (s.kind === 'video') this.log(s, `${user.name || '?'} ${endAll && s.members.length ? 'terminó Ver juntos para todos' : 'salió'}`);
+    if (endAll) { this.end(s.code); return { ok: true, ended: true }; }
+    if (s.hostId === user.id) { s.hostId = s.members[0].userId; s.hostName = s.members[0].name; }
     this.bump(s, user);
     return { ok: true };
   }
