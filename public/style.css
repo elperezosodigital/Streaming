@@ -430,9 +430,10 @@ dialog h3 { margin: 0 0 8px; }
 .lib-link .side-icon { color: var(--accent); width: 28px; text-align: center; }
 .lib-link .chev { margin-left: auto; color: var(--muted); font-size: 24px; }
 .lib-link:hover { background: var(--panel); }
-.featured { position: relative; border-radius: 10px; overflow: hidden; cursor: pointer; aspect-ratio: 21 / 8; max-height: 380px; background: var(--panel); margin-bottom: 8px; }
-.featured img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.featured-info { position: absolute; inset: auto 0 0 0; padding: 60px 22px 18px; background: linear-gradient(transparent, rgba(0,0,0,.85)); }
+/* La altura es un mínimo: si el título, la sinopsis y los botones no caben, el cuadro crece en vez de cortar el título. */
+.featured { position: relative; display: grid; align-items: end; border-radius: 10px; overflow: hidden; cursor: pointer; min-height: min(380px, 36vw); max-width: 998px; background: var(--panel); margin-bottom: 8px; }
+.featured > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.featured-info { position: relative; min-width: 0; padding: 60px 22px 18px; background: linear-gradient(transparent, rgba(0,0,0,.85)); }
 .featured-info p { margin: 6px 0 0; max-width: 640px; color: #e8e8e8; }
 .featured-title { font-size: 26px; font-weight: 800; }
 .explore-hero { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 20px; border-radius: 10px; margin-bottom: 10px;
@@ -614,9 +615,9 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 
 /* ---------- Netflix 2/3: calificar, tráileres ---------- */
 .featured-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.hero-frame { position: absolute; inset: 0; overflow: hidden; z-index: 0; pointer-events: none; container-type: size; }
 .featured .hero-trailer { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border: 0; z-index: 0; pointer-events: none; }
 .featured iframe.hero-trailer { inset: auto; top: 50%; left: 50%; width: max(100%, 177.78cqh); height: max(100%, 56.25cqw); transform: translate(-50%, -50%); }
-.featured { container-type: size; }
 .featured.with-trailer > img { visibility: hidden; }
 .featured .featured-info { z-index: 1; }
 .hero-mute { position: absolute; right: 14px; top: 14px; z-index: 2; width: 38px; height: 38px; border-radius: 50%; border: 1px solid rgba(255,255,255,.5); background: rgba(0,0,0,.45); color: #fff; padding: 0; }
@@ -625,7 +626,13 @@ video::cue { font-size: var(--cue-size, 100%); color: var(--cue-color, #fff); ba
 .rate-btn .rate-label { font-size: 13px; }
 .rate-btn.on { background: rgba(255,255,255,.18); font-weight: 700; }
 .rate-btn:hover { background: rgba(255,255,255,.12); }
-@media (max-width: 700px) { .rate-btn .rate-label { display: none; } }
+@media (max-width: 700px) {
+  .rate-btn .rate-label { display: none; }
+  .featured { min-height: 56vw; }
+  .featured-info { padding: 60px 14px 14px; }
+  .featured-title { font-size: 22px; overflow-wrap: anywhere; }
+  .featured-info p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+}
 .trailer-dlg { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.8); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .trailer-box { position: relative; width: min(1100px, 100%); aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden; }
 .trailer-box video, .trailer-box iframe { width: 100%; height: 100%; border: 0; display: block; }
