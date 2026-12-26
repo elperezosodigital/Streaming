@@ -188,7 +188,15 @@ class Jams {
       if (index !== s.index) { const a = {}; for (const [k, v] of Object.entries(s.addedBy)) if (Number(k) > index) a[k] = v; s.addedBy = a; }
       s.index = index;
     }
-    if (typeof position === 'number' && position >= 0 && Number.isFinite(position)) s.position = position;
+    // Un aparato que se recargó (cambio de calidad, del original a la conversión) arranca en 0:00 y a veces avisa
+    // «siguió en 0:00» antes de ponerse en el segundo de los demás: arrastraba a todos al principio. En Ver juntos,
+    // volver al principio desde más de 30 s con el mismo video se toma como eso y no se mueve la sesión
+    // (el aparato se acomoda solo al segundo de los demás).
+    const reload = before && typeof position === 'number' && position < 5 && before.pos > 30 && before.cur === s.queue[s.index];
+    if (reload) this.log(s, `${user && user.name ? user.name : '?'}: mandó ${hms(position)} (se recargó); la sesión sigue en ${hms(before.pos)}`, true);
+    if (typeof position === 'number' && position >= 0 && Number.isFinite(position)) {
+      s.position = reload ? before.pos : position;
+    }
     if (typeof playing === 'boolean') s.playing = playing;
     s.updatedAt = this.now();
     if (before) {
