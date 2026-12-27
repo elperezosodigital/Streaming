@@ -7,9 +7,10 @@ struct TVTitle: Identifiable, Hashable {
     var id: String { key }
     var key: String { show.map { "s:" + $0.id } ?? "m:" + movie!.id }
     var name: String { show?.name ?? movie!.title }
-    var year: Int? { show?.year ?? movie!.year }
-    var genres: [String] { show?.genres ?? movie!.genres ?? [] }
-    var age: Int? { show?.age ?? movie!.age }
+    // OJO: no usar `show?.x ?? movie!.x` con datos opcionales: si la serie no trae x, la app se cierra (movie es nil).
+    var year: Int? { if let show { show.year } else { movie?.year } }
+    var genres: [String] { show?.genres ?? movie?.genres ?? [] }
+    var age: Int? { if let show { show.age } else { movie?.age } }
     var isShow: Bool { show != nil }
     var added: Double { show.map { $0.episodes.map { $0.mtime ?? 0 }.max() ?? 0 } ?? movie!.mtime ?? 0 }
     var hasBackdrop: Bool { show != nil || movie!.backdrop != nil }

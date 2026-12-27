@@ -31,8 +31,11 @@ struct ServerImage: View {
                 // La imagen se dibuja encima de un espacio flexible: así una imagen ancha (2,4:1) llena su
                 // lugar recortada y no empuja la pantalla hacia los lados.
                 Color.clear
-                    .overlay { img.resizable().aspectRatio(contentMode: contentMode) }
+                    .overlay { img.resizable().aspectRatio(contentMode: contentMode).allowsHitTesting(false) }
                     .clipped()
+                    // clipped() recorta el dibujo pero no los toques: sin esto, lo que sobra de la imagen (invisible)
+                    // tapa lo de al lado. La portada de TV se comía los toques de Inicio · Series · Películas.
+                    .contentShape(Rectangle())
             default:
                 ZStack {
                     LinearGradient(colors: [color(for: title, pal), pal.panel], startPoint: .topLeading, endPoint: .bottomTrailing)
