@@ -210,9 +210,9 @@ function vivo() {
   console.log(`${libs.length} canciones. ${JSON.stringify(cuenta)}`);
 }
 
-// "Hotel California (Live on MTV, 1994)" -> "Hotel California". Lo que no es de versión (feat., etc.) se conserva.
-const RARA = (s) => VIVO.test(flat(s)) || VIVO_SOLO.test(flat(s)) || REMIX.test(flat(s)) || QUIZA.test(flat(s));
-const limpio = (t) => String(t).replace(/\s*[([]([^)\]]*)[)\]]/g, (m, d) => (RARA(d) ? '' : m)).replace(/\s+[-–]\s+(.*)$/, (m, d) => (RARA(d) ? '' : m)).replace(/\s{2,}/g, ' ').trim();
+// "Hotel California (Live on MTV, 1994)" -> "Hotel California". Lo demás (feat., Remix si se pidió así) se conserva.
+const DE_VIVO = (s) => VIVO.test(flat(s)) || VIVO_SOLO.test(flat(s));
+const limpio = (t) => String(t).replace(/\s*(\((?:[^()]|\([^()]*\))*\)|\[(?:[^[\]]|\[[^[\]]*\])*\])/g, (m) => (DE_VIVO(m) ? '' : m)).replace(/\s+[-–]\s+(.*)$/, (m, d) => (DE_VIVO(d) ? '' : m)).replace(/\s{2,}/g, ' ').trim();
 
 async function normales(aplicar) {
   const quitadas = [];
@@ -238,7 +238,9 @@ async function normales(aplicar) {
     for (const p of iguales) {
       const lista = archivos.find((n) => flat(n) === flat(p.lista)); if (!lista) { sinLista.push(`${artista} - ${titulo} (no existe la lista ${p.lista})`); continue; }
       const item = { t: limpio(p.t), a: p.a };
-      if (todos.some((q) => q.de === 'lista' && flat(q.lista) === flat(lista) && base(q.t) === k && !RARA(parentesis(q.t)) && coincide(q.a, new Set(artistas(p.a))))) { yaEnLista++; continue; }
+      if (todos.some((q) => q.de === 'lista' && flat(q.lista) === flat(lista) && base(q.t) === k && !DE_VIVO(parentesis(q.t)) && REMIX.test(flat(q.t)) === REMIX.test(flat(item.t)) && coincide(q.a, new Set(artistas(p.a))))) { yaEnLista++; continue; }
+      // Pidieron el remix y el remix ya está: nada que agregar.
+      if (REMIX.test(flat(item.t)) && libs.some((y) => !fuera.has(y.f) && base(y.titulo) === k && REMIX.test(flat(`${y.titulo} ${y.nombre}`)) && !esVivo(y.titulo, y.nombre) && coincide(artista, y.quienes))) { yaHay++; continue; }
       if (!nuevas.has(lista)) nuevas.set(lista, new Map());
       nuevas.get(lista).set(`${k}|${flat(p.a)}`, item);
     }
