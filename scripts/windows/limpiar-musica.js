@@ -4,7 +4,7 @@
 //   node limpiar-musica.js vivo                      igual que "ver", pero busca versiones en vivo
 //   node limpiar-musica.js normales [aplicar]        versiones normales de lo que se quitó (remixes y en vivo): dice en qué
 //                                                    listas de Listas estaba cada una y, con "aplicar", las agrega ahí
-// No toca pedidos ni etiquetas; las listas, solo con "normales aplicar". Cada archivo se comprueba (tamaño y fecha) antes de mandarlo.
+// No toca pedidos ni etiquetas; las listas, solo con "aplicar". Cada archivo se comprueba (tamaño y fecha) antes de mandarlo.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -262,11 +262,48 @@ async function normales(aplicar) {
   }
 }
 
+// Saca de las listas de Listas las canciones en vivo, de niños y de fiestas. Por género del pedido del Top 100 y por palabras.
+//   listas [aplicar] [--dejar 3,8]   numera lo que saldría; "aplicar" lo quita (con copia de las listas) menos los números de --dejar
+async function listas(args) {
+  const dejar = new Set(String(args[args.indexOf('--dejar') + 1] && args.includes('--dejar') ? args[args.indexOf('--dejar') + 1] : '').split(',').filter(Boolean).map(Number));
+  const clave = (t, a) => `${flat(t)}|${flat(a)}`;
+  const generos = new Map();
+  for (const r of json(path.join(DATA, 'requests.json'), {}).list || []) if (r.kind === 'cancion' && r.title && r.userId === 'top100') {
+    const k = clave(r.title, r.artist); if (!generos.has(k)) generos.set(k, new Set()); generos.get(k).add(flat(String(r.note || '').split(' · ')[1]));
+  }
+  const fuera = new Map(); const cuenta = {}; let n = 0;
+  for (const nombre of fs.readdirSync(LISTAS).filter((x) => /\.json$/i.test(x)).map((x) => x.replace(/\.json$/i, '')).sort()) {
+    for (const x of [].concat(json(path.join(LISTAS, `${nombre}.json`), []) || [])) {
+      if (!x || !x.t) continue;
+      const g = [...(generos.get(clave(x.t, x.a)) || [])].join(' | '); const texto = flat(`${x.t} | ${x.a}`);
+      const por = esVivo(x.t, '') ? 'vivo' : /ninos|infantil|children|kids/.test(g) ? 'ninos-genero' : /festiv|navid|holiday|christmas/.test(g) ? 'fiestas-genero' : FIESTAS.test(flat(x.t)) ? 'fiestas-palabra' : NINOS.test(texto) ? 'ninos-palabra' : null;
+      if (!por) continue;
+      n++; const queda = dejar.has(n);
+      console.log(`${n} ${por} [${nombre}] ${x.a} - ${x.t}${g ? ` <${g}>` : ''}${queda ? ' (se queda)' : ''}`);
+      if (queda) continue;
+      cuenta[`${nombre} ${por}`] = (cuenta[`${nombre} ${por}`] || 0) + 1;
+      if (!fuera.has(nombre)) fuera.set(nombre, new Set()); fuera.get(nombre).add(`${x.t}|${x.a || ''}`);
+    }
+  }
+  for (const [k, v] of Object.entries(cuenta)) console.log(`total ${k}: ${v}`);
+  if (args[0] !== 'aplicar') return;
+  fs.cpSync(LISTAS, path.join(BASE, 'recursos', `listas-antes-${Date.now()}`), { recursive: true });
+  for (const [nombre, quitar] of fuera) {
+    const ruta = `${URL_LISTAS}/listas/${encodeURIComponent(nombre)}`;
+    const r = await fetch(ruta); if (!r.ok) { console.log(`ERROR ${nombre}: ${r.status}`); continue; }
+    const antes = [].concat(await r.json()); const nueva = antes.filter((x) => !quitar.has(`${x.t}|${x.a || ''}`));
+    const g = await fetch(ruta, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(nueva) });
+    const ahora = [].concat(await (await fetch(ruta)).json());
+    console.log(`listo ${nombre}: ${g.status}, antes ${antes.length}, quitadas ${antes.length - nueva.length}, ahora ${ahora.length}`);
+  }
+}
+
 const [, , que, ...resto] = process.argv;
 if (que === 'ver') ver();
 else if (que === 'lista') lista(resto[0] || '', Number(resto[1]) || 1, Number(resto[2]) || 1e9);
 else if (que === 'vivo') vivo();
 else if (que === 'normales') normales(resto[0] === 'aplicar').catch((e) => { console.log(`ERROR ${e.message}`); process.exitCode = 1; });
+else if (que === 'listas') listas(resto).catch((e) => { console.log(`ERROR ${e.message}`); process.exitCode = 1; });
 else if (que === 'dudas') dudas(resto[0]);
 else if (que === 'borrar' && resto[0] === '--quitar') borrar(resto[1]);
-else console.log('Uso: ver | vivo | normales [aplicar] | lista <grupo> [desde] [hasta] | borrar --quitar 1-20,25');
+else console.log('Uso: ver | vivo | normales [aplicar] | listas [aplicar] | lista <grupo> [desde] [hasta] | borrar --quitar 1-20,25');
