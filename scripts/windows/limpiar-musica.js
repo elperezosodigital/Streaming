@@ -212,7 +212,7 @@ function vivo() {
 
 // "Hotel California (Live on MTV, 1994)" -> "Hotel California". Lo demás (feat., Remix si se pidió así) se conserva.
 const DE_VIVO = (s) => VIVO.test(flat(s)) || VIVO_SOLO.test(flat(s));
-const limpio = (t) => String(t).replace(/\s*(\((?:[^()]|\([^()]*\))*\)|\[(?:[^[\]]|\[[^[\]]*\])*\])/g, (m) => (DE_VIVO(m) ? '' : m)).replace(/\s+[-–]\s+(.*)$/, (m, d) => (DE_VIVO(d) ? '' : m)).replace(/\s{2,}/g, ' ').trim();
+const limpio = (t) => String(t).replace(/\s*(\((?:[^()]|\([^()]*\))*\)|\[(?:[^[\]]|\[[^[\]]*\])*\])/g, (m) => (DE_VIVO(m) || /bonus track/i.test(m) ? '' : m)).replace(/\s+[-–]\s+(.*)$/, (m, d) => (DE_VIVO(d) ? '' : m)).replace(/\s{2,}/g, ' ').trim();
 
 async function normales(aplicar) {
   const quitadas = [];
@@ -246,6 +246,7 @@ async function normales(aplicar) {
     }
   }
   for (const [lista, m] of nuevas) for (const i of m.values()) console.log(`+ ${lista}: ${i.a} - ${i.t}`);
+  for (const p of todos) if (p.de === 'lista' && esVivo(p.t, '')) console.log(`en vivo en lista: ${p.lista}: ${p.a} - ${p.t}`);
   for (const s of sinLista) console.log(`sin lista: ${s}`);
   console.log(`${deVersion.length} quitadas o pendientes. Ya hay versión normal: ${yaHay}. Ya pedidas en su lista: ${yaEnLista}. Sin lista: ${sinLista.length}. Por agregar: ${[...nuevas.values()].reduce((n, m) => n + m.size, 0)}`);
   if (!aplicar) return;
