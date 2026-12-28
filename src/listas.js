@@ -15,6 +15,24 @@ function nombreDeLista(userName) {
   return NOMBRE.test(n) ? n : null;
 }
 
+// Los pedidos del Top 100 (charts.js) son miles por los géneros: se reparten en 4 listas de tamaño parecido.
+// El género sale de la nota del pedido ("Apple Music · Rock · #12"). Lo que no es de las otras tres
+// (Global, Costa Rica, pop, latina, hip-hop, R&B, dance, electrónica o un género nuevo) queda en "Top 100".
+const TOP100 = 'Top 100';
+const TOP100_PARTES = [
+  { nombre: 'Top 100 Blues y jazz', genero: /^(blues|jazz)$/ },
+  { nombre: 'Top 100 Rock country y reggae', genero: /^(rock|country|reggae)$|^alternativ|metal/ },
+  { nombre: 'Top 100 Clásica niños y fiestas', genero: /^clasica|nin[oa]s|infantil|inspiracion|cristian|festiv|navid|holiday/ },
+];
+const esTop100 = (r) => r.userId === 'top100';
+function parteTop100(nota) {
+  const genero = norm(String(nota || '').split(' · ')[1]);
+  const p = TOP100_PARTES.find((x) => x.genero.test(genero));
+  return p ? p.nombre : TOP100;
+}
+// De quién es la lista donde va un pedido: la de quien lo pidió, o la parte del Top 100 que le toca.
+const duenoDeLista = (r) => (esTop100(r) ? parteTop100(r.note) : r.userName);
+
 // Lo que se escribe en la lista: { t: título, a: artista }. Un pedido de artista entero queda con el
 // artista como título, para que la lupa de Listas busque solo el nombre del artista.
 function itemDePedido(r) {
@@ -34,6 +52,7 @@ class Listas {
     this.log = log || ((m) => console.log(`[listas] ${m}`));
     this.cola = Promise.resolve(); // una cosa a la vez, para no pisar la misma lista
     this.timer = null;
+    this.top100Listo = false; // ya se repartió la lista "Top 100" vieja (se revisa una vez por arranque)
   }
 
   get activo() { return !!this.url && typeof this.fetch === 'function'; }
@@ -66,7 +85,7 @@ class Listas {
   async agregar(r) {
     const item = itemDePedido(r);
     if (!item) return true; // nada que agregar
-    const nombre = await this.listaDe(r.userName);
+    const nombre = await this.listaDe(duenoDeLista(r));
     if (!nombre) { this.log(`"${r.userName}" no sirve como nombre de lista; pedido ${r.id} sin pasar`); return true; }
     const ruta = `/listas/${encodeURIComponent(nombre)}`;
     const actual = await this.pedir('GET', ruta);
@@ -87,7 +106,7 @@ class Listas {
     if (!this.activo || !item) return Promise.resolve(false);
     const tarea = this.cola.then(async () => {
       try {
-        const nombre = await this.listaDe(r.userName);
+        const nombre = await this.listaDe(duenoDeLista(r));
         if (!nombre) return false;
         const ruta = `/listas/${encodeURIComponent(nombre)}`;
         const actual = await this.pedir('GET', ruta);
@@ -108,11 +127,63 @@ class Listas {
     return tarea;
   }
 
+  // Lee una lista. Si no existe, vacía.
+  async leer(nombre) {
+    const r = await this.pedir('GET', `/listas/${encodeURIComponent(nombre)}`);
+    if (r.code === 404) return [];
+    if (r.code !== 200) throw new Error(`Listas respondió ${r.code}`);
+    return Array.isArray(r.datos) ? r.datos : (r.datos ? [r.datos] : []);
+  }
+
+  async guardar(nombre, items) {
+    const r = await this.pedir('POST', `/listas/${encodeURIComponent(nombre)}`, items);
+    if (r.code !== 200) throw new Error(`Listas no guardó (${r.code})`);
+  }
+
+  // La lista "Top 100" de antes tenía todo junto: pasa cada canción a la parte que le toca.
+  // Primero se escriben las partes y solo después se quitan de "Top 100", así un corte a la mitad no pierde nada
+  // (al reintentar no se duplica). Lo que no tiene pedido (agregado a mano) se queda en "Top 100".
+  async dividirTop100() {
+    if (this.top100Listo) return;
+    const destino = new Map();
+    for (const r of this.requests.list()) {
+      const item = esTop100(r) && itemDePedido(r);
+      if (item && parteTop100(r.note) !== TOP100) destino.set(clave(item), parteTop100(r.note));
+    }
+    if (destino.size) {
+      const vieja = await this.listaDe(TOP100);
+      const partes = new Map();
+      for (const x of await this.leer(vieja)) {
+        const parte = x && destino.get(clave(x));
+        if (!parte) continue;
+        if (!partes.has(parte)) partes.set(parte, []);
+        partes.get(parte).push(x);
+      }
+      const pasadas = new Set();
+      for (const [parte, items] of partes) {
+        const nombre = await this.listaDe(parte);
+        const lista = await this.leer(nombre);
+        const hay = new Set(lista.filter(Boolean).map(clave));
+        const nuevas = items.filter((x) => !hay.has(clave(x)) && hay.add(clave(x)));
+        if (nuevas.length) await this.guardar(nombre, [...lista, ...nuevas]);
+        items.forEach((x) => pasadas.add(clave(x)));
+        this.log(`Lista "${nombre}": ${nuevas.length} canciones que estaban en "${vieja}"`);
+      }
+      // Se vuelve a leer por si alguien la cambió mientras tanto.
+      if (pasadas.size) await this.guardar(vieja, (await this.leer(vieja)).filter((x) => !(x && pasadas.has(clave(x)))));
+    }
+    this.top100Listo = true;
+  }
+
   // Pasa todos los pedidos pendientes que todavía no están en una lista. Si Listas está apagada,
   // se intenta de nuevo más tarde.
   sincronizar() {
     if (!this.activo) return Promise.resolve();
     this.cola = this.cola.then(async () => {
+      try { await this.dividirTop100(); } catch (e) {
+        this.log(`No se pudo dividir la lista "${TOP100}": ${e.message}. Se reintenta en unos minutos.`);
+        return;
+      }
       for (const r of this.requests.list()) {
         if (r.status !== 'pendiente' || r.listed) continue;
         try {
@@ -136,4 +207,4 @@ class Listas {
   stop() { clearInterval(this.timer); this.timer = null; }
 }
 
-module.exports = { Listas, nombreDeLista, itemDePedido, norm };
+module.exports = { Listas, nombreDeLista, itemDePedido, parteTop100, norm };
