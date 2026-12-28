@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cr.ticovibes.app.Jam
+import cr.ticovibes.app.SoundPrefs
 import cr.ticovibes.app.VerJuntos
 import cr.ticovibes.app.data.Api
 
@@ -28,6 +29,28 @@ fun JamButton() {
     val on = Jam.code != null
     Box(Modifier.size(48.dp).tvFocusable(CircleShape, grow = 1.12f) { open = true }, Alignment.Center) {
         Icon(if (on) Icons.Filled.Groups else Icons.Filled.Group, "Escuchar juntos", Modifier.size(26.dp), tint = if (on) CR.Rojo else CR.Texto2)
+    }
+    if (open) JamDialog { open = false }
+}
+
+/** Botón junto a la foto del perfil para unirse con un toque a la sesión de un amigo (o ver la propia), igual que en el iPhone. */
+@Composable
+fun JamHeaderButton() {
+    val ctx = LocalContext.current
+    val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    var open by remember { mutableStateOf(false) }
+    // Cada 20 s, solo con la app en pantalla.
+    LaunchedEffect(owner) {
+        while (true) {
+            if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) Jam.openSessions(ctx)
+            kotlinx.coroutines.delay(20_000)
+        }
+    }
+    if (Jam.code != null || Jam.friends.isNotEmpty()) {
+        Box(Modifier.tvFocusable(RoundedCornerShape(20.dp)) { open = true }.padding(8.dp)) {
+            Icon(Icons.Filled.Groups, "Escuchar juntos", tint = CR.Rojo)
+        }
+        Spacer(Modifier.width(4.dp))
     }
     if (open) JamDialog { open = false }
 }
@@ -61,6 +84,15 @@ fun JamDialog(onClose: () -> Unit) {
                             Text(m.name + if (m.userId == s.hostId) " · la empezó" else "")
                         }
                     }
+                    Jam.drift?.let { d ->
+                        Text(if (kotlin.math.abs(d) < 0.15) "En sincronía con los demás."
+                            else "Este aparato va ${String.format(java.util.Locale.US, "%.1f", kotlin.math.abs(d)).replace('.', ',')} s ${if (d > 0) "adelante" else "atrás"}; se está acomodando solo.",
+                            color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("Volumen de la música", fontWeight = FontWeight.SemiBold)
+                    var vol by remember { mutableFloatStateOf(SoundPrefs.volume(ctx)) }
+                    Slider(vol, { vol = it; SoundPrefs.setVolume(ctx, it) }, colors = SliderDefaults.colors(thumbColor = CR.Rojo, activeTrackColor = CR.Rojo))
+                    Text("Solo cambia lo que oyes tú, no lo que oyen los demás.", color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
                     TvButton(if (Jam.isHost) "Terminar la sesión para todos" else "Salir de la sesión", Icons.Filled.Close, primary = false,
                         modifier = Modifier.fillMaxWidth()) { Jam.leave(all = Jam.isHost) }
                 } else {

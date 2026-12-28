@@ -62,7 +62,7 @@ object Locutor {
     private var hablando: String? = null
     private var app: Context? = null
     private var p: ExoPlayer? = null
-    private val activo get() = IaExtras.f.locutor && IaExtras.f.locutorActivo
+    private val activo get() = IaExtras.f.locutor && IaExtras.f.locutorActivo && Jam.code == null // en Escuchar juntos retrasaría a este aparato
 
     private val poll = object : Runnable {
         override fun run() { preparar(); main.postDelayed(this, 3000) }

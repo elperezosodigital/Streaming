@@ -199,6 +199,7 @@ fun HomeScreen(
                     }
                     Spacer(Modifier.width(4.dp))
                 }
+                if (prefs.isLoggedIn) JamHeaderButton()
                 if (prefs.isLoggedIn && tab != Tab.Ajustes) {
                     Box(Modifier.tvFocusable(RoundedCornerShape(24.dp)) { onTab(Tab.Ajustes) }) { Avatar(me, api, 38.dp) }
                 }

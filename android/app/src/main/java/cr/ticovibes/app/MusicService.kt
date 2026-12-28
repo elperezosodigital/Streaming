@@ -48,6 +48,10 @@ class MusicService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
+    /** En Escuchar juntos sigue en primer plano aunque esté en pausa: con el teléfono bloqueado, la música vuelve cuando otro le da play. */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) =
+        super.onUpdateNotification(session, startInForegroundRequired || Jam.holdsForeground)
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = instance
         if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
@@ -106,6 +110,7 @@ class MusicService : MediaLibraryService() {
                     p.addListener(SoundListener(app, p)) // ecualizador y "al terminar la canción"
                     Crossfade.attach(app, p)
                     Locutor.attach(app, p) // el locutor presenta la siguiente canción (si la persona lo encendió)
+                    p.addListener(Jam.listener) // Escuchar juntos: cuando la persona adelanta o atrasa la canción
                     Widgets.watch(app, p) // widget «Reproduciendo» de la pantalla de inicio
                     Listen.attach(app, p) // podcasts y audiolibros: velocidad, seguir donde quedó y guardar el avance
                     p.volume = Loudness.factor(app, p.currentMediaItem?.mediaId) // volumen parejo y volumen de TicoVibes (lo puede cambiar otro aparato)
@@ -284,7 +289,8 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
         val idx = p.currentMediaItemIndex
         if (idx < 0 || idx >= p.mediaItemCount) return false
         val pos = p.currentPosition
-        val target = if (useLocal(idx)) idx else nextLocal(idx) ?: return false
+        // En Escuchar juntos no se cambia de canción por un corte de red (se la cambiaría a todos).
+        val target = if (useLocal(idx)) idx else if (Jam.code != null) return false else nextLocal(idx) ?: return false
         p.seekTo(target, if (target == idx && keepPosition) pos else 0L)
         p.prepare()
         p.play()
@@ -313,8 +319,9 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
         // Karaoke (música sin voz del servidor): con red se queda así; lo maneja KaraokeMode.
         if ("/karaoke/" in uriOf(p.currentMediaItem) && online()) return
         val idx = p.currentMediaItemIndex
-        if (useLocal(idx)) { p.seekTo(idx, 0L); p.prepare(); return }
-        if (!online()) nextLocal(idx)?.let { p.seekTo(it, 0L); p.prepare(); p.play() }
+        val at = p.currentPosition
+        if (useLocal(idx)) { p.seekTo(idx, at); p.prepare(); return }
+        if (!online() && Jam.code == null) nextLocal(idx)?.let { p.seekTo(it, 0L); p.prepare(); p.play() }
     }
 
     /** Se quedó cargando una canción del servidor: si en 8 s no sigue, a lo descargado. */
@@ -347,6 +354,7 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
         if (!isLocal(item) && network) {
             troubleUntil = System.currentTimeMillis() + 60_000
             if (continueOffline(keepPosition = true)) return
+            if (Jam.code != null) { main.postDelayed({ if (p.playbackState == Player.STATE_IDLE) p.prepare() }, 3000); return }
             if (!online()) return // nada descargado más adelante: se queda en pausa
         }
         if ("stereo=1" in uri || "/stream/" !in uri) { skipFailed(); return }

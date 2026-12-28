@@ -1,9 +1,13 @@
 package cr.ticovibes.app
 
 import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.NotFoundException
@@ -17,6 +21,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * Escuchar juntos (como Jam de Spotify o SharePlay), igual que en el iPhone y la web: cada aparato toca la
@@ -33,10 +39,36 @@ object Jam {
     private var listenJob: Job? = null
     private var watchJob: Job? = null
     private var version = -1
-    /** Cuándo se puso este aparato igual que la sesión: lo que pase justo después no se reenvía. */
-    private var appliedAt = 0L
-    private var lastPos = 0.0
-    private var lastCheck = 0L
+    /** Cuántos segundos va este aparato adelante (+) o atrás (−) de la sesión; null si no aplica. */
+    var drift by mutableStateOf<Double?>(null)
+        private set
+    /** Cuándo llegó [state]. */
+    private var receivedAt = 0L
+    /** Este aparato ya se puso igual que [state] (falso si la biblioteca no había cargado o no tiene la canción). */
+    private var applied = false
+    /** Mandando un cambio de este aparato: mientras contesta no se corrige ni se manda otro. */
+    private var pushing = false
+    private var retryAt = 0L
+    /** Lo último que quedó igual con la sesión: la fila, y si la persona movió la canción a mano desde entonces. */
+    private var seenQueue: List<String> = emptyList()
+    private var seeked = false
+    /** Este código está moviendo el reproductor: no es algo que hizo la persona. */
+    private var own = false
+    private var changeSince = 0L
+    /** Cuánto dura de verdad la canción de la sesión (la biblioteca la tiene redondeada). */
+    private var realDuration: Pair<String, Double>? = null
+    /** Reloj del server menos el de este aparato (ms), cuánto tardó esa medida y cuándo se hizo. */
+    private class Clock(val offset: Double, val rtt: Double, val at: Long)
+    private var clock: Clock? = null
+    /** Cuánto tarda este aparato en volver a sonar después de un salto (se aprende solo): se salta esa cantidad más adelante. */
+    private var lead = 0.1
+    private var learnLead = false
+    private var jumpedAt = 0L
+    private var jumps = 0
+    private var nudging = false
+    private var wake: PowerManager.WakeLock? = null
+    private var wifi: WifiManager.WifiLock? = null
+    private var awake = false
     private lateinit var app: Context
 
     private fun api(): Api = Prefs(app).api()
@@ -61,19 +93,26 @@ object Jam {
 
     suspend fun openSessions(context: Context): List<Api.JamState> {
         app = context.applicationContext
-        return runCatching { withContext(Dispatchers.IO) { api().jams().second } }.getOrDefault(emptyList()).filter { !it.isVideo }
+        val open = runCatching { withContext(Dispatchers.IO) { api().jams().second } }.getOrNull() ?: return emptyList()
+        return open.filter { !it.isVideo }.also { friends = it }
     }
+
+    /** Sesiones de música abiertas por amigos: con alguna sale el botón junto a la foto del perfil. */
+    var friends by mutableStateOf<List<Api.JamState>>(emptyList())
+        private set
 
     fun start(context: Context) {
         app = context.applicationContext
         val p = player() ?: run { error = "Ponga primero una canción."; return }
-        val (ids, idx) = localQueue(p)
+        val (ids, idx) = window(p)
         if (ids.isEmpty()) { error = "Ponga primero una canción."; return }
         // El reproductor solo se lee en el hilo principal (en el de red falla con «wrong thread»).
-        val pos = p.currentPosition / 1000.0
-        val playing = p.isPlaying
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { api().jamStart(ids, idx, pos, playing) } }
+            measureClock()
+            val pos = p.currentPosition / 1000.0
+            val playing = p.playWhenReady
+            val at = serverNow()
+            runCatching { withContext(Dispatchers.IO) { api().jamStart(ids, idx, pos, playing, at = at) } }
                 .onSuccess { follow(it) }.onFailure { error = "No se pudo empezar: ${it.message}" }
         }
     }
@@ -100,21 +139,35 @@ object Jam {
         watchJob?.cancel(); watchJob = null
         state = null
         version = -1
+        applied = false
+        pushing = false
+        drift = null
+        nudging = false
+        player()?.let { setRate(it, 1f) }
+        keepAwake()
     }
 
     fun add(ids: List<String>) {
         val c = code ?: return
-        scope.launch { runCatching { withContext(Dispatchers.IO) { api().jamAdd(c, ids) } }.onSuccess { apply(it) } }
+        scope.launch { runCatching { withContext(Dispatchers.IO) { api().jamAdd(c, ids) } }.onSuccess { if (code == c) receive(it) } }
     }
 
     private fun follow(s: Api.JamState) {
         val first = code != s.code
-        apply(s)
+        if (first) { applied = false; pushing = false; jumps = 0; seeked = false }
+        receive(s)
         if (!first) return
         listenJob?.cancel()
         listenJob = scope.launch { listen(s.code) }
         watchJob?.cancel()
-        watchJob = scope.launch { while (isActive) { delay(1000); watchLocal() } }
+        watchJob = scope.launch {
+            measureClock()
+            while (isActive) {
+                if (System.currentTimeMillis() - (clock?.at ?: 0L) > 60_000) launch { measureClock() }
+                tick()
+                delay(500)
+            }
+        }
     }
 
     private suspend fun listen(c: String) {
@@ -125,7 +178,7 @@ object Jam {
             r.onSuccess { s ->
                 misses = 0
                 if (s.ended) { leaveLocal(); error = "Terminó la sesión de Escuchar juntos."; return }
-                apply(s)
+                receive(s)
             }.onFailure {
                 misses++
                 delay(2000L * misses.coerceAtMost(5))
@@ -133,66 +186,263 @@ object Jam {
         }
     }
 
-    /** Pone este aparato igual que la sesión. */
-    private fun apply(s: Api.JamState) {
+    // ----- Reloj común -----
+
+    /** Hora del server ahora (ms), o null si no se ha podido medir. */
+    private fun serverNow(): Double? = clock?.let { System.currentTimeMillis() + it.offset }
+
+    /** Seis idas y vueltas y se queda con la más rápida (la más exacta). Una medida mala (red ocupada) no reemplaza a una buena reciente. */
+    private suspend fun measureClock() {
+        var best: Pair<Double, Double>? = null
+        repeat(6) {
+            val m = withContext(Dispatchers.IO) { api().serverClock() }
+            if (m != null && m.second < (best?.second ?: Double.MAX_VALUE)) best = m
+            delay(80)
+        }
+        val b = best ?: return
+        val now = System.currentTimeMillis()
+        val old = clock
+        if (old != null && b.second > old.rtt * 1.5 && now - old.at < 300_000) return
+        clock = Clock(b.first, b.second, now)
+    }
+
+    /** Por dónde va la sesión en este instante. */
+    private fun sessionNow(s: Api.JamState): Double {
+        if (!s.playing) return s.position
+        val now = serverNow()
+        if (now != null && s.serverTime > 0) return s.position + (now - s.serverTime) / 1000
+        return s.position + (System.currentTimeMillis() - receivedAt) / 1000.0
+    }
+
+    // ----- Lo que llega de la sesión -----
+
+    private fun receive(s: Api.JamState) {
+        val news = s.version != version || state == null
         state = s
         version = s.version
-        val lib = RemoteControl.library ?: return
-        val cur = s.current?.let { lib.byId(it) } ?: return
+        receivedAt = System.currentTimeMillis()
+        // Mientras se manda un cambio de aquí, lo que llegue se mira al terminar (push).
+        if (pushing) return
+        if (news || !applied) applied = put(s)
+    }
+
+    private inline fun <T> byUs(f: () -> T): T { own = true; try { return f() } finally { own = false } }
+
+    /** Pone este aparato igual que la sesión: la misma fila, canción y segundo, sonando o en pausa. */
+    private fun put(s: Api.JamState): Boolean = byUs {
+        val lib = RemoteControl.library ?: return false
+        val cur = s.current?.let { lib.byId(it) } ?: return false
         val items = s.queue.mapNotNull { lib.byId(it) }.filter { it.isAudio }.ifEmpty { listOf(cur) }
-        val idx = items.indexOfFirst { it.id == cur.id }.coerceAtLeast(0)
-        val posMs = (s.position * 1000).toLong().coerceAtLeast(0)
-        appliedAt = System.currentTimeMillis()
+        val idx = if (items.size == s.queue.size && items.getOrNull(s.index)?.id == cur.id) s.index
+            else items.indexOfFirst { it.id == cur.id }.coerceAtLeast(0)
+        val pos = sessionNow(s).coerceAtLeast(0.0)
+        changeSince = 0
         MusicService.connect(app)
         val p = MusicService.player(app)
         if (p.currentMediaItem?.mediaId != cur.id) {
-            MusicService.endlessPool = null
-            p.setMediaItems(items.map { PlayerActivity.musicItem(app, it) }, idx, posMs + if (s.playing) 700 else 0)
-            p.prepare()
-            p.playWhenReady = s.playing
-        } else {
-            // Misma canción: se iguala la fila de lo que sigue, el segundo y la pausa.
-            val want = items.drop(idx + 1).map { it.id }
-            val have = (p.currentMediaItemIndex + 1 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
-            if (want != have) {
-                if (p.mediaItemCount > p.currentMediaItemIndex + 1) p.removeMediaItems(p.currentMediaItemIndex + 1, p.mediaItemCount)
-                p.addMediaItems(items.drop(idx + 1).map { PlayerActivity.musicItem(app, it) })
+            // Otro aparato ya pasó a la siguiente, que aquí está cargada: entra al instante.
+            if (s.playing && pos < 3 && p.playWhenReady && p.hasNextMediaItem() && p.getMediaItemAt(p.nextMediaItemIndex).mediaId == cur.id) {
+                p.seekToNextMediaItem()
+            } else {
+                MusicService.endlessPool = null
+                p.shuffleModeEnabled = false
+                p.setMediaItems(items.map { PlayerActivity.musicItem(app, it) }, idx, ((pos + if (s.playing) lead else 0.0) * 1000).toLong())
+                p.prepare()
+                jumpedAt = System.currentTimeMillis()
+                learnLead = s.playing
             }
-            if (abs(p.currentPosition - posMs) > 2000) p.seekTo(posMs)
-            if (s.playing != p.playWhenReady) p.playWhenReady = s.playing
+            seeked = false
         }
-        lastPos = s.position
-        lastCheck = System.currentTimeMillis()
+        // Se iguala la fila de lo que sigue.
+        val want = items.drop(idx + 1).map { it.id }
+        val have = (p.currentMediaItemIndex + 1 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+        if (want != have) {
+            MusicService.endlessPool = null
+            if (p.mediaItemCount > p.currentMediaItemIndex + 1) p.removeMediaItems(p.currentMediaItemIndex + 1, p.mediaItemCount)
+            p.addMediaItems(items.drop(idx + 1).map { PlayerActivity.musicItem(app, it) })
+        }
+        if (s.playing) {
+            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+            if (!p.playWhenReady) p.play()
+        } else {
+            if (p.playWhenReady) p.pause()
+            if (abs(p.currentPosition / 1000.0 - pos) > 0.1) p.seekTo((pos * 1000).toLong())
+        }
+        seenQueue = queueIds(p)
+        keepAwake()
+        true
     }
 
-    private fun localQueue(p: Player): Pair<List<String>, Int> {
-        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+    // ----- Con el teléfono bloqueado -----
+
+    /** MusicService sigue en primer plano aunque la música esté en pausa: así el aparato se entera cuando otro le da play. */
+    val holdsForeground: Boolean get() = state != null
+
+    /**
+     * En pausa y con la pantalla apagada, el teléfono se duerme y ya no se entera cuando otra persona vuelve a poner
+     * la música. Mientras la sesión está en pausa se mantiene despierto, 30 minutos como mucho por la batería.
+     */
+    private fun keepAwake() {
+        val need = state != null && player()?.isPlaying != true
+        if (need == awake) return
+        awake = need
+        runCatching {
+            if (need) {
+                if (wake == null) {
+                    wake = (app.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ticovibes:juntos").apply { setReferenceCounted(false) }
+                    @Suppress("DEPRECATION")
+                    wifi = (app.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+                        .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "ticovibes:juntos").apply { setReferenceCounted(false) }
+                }
+                wake?.acquire(30 * 60_000L)
+                wifi?.acquire()
+                scope.launch { delay(30 * 60_000L); if (wake?.isHeld != true) runCatching { wifi?.release() } }
+            } else {
+                wake?.let { if (it.isHeld) it.release() }
+                wifi?.let { if (it.isHeld) it.release() }
+            }
+        }
+    }
+
+    // ----- Vigilar y corregir, dos veces por segundo -----
+
+    private fun queueIds(p: Player): List<String> {
         val lib = RemoteControl.library
-        val songs = ids.filter { id -> lib?.byId(id)?.isAudio ?: true }
-        val cur = p.currentMediaItem?.mediaId
-        return songs to songs.indexOf(cur).coerceAtLeast(0)
+        return (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.filter { lib?.byId(it)?.isAudio ?: true }
     }
 
-    /** Cada segundo: si la persona hizo algo en este aparato (otra canción, pausa, adelantó), se manda a los demás. */
-    private fun watchLocal() {
-        val c = code ?: return
+    /** La fila alrededor de la que suena (el server guarda hasta 500). */
+    private fun window(p: Player): Pair<List<String>, Int> {
+        val lib = RemoteControl.library
+        val songs = (0 until p.mediaItemCount).map { it to p.getMediaItemAt(it).mediaId }.filter { lib?.byId(it.second)?.isAudio ?: true }
+        val i = songs.indexOfFirst { it.first == p.currentMediaItemIndex }.coerceAtLeast(0)
+        val from = (i - 50).coerceAtLeast(0)
+        return songs.drop(from).take(500).map { it.second } to i - from
+    }
+
+    private fun tick() {
         val s = state ?: return
+        keepAwake()
+        if (pushing) return
+        if (!applied) { applied = put(s); return }
         val p = player() ?: return
-        val now = System.currentTimeMillis()
-        val pos = p.currentPosition / 1000.0
-        val expected = lastPos + if (p.isPlaying) (now - lastCheck) / 1000.0 else 0.0
-        lastPos = pos
-        lastCheck = now
-        if (now - appliedAt < 2000 || isRadio(p)) return
-        val cur = p.currentMediaItem?.mediaId ?: return
-        val changed = cur != s.current || p.playWhenReady != s.playing || abs(pos - expected) > 3
-        if (!changed) return
-        appliedAt = now
-        val (ids, idx) = localQueue(p)
+        val cur = p.currentMediaItem?.mediaId
+        if (cur == null || isRadio(p)) { drift = null; return } // radio, podcast: aparte
+        val otherSong = cur != s.current
+        if (!otherSong && p.duration != C.TIME_UNSET && p.duration > 0) realDuration = cur to p.duration / 1000.0
         val playing = p.playWhenReady
+        val toggled = playing != s.playing
+        val otherQueue = queueIds(p) != seenQueue
+        if (!otherSong && !seeked && !toggled && !otherQueue) { changeSince = 0; correct(s, p); return }
+
+        val now = System.currentTimeMillis()
+        if (now < retryAt) return
+        // Mucho rato sin saber de la sesión (el teléfono estuvo dormido): primero se pregunta cómo va, para no mandar algo viejo.
+        if (now - receivedAt > 40_000) { catchUp(); return }
+        // La canción terminó sola y siguió la próxima: arranca justo donde terminó la anterior, igual para todos.
+        val old = realDuration?.takeIf { it.first == s.current }?.second ?: 0.0
+        if (otherSong && !seeked && !toggled && playing && old > 0 && s.queue.isNotEmpty()) {
+            val next = (s.index + 1) % s.queue.size
+            val over = sessionNow(s) - old
+            if (s.queue[next] == cur && over > -3 && over < 4) {
+                push(p, null, next, over.coerceAtLeast(0.0), true)
+                return
+            }
+        }
+        // Otra canción o un salto a mano: se manda cuando ya suena, para que nadie pierda el principio mientras carga.
+        if (changeSince == 0L) changeSince = now
+        if ((otherSong || seeked) && playing && p.playbackState == Player.STATE_BUFFERING && now - changeSince < 4000) return
+        val (ids, idx) = window(p)
+        val sendQueue = otherSong || otherQueue
+        push(p, if (sendQueue) ids else null, if (sendQueue) idx else null,
+            if (otherSong || seeked || toggled) p.currentPosition / 1000.0 else sessionNow(s).coerceAtLeast(0.0), playing)
+    }
+
+    private fun catchUp() {
+        val c = code ?: return
+        pushing = true
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { api().jamUpdate(c, ids, idx, pos, playing) } }
-                .onSuccess { state = it; version = it.version }
+            val r = runCatching { withContext(Dispatchers.IO) { api().jamNow(c) } }.getOrNull()
+            if (code != c) return@launch
+            pushing = false
+            when {
+                r == null -> retryAt = System.currentTimeMillis() + 2000
+                r.ended -> { leaveLocal(); error = "Terminó la sesión de Escuchar juntos." }
+                else -> receive(r)
+            }
+        }
+    }
+
+    /** Manda a los demás lo que la persona hizo aquí. */
+    private fun push(p: Player, queue: List<String>?, index: Int?, position: Double, playing: Boolean) {
+        val c = code ?: return
+        val base = version
+        val wasSeeked = seeked
+        val oldQueue = seenQueue
+        val at = serverNow()
+        pushing = true
+        changeSince = 0
+        seeked = false
+        seenQueue = queueIds(p)
+        scope.launch {
+            val r = runCatching { withContext(Dispatchers.IO) { api().jamMusic(c, queue, index, position, playing, at) } }.getOrNull()
+            if (code != c) return@launch
+            pushing = false
+            if (r == null) {
+                seeked = seeked || wasSeeked
+                seenQueue = oldQueue
+                retryAt = System.currentTimeMillis() + 1000
+                return@launch
+            }
+            if (r.version >= version) { state = r; version = r.version; receivedAt = System.currentTimeMillis() }
+            // Alguien más cambió algo al mismo tiempo: se toma como quedó.
+            if (version > base + 1) state?.let { applied = put(it) }
+        }
+    }
+
+    private fun setRate(p: Player, rate: Float) {
+        if (isRadio(p)) return // un podcast va a su propia velocidad
+        if (abs(p.playbackParameters.speed - rate) > 0.001f) p.playbackParameters = PlaybackParameters(rate)
+    }
+
+    /**
+     * Compara el segundo de este aparato con el de la sesión y lo acomoda, sin mover a los demás: poca diferencia,
+     * un poquito más rápido o más lento (no se nota); más de medio segundo, un salto. La misma cuenta que el iPhone y la web.
+     */
+    private fun correct(s: Api.JamState, p: Player) {
+        if (Aparatos.inGroup) { drift = null; nudging = false; return }
+        if (!s.playing) { drift = null; nudging = false; setRate(p, 1f); return }
+        if (!p.isPlaying) return
+        val target = sessionNow(s) + Aparatos.delayMs / 1000.0 // con el ajuste a mano de Mis aparatos
+        // Ya se acaba: la siguiente entra sola.
+        val dur = p.duration
+        if (dur != C.TIME_UNSET && dur > 0 && target > dur / 1000.0 - 1) { setRate(p, 1f); nudging = false; return }
+        val d = p.currentPosition / 1000.0 - target
+        drift = (d * 10).roundToInt() / 10.0
+        val now = System.currentTimeMillis()
+        if (learnLead) { learnLead = false; if (abs(d) < 5) lead = (lead - d).coerceIn(0.0, 3.0) }
+        if (abs(d) > 0.5 && now - jumpedAt > minOf(30_000.0, 2000 * 2.0.pow(jumps))) {
+            // Con mala red cada salto cuesta otra carga: si no queda bien, se espera cada vez más antes del siguiente.
+            jumpedAt = now
+            jumps++
+            learnLead = true
+            nudging = false
+            setRate(p, 1f)
+            byUs { p.seekTo(((target + lead).coerceAtLeast(0.0) * 1000).toLong()) }
+            return
+        }
+        if (abs(d) < 0.15) jumps = 0
+        if (abs(d) > 0.06) nudging = true else if (abs(d) < 0.02) nudging = false
+        val step = if (abs(d) > 0.2) 0.05f else 0.02f
+        setRate(p, if (!nudging) 1f else if (d < 0) 1f + step else 1f - step)
+    }
+
+    /** Lo engancha MusicService: se entera cuando la persona mueve la canción a mano. */
+    val listener = object : Player.Listener {
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (state == null || own || reason != Player.DISCONTINUITY_REASON_SEEK) return
+            if (oldPosition.mediaItemIndex == newPosition.mediaItemIndex && abs(newPosition.positionMs - oldPosition.positionMs) > 500) seeked = true
         }
     }
 }

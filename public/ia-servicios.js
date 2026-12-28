@@ -134,7 +134,7 @@ function iasvResumenBoton(show) {
 // ======================================================================
 const iasvVoz = new Audio();
 iasvVoz.preload = 'auto';
-function iasvLocutorOn() { return !!(iasv.f && iasv.f.locutor && iasv.f.locutorActivo); }
+function iasvLocutorOn() { return !jamMusicOn() && !!(iasv.f && iasv.f.locutor && iasv.f.locutorActivo); }
 
 // Pide (o pregunta si ya están) las presentaciones de las próximas canciones.
 async function iasvPrepararLocutor() {

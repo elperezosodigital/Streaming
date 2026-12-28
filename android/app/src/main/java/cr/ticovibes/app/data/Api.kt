@@ -760,6 +760,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val kind: String = "music",
         /** Quién hizo el último cambio. */
         val by: String? = null,
+        /** Hora del server (ms) en que la sesión iba por [position]. */
+        val serverTime: Double = 0.0,
     ) {
         val isVideo: Boolean get() = kind == "video"
 
@@ -773,7 +775,8 @@ class Api(serverUrl: String, private val password: String, private val token: St
                     (0 until (q?.length() ?: 0)).map { q!!.optString(it) }, o.optInt("index"),
                     if (o.isNull("current")) null else o.optString("current").ifEmpty { null },
                     o.optDouble("position", 0.0).let { if (it.isNaN()) 0.0 else it }, o.optBoolean("playing"),
-                    o.optString("kind").ifEmpty { "music" }, o.optString("by").ifEmpty { null })
+                    o.optString("kind").ifEmpty { "music" }, o.optString("by").ifEmpty { null },
+                    o.optDouble("serverTime", 0.0))
             }
         }
     }
@@ -786,13 +789,17 @@ class Api(serverUrl: String, private val password: String, private val token: St
         val a = j.optJSONArray("open")
         return mine to (0 until (a?.length() ?: 0)).map { JamState.fromJson(a!!.getJSONObject(it)) }
     }
-    suspend fun jamStart(queue: List<String>, index: Int, position: Double, playing: Boolean, kind: String = "music") =
-        JamState.fromJson(JSONObject(request("/api/jam", "POST", jamBody(queue, index, position, playing).put("kind", kind))))
+    suspend fun jamStart(queue: List<String>, index: Int, position: Double, playing: Boolean, kind: String = "music", at: Double? = null) =
+        JamState.fromJson(JSONObject(request("/api/jam", "POST", jamBody(queue, index, position, playing).put("kind", kind).putOpt("at", at))))
     suspend fun jamJoin(code: String) = JamState.fromJson(JSONObject(request("/api/jam/$code/join", "POST", JSONObject())))
     /** all: «Terminar para todos» (solo cuenta si la empezó esta persona; si no, la sesión sigue para los demás). */
     suspend fun jamLeave(code: String, all: Boolean = false) { runCatching { request("/api/jam/$code/leave", "POST", JSONObject().put("all", all)) } }
     suspend fun jamUpdate(code: String, queue: List<String>, index: Int, position: Double, playing: Boolean) =
         JamState.fromJson(JSONObject(request("/api/jam/$code/state", "POST", jamBody(queue, index, position, playing))))
+    /** Escuchar juntos: solo lo que cambió. [at] = hora del server en que la canción iba por [position] (así no importa cuánto tarde en llegar). */
+    suspend fun jamMusic(code: String, queue: List<String>?, index: Int?, position: Double, playing: Boolean, at: Double?) =
+        JamState.fromJson(JSONObject(request("/api/jam/$code/state", "POST", JSONObject().put("position", position).put("playing", playing)
+            .putOpt("queue", queue?.let { JSONArray(it) }).putOpt("index", index).putOpt("at", at))))
     suspend fun jamAdd(code: String, ids: List<String>) =
         JamState.fromJson(JSONObject(request("/api/jam/$code/add", "POST", JSONObject().put("ids", JSONArray(ids)))))
     /** Espera hasta 25 s a que cambie algo en la sesión (el servidor contesta apenas alguien hace algo). */

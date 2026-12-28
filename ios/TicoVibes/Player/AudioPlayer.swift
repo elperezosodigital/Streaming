@@ -50,7 +50,7 @@ final class AudioPlayer {
     /// Canciones seguidas que no se pudieron reproducir: se saltan, pero si fallan muchas se detiene.
     @ObservationIgnored private var failedInARow = 0
     /// El usuario quiere que suene (no la pausó él): tras una llamada u otra interrupción se reanuda sola.
-    @ObservationIgnored private var wantsToPlay = false
+    @ObservationIgnored private(set) var wantsToPlay = false
     /// Sin cobertura: lo descargado se toca del aparato y lo que no está descargado se salta.
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var networkUp = true
@@ -109,10 +109,46 @@ final class AudioPlayer {
         if player.rate != 0, abs(player.rate - rate) > 0.001 { player.rate = rate }
     }
 
-    /// Grupos: salto exacto (sin esperar al aviso de medio segundo).
+    /// Grupos y Escuchar juntos: salto exacto (sin esperar al aviso de medio segundo). No cuenta como algo que hizo la persona.
     func syncSeek(to seconds: Double) {
         position = seconds
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        if singing { voice.pause() }
+        let n = beginSeek()
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in self?.endSeek(n); self?.updateNowPlaying(); self?.syncVoice() }
+        }
+    }
+
+    // MARK: Escuchar juntos
+    /// Cuántas veces la persona movió la canción en este aparato (Escuchar juntos se lo manda a los demás).
+    @ObservationIgnored private(set) var userSeeks = 0
+    /// Un salto que todavía no terminó: mientras tanto el tiempo del reproductor es el viejo.
+    @ObservationIgnored private(set) var seeking = false
+    @ObservationIgnored private var seekNumber = 0
+    private func beginSeek() -> Int { seekNumber += 1; seeking = true; return seekNumber }
+    private func endSeek(_ n: Int) { if n == seekNumber { seeking = false } }
+    /// Abriendo o esperando datos: su tiempo no sirve para comparar.
+    var isBuffering: Bool { player.currentItem?.status != .readyToPlay || player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
+    /// En Escuchar juntos no hay crossfade, DJ ni locutor (cada aparato cambiaría de canción a distinta hora),
+    /// y un corte de red espera a que vuelva en vez de cambiarles la canción a todos.
+    private var inJam: Bool { JamClient.shared.code != nil }
+
+    /// Escuchar juntos: pone esta fila en esta canción y segundo, sonando o en pausa.
+    func playSynced(_ items: [MediaItem], startAt: Int, position at: Double, playing: Bool) {
+        guard items.indices.contains(startAt) else { return }
+        Locutor.shared.callar()
+        if !playing { wantsToPlay = false; player.pause() }
+        queue = items
+        original = items
+        index = startAt
+        shuffled = false
+        endless = false
+        wantsEndless = false
+        autoplayStart = nil
+        failedInARow = 0
+        position = at
+        loadCurrent(autoplay: playing, keepPosition: true)
+        if playing { reportPlayed(items[startAt]) }
     }
 
     private init() {
@@ -390,8 +426,10 @@ final class AudioPlayer {
     func seek(to seconds: Double) {
         position = seconds
         if singing { voice.pause() } // la voz se vuelve a pegar sola apenas la música llega al punto nuevo
+        userSeeks += 1
+        let n = beginSeek()
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) { [weak self] _ in
-            Task { @MainActor in self?.updateNowPlaying(); self?.syncVoice() }
+            Task { @MainActor in self?.endSeek(n); self?.updateNowPlaying(); self?.syncVoice() }
         }
     }
 
@@ -503,7 +541,7 @@ final class AudioPlayer {
         finishFade()
         // Sin conexión: si esta canción no está descargada, sigue con la próxima que sí lo esté
         // (si no hay ninguna, se intenta igual por si la red ya volvió).
-        if !item.notSong, !isLocal(item), !online, let j = nextLocalIndex(after: index) {
+        if !item.notSong, !isLocal(item), !online, !inJam, let j = nextLocalIndex(after: index) {
             index = j
             item = queue[j]
             keepPosition = false
@@ -523,6 +561,7 @@ final class AudioPlayer {
         liveTitle = nil
         watch(playerItem, id: item.id)
         player.replaceCurrentItem(with: playerItem)
+        seeking = false
         player.volume = gain(item)
         if sing { startVoice(item) }
         // Podcast o audiolibro: desde donde quedó (si no se está retomando otra cosa) y a su velocidad.
@@ -570,7 +609,7 @@ final class AudioPlayer {
                 else if self.repeatMode == .one { self.seek(to: 0); self.player.play() }
                 else if self.sleepAtEndOfSong { self.stopForSleep() }
                 // Locutor: si la siguiente trae presentación, primero habla y después sigue la música.
-                else if !Locutor.shared.hablar(antesDe: self.upcomingItem, luego: { [weak self] in self?.next() }) { self.next() }
+                else if self.inJam || !Locutor.shared.hablar(antesDe: self.upcomingItem, luego: { [weak self] in self?.next() }) { self.next() }
             }
         }
         // Radio: si la emisora corta la señal, se vuelve a sintonizar (hasta 3 veces seguidas).
@@ -659,6 +698,7 @@ final class AudioPlayer {
         if left < 45, !endless, upcomingIndex() == nil, Self.autoplayOn, online, autoplayAsked != item.id {
             Task { await fetchAutoplay(play: false) }
         }
+        if inJam { if left <= 15 { preloadNext() }; return }
         if item.isAudio { Locutor.shared.preparar(actual: item, siguientes: upcomingItems) }
         let locutorClip = Locutor.shared.tieneClip(upcomingItem?.id)
         // Modo DJ: el cruce dura según el tempo y empieza cuando la canción que sale baja de volumen.
@@ -713,6 +753,7 @@ final class AudioPlayer {
         finishFade()
         player = np
         index = j
+        seeking = false
         failedInARow = 0
         bindObservers()
         let item = queue[j]
@@ -883,6 +924,13 @@ final class AudioPlayer {
         if let item = current, !isLocal(item), !networkUp || Self.isNetworkError(error) {
             troubleUntil = Date().addingTimeInterval(60)
             if continueWithDownloaded(keepPosition: true) { return }
+            if inJam {
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    if self.current?.id == id, self.wantsToPlay { self.loadCurrent(autoplay: true, keepPosition: true) }
+                }
+                return
+            }
         }
         failedInARow += 1
         // Si fallan muchas seguidas (p. ej. se cayó la conexión con el servidor), se detiene en vez de dar vueltas.
@@ -912,7 +960,7 @@ final class AudioPlayer {
             loadCurrent(autoplay: true, keepPosition: keepPosition)
             return true
         }
-        guard let j = nextLocalIndex(after: index) else { return false }
+        guard !inJam, let j = nextLocalIndex(after: index) else { return false }
         index = j
         loadCurrent(autoplay: true)
         return true

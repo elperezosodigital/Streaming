@@ -22,6 +22,30 @@ struct JamButton: View {
     }
 }
 
+extension JamClient {
+    /// Un amigo tiene una sesión abierta, o ya se está en una.
+    var showsHeaderButton: Bool { code != nil || !friends.isEmpty }
+}
+
+/// Botón junto a la foto del perfil para unirse con un toque a la sesión de un amigo.
+struct JamHeaderButton: View {
+    @State private var open = false
+    var body: some View {
+        let jam = JamClient.shared
+        Button { open = true } label: {
+            Image(systemName: "person.2.wave.2.fill").foregroundStyle(AppModel.shared.palette.accent)
+        }
+        .accessibilityLabel(jam.code != nil ? "Escuchando juntos" : "Escuchar juntos con \(jam.friends.first?.hostName ?? "un amigo")")
+        .sheet(isPresented: $open) {
+            NavigationStack {
+                JamSheet()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { open = false } } }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+}
+
 /// Escuchar juntos: empezar una sesión, unirse con el código o ver quién está.
 struct JamSheet: View {
     @State private var openSessions: [Api.JamState] = []
@@ -47,6 +71,19 @@ struct JamSheet: View {
                         Label(m.name + (m.userId == jam.state?.hostId ? " · la empezó" : ""), systemImage: "person.fill")
                     }
                 }
+                if let d = jam.drift {
+                    Section {
+                        Text(abs(d) < 0.15 ? "En sincronía con los demás."
+                             : "Este aparato va \(String(format: "%.1f", abs(d)).replacingOccurrences(of: ".", with: ",")) s \(d > 0 ? "adelante" : "atrás"); se está acomodando solo.")
+                            .font(.footnote)
+                    }
+                }
+                Section {
+                    Slider(value: Binding(get: { AudioPlayer.shared.appVolume }, set: { AudioPlayer.shared.setAppVolume($0) }), in: 0...1) {
+                        Text("Volumen de la música")
+                    } minimumValueLabel: { Image(systemName: "speaker.fill") } maximumValueLabel: { Image(systemName: "speaker.wave.3.fill") }
+                        .tint(pal.accent)
+                } header: { Text("Volumen de la música") } footer: { Text("Solo cambia lo que oyes tú, no lo que oyen los demás.") }
                 Section {
                     Button(role: .destructive) { Task { await jam.leave(all: jam.isHost) } } label: {
                         Text(jam.isHost ? "Terminar la sesión para todos" : "Salir de la sesión")

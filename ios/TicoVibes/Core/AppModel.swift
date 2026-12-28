@@ -325,6 +325,7 @@ final class AppModel {
             }
             if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
             await JamClient.shared.resume()
+            JamClient.shared.watchFriends()
             Aparatos.shared.start() // Mis aparatos: este iPhone se puede controlar desde otro
             HomePodSiri.saveCatalog() // «Oye Siri, pon … en TicoVibes» en el HomePod
             if let fresh {
