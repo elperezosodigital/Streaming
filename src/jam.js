@@ -103,7 +103,7 @@ class Jams {
   }
 
   // kind: 'music' (Escuchar juntos) o 'video' (Ver juntos: una película o un episodio, cada quien en su pantalla).
-  start(user, { queue = [], index = 0, position = 0, playing = true, kind = 'music' } = {}) {
+  start(user, { queue = [], index = 0, position = 0, playing = true, kind = 'music', at } = {}) {
     const old = this.of(user.id);
     if (old) this.leave(user, old.code);
     const code = this.newCode();
@@ -114,7 +114,7 @@ class Jams {
       queue: [], index: 0, position: 0, playing: false, updatedAt: t, by: user.name, addedBy: {},
     };
     this.sessions.set(code, s);
-    this.apply(s, user, { queue, index, position, playing });
+    this.apply(s, user, { queue, index, position, playing, at });
     return this.view(s);
   }
 
@@ -178,7 +178,10 @@ class Jams {
     return this.view(s);
   }
 
-  apply(s, user, { queue, index, position, playing }) {
+  // at: hora del servidor (ms) en que el aparato iba por `position`. Lo que tardó en llegar se suma, para que la
+  // sesión no quede atrasada con una red lenta (solo se cree hasta 10 s).
+  apply(s, user, { queue, index, position, playing, at }) {
+    const was = { cur: s.queue[s.index], pos: this.view(s).position };
     const before = s.kind === 'video' ? { cur: s.queue[s.index], pos: this.view(s).position, playing: s.playing } : null;
     if (Array.isArray(queue)) {
       const q = queue.filter(isSong).slice(0, MAX_QUEUE);
@@ -196,7 +199,10 @@ class Jams {
     if (reload) this.log(s, `${user && user.name ? user.name : '?'}: mandó ${hms(position)} (se recargó); la sesión sigue en ${hms(before.pos)}`, true);
     if (typeof position === 'number' && position >= 0 && Number.isFinite(position)) {
       s.position = reload ? before.pos : position;
-    }
+      const late = (this.now() - Number(at)) / 1000;
+      const on = typeof playing === 'boolean' ? playing : s.playing;
+      if (typeof at === 'number' && !reload && on && late > 0 && late < 10) s.position += late;
+    } else if (was.cur === s.queue[s.index]) s.position = was.pos; // sin segundo (solo cambió la fila o la pausa): sigue por donde iba
     if (typeof playing === 'boolean') s.playing = playing;
     s.updatedAt = this.now();
     if (before) {

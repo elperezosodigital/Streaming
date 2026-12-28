@@ -148,12 +148,14 @@ extension View {
         if #available(iOS 26.0, *) {
             toolbar {
                 ToolbarItem(placement: .topBarTrailing) { IaChatButton() }
+                if JamClient.shared.showsHeaderButton { ToolbarItem(placement: .topBarTrailing) { JamHeaderButton() } }
                 ToolbarItem(placement: .topBarTrailing) { ProfileAvatarButton(size: 44) }
                     .sharedBackgroundVisibility(.hidden)
             }
         } else {
             toolbar {
                 ToolbarItem(placement: .topBarTrailing) { IaChatButton() }
+                if JamClient.shared.showsHeaderButton { ToolbarItem(placement: .topBarTrailing) { JamHeaderButton() } }
                 ToolbarItem(placement: .topBarTrailing) { ProfileAvatarButton(size: 34) }
             }
         }

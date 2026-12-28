@@ -984,3 +984,6 @@ body.has-mini #ap-bar { bottom: 96px; }
 .iasv-campo small { display: block; margin-top: 3px; }
 #iasv-cap-sel { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; max-width: 220px; }
 .iasv-filtro { width: 100%; max-width: 420px; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; margin-bottom: 8px; }
+/* Un amigo está escuchando música: botón junto a la foto. */
+.jam-friend { background: transparent; color: var(--accent); font-weight: 700; padding: 6px 8px; white-space: nowrap; }
+.jam-friend[hidden] { display: none; }

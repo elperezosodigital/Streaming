@@ -476,14 +476,25 @@ struct Api {
     }
     struct JamList: Codable { let mine: JamState?; let open: [JamState] }
     func jams() async throws -> JamList { try await get("/api/jam") }
-    func jamStart(queue: [String], index: Int, position: Double, playing: Bool, kind: String = "music") async throws -> JamState {
-        try await send("/api/jam", method: "POST", body: ["queue": queue, "index": index, "position": position, "playing": playing, "kind": kind])
+    func jamStart(queue: [String], index: Int, position: Double, playing: Bool, kind: String = "music", at: Double? = nil) async throws -> JamState {
+        var body: [String: Any] = ["queue": queue, "index": index, "position": position, "playing": playing, "kind": kind]
+        if let at { body["at"] = at }
+        return try await send("/api/jam", method: "POST", body: body)
     }
     func jamJoin(_ code: String) async throws -> JamState { try await send("/api/jam/\(code)/join", method: "POST", body: [:]) }
     /// all: «Terminar para todos» (solo cuenta si la empezó esta persona; si no, la sesión sigue para los demás).
     func jamLeave(_ code: String, all: Bool = false) async { struct Ok: Codable {}; let _: Ok? = try? await send("/api/jam/\(code)/leave", method: "POST", body: ["all": all]) }
     func jamUpdate(_ code: String, queue: [String], index: Int, position: Double, playing: Bool) async throws -> JamState {
         try await send("/api/jam/\(code)/state", method: "POST", body: ["queue": queue, "index": index, "position": position, "playing": playing])
+    }
+    /// Escuchar juntos: solo lo que cambió. `at` = hora del server en que la canción iba por `position` (así no
+    /// importa cuánto tarde en llegar).
+    func jamMusic(_ code: String, queue: [String]?, index: Int?, position: Double, playing: Bool, at: Double?) async throws -> JamState {
+        var body: [String: Any] = ["position": position, "playing": playing]
+        if let queue { body["queue"] = queue }
+        if let index { body["index"] = index }
+        if let at { body["at"] = at }
+        return try await send("/api/jam/\(code)/state", method: "POST", body: body)
     }
     func jamAdd(_ code: String, ids: [String]) async throws -> JamState { try await send("/api/jam/\(code)/add", method: "POST", body: ["ids": ids]) }
     /// Espera hasta que cambie algo en la sesión (hasta 25 s).

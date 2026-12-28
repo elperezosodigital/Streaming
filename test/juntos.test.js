@@ -51,6 +51,27 @@ test('Jam: una persona empieza, otra entra, cualquiera controla y agrega', async
   assert.strictEqual(j.sessions.has(w.code), false);
 });
 
+test('Jam: lo que tarda en llegar un cambio no atrasa la sesión, y sin segundo sigue por donde iba', () => {
+  let now = 1000000;
+  const j = new Jams({ now: () => now });
+  const v = j.start(ana, { queue: [s(1), s(2)], position: 0, playing: true });
+  now += 30000;
+  // Ana saltó a 1:00 hace 800 ms (red lenta).
+  assert.strictEqual(j.update(ana, v.code, { position: 60, playing: true, at: now - 800 }).position, 60.8);
+  // En pausa no se suma nada; una hora imposible no se cree.
+  assert.strictEqual(j.update(ana, v.code, { position: 61, playing: false, at: now - 800 }).position, 61);
+  assert.strictEqual(j.update(ana, v.code, { position: 61, playing: true, at: now - 60000 }).position, 61);
+  assert.strictEqual(j.update(ana, v.code, { position: 61, playing: true, at: now + 5000 }).position, 61);
+  // Solo cambia la fila: la canción sigue por donde iba.
+  now += 5000;
+  assert.strictEqual(j.update(ana, v.code, { queue: [s(1), s(3)] }).position, 66);
+  // Pasa a la siguiente sin mandar la fila.
+  const n = j.update(ana, v.code, { index: 1, position: 0, playing: true, at: now });
+  assert.strictEqual(n.current, s(3));
+  assert.deepStrictEqual(n.queue, [s(1), s(3)]);
+  j.leave(ana, v.code);
+});
+
 test('Jam: quien no está en la sesión no la puede cambiar', () => {
   const j = new Jams();
   const v = j.start(ana, { queue: [s(1)] });
