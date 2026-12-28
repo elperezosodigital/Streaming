@@ -110,8 +110,39 @@ function borrar(nums) {
   console.log(`A la Papelera: ${hecho.filter((h) => !h.error).length}. Errores: ${hecho.filter((h) => h.error).length}. Registro: ${HECHO}`);
 }
 
+// Repasa lo que pide criterio antes de borrar: pedidos que solo salen de listas de trabajo, remixes con pedido de otro
+// artista, discos de remixes y titulos que las palabras de arriba no cubren. Solo mira.
+function dudas(parte) {
+  const plan = json(PLAN, []);
+  const oficiales = []; const trabajo = [];
+  for (const r of json(path.join(DATA, 'requests.json'), {}).list || []) if (r.kind === 'cancion') oficiales.push({ t: r.title, a: r.artist, q: r.userName });
+  for (const n of fs.readdirSync(LISTAS).filter((x) => /\.json$/i.test(x))) {
+    const a = /falsos|revisar/i.test(n) ? trabajo : oficiales;
+    for (const x of [].concat(json(path.join(LISTAS, n), []) || [])) if (x && x.t) a.push({ t: x.t, a: x.a, q: n });
+  }
+  const c = (v, n) => String(v || '').slice(0, n);
+  const mismo = (p, x) => { const w = artistas(p.a); const q = [...artistas(x.artista), ...artistas(x.f.split(/[\\/]/).slice(-3)[0])]; return !w.length || w.some((a) => q.some((b) => b.includes(a) || a.includes(b))); };
+  const deRemix = (l, x) => l.filter((p) => base(p.t) === base(x.titulo) && REMIX.test(flat(p.t)));
+  if (parte === '1') {
+    console.log('-- guardados como pedido: solo en listas de trabajo');
+    for (const x of plan.filter((y) => y.grupo === 'R-pedido')) if (!deRemix(oficiales, x).some((p) => mismo(p, x))) console.log(`${x.n} ${c(x.artista, 30)} - ${c(x.titulo, 60)} | ${deRemix(trabajo, x).map((p) => `${p.t} [${p.q}]`)[0] || ''}`);
+    console.log('-- por borrar, pero hay un remix pedido con ese titulo');
+    for (const x of plan.filter((y) => /^R-(otra|sin|solo)/.test(y.grupo))) { const d = deRemix(oficiales, x); if (d.length) console.log(`${x.n} ${c(x.artista, 30)} - ${c(x.titulo, 50)} | ${d.map((p) => `${p.t} / ${p.a} [${p.q}]`).slice(0, 2).join(' ; ')}`); }
+  } else if (parte === '2') {
+    const tags = json(path.join(DATA, 'metadata.json'), {});
+    for (const x of plan.filter((y) => y.grupo === 'R-soloalbum')) { const m = tags[crypto.createHash('sha1').update(x.f).digest('hex').slice(0, 16)] || {}; console.log(`${x.n} ${Math.round(m.duration || 0)}s ${c((m.tags || {}).artist, 60)} | ${x.f.split(/[\\/]/).slice(-3).join(' / ')}`); }
+    console.log(`en T: ${plan.filter((x) => /^T:/i.test(x.f)).map((x) => x.n).join(',')}`);
+  } else {
+    const MAS = /\b(snow\w*|nieve|renos?|pesebre|belen|campanas?|parranda|aguinaldo|december|diciembre|bells?|santa|winter|reyes magos|rondas?|cuna|payas\w*|cepillin|topo gigio|barney|xuxa|tatiana|mickey|minnie|trolls|minions|lion king|rey leon|hakuna|wheels on|old macdonald|abc|dinosaur\w*|elmo|muppet\w*|pocoyo|chuchuwa|granja|kpop demon|toy story|coco|parque|soundtrack|motion picture)\b/;
+    const ya = new Set(plan.map((x) => x.f)); const files = [];
+    for (const l of (json(path.join(DATA, 'libraries.json'), {}).list || []).filter((y) => y.type === 'music')) for (const p of l.paths) audio(p, files);
+    for (const f of files) if (!ya.has(f)) { const k = f.split(/[\\/]/).slice(-3).join(' / '); if (MAS.test(flat(k))) console.log(c(k, 170)); }
+  }
+}
+
 const [, , que, ...resto] = process.argv;
 if (que === 'ver') ver();
 else if (que === 'lista') lista(resto[0] || '', Number(resto[1]) || 1, Number(resto[2]) || 1e9);
+else if (que === 'dudas') dudas(resto[0]);
 else if (que === 'borrar' && resto[0] === '--quitar') borrar(resto[1]);
 else console.log('Uso: ver | lista <grupo> [desde] [hasta] | borrar --quitar 1-20,25');
