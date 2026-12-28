@@ -1,0 +1,117 @@
+// Busca en la biblioteca de música: remixes que nadie pidió como remix, música de niños y música de fiestas.
+//   node limpiar-musica.js ver                       solo mira; guarda el plan y lo muestra numerado
+//   node limpiar-musica.js borrar --quitar 1-20,25   manda a la Papelera de Windows SOLO esos números del plan
+// No toca pedidos, listas ni etiquetas. Cada archivo se comprueba (tamaño y fecha) antes de mandarlo.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
+
+const BASE = process.env.TICOVIBES || 'C:\\TicoVibes';
+const DATA = path.join(BASE, 'data');
+const LISTAS = path.join(BASE, 'recursos', 'listas');
+const PLAN = path.join(BASE, 'recursos', 'limpiar-musica-plan.json');
+const HECHO = path.join(BASE, 'recursos', `limpiar-musica-hecho-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+const json = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch { return d; } };
+
+const plain = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const flat = (s) => plain(s).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const base = (s) => flat(plain(s).replace(/\s*[([].*?[)\]]/g, ' ').replace(/\s+-\s+.*$/, ' ').replace(/\b(feat|ft|featuring)\b\.?.*$/, ' ').replace(/\b(remix|rmx|remezcla)\b.*$/, ' '));
+const artistas = (s) => plain(s).split(/\s*(?:,|&|\+|;|\/|\bx\b|\by\b|\band\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bcon\b)\s*/).map(flat).filter(Boolean);
+const REMIX = /\b(remix(es|ed|eado)?|rmx|remezclas?|bootleg|mash ?up)\b/;
+const QUIZA = /\b(mix|rework(ed)?|refix|flip|vip|dub|edit|re edit|version dance)\b/;
+const NINOS = /\b(children s?|childrens|kids?|infantil(es)?|ninos?|ninas?|nursery|lullab(y|ies)|bebes?|baby songs?|cocomelon|pinkfong|baby shark|super simple songs|cantajuego|cri cri|gallina pintadita|vaca lola|bichikids|toy cantando|little baby bum|wiggles|raffi|blippi|ms rachel|sesame|canciones de la granja|zenon|disney|kidz bop|encanto|frozen|moana|paw patrol|peppa|bluey|plim plim|luli pampin|bebefinn|danny go|laurie berkner)\b/;
+const FIESTAS = /\b(christmas|xmas|navid\w*|noel|holidays?|santa claus|santa baby|santa tell me|jingle|villancicos?|reindeer|rudolph|snowman|sleigh|mistletoe|let it snow|winter wonderland|silent night|noche de paz|feliz navidad|deck the halls|drummer boy|auld lang syne|hanukkah|halloween|carols?|festiv\w*|birthday|cumpleanos|mananitas|grinch|nochebuena|ano nuevo|new year s?|o holy night|joy to the world|frosty|chestnuts|merry|burrito sabanero|tamborilero)\b/;
+
+function audio(dir, out) {
+  let list; try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { console.log(`No pude leer ${dir}: ${e.message}`); return; }
+  for (const e of list) {
+    const f = path.join(dir, e.name);
+    if (e.isDirectory()) { if (!/^(\$RECYCLE\.BIN|System Volume Information)$/i.test(e.name)) audio(f, out); } else if (/\.(flac|wav|mp3|m4a|mp4|aac|alac|aiff?|ogg|opus|wma)$/i.test(e.name)) out.push(f);
+  }
+}
+
+function ver() {
+  const libs = (json(path.join(DATA, 'libraries.json'), {}).list || []).filter((l) => l.type === 'music');
+  const files = []; for (const l of libs) for (const p of l.paths || [l.path]) audio(p, files);
+  const tags = json(path.join(DATA, 'metadata.json'), {});
+  const pedidos = json(path.join(DATA, 'requests.json'), {}).list || [];
+  const pedidas = pedidos.filter((r) => r.kind === 'cancion').map((r) => ({ t: r.title, a: r.artist, nota: r.note || '', quien: r.userName, estado: r.status }));
+  const albumes = pedidos.filter((r) => r.kind === 'album');
+  let deListas = 0;
+  try {
+    for (const n of fs.readdirSync(LISTAS).filter((x) => /\.json$/i.test(x))) {
+      for (const x of [].concat(json(path.join(LISTAS, n), []) || [])) if (x && x.t) { pedidas.push({ t: x.t, a: x.a, nota: '', quien: `lista ${n}`, estado: 'lista' }); deListas++; }
+    }
+  } catch (e) { console.log(`Sin listas: ${e.message}`); }
+  const porTitulo = new Map();
+  for (const p of pedidas) { const k = base(p.t); if (k) { if (!porTitulo.has(k)) porTitulo.set(k, []); porTitulo.get(k).push(p); } }
+  let sinEtiquetas = 0;
+  const out = [];
+  for (const f of files) {
+    const id = crypto.createHash('sha1').update(f).digest('hex').slice(0, 16);
+    const m = tags[id]; const t = (m && m.tags) || {}; if (!m) sinEtiquetas++;
+    const nombre = path.basename(f, path.extname(f)); const partes = f.split(/[\\/]/);
+    const titulo = t.title || nombre; const album = t.album || partes[partes.length - 2] || '';
+    const artista = t.artist || t.albumArtist || partes[partes.length - 3] || '';
+    const quienes = new Set([...artistas(t.artist), ...artistas(t.albumArtist), ...artistas(partes[partes.length - 3])]);
+    const iguales = (porTitulo.get(base(titulo)) || []).filter((p) => { const w = artistas(p.a); return !w.length || w.some((a) => quienes.has(a) || [...quienes].some((b) => b.includes(a) || a.includes(b))); });
+    const todo = `${flat(titulo)} | ${flat(nombre)}`;
+    const albumPedido = albumes.find((r) => base(r.title) && base(r.title) === base(album) && artistas(r.artist).some((a) => quienes.has(a)));
+    const genero = flat(t.genre);
+    const st = fs.statSync(f);
+    const x = { f, size: st.size, mt: st.mtimeMs, titulo, artista, album, genero: t.genre || '', pedidos: iguales.map((p) => `${p.t} [${p.quien}${p.nota ? ` · ${p.nota}` : ''}]`).slice(0, 4), albumPedido: albumPedido ? albumPedido.title : null };
+    const notas = iguales.map((p) => flat(p.nota)).join(' | ');
+    const add = (grupo) => out.push({ grupo, ...x });
+    if (REMIX.test(todo) || REMIX.test(flat(album))) {
+      if (iguales.some((p) => REMIX.test(flat(p.t)))) add('R-pedido');
+      else add(!REMIX.test(todo) ? 'R-soloalbum' : iguales.length ? 'R-otraversion' : 'R-sinpedido');
+    } else if (QUIZA.test(flat((/[([].*?[)\]]|\s-\s.*$/.exec(titulo) || [''])[0]))) add('R-dudoso');
+    if (/infantil|ninos|children|kids/.test(genero)) add('N-genero');
+    else if (/ninos|infantil/.test(notas)) add('N-pedido');
+    else if (NINOS.test(`${todo} | ${flat(album)} | ${flat(artista)}`)) add('N-palabra');
+    if (/holiday|christmas|navid|festiv|halloween/.test(genero)) add('F-genero');
+    else if (/festiv|navid|holiday/.test(notas)) add('F-pedido');
+    else if (FIESTAS.test(`${todo} | ${flat(album)}`)) add('F-palabra');
+  }
+  out.sort((a, b) => a.grupo.localeCompare(b.grupo) || a.artista.localeCompare(b.artista) || a.titulo.localeCompare(b.titulo));
+  out.forEach((x, i) => { x.n = i + 1; });
+  fs.writeFileSync(PLAN, JSON.stringify(out, null, 1));
+  const cuenta = {}; for (const x of out) cuenta[x.grupo] = (cuenta[x.grupo] || 0) + 1;
+  console.log(`${files.length} canciones (${sinEtiquetas} sin etiquetas leidas), ${pedidas.length - deListas} canciones pedidas, ${albumes.length} albumes pedidos, ${deListas} en listas`);
+  console.log(libs.map((l) => (l.paths || [l.path]).join('; ')).join('; '), JSON.stringify(cuenta));
+}
+
+function lista(grupo, desde = 1, hasta = 1e9) {
+  const c = (s, n) => String(s).slice(0, n);
+  for (const x of json(PLAN, [])) if (x.grupo.startsWith(grupo) && x.n >= desde && x.n <= hasta) console.log(`${x.n} ${x.grupo.slice(0, 4)} ${c(x.artista, 28)} - ${c(x.titulo, 60)} {${c(x.album, 30)}} <${c(x.genero, 18)}>${x.pedidos.length ? ` PED ${c(x.pedidos[0], 60)}` : ''}${x.albumPedido ? ' ALBPED' : ''}`);
+}
+
+function borrar(nums) {
+  const want = new Set();
+  for (const p of String(nums || '').split(',').filter(Boolean)) { const [a, b] = p.split('-').map(Number); for (let i = a; i <= (b || a); i++) want.add(i); }
+  const plan = json(PLAN, []); const hecho = []; const vistos = new Set();
+  for (const x of plan) {
+    if (!want.has(x.n) || vistos.has(x.f)) continue;
+    vistos.add(x.f);
+    let error = null;
+    try {
+      const st = fs.statSync(x.f);
+      if (st.size !== x.size || st.mtimeMs !== x.mt) throw new Error('cambio desde que se armo el plan');
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+        "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:TV_BORRAR, 'OnlyErrorDialogs', 'SendToRecycleBin')"],
+      { env: { ...process.env, TV_BORRAR: x.f }, windowsHide: true, timeout: 60000 });
+      if (fs.existsSync(x.f)) throw new Error('sigue ahi');
+    } catch (e) { error = String(e.message).slice(0, 160); console.log(`ERROR ${x.n} ${x.f}: ${error}`); }
+    hecho.push({ n: x.n, f: x.f, size: x.size, grupo: x.grupo, titulo: x.titulo, artista: x.artista, error });
+    fs.writeFileSync(HECHO, JSON.stringify(hecho, null, 1));
+  }
+  console.log(`A la Papelera: ${hecho.filter((h) => !h.error).length}. Errores: ${hecho.filter((h) => h.error).length}. Registro: ${HECHO}`);
+}
+
+const [, , que, ...resto] = process.argv;
+if (que === 'ver') ver();
+else if (que === 'lista') lista(resto[0] || '', Number(resto[1]) || 1, Number(resto[2]) || 1e9);
+else if (que === 'borrar' && resto[0] === '--quitar') borrar(resto[1]);
+else console.log('Uso: ver | lista <grupo> [desde] [hasta] | borrar --quitar 1-20,25');
