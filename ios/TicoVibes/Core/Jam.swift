@@ -79,6 +79,8 @@ final class JamClient {
 
     /// Sesiones de música abiertas por amigos: con alguna sale el botón junto a la foto del perfil.
     private(set) var friends: [Api.JamState] = []
+    /// La hoja del botón junto a la foto está abierta.
+    var headerSheetOpen = false
     @ObservationIgnored private var friendsTask: Task<Void, Never>?
 
     /// Pregunta cada 20 s, solo con la app en pantalla. Si ya estaba andando no hace nada.

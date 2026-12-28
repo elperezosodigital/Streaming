@@ -23,8 +23,9 @@ struct JamButton: View {
 }
 
 extension JamClient {
-    /// Un amigo tiene una sesión abierta, o ya se está en una.
-    var showsHeaderButton: Bool { code != nil || !friends.isEmpty }
+    /// Un amigo tiene una sesión abierta, o ya se está en una. Con la hoja abierta el
+    /// botón se queda: si se quitara al terminar la sesión, se llevaría la hoja con él.
+    var showsHeaderButton: Bool { code != nil || !friends.isEmpty || headerSheetOpen }
 }
 
 /// Botón junto a la foto del perfil para unirse con un toque a la sesión de un amigo.
@@ -32,7 +33,7 @@ struct JamHeaderButton: View {
     @State private var open = false
     var body: some View {
         let jam = JamClient.shared
-        Button { open = true } label: {
+        Button { jam.headerSheetOpen = true; open = true } label: {
             Image(systemName: "person.2.wave.2.fill").foregroundStyle(AppModel.shared.palette.accent)
         }
         .accessibilityLabel(jam.code != nil ? "Escuchando juntos" : "Escuchar juntos con \(jam.friends.first?.hostName ?? "un amigo")")
@@ -42,6 +43,7 @@ struct JamHeaderButton: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { open = false } } }
             }
             .presentationDetents([.medium, .large])
+            .onDisappear { jam.headerSheetOpen = false }
         }
     }
 }
