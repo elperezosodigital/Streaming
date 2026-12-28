@@ -91,10 +91,12 @@ function lista(grupo, desde = 1, hasta = 1e9) {
 function borrar(nums) {
   const want = new Set();
   for (const p of String(nums || '').split(',').filter(Boolean)) { const [a, b] = p.split('-').map(Number); for (let i = a; i <= (b || a); i++) want.add(i); }
-  const plan = json(PLAN, []); const hecho = []; const vistos = new Set();
+  const plan = json(PLAN, []); const hecho = []; const vistos = new Set(); const fuera = [];
   for (const x of plan) {
     if (!want.has(x.n) || vistos.has(x.f)) continue;
     vistos.add(x.f);
+    // Solo C:, que tiene Papelera. El SSD de Mac (T:, APFS) es de solo lectura en Windows: se anota y no se toca.
+    if (process.platform === 'win32' && !/^C:/i.test(x.f)) { fuera.push(x); continue; }
     let error = null;
     try {
       const st = fs.statSync(x.f);
@@ -107,6 +109,9 @@ function borrar(nums) {
     hecho.push({ n: x.n, f: x.f, size: x.size, grupo: x.grupo, titulo: x.titulo, artista: x.artista, error });
     fs.writeFileSync(HECHO, JSON.stringify(hecho, null, 1));
   }
+  fs.writeFileSync(path.join(BASE, 'recursos', 'limpiar-musica-pendiente-T.json'), JSON.stringify(fuera.map((x) => ({ f: x.f, size: x.size, grupo: x.grupo })), null, 1));
+  const gb = (l) => (l.reduce((n, x) => n + x.size, 0) / 1e9).toFixed(2);
+  console.log(`Fuera de C: (sin tocar): ${fuera.length}, ${gb(fuera)} GB. Mandados: ${gb(hecho.filter((h) => !h.error))} GB. Por grupo: ${JSON.stringify(hecho.reduce((o, h) => { o[h.grupo[0]] = (o[h.grupo[0]] || 0) + 1; return o; }, {}))} / fuera ${JSON.stringify(fuera.reduce((o, h) => { o[h.grupo[0]] = (o[h.grupo[0]] || 0) + 1; return o; }, {}))}`);
   console.log(`A la Papelera: ${hecho.filter((h) => !h.error).length}. Errores: ${hecho.filter((h) => h.error).length}. Registro: ${HECHO}`);
 }
 
