@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { Requests } = require('../src/requests');
-const { Listas, nombreDeLista, itemDePedido } = require('../src/listas');
+const { Listas, nombreDeLista, itemDePedido, parteTop100 } = require('../src/listas');
 
 // Imita las rutas /listas de TicoVibes Listas, guardando en memoria.
 function falsoListas(inicial = {}) {
@@ -86,4 +86,46 @@ test('apagado con listasUrl vacía', async () => {
   const listas = new Listas({ url: '', requests: new Requests(tmp()), log: silencio });
   assert.strictEqual(listas.activo, false);
   await listas.sincronizar();
+});
+
+test('Top 100: cada género va a una de 4 listas, con nombres que Listas acepta', () => {
+  const de = (g, fuente = 'Apple Music') => parteTop100(`${fuente} · ${g} · #12`);
+  for (const g of ['Top 100 Global', 'Top 100 Costa Rica', 'Pop', 'Música latina', 'Hip-Hop/Rap', 'R&B/Soul', 'Dance', 'Electrónica', 'Género nuevo']) assert.strictEqual(de(g), 'Top 100', g);
+  for (const g of ['Blues', 'Jazz']) assert.strictEqual(de(g, 'Spotify'), 'Top 100 Blues y jazz', g);
+  for (const g of ['Rock', 'Alternativa', 'Metal', 'Country', 'Reggae']) assert.strictEqual(de(g), 'Top 100 Rock country y reggae', g);
+  for (const g of ['Clásica', 'Música para niños', 'Inspiración', 'Época festiva']) {
+    assert.strictEqual(de(g), 'Top 100 Clásica niños y fiestas', g);
+    assert.strictEqual(nombreDeLista(de(g)), de(g));
+  }
+  assert.strictEqual(parteTop100(null), 'Top 100');
+});
+
+test('Top 100: divide la lista vieja sin perder ni repetir, y lo nuevo entra y sale de su parte', async () => {
+  const f = await falsoListas();
+  try {
+    const requests = new Requests(tmp());
+    const top = { id: 'top100', name: 'Top 100' };
+    const p = (title, g) => ({ kind: 'cancion', title, artist: 'X', note: `Apple Music · ${g} · #1` });
+    const viejos = requests.createMany(top, [p('B', 'Blues'), p('R', 'Rock'), p('C', 'Clásica'), p('G', 'Top 100 Global')]);
+    viejos.forEach((r) => requests.markListed(r.id));
+    const it = (t) => ({ t, a: 'X' });
+    f.listas['Top 100'] = [it('B'), it('R'), it('A mano'), it('C'), it('G')];
+    f.listas['Top 100 Blues y jazz'] = [it('B')]; // un intento anterior se cortó a la mitad
+    requests.createMany(top, [p('J', 'Jazz')]);
+
+    const listas = new Listas({ url: f.url, requests, log: silencio });
+    await listas.sincronizar();
+    const esperado = {
+      'Top 100': [it('A mano'), it('G')],
+      'Top 100 Blues y jazz': [it('B'), it('J')],
+      'Top 100 Rock country y reggae': [it('R')],
+      'Top 100 Clásica niños y fiestas': [it('C')],
+    };
+    assert.deepStrictEqual(f.listas, esperado);
+    await new Listas({ url: f.url, requests, log: silencio }).sincronizar(); // otro arranque: nada cambia
+    assert.deepStrictEqual(f.listas, esperado);
+
+    assert.strictEqual(await listas.quitar(viejos[1]), true);
+    assert.deepStrictEqual(f.listas['Top 100 Rock country y reggae'], []);
+  } finally { f.srv.close(); }
 });
