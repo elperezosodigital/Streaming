@@ -27,7 +27,7 @@ const artistas = (s) => plain(s).split(/\s*(?:,|&|\+|;|\/|\bx\b|\by\b|\band\b|\b
 const REMIX = /\b(remix(es|ed|eado)?|rmx|remezclas?|bootleg|mash ?up)\b/;
 const QUIZA = /\b(mix|rework(ed)?|refix|flip|vip|dub|edit|re edit|version dance)\b/;
 // En vivo: la palabra sola no alcanza ("Live Forever", "Live Your Life"), tiene que ir entre paréntesis, tras un guion o con un lugar.
-const VIVO = /\b(en vivo|ao vivo|en directo|en concierto|in concert|unplugged|live (at|from|in|on|version|session|sessions|performance|acoustic|recording|edit|mix|medley|aid|lounge|bbc|\d{4})|recorded live|tiny desk|vivo desde|directo desde|acustico mtv|mtv live|bbc session|peel session|maxidrom|tour edition)\b/;
+const VIVO = /\b(en vivo|ao vivo|en directo|en concierto|in concert|unplugged|live (at|from|in|on|version|session|sessions|performance|acoustic|recording|edit|mix|medley|aid|lounge|bbc|\d{4})|recorded live|tiny desk|vivo desde|directo desde|acustico mtv|mtv live|bbc session|peel session|maxidrom|tour edition|last tour on earth)\b/;
 const VIVO_SOLO = /\b(live|vivo|directo|concierto|concert|unplugged)\b/;
 const parentesis = (s) => flat((String(s || '').match(/[([][^)\]]*[)\]]|\s[-–]\s.*$/g) || []).join(' '));
 const FECHA = /\b(19|20)\d\d[.\-_ ]\d\d[.\-_ ]\d\d\b/;
@@ -218,7 +218,8 @@ async function normales(aplicar) {
   const quitadas = [];
   for (const n of fs.readdirSync(path.join(BASE, 'recursos')).filter((x) => /^limpiar-musica-hecho-.*\.json$/.test(x))) quitadas.push(...json(path.join(BASE, 'recursos', n), []).filter((x) => !x.error));
   quitadas.push(...json(PENDIENTE, []));
-  const deVersion = quitadas.filter((x) => /^[RV]/.test(x.grupo));
+  // La música de niños y de fiestas no se vuelve a pedir aunque la copia quitada fuera un remix o en vivo.
+  const deVersion = quitadas.filter((x) => /^[RV]/.test(x.grupo) && !NINOS.test(flat(`${x.titulo || ''} ${x.f}`)) && !FIESTAS.test(flat(`${x.titulo || ''} ${x.f}`)));
   const fuera = new Set(quitadas.map((x) => x.f));
   const libs = biblioteca(); const tags = new Map(libs.map((x) => [x.f, x]));
   const buenas = new Map();
