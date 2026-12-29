@@ -219,7 +219,7 @@ async function normales(aplicar) {
   for (const n of fs.readdirSync(path.join(BASE, 'recursos')).filter((x) => /^limpiar-musica-hecho-.*\.json$/.test(x))) quitadas.push(...json(path.join(BASE, 'recursos', n), []).filter((x) => !x.error));
   quitadas.push(...json(PENDIENTE, []));
   // La música de niños y de fiestas no se vuelve a pedir aunque la copia quitada fuera un remix o en vivo.
-  const deVersion = quitadas.filter((x) => /^[RV]/.test(x.grupo) && !NINOS.test(flat(`${x.titulo || ''} ${x.f}`)) && !FIESTAS.test(flat(`${x.titulo || ''} ${x.f}`)));
+  const deVersion = quitadas.filter((x) => /^[RVO]/.test(x.grupo) && !NINOS.test(flat(`${x.titulo || ''} ${x.f}`)) && !FIESTAS.test(flat(`${x.titulo || ''} ${x.f}`)));
   const fuera = new Set(quitadas.map((x) => x.f));
   const libs = biblioteca(); const tags = new Map(libs.map((x) => [x.f, x]));
   const buenas = new Map();
@@ -262,6 +262,38 @@ async function normales(aplicar) {
   }
 }
 
+// Versiones distintas de la original: karaokes, tributos, covers, acústicas, cumbias, instrumentales, aceleradas, mezclas...
+// O-seguro: casi nunca es la original. O-palabra: hay que mirarla. O-artista: el título está pedido, pero de otro artista.
+const SEGURO = /\b(karaoke|tribute|tributo|homenaje a|made (famous|popular)|originally performed|in the style of|al estilo de|cover(s|ed)?|8 bit|nightcore|sped up|speed up|slowed|reverb|lullaby (version|rendition)|music box|backing track|ringtone|acapella|a cappella|a capella|acapela|drumless|minus one|playback)\b/;
+const OTRA = /\b(cumbia|cumbiero|cumbiaton|salsa|bachata|merengue|banda|nortena|norteno|mariachi|ranchera|vallenato|reggaeton|regueton|bossa|bolero|tango|flamenc[oa]|jazz|rock|metal|techno|house|trance|hardstyle|drill|guaracha|tribal|dembow|country|reggae|ska|punk|orchest\w*|orquest\w*|sinfonic[oa]|symphonic|acoustic\w*|acustic[oa]s?|unplugged|instrumental|piano|guitar|guitarra|violin|cello|sax|saxofon|string|strings|quartet|choir|coro|demo|maqueta|rough|outtake|alternat(e|ive)|re ?recorded|regrabad[oa]|rework(ed)?|refix|flip|edit|extended|club|dub|mix|mixed|vip|dj|version|versiones|spanish|english|espanol|ingles|portugues|italian[oa]?|session|sessions|sesion|sesiones|stripped|arr|arranged|interlude|medley|mashup|chopped|screwed|bootleg)\b/;
+const NORMALES = /\b(album|single|original|radio|lp|main|explicit|clean|deluxe|remaster(ed)?|remasterizad[oa]|\d{4}|taylor s|full|long|short|stereo|mono) (version|edit|mix)\b|\b(version|mix) original\b/g;
+const palabras = (s, re) => flat(s).replace(NORMALES, ' ').match(new RegExp(re.source, 'g')) || [];
+
+function versiones() {
+  const todos = pedidosYListas().filter((p) => !/falsos|revisar/i.test(p.lista)); const porTitulo = new Map();
+  for (const p of todos) { const k = base(p.t); if (k) { if (!porTitulo.has(k)) porTitulo.set(k, []); porTitulo.get(k).push(p); } }
+  const tags = json(path.join(DATA, 'metadata.json'), {}); const out = [];
+  const libs = biblioteca();
+  for (const x of libs) {
+    const mismos = porTitulo.get(base(x.titulo)) || []; const iguales = mismos.filter((p) => coincide(p.a, x.quienes));
+    const extra = `${parentesis(x.titulo)} ${parentesis(x.nombre)}`; const texto = `${x.titulo} ${x.nombre}`;
+    const seguras = [...palabras(texto, SEGURO), ...palabras(x.album, SEGURO), ...palabras(x.artista, SEGURO)];
+    const otras = [...palabras(extra, OTRA), ...palabras((x.album.match(/[([][^)\]]*[)\]]/g) || []).join(' '), OTRA)];
+    const pedidaAsi = (w) => iguales.some((p) => flat(p.t).includes(w));
+    const s = [...new Set(seguras)].filter((w) => !pedidaAsi(w)); const o = [...new Set(otras)].filter((w) => !pedidaAsi(w));
+    const grupo = s.length ? 'O-seguro' : o.length ? 'O-palabra' : mismos.length && !iguales.length ? 'O-artista' : null;
+    if (!grupo) continue;
+    const st = fs.statSync(x.f); const m = tags[idDe(x.f)] || {};
+    out.push({ grupo, f: x.f, size: st.size, mt: st.mtimeMs, titulo: x.titulo, artista: x.artista, album: x.album, genero: x.genero, seg: Math.round(m.duration || 0),
+      pedidos: (iguales.length ? iguales : mismos).map((p) => `${iguales.length ? '' : 'OTRO '}${p.t} / ${p.a} [${p.lista}]`).slice(0, 3), albumPedido: null });
+  }
+  out.sort((a, b) => b.grupo.localeCompare(a.grupo) || a.artista.localeCompare(b.artista) || a.titulo.localeCompare(b.titulo));
+  out.forEach((x, i) => { x.n = i + 1; });
+  fs.writeFileSync(PLAN, JSON.stringify(out, null, 1));
+  const cuenta = {}; for (const x of out) { const k = `${x.grupo} ${x.f.slice(0, 2)}`; cuenta[k] = (cuenta[k] || 0) + 1; }
+  console.log(`${libs.length} canciones. ${JSON.stringify(cuenta)}`);
+}
+
 // Saca de las listas de Listas las canciones en vivo, de niños y de fiestas. Por género del pedido del Top 100 y por palabras.
 //   listas [aplicar] [--dejar 3,8]   numera lo que saldría; "aplicar" lo quita (con copia de las listas) menos los números de --dejar
 async function listas(args) {
@@ -302,8 +334,9 @@ const [, , que, ...resto] = process.argv;
 if (que === 'ver') ver();
 else if (que === 'lista') lista(resto[0] || '', Number(resto[1]) || 1, Number(resto[2]) || 1e9);
 else if (que === 'vivo') vivo();
+else if (que === 'versiones') versiones();
 else if (que === 'normales') normales(resto[0] === 'aplicar').catch((e) => { console.log(`ERROR ${e.message}`); process.exitCode = 1; });
 else if (que === 'listas') listas(resto).catch((e) => { console.log(`ERROR ${e.message}`); process.exitCode = 1; });
 else if (que === 'dudas') dudas(resto[0]);
 else if (que === 'borrar' && resto[0] === '--quitar') borrar(resto[1]);
-else console.log('Uso: ver | vivo | normales [aplicar] | listas [aplicar] | lista <grupo> [desde] [hasta] | borrar --quitar 1-20,25');
+else console.log('Uso: ver | vivo | versiones | normales [aplicar] | listas [aplicar] | lista <grupo> [desde] [hasta] | borrar --quitar 1-20,25');
