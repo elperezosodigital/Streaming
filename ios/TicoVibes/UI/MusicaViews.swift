@@ -196,6 +196,8 @@ struct QueuesView: View {
 // MARK: «⋯» en Reproduciendo: calificar, posponer, excluir; marcador en libros y podcasts
 
 struct NowPlayingMoreMenu: View {
+    /// La letra está abierta: el menú trae también Traducir y Pronunciación (pedido de Hernan, 2026-12-31).
+    var lyrics = false
     @State private var message: String?
     @State private var bookmarkAt: Double?
     var body: some View {
@@ -210,6 +212,11 @@ struct NowPlayingMoreMenu: View {
                 .accessibilityLabel("Marcador con nota")
             } else if let song = player.current, song.isAudio {
                 Menu {
+                    if lyrics {
+                        lyricsToggle("Traducir", "globe", "traduccion", song.id)
+                        lyricsToggle("Pronunciación", "character.book.closed", "pronunciacion", song.id)
+                        Divider()
+                    }
                     Button { act { _ = try await api.rate(song.id, 2); return "Guardado: me encanta." } } label: { Label("Me encanta", systemImage: "heart.fill") }
                     Button { act { _ = try await api.rate(song.id, 1); return "Guardado: me gusta." } } label: { Label("Me gusta", systemImage: "hand.thumbsup") }
                     Button { act { _ = try await api.rate(song.id, -1); return "Guardado: no me gusta." } } label: { Label("No me gusta", systemImage: "hand.thumbsdown") }
@@ -230,6 +237,15 @@ struct NowPlayingMoreMenu: View {
         .sheet(isPresented: Binding(get: { bookmarkAt != nil }, set: { if !$0 { bookmarkAt = nil } })) {
             if let t = bookmarkAt, let item = player.current { BookmarkSheet(item: item, at: t) }
         }
+    }
+
+    /// Con marquita cuando está prendido; tocarlo otra vez lo apaga.
+    private func lyricsToggle(_ title: String, _ icon: String, _ mode: String, _ songId: String) -> some View {
+        let x = LyricsExtras.shared
+        return Toggle(isOn: Binding(get: { x.mode == mode }, set: { _ in Task { await x.toggle(mode, songId: songId) } })) {
+            Label(title, systemImage: icon)
+        }
+        .disabled(x.busy)
     }
 
     private func act(_ f: @escaping () async throws -> String) {
@@ -1141,21 +1157,15 @@ final class LyricsExtras {
     }
 }
 
-struct LyricsExtrasBar: View {
+/// Aviso chiquito sobre la letra («Traducida al español.»). Los botones están en el menú de los tres puntitos.
+struct LyricsExtrasNote: View {
     let songId: String
     var body: some View {
         let pal = AppModel.shared.palette
         let x = LyricsExtras.shared
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Button { Task { await x.toggle("traduccion", songId: songId) } } label: { Label("Traducir", systemImage: "globe") }
-                    .buttonStyle(TicoButtonStyle(palette: pal, filled: x.mode == "traduccion"))
-                Button { Task { await x.toggle("pronunciacion", songId: songId) } } label: { Label("Pronunciación", systemImage: "character.book.closed") }
-                    .buttonStyle(TicoButtonStyle(palette: pal, filled: x.mode == "pronunciacion"))
-            }
-            .font(.footnote)
-            .disabled(x.busy)
-            if let n = x.note { Text(n).font(.caption).foregroundStyle(pal.fg.opacity(0.6)) }
+            if x.busy { ProgressView().tint(pal.fg) }
+            else if let n = x.note { Text(n).font(.caption).foregroundStyle(pal.fg.opacity(0.6)) }
         }
         // Cambió la canción con la traducción o la pronunciación prendida: se pide la de esta.
         .task(id: songId) { if let m = x.mode { x.mode = nil; await x.toggle(m, songId: songId) } }
