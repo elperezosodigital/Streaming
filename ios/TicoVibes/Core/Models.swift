@@ -351,6 +351,49 @@ struct LibraryLightStatus: Decodable {
     let optimized: [String: OptimizedJob]?
     let me: MeInfo?
 }
+struct CatalogRowPatch<Row: Decodable & Identifiable>: Decodable where Row.ID == String {
+    let upsert: [Row]
+    let order: [String]?
+
+    func applying(to previous: [Row]) throws -> [Row] {
+        var rows: [String: Row] = [:]
+        var changed = Set<String>()
+        for row in previous {
+            guard rows.updateValue(row, forKey: row.id) == nil else { throw CatalogDeltaError.invalid }
+        }
+        for row in upsert {
+            guard !row.id.isEmpty, changed.insert(row.id).inserted,
+                  order != nil || rows[row.id] != nil else { throw CatalogDeltaError.invalid }
+            rows[row.id] = row
+        }
+        guard let order else { return try previous.map {
+            guard let row = rows[$0.id] else { throw CatalogDeltaError.invalid }
+            return row
+        } }
+        var seen = Set<String>()
+        let result = try order.map { id -> Row in
+            guard seen.insert(id).inserted, let row = rows[id] else { throw CatalogDeltaError.invalid }
+            return row
+        }
+        guard changed.isSubset(of: seen) else { throw CatalogDeltaError.invalid }
+        return result
+    }
+}
+enum CatalogDeltaError: Error { case invalid }
+struct CatalogDelta: Decodable {
+    struct Patch: Decodable {
+        let base: String
+        let items: CatalogRowPatch<MediaItem>
+        let shows: CatalogRowPatch<ShowInfo>
+    }
+    let catalogDelta: Patch
+    let scannedAt: String?
+    let seVaPronto: [LeavingSoon]?
+    let ffmpeg: Bool?
+    let requestsPending: Int?
+    let optimized: [String: OptimizedJob]?
+    let me: MeInfo?
+}
 struct LibraryResponse: Codable {
     let scannedAt: String?
     let items: [MediaItem]
@@ -600,6 +643,15 @@ struct Library {
         artistIndex = Dictionary(grouping: albums, by: { $0.artist })
         recentAlbums = albums.map { (album: $0, newest: $0.tracks.reduce(0.0) { max($0, $1.mtime ?? 0) }) }
             .sorted { $0.newest > $1.newest }.prefix(12).map { $0.album }
+    }
+
+    func applying(_ delta: CatalogDelta, base: String) throws -> LibraryResponse {
+        guard delta.catalogDelta.base == base else { throw CatalogDeltaError.invalid }
+        return LibraryResponse(scannedAt: delta.scannedAt,
+            items: try delta.catalogDelta.items.applying(to: source.items),
+            shows: try delta.catalogDelta.shows.applying(to: source.shows ?? []),
+            ffmpeg: delta.ffmpeg, requestsPending: delta.requestsPending,
+            optimized: delta.optimized, me: delta.me, seVaPronto: delta.seVaPronto)
     }
 
     var lightStatus: LibraryLightStatus {

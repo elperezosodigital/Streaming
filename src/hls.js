@@ -14,7 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { probe, caps, QUALITIES, audioIndex, canQsv, qsvInputArgs, voiceFilter, voiceChannels } = require('./transcode');
+const { encoderArgs, probe, caps, QUALITIES, audioIndex, canQsv, qsvInputArgs, voiceFilter, voiceChannels } = require('./transcode');
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const SEG = 6; // segundos por trozo
@@ -25,18 +25,6 @@ const LANE_IDLE_MS = 20 * 1000; // un carril que nadie usa mientras el otro sí 
 const { boundedNumber } = require('./work-limit');
 const MAX_JOBS = boundedNumber(process.env.TICOVIBES_MAX_HLS_JOBS, 3);
 
-function encoderArgs(kbps) {
-  const rate = ['-b:v', `${kbps}k`, '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
-  switch (caps.encoder) {
-    case 'h264_nvenc': return ['-c:v', 'h264_nvenc', '-preset', 'p4', ...rate];
-    case 'h264_qsv': return ['-c:v', 'h264_qsv', '-preset', 'veryfast', ...rate];
-    case 'h264_amf': return ['-c:v', 'h264_amf', '-quality', 'speed', ...rate];
-    case 'h264_videotoolbox': return ['-c:v', 'h264_videotoolbox', '-realtime', '1', ...rate];
-    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22',
-      '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
-  }
-}
-
 // Argumentos de ffmpeg para producir trozos desde el número `start`.
 // ¿Este video puede ir entero por Quick Sync (decodificar, achicar, HDR->SDR y codificar en la GPU)?
 function useQsv(item, info, soft) {
@@ -46,18 +34,19 @@ function useQsv(item, info, soft) {
 
 function buildHlsArgs(item, info, quality, start, dir, soft = false, audioTrack = 0, voz = false) {
   const audioOnly = item.kind === 'audio';
+  const encoder = soft ? 'libx264' : caps.encoder;
   const am = `0:a:${audioIndex(info, audioTrack)}?`; // pista de audio elegida (idioma)
   const qsv = useQsv(item, info, soft);
   const args = ['-hide_banner', '-loglevel', 'error'];
   if (qsv) args.push(...qsvInputArgs());
-  else if (!audioOnly && caps.decoder) args.push('-hwaccel', caps.decoder);
+  else if (!soft && !audioOnly && caps.decoder) args.push('-hwaccel', caps.decoder);
   if (start > 0) args.push('-ss', String(start * SEG));
   args.push('-i', item.file);
   if (qsv) {
     const q = QUALITIES[quality] || QUALITIES['1080'];
     const w = info.width && info.width < q.width ? info.width : q.width;
     args.push('-map', '0:v:0', '-map', am, '-vf', `vpp_qsv=w=${w}:format=nv12${info.hdr ? ':tonemap=1' : ''}`,
-      ...encoderArgs(q.bitrate), '-force_key_frames', `expr:gte(t,n_forced*${SEG})`,
+      ...encoderArgs(q.bitrate, encoder, '22', false), '-force_key_frames', `expr:gte(t,n_forced*${SEG})`,
       '-c:a', 'aac', '-b:a', '192k', '-ac', '2');
   } else if (audioOnly) {
     args.push('-map', '0:a:0', '-vn', '-c:a', 'aac', '-b:a', '256k', '-ac', '2');
@@ -71,8 +60,8 @@ function buildHlsArgs(item, info, quality, start, dir, soft = false, audioTrack 
       filters.push('zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709',
         'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv');
     }
-    filters.push(caps.encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
-    args.push('-map', '0:v:0', '-map', am, '-vf', filters.join(','), ...encoderArgs(q.bitrate),
+    filters.push(encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
+    args.push('-map', '0:v:0', '-map', am, '-vf', filters.join(','), ...encoderArgs(q.bitrate, encoder, '22', false),
       // Un cuadro clave exacto cada 6 s: así cada trozo dura lo que dice la lista.
       '-force_key_frames', `expr:gte(t,n_forced*${SEG})`, '-sc_threshold', '0',
       '-c:a', 'aac', '-b:a', '192k', '-ac', '2');
@@ -191,9 +180,9 @@ class Hls {
     proc.on('close', (code) => {
       if (job.proc !== proc) return;
       job.alive = false;
-      // Si Quick Sync no pudo con este archivo y no salió ni un trozo, se repite por el camino normal.
-      if (code && !job.killed && !soft && useQsv(item, info, false) && this.produced(job) < job.start) {
-        console.warn(`[hls] Quick Sync no pudo con "${item.title}"; sigo con el método normal`);
+      // Si La GPU no pudo con este archivo y no salió ni un trozo, se repite por el camino normal.
+      if (code && !job.killed && !soft && item.kind !== 'audio' && (caps.decoder || caps.encoder !== 'libx264') && this.produced(job) < job.start) {
+        console.warn(`[hls] La GPU no pudo con "${item.title}"; sigo con el método normal`);
         this.softItems.add(item.id);
         this.launch(job, item, info, quality, true, audioTrack, voz);
       }

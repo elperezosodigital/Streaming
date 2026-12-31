@@ -49,3 +49,24 @@ jobs:
             caos-resultados.json
             carga-resultados.json
           if-no-files-found: ignore
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fuzz de rutas sobre datos temporales
+        timeout-minutes: 15
+        run: |
+          node scripts/caos/fuzz.js --json fuzz-resultados.json
+          node -e "const r=require('./fuzz-resultados.json'); if(r.caidas.length || Object.keys(r.e500).length || Object.keys(r.colgados).length || r.erroresSueltos.length) process.exit(1)"
+      - name: Publicar informe de fuzz
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-resultados
+          path: fuzz-resultados.json
+          if-no-files-found: warn

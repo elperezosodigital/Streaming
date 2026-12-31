@@ -327,6 +327,20 @@ final class AppModel {
                     fresh = data; freshEtag = etag; freshTag = tag
                     libraryEtag = nil; libraryTag = nil
                     me = resp.me
+                case let .delta(delta, etag, tag):
+                    do {
+                        guard let base = libraryTag else { throw CatalogDeltaError.invalid }
+                        let response = try library.applying(delta, base: base)
+                        let encoded = try JSONEncoder().encode(response)
+                        library = Library(response: response)
+                        fresh = encoded; freshEtag = etag; freshTag = tag
+                        libraryEtag = nil; libraryTag = nil
+                        me = response.me
+                    } catch {
+                        // Si la base local ya no sirve, el siguiente refresh pide todo de nuevo.
+                        libraryEtag = nil; libraryTag = nil
+                        throw error
+                    }
                 case let .light(status, etag, tag):
                     library = library.applying(status)
                     libraryEtag = etag; libraryTag = tag

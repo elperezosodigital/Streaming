@@ -264,14 +264,14 @@ async function detectCapabilities(pref = 'auto') {
   return caps;
 }
 
-function encoderArgs(kbps) {
+function encoderArgs(kbps, encoder = caps.encoder, crf = '21', lowLatency = true) {
   const rate = ['-b:v', `${kbps}k`, '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
-  switch (caps.encoder) {
-    case 'h264_nvenc': return ['-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', ...rate];
+  switch (encoder) {
+    case 'h264_nvenc': return ['-c:v', 'h264_nvenc', '-preset', 'p4', ...(lowLatency ? ['-tune', 'll'] : []), ...rate];
     case 'h264_qsv': return ['-c:v', 'h264_qsv', '-preset', 'veryfast', ...rate];
     case 'h264_amf': return ['-c:v', 'h264_amf', '-quality', 'speed', ...rate];
     case 'h264_videotoolbox': return ['-c:v', 'h264_videotoolbox', '-realtime', '1', ...rate];
-    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
+    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', crf,
       '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
   }
 }
@@ -313,7 +313,8 @@ function voiceChannels(info, audioTrack = 0) {
   return (t && t.channels) || (info && info.channels) || 2;
 }
 
-function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = false) {
+function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = false, software = false) {
+  const encoder = software ? 'libx264' : caps.encoder;
   const q = QUALITIES[quality] || null;
   const needsScale = q && info.width && info.width > q.width;
   const copyVideo = info.video === 'h264' && !needsScale && !(q && info.hdr);
@@ -321,12 +322,12 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = fals
   const codec = a ? info.audioTracks[a].codec : info.audio;
   const copyAudio = !voz && (codec === 'aac' || codec === 'mp3');
 
-  const qsv = !copyVideo && canQsv(info);
+  const qsv = !software && !copyVideo && canQsv(info);
   const args = ['-hide_banner', '-loglevel', 'error'];
   // Decodificar en la GPU alivia mucho el 4K HEVC; si falla, ffmpeg sigue con el procesador.
   // Con Quick Sync de punta a punta, además se achica y se pasa HDR a SDR en la GPU.
   if (qsv) args.push(...qsvInputArgs());
-  else if (!copyVideo && caps.decoder) args.push('-hwaccel', caps.decoder);
+  else if (!software && !copyVideo && caps.decoder) args.push('-hwaccel', caps.decoder);
   if (startSeconds > 0) args.push('-ss', String(startSeconds));
   args.push('-i', file, '-map', '0:v:0', '-map', `0:a:${a}?`);
 
@@ -335,7 +336,7 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = fals
   } else if (qsv) {
     const w = needsScale ? q.width : info.width;
     const kbps = q ? q.bitrate : (info.width >= 3000 ? 20000 : info.width >= 1600 ? 8000 : 4000);
-    args.push('-vf', `vpp_qsv=${w ? `w=${w}:` : ''}format=nv12${info.hdr ? ':tonemap=1' : ''}`, ...encoderArgs(kbps), '-g', '48');
+    args.push('-vf', `vpp_qsv=${w ? `w=${w}:` : ''}format=nv12${info.hdr ? ':tonemap=1' : ''}`, ...encoderArgs(kbps, encoder), '-g', '48');
   } else {
     const filters = [];
     // Primero se achica y después se pasan los colores HDR a normales: el tonemap trabaja con
@@ -345,10 +346,10 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = fals
       filters.push('zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709',
         'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv');
     }
-    filters.push(caps.encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
+    filters.push(encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
     // Sin calidad elegida (archivo mkv/avi en "original"): una tasa acorde al tamaño.
     const kbps = q ? q.bitrate : (info.width >= 3000 ? 20000 : info.width >= 1600 ? 8000 : 4000);
-    args.push('-vf', filters.join(','), ...encoderArgs(kbps), '-g', '48');
+    args.push('-vf', filters.join(','), ...encoderArgs(kbps, encoder), '-g', '48');
   }
   if (voz) args.push('-af', voiceFilter(voiceChannels(info, audioTrack)));
   args.push(...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2']));
@@ -369,16 +370,30 @@ function busyResponse(res) {
   res.writeHead(503, { 'Retry-After': '2', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ error: 'El servidor está convirtiendo otros archivos; intenta de nuevo en unos segundos.' }));
 }
-function pipeConversion(ff, res, release) {
+// No se confirma HTTP 200 hasta que FFmpeg realmente haya producido datos. Si la GPU falla
+// antes de emitir bytes, se prueba CPU una sola vez sin mezclar dos flujos.
+function pipeConversion(ff, res, release, fallback = null) {
   const stop = () => { try { ff.kill('SIGKILL'); } catch {} };
   res.once('close', stop);
-  ff.on('error', () => { release(); if (!res.destroyed) res.destroy(); });
+  const startup = setTimeout(() => { if (!res.headersSent) stop(); }, 30000);
+  ff.stdout.once('data', () => clearTimeout(startup));
+  ff.on('error', () => { /* close también se emite cuando spawn falla */ });
   ff.on('close', (code) => {
-    release();
+    clearTimeout(startup);
     res.removeListener('close', stop);
-    if (res.destroyed) return;
-    if (code !== 0) res.destroy();
-    else res.end();
+    ff.stdout.unpipe(res);
+    if (res.destroyed) { release(); return; }
+    if (code !== 0 || !res.headersSent) {
+      if (!res.headersSent && fallback) {
+        try { pipeConversion(fallback(), res, release); return; } catch {}
+      }
+      release();
+      if (res.headersSent) return res.destroy();
+      res.writeHead(422, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ error: 'No se pudo convertir el archivo multimedia' }));
+    }
+    release();
+    res.end();
   });
   ff.stdout.pipe(res, { end: false });
 }
@@ -390,10 +405,16 @@ async function streamTranscoded(item, startSeconds, req, res, quality = 'origina
     const info = (await probe(item.file)) || {};
     if (res.destroyed) { release(); return; }
     const args = buildArgs(item.file, info, startSeconds, quality, audioTrack, voz);
-    const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
-    ff.stderr.on('data', (d) => console.warn(`[ffmpeg] ${String(d).trim()}`));
-    pipeConversion(ff, res, release);
+    const launch = (a) => {
+      const ff = spawn(FFMPEG, a, { stdio: ['ignore', 'pipe', 'pipe'] });
+      ff.stderr.on('data', (d) => console.warn(`[ffmpeg] ${String(d).trim()}`));
+      return ff;
+    };
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+    const hardware = args.includes('-hwaccel') || (caps.encoder !== 'libx264' && args.includes(caps.encoder));
+    pipeConversion(launch(args), res, release, hardware ?
+      () => launch(buildArgs(item.file, info, startSeconds, quality, audioTrack, voz, true)) : null);
   } catch (err) {
     release();
     throw err;
@@ -433,9 +454,10 @@ function streamLiveMp3(file, req, res, startSeconds = 0) {
   try {
     const ff = spawn(FFMPEG, ['-v', 'error', ...(startSeconds > 0 ? ['-ss', String(startSeconds)] : []), '-i', file, '-map', '0:a:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '256k', '-ac', '2',
       '-ar', '44100', '-f', 'mp3', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
-    res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-store');
     pipeConversion(ff, res, release);
   } catch (err) { release(); throw err; }
 }
 
-module.exports = { workStatus, audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };
+module.exports = { encoderArgs, workStatus, audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };

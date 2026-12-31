@@ -518,7 +518,7 @@
         row('Agregadas hace poco', newest(films).slice(0, 30).map(movieCard)),
       ].concat(genreRows(films, movieCard, 12));
       kids.push(el('div', { class: 'row-wrap' }, el('h2', { class: 'row-title', text: 'Todas (A–Z)' })));
-      kids.push(gridOf(films.slice().sort(function (a, b) { return norm(a.title) < norm(b.title) ? -1 : 1; }).map(movieCard)));
+      kids.push(gridOf(films.slice().sort(function (a, b) { return norm(a.title) < norm(b.title) ? -1 : 1; }), movieCard));
       show(page(kids), { root: true, name: 'peliculas', nav: true });
     },
     series: function () {
@@ -528,7 +528,7 @@
         row('Con episodios nuevos', showsNewest().slice(0, 30).map(showCard)),
       ].concat(genreRows(shows, showCard, 12));
       kids.push(el('div', { class: 'row-wrap' }, el('h2', { class: 'row-title', text: 'Todas (A–Z)' })));
-      kids.push(gridOf(shows.slice().sort(function (a, b) { return norm(a.name) < norm(b.name) ? -1 : 1; }).map(showCard)));
+      kids.push(gridOf(shows.slice().sort(function (a, b) { return norm(a.name) < norm(b.name) ? -1 : 1; }), showCard));
       show(page(kids), { root: true, name: 'series', nav: true });
     },
     milista: function () {
@@ -547,10 +547,28 @@
     var p = S.progress[x.item.id];
     return p && (p.t > 0 || p.finished) ? 1 : 0;
   }
-  function gridOf(cards) {
-    // Filas de 7 en la cuadrícula (cada una es un row-wrap para que la pantalla baje bien).
-    var out = el('div', { class: 'grid' });
-    for (var i = 0; i < cards.length; i += 7) out.appendChild(el('div', { class: 'row-wrap' }, cards.slice(i, i + 7)));
+  function gridOf(cards, makeCard) {
+    // Las teles de poca memoria no crean miles de tarjetas al entrar; siete por fila.
+    var out = el('div', { class: 'grid' }), offset = 0, more = null;
+    function next() {
+      if (more && more.parentNode) more.parentNode.removeChild(more);
+      var first = null, end = Math.min(cards.length, offset + 140);
+      for (; offset < end; offset += 7) {
+        var batch = cards.slice(offset, Math.min(end, offset + 7));
+        if (makeCard) batch = batch.map(makeCard);
+        if (!first) first = batch[0];
+        out.appendChild(el('div', { class: 'row-wrap' }, batch));
+      }
+      if (offset < cards.length) {
+        more = fbtn('btn', 'Mostrar más (' + offset + ' de ' + cards.length + ')', function () {
+          var card = next();
+          if (card) focus(card);
+        });
+        out.appendChild(more);
+      }
+      return first;
+    }
+    next();
     return out;
   }
 

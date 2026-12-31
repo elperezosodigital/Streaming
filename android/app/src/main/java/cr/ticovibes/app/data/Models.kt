@@ -301,6 +301,43 @@ data class Library(
     /** Ids de todas las versiones de un título (comparten un solo progreso). */
     fun versionIds(id: String): List<String> = byId(id)?.versions?.map { it.id }?.ifEmpty { null } ?: listOf(id)
 
+    // Actualiza solo los modelos que cambiaron, conservando el orden original cuando no hay altas/bajas.
+    fun applyingDelta(body: JSONObject, expectedTag: String): Library {
+        val patch = body.getJSONObject("catalogDelta")
+        require(patch.getString("base") == expectedTag)
+        fun <T> applyRows(old: List<T>, part: JSONObject, id: (T) -> String, parse: (JSONObject) -> T): List<T> {
+            val rows = old.associateBy(id).toMutableMap()
+            require(rows.size == old.size)
+            val changed = mutableSetOf<String>()
+            val upserts = part.getJSONArray("upsert")
+            val ordered = !part.isNull("order")
+            for (i in 0 until upserts.length()) {
+                val item = parse(upserts.getJSONObject(i))
+                val key = id(item)
+                require(key.isNotEmpty() && changed.add(key) && (ordered || rows.containsKey(key)))
+                rows[key] = item
+            }
+            if (!ordered) return old.map { rows.getValue(id(it)) }
+            val order = part.getJSONArray("order")
+            val seen = mutableSetOf<String>()
+            val result = (0 until order.length()).map {
+                val key = order.getString(it)
+                require(seen.add(key))
+                rows.getValue(key)
+            }
+            require(seen.containsAll(changed))
+            return result
+        }
+        val nextItems = applyRows(items, patch.getJSONObject("items"), { it.id }, { MediaItem.fromJson(it) })
+        val nextShows = applyRows(showInfo.values.toList(), patch.getJSONObject("shows"), { it.getString("id") }, { it })
+        val lv = body.optJSONArray("seVaPronto")
+        val nextLeaving = if (lv == null) emptyList() else (0 until lv.length()).map { i ->
+            lv.getJSONObject(i).let { LeavingSoon(it.optString("id"), it.optString("kind"), it.optLong("hasta")) }
+        }
+        return Library(body.optStringOrNull("scannedAt"), nextItems, body.optBoolean("ffmpeg"),
+            nextShows.associateBy { it.getString("id") }, body.optJSONObject("me")?.optJSONObject("video"), nextLeaving)
+    }
+
     companion object {
         fun fromJson(o: JSONObject): Library {
             val arr = o.optJSONArray("items")

@@ -96,7 +96,7 @@ const { crearIa } = require('./ia-rutas');
 const zlib = require('zlib');
 const { Memo, noteChange } = require('./memo');
 const { encodingQuality, parseRange } = require('./http-media');
-const { heavyPart, pageSpec, pageOf, unchanged } = require('./catalog-delivery');
+const { heavyPart, pageSpec, pageOf, unchanged, CatalogHistory, pageMatches } = require('./catalog-delivery');
 const { createStatic } = require('./estaticos');
 const { HttpMetrics } = require('./http-metrics');
 const httpMetrics = new HttpMetrics();
@@ -399,7 +399,7 @@ function gzipCached(etag, makeBuffer) {
 const acceptsGzip = (req) => encodingQuality(req && req.headers['accept-encoding'], 'gzip') > 0;
 // body: un Buffer con el JSON ya armado, y su ETag.
 async function sendBigBuffer(req, res, buf, etag, tail = null) {
-  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-cache', ETag: etag, Vary: 'Accept-Encoding, X-Tico-Catalog-Tag' };
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-cache', ETag: etag, Vary: 'Accept-Encoding, X-Tico-Catalog-Tag, X-Tico-Catalog-Delta' };
   if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
   const length = buf.length + (tail ? tail.length : 0);
   const makeBuffer = () => tail ? Buffer.concat([buf, tail], length) : buf;
@@ -1345,7 +1345,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     });
     return sendLibrary(req, res, heavy, {
       ffmpeg: ffmpegAvailable, publicMode: true, onlineStatus: online.status, tagStatus: meta.status,
-      libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } });
+      libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } }, catalogScope(user, libsOk, null, true));
   }
   if (publicMode && p === '/api/progress' && req.method === 'GET') {
     const mine = meta.progressFor(user.id);
@@ -1901,7 +1901,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     return sendLibrary(req, res, heavy, { ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), calidadMaxima: control.capFor(user.id, remote) || null, video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
-      requestsPending: user.admin ? requests.pendingCount() : undefined });
+      requestsPending: user.admin ? requests.pendingCount() : undefined }, catalogScope(user, libsOk, kidAge, false));
   }
   if (p === '/api/rescan' && req.method === 'POST') {
     return runScan(null, url, res);
@@ -2976,28 +2976,41 @@ function progressView(userId) {
 const baseMemo = new Memo({ max: 1, ttl: 30000 });
 const exploreMemo = new Memo({ max: 12, ttl: 20000, counter: 'all' });
 const libraryMemo = new Memo({ max: 6, ttl: 30000 });
+const catalogHistory = new CatalogHistory();
+const catalogScope = (user, libs, age, publicMode) => JSON.stringify([user.id, !!publicMode, age || null, libs ? [...libs].sort() : null]);
 const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${JSON.stringify(meta.status)}|${JSON.stringify(online.status)}`;
 const libSig = (libsOk) => `${statusSig()}|${libsOk ? [...libsOk].join(',') : '*'}`;
 function libraryBase() { return baseMemo.get('base', statusSig(), () => library.toJSON()); }
 // Lo pesado, ya como texto JSON (sin la llave que cierra, para pegarle después lo liviano) y con su huella.
-function sendLibrary(req, res, heavy, light) {
+function sendLibrary(req, res, heavy, light, scope) {
   const url = new URL(req.url, 'http://localhost');
   const page = pageSpec(url);
   res.setHeader('X-Tico-Catalog-Tag', heavy.tag);
   if (page === false) return sendJSON(res, 400, { error: 'Paginación inválida (limit: 1–2000, offset: entero positivo o cero)' });
   // La huella cubre el catálogo autorizado de esta petición, nunca el de otro usuario o perfil.
   if (page) {
+    if (!pageMatches(url, heavy.tag)) return sendJSON(res, 409, { error: 'El catálogo cambió; reinicia la paginación' });
     const out = pageOf(heavy, light, page);
     return sendBigJSON(req, res, out);
   }
   const tail = Buffer.from(`,${JSON.stringify(light).slice(1)}`);
   const etag = etagOf(heavy.hash, tail);
+  const wantsDelta = req.method === 'GET' && req.headers['x-tico-catalog-delta'] === '1';
+  let patch = null;
+  if (wantsDelta) {
+    patch = catalogHistory.delta(scope, req.headers['x-tico-catalog-tag'], heavy);
+    catalogHistory.remember(scope, heavy);
+  }
   if (req.headers['if-none-match'] === etag) return sendBigBuffer(req, res, tail, etag);
   // Si solo cambió el estado liviano, no vuelvas a transferir decenas de miles de títulos.
   // Solo se usa por clientes que mandan la huella explícitamente; las apps antiguas reciben todo.
   if (req.method === 'GET' && unchanged(heavy, req.headers['x-tico-catalog-tag'])) {
     res.setHeader('X-Tico-Full-ETag', etag);
     return sendJSON(res, 200, { ...light, catalogUnchanged: true });
+  }
+  if (patch) {
+    res.setHeader('X-Tico-Full-ETag', etag);
+    return sendJSON(res, 200, { ...patch, ...light });
   }
   return sendBigBuffer(req, res, heavy.buf, etag, tail);
 }

@@ -240,6 +240,7 @@ struct Api {
     enum LibraryUpdate {
         case full(LibraryResponse, Data, String?, String?)
         case light(LibraryLightStatus, String?, String)
+        case delta(CatalogDelta, String?, String)
     }
 
     func libraryUpdate(etag: String?, catalogTag: String?) async throws -> LibraryUpdate? {
@@ -247,6 +248,7 @@ struct Api {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        req.setValue("1", forHTTPHeaderField: "X-Tico-Catalog-Delta")
         if let catalogTag, !catalogTag.isEmpty { req.setValue(catalogTag, forHTTPHeaderField: "X-Tico-Catalog-Tag") }
         let data: Data, response: URLResponse
         do { (data, response) = try await URLSession.shared.data(for: req) }
@@ -260,6 +262,9 @@ struct Api {
             if let fullETag = http?.value(forHTTPHeaderField: "X-Tico-Full-ETag"),
                let tag, tag == catalogTag {
                 return .light(try JSONDecoder().decode(LibraryLightStatus.self, from: data), fullETag, tag)
+            }
+            if let fullETag = http?.value(forHTTPHeaderField: "X-Tico-Full-ETag"), let tag, tag != catalogTag {
+                return .delta(try JSONDecoder().decode(CatalogDelta.self, from: data), fullETag, tag)
             }
             return .full(try JSONDecoder().decode(LibraryResponse.self, from: data), data, http?.value(forHTTPHeaderField: "ETag"), tag)
         case 401: throw ApiError.unauthorized

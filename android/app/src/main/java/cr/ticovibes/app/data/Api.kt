@@ -374,6 +374,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
             conn.readTimeout = 60000
             authHeader?.let { conn.setRequestProperty("Authorization", it) }
             conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("X-Tico-Catalog-Delta", "1")
             had?.let {
                 conn.setRequestProperty("If-None-Match", it.etag)
                 it.catalogTag?.let { tag -> conn.setRequestProperty("X-Tico-Catalog-Tag", tag) }
@@ -395,6 +396,14 @@ class Api(serverUrl: String, private val password: String, private val token: St
                         val ffmpeg = body.optBoolean("ffmpeg")
                         if (had.library.ffmpeg == ffmpeg && had.library.meVideo?.toString() == video?.toString()) had.library
                         else had.library.copy(ffmpeg = ffmpeg, meVideo = video)
+                    } else if (body.has("catalogDelta")) {
+                        try {
+                            require(had != null && catalogTag != null && had.catalogTag != null)
+                            had.library.applyingDelta(body, had.catalogTag)
+                        } catch (err: Exception) {
+                            if (LibraryCache.last?.key == key) LibraryCache.last = null
+                            throw err
+                        }
                     } else {
                         require(body.optJSONArray("items") != null) { "Catálogo incompleto" }
                         Library.fromJson(body)

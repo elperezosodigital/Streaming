@@ -49,3 +49,18 @@ Se conserva el protocolo existente y se añade una respuesta ligera opcional de 
 169/169 pruebas locales seleccionadas aprobadas: 83 preexistentes y 86 nuevas (41 + 45). Esto reemplaza el resultado parcial de la primera fase; el fallo de vigilancia quedó corregido y su prueba volvió a pasar. La medición inicial de agrupación de catálogo (130.000 objetos) mostró 154,14× en frío; este resultado no representa la latencia global del producto ni garantiza ese factor en producción.
 
 El entorno local no permite abrir sockets de escucha (EPERM), por lo que la integración HTTP, las 36 pruebas de caos existentes y la carga concurrente deben verificarse en CI. Se verificó la sintaxis de Swift y JavaScript editados, no la compilación completa de los clientes nativos ni los dispositivos físicos. La aceleración por GPU, la sincronización incremental por ítem, la paginación completa de interfaces y una refactorización integral de los módulos quedan pendientes de validación o implementación adicional. No se recomienda fusionar antes de aprobar CI y comprobar reproducción en dispositivos de prueba.
+
+
+## Tercera fase — resultados reales de GitHub Actions y correcciones
+
+La primera ejecución del PR #177 (commit 3705f350) registró 465/466 pruebas Node aprobadas y 35/36 escenarios de caos aprobados, sin caídas del servidor. Se identificaron una carrera entre cancelar la descarga y el análisis previo con ffprobe, y una respuesta de video dañado que cerraba la conexión sin enviar un estado HTTP. Carga simulada: 10/50/100/500 clientes, 1.320 solicitudes en total, cero errores. Con 500 clientes se completaron 1.000 solicitudes en 374 ms, p95 244,77 ms; prueba de catálogo y rangos, no 500 transcodificaciones ni dispositivos físicos.
+
+Correcciones preparadas:
+- Descargas: reserva del turno antes del primer await, cancelación del análisis pendiente, protección contra escrituras de una conversión cancelada y liberación del turno en finally.
+- FFmpeg: respuesta HTTP 422 antes de emitir bytes cuando falla la conversión; intento por CPU antes de enviar datos si falla la ruta GPU. HLS usa una ruta verdaderamente de software y comparte argumentos de codificador con MP4.
+- Catálogo: negociación optativa de diferencias por id en web, Android e iOS; historial serializado por usuario, permisos y modo de conexión, acotado a 32 MiB, 12 instantáneas y dos minutos. Si la base expiró o la diferencia es grande, se devuelve el catálogo completo. Las páginas con snapshot obsoleto devuelven 409.
+- Interfaces: se limita la creación inicial de nodos en las listas grandes de web y TV compartida, con acceso a todos los resultados mediante Mostrar más; las búsquedas y colas mantienen el catálogo completo.
+- CI: se añade fuzz del servidor aislado en datos temporales, con informe de errores y fallos explícitos de la tarea.
+- Pruebas de regresión: cambios/altas/bajas/orden, separación de ámbitos, límites de historial, recuperación de una base incorrecta, paginación, cancelación durante análisis y respaldo de GPU.
+
+La conexión local dejó de estar disponible durante esta fase. Se comprobó la sintaxis JS con el intérprete y 100 reconstrucciones de diferencias; la compilación nativa y las pruebas de integración del nuevo commit deben confirmarse en GitHub. Los clientes antiguos siguen usando la representación completa; las interfaces nativas no incorporan paginación remota integral. No se certifica el hardware GPU en runners compartidos ni se ha desplegado o fusionado el PR.

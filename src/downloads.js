@@ -119,7 +119,7 @@ class Downloads {
     this.jobs.delete(key);
     if (this.current && this.current.key === key) {
       this.current.cancelled = true;
-      this.current.proc.kill('SIGKILL');
+      this.current.proc?.kill('SIGKILL');
     }
     this.jobs.saveNow();
     return { cancelled: true, status: 'none' };
@@ -148,46 +148,56 @@ class Downloads {
   }
 
   async run(key, item, quality) {
-    const info = (await probe(item.file)) || {};
+    // Reserva antes del primer await: cancelaciones y otras peticiones ya ven este trabajo.
+    const current = { key, proc: null, cancelled: false };
+    this.current = current;
+    this.jobs.set(key, { ...this.jobs.get(key), status: 'running', progress: 0, startedAt: Date.now() });
     const out = this.fileFor(key);
     const part = `${out}.part`;
-    const args = [...downloadArgs(item.file, info, quality), '-progress', 'pipe:1', '-nostats', '-y', part];
-    this.jobs.set(key, { ...this.jobs.get(key), status: 'running', progress: 0, startedAt: Date.now() });
-    const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    const current = { key, proc, cancelled: false };
-    this.current = current;
-    try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_LOW); } catch { /* sigue normal */ }
-    let errText = '';
-    proc.stderr.on('data', (d) => { errText = (errText + d).slice(-2000); });
-    proc.stdout.on('data', (d) => {
-      const m = /out_time_us=(\d+)/.exec(String(d));
-      const total = info.duration || item.duration;
-      if (m && total) {
-        const progress = Math.min(0.99, Number(m[1]) / 1e6 / total);
-        const cur = this.jobs.get(key);
-        if (cur && progress - (cur.progress || 0) >= 0.01) this.jobs.set(key, { ...cur, progress });
+    try {
+      const info = (await probe(item.file)) || {};
+      if (current.cancelled || !this.enabled || !this.jobs.get(key)) return;
+      const args = [...downloadArgs(item.file, info, quality), '-progress', 'pipe:1', '-nostats', '-y', part];
+      const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      current.proc = proc;
+      try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_LOW); } catch { /* sigue normal */ }
+      let errText = '';
+      proc.on('error', err => { errText = err.message; });
+      proc.stderr.on('data', (d) => { errText = (errText + d).slice(-2000); });
+      proc.stdout.on('data', (d) => {
+        const m = /out_time_us=(\d+)/.exec(String(d));
+        const total = info.duration || item.duration;
+        if (m && total) {
+          const progress = Math.min(0.99, Number(m[1]) / 1e6 / total);
+          const cur = this.jobs.get(key);
+          if (!current.cancelled && cur && progress - (cur.progress || 0) >= 0.01) this.jobs.set(key, { ...cur, progress });
+        }
+      });
+      const code = await new Promise((resolve) => proc.on('close', resolve));
+      if (current.cancelled) {
+        fs.rmSync(part, { force: true });
+        console.log(`[descarga] Cancelada: ${item.title} (${quality})`);
+      } else if (code === 0) {
+        fs.renameSync(part, out);
+        this.jobs.set(key, { ...this.jobs.get(key), status: 'done', progress: 1, size: fs.statSync(out).size, doneAt: Date.now(), lastUsed: Date.now() });
+        console.log(`[descarga] Lista: ${item.title} (${quality})`);
+      } else {
+        fs.rmSync(part, { force: true });
+        this.jobs.set(key, { ...this.jobs.get(key), status: 'error', error: errText.trim().split('\n').pop() || `ffmpeg terminó con código ${code}` });
+        console.warn(`[descarga] Falló ${item.title}: ${errText}`);
       }
-    });
-    const code = await new Promise((resolve) => proc.on('close', resolve));
-    this.current = null;
-    if (current.cancelled) {
-      fs.rmSync(part, { force: true });
-      console.log(`[descarga] Cancelada: ${item.title} (${quality})`);
-    } else if (code === 0) {
-      fs.renameSync(part, out);
-      this.jobs.set(key, { ...this.jobs.get(key), status: 'done', progress: 1, size: fs.statSync(out).size, doneAt: Date.now(), lastUsed: Date.now() });
-      console.log(`[descarga] Lista: ${item.title} (${quality})`);
-    } else {
-      fs.rmSync(part, { force: true });
-      this.jobs.set(key, { ...this.jobs.get(key), status: 'error', error: errText.trim().split('\n').pop() || `ffmpeg terminó con código ${code}` });
-      console.warn(`[descarga] Falló ${item.title}: ${errText}`);
+    } catch (err) {
+      if (!current.cancelled && this.jobs.get(key)) this.jobs.set(key, { ...this.jobs.get(key), status: 'error', error: err.message });
+    } finally {
+      try { fs.rmSync(part, { force: true }); } catch {}
+      if (this.current === current) this.current = null;
+      this.jobs.saveNow();
+      this.next();
+      if (!this.current && this.optimizer) this.optimizer.next();
     }
-    this.jobs.saveNow();
-    this.next();
-    if (!this.current && this.optimizer) this.optimizer.next();
   }
 
-  stop() { if (this.current) this.current.proc.kill('SIGKILL'); }
+  stop() { this.enabled = false; if (this.current) this.current.proc?.kill('SIGKILL'); }
 }
 
 module.exports = { Downloads, DOWNLOAD_QUALITIES, downloadArgs };

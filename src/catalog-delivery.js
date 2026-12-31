@@ -2,6 +2,44 @@
 'use strict';
 const crypto = require('node:crypto');
 const MAX_PAGE = 2000;
+const { diff } = require('../public/catalog-sync');
+// Guardamos solo instantáneas serializadas y autorizadas; nunca mezclamos perfiles o ámbitos.
+class CatalogHistory {
+  constructor({ maxBytes = 32 * 1024 * 1024, maxEntries = 12, ttl = 120000 } = {}) {
+    this.maxBytes = maxBytes; this.maxEntries = maxEntries; this.ttl = ttl;
+    this.entries = new Map(); this.bytes = 0;
+  }
+  key(scope, tag) { return JSON.stringify([scope, tag]); }
+  remove(k) { const e = this.entries.get(k); if (e) { this.bytes -= e.buf.length; this.entries.delete(k); } }
+  prune(now) { for (const [k, e] of this.entries) if (now - e.at >= this.ttl) this.remove(k); }
+  remember(scope, heavy, now = Date.now()) {
+    this.prune(now);
+    if (heavy.buf.length > this.maxBytes) return;
+    const key = this.key(scope, heavy.tag);
+    this.remove(key);
+    this.entries.set(key, { buf: heavy.buf, at: now });
+    this.bytes += heavy.buf.length;
+    while (this.bytes > this.maxBytes || this.entries.size > this.maxEntries) this.remove(this.entries.keys().next().value);
+  }
+  delta(scope, tag, heavy, now = Date.now()) {
+    this.prune(now);
+    if (typeof tag !== 'string' || tag === heavy.tag) return null;
+    const previous = this.entries.get(this.key(scope, tag));
+    if (!previous || heavy.buf.length > this.maxBytes) return null;
+    try {
+      const old = JSON.parse(previous.buf.toString() + '}');
+      const current = JSON.parse(heavy.buf.toString() + '}');
+      const { items, shows, ...meta } = current;
+      const patch = { ...meta, catalogDelta: { base: tag, ...diff(old, current) } };
+      // Si casi todo cambió, sale más barato devolver la representación completa.
+      return Buffer.byteLength(JSON.stringify(patch)) < heavy.buf.length * 0.7 ? patch : null;
+    } catch { return null; }
+  }
+}
+function pageMatches(url, tag) {
+  const expected = url.searchParams.get('snapshot');
+  return expected === null || expected === tag;
+}
 
 function heavyPart(obj) {
   const buf = Buffer.from(JSON.stringify(obj).slice(0, -1));
@@ -38,4 +76,4 @@ function pageOf(heavy, light, spec) {
 function unchanged(heavy, clientTag) {
   return typeof clientTag === 'string' && clientTag === heavy.tag;
 }
-module.exports = { heavyPart, pageSpec, pageOf, unchanged };
+module.exports = { heavyPart, pageSpec, pageOf, unchanged, CatalogHistory, pageMatches };

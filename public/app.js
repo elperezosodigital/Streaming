@@ -377,7 +377,8 @@ async function load() {
   if (reset) return showResetForm(reset[1]);
   const invite = /^#\/invitacion\/([a-f0-9]{48})$/.exec(location.hash);
   if (invite) return showInvitation(invite[1]);
-  const libRes = await fetch('/api/library');
+  const libRes = await fetch('/api/library', { headers: { 'X-Tico-Catalog-Delta': '1' }, cache: 'no-store' });
+  if (generation !== pollGeneration) return;
   if (libRes.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
   const [lib, progress] = await Promise.all([
     libRes.json(),
@@ -499,7 +500,7 @@ async function poll() {
   const generation = pollGeneration;
   let lib = null, sameCatalog = false, changedCatalog = false;
   try {
-    const headers = {};
+    const headers = { 'X-Tico-Catalog-Delta': '1' };
     if (pollEtag && pollLib) headers['If-None-Match'] = pollEtag;
     if (pollTag && pollLib) headers['X-Tico-Catalog-Tag'] = pollTag;
     const r = await fetch('/api/library', { headers, cache: 'no-store' });
@@ -520,6 +521,11 @@ async function poll() {
         const { catalogUnchanged, ...light } = incoming;
         lib = { ...pollLib, ...light };
         sameCatalog = true;
+      } else if (incoming.catalogDelta && pollLib && tag && tag !== pollTag) {
+        try {
+          lib = TicoCatalogSync.apply(pollLib, incoming, pollTag);
+          changedCatalog = true;
+        } catch { /* base incorrecta: la próxima consulta baja el catálogo completo */ }
       } else if (Array.isArray(incoming.items) && Array.isArray(incoming.shows)) {
         lib = incoming;
         changedCatalog = !!pollTag && tag !== pollTag;
@@ -829,6 +835,21 @@ async function renderChart(main, id) {
   main.append(table);
 }
 
+// Evita crear miles de nodos DOM al abrir una biblioteca. El filtro y la cola conservan todos los títulos.
+function appendPaged(container, values, appendRow, size = 120) {
+  let offset = 0;
+  const more = el('button', { class: 'secondary', style: 'grid-column:1/-1', onclick: () => add() });
+  function add() {
+    more.remove();
+    const end = Math.min(offset + size, values.length);
+    for (; offset < end; offset++) appendRow(values[offset], offset);
+    if (offset < values.length) {
+      more.textContent = `Mostrar más (${offset} de ${values.length})`;
+      container.append(more);
+    }
+  }
+  add();
+}
 function renderMovies(main, q) {
   const movies = state.items.filter((i) => i.category === 'movie' && matches(q, i.title, i.year, i.folder))
     .sort((a, b) => cmp(a.title, b.title));
@@ -850,14 +871,14 @@ function renderMovies(main, q) {
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Películas (${movies.length})` : 'Todas las películas'),
     identifyButton('pelicula', 'Pedir una película')));
   const grid = el('div', { class: 'grid' });
-  for (const it of movies) {
+  appendPaged(grid, movies, (it) => {
     const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : isReady(it) ? '⚡ 1080p' : resolutionLabel(it) === '4K' ? '4K' : null;
     grid.append(activate(el('div', { class: 'card', title: it.plot || it.title },
       thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge: badge === '4K' && (it.badges || []).includes('4K') ? null : badge, badges: it.badges }),
       el('div', { class: 'card-title' }, it.title),
       el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), ratingsText(it)].filter(Boolean).join(' · '))),
     () => openMovie(it)));
-  }
+  });
   main.append(grid);
   if (!movies.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay películas. Agrega una biblioteca de Películas en ⚙ Bibliotecas.';
   if (!movies.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('pelicula', q) }, `🔎 Pedir «${q}»`));
@@ -881,7 +902,7 @@ function renderShows(main, q) {
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Series (${shows.length})` : 'Todas las series'),
     identifyButton('serie', 'Pedir una serie')));
   const grid = el('div', { class: 'grid' });
-  for (const s of shows) {
+  appendPaged(grid, shows, (s) => {
     const eps = state.catalog.forShow(s.id);
     const seasons = new Set(eps.map((e) => e.season)).size;
     grid.append(activate(el('div', { class: 'card', title: s.plot || s.name },
@@ -889,7 +910,7 @@ function renderShows(main, q) {
       el('div', { class: 'card-title' }, s.name),
       el('div', { class: 'card-sub' }, [s.year, `${seasons} temp.`, `${eps.length} ep.`, ratingsText(s)].filter(Boolean).join(' · '))),
     () => { location.hash = `#/series/${s.id}`; }));
-  }
+  });
   main.append(grid);
   if (!shows.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay series. Agrega una biblioteca de Series en ⚙ Bibliotecas.';
   if (!shows.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('serie', q) }, `🔎 Pedir «${q}»`));
@@ -1078,7 +1099,7 @@ function renderMusic(main, q, sub, arg) {
   if (sub === 'genero') {
     body.append(el('h2', { class: 'music-h' }, arg));
     const grid = el('div', { class: 'grid square' });
-    all.filter((al) => al.songs.some((s) => (s.genres || []).includes(arg))).forEach((al) => grid.append(albumCard(al)));
+    appendPaged(grid, all.filter((al) => al.songs.some((s) => (s.genres || []).includes(arg))), (al) => grid.append(albumCard(al)));
     body.append(grid);
     return;
   }
@@ -1108,7 +1129,7 @@ function renderMusic(main, q, sub, arg) {
     const list = el('div', { class: 'artist-list' });
     const hits = [...byArtist].filter(([name]) => !q || matches(q, name)).sort((a, b) => cmp(a[0], b[0]));
     if (!hits.length) return noMatch();
-    for (const [name, als] of hits) list.append(artistRow(name, als));
+    appendPaged(list, hits, ([name, als]) => list.append(artistRow(name, als)));
     body.append(list);
     return;
   }
@@ -1127,7 +1148,7 @@ function renderMusic(main, q, sub, arg) {
     body.append(el('h2', { class: 'music-h' }, 'Dolby Atmos'),
       el('p', { class: 'card-sub' }, 'Música en audio espacial. Suena en espacial en el iPhone/iPad/Mac con AirPods o parlantes compatibles, y en la Fire TV con barra de sonido Atmos.'));
     const grid = el('div', { class: 'grid square' });
-    all.filter((a) => a.atmos).sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
+    appendPaged(grid, all.filter((a) => a.atmos).sort((a, b) => cmp(a.title, b.title)), (al) => grid.append(albumCard(al)));
     body.append(grid);
     return;
   }
@@ -1139,7 +1160,7 @@ function renderMusic(main, q, sub, arg) {
     const hits = src.filter((al) => !q || matches(q, al.title, al.artist));
     if (!hits.length) return noMatch();
     const grid = el('div', { class: 'grid square' });
-    hits.sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
+    appendPaged(grid, hits.sort((a, b) => cmp(a.title, b.title)), (al) => grid.append(albumCard(al)));
     body.append(grid);
     return;
   }
@@ -1849,7 +1870,7 @@ function renderArtist(body, name, albums) {
 
 function songTable(songs, { numbered = false, showAlbum = false, onRemove = null } = {}) {
   const table = el('div', { class: 'songs' + (showAlbum ? ' with-album' : '') });
-  songs.forEach((s, i) => {
+  appendPaged(table, songs, (s, i) => {
     table.append(activate(el('div', { class: 'song' + (state.current && state.current.id === s.id ? ' playing' : ''), 'data-id': s.id },
       numbered ? el('span', { class: 'n' }, s.track ?? i + 1)
         : el('img', { class: 'song-art', src: `/art/${s.id}`, alt: '', loading: 'lazy', onerror: (e) => { e.target.style.visibility = 'hidden'; } }),

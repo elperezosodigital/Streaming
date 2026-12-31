@@ -294,3 +294,11 @@ test('biblioteca paginada y huella ligera: compatibilidad y límites', async () 
   assert.ok(p.page.catalogTag);
   assert.strictEqual((await fetch(base+'/api/library?limit=2001')).status,400);
 });
+
+test('paginación rechaza una instantánea obsoleta y conserva los clientes antiguos', async () => {
+  const r = await fetch(base + '/api/library?limit=1&snapshot=obsoleto');
+  assert.strictEqual(r.status, 409);
+  const opt = await fetch(base + '/api/library', { headers: {'X-Tico-Catalog-Delta':'1','X-Tico-Catalog-Tag':'obsoleto'} });
+  assert.strictEqual(opt.status,200);
+  assert.ok(Array.isArray((await opt.json()).items));
+});
