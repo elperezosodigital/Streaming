@@ -3,13 +3,20 @@
 ' Dirección completa con el token en la URL: los Poster, el Video y el Audio de Roku no mandan cabeceras
 ' propias, y el servidor acepta ?token= en /art, /stream, /hls, /radio, etc.
 function tvUrl(base as String, path as String, token as String) as String
+    if token = "" then return tvUrlEncoded(base, path, "")
+    return tvUrlEncoded(base, path, tvEncode(token))
+end function
+
+function tvUrlEncoded(base as String, path as String, encodedToken as String) as String
     if path = "" then return ""
     url = path
+    if Left(path, 2) = "//" then return path
     if Left(LCase(path), 4) <> "http" then url = base + path
-    if token = "" then return url
+    if encodedToken = "" then return url
+    if url <> base and Left(url, Len(base) + 1) <> base + "/" then return url
     sep = "?"
     if Instr(1, url, "?") > 0 then sep = "&"
-    return url + sep + "token=" + tvEncode(token)
+    return url + sep + "token=" + encodedToken
 end function
 
 function tvEncode(s as String) as String

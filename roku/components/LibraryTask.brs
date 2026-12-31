@@ -8,6 +8,7 @@ end sub
 sub doWork()
     m.base = m.top.base
     m.token = m.top.token
+    m.encodedToken = tvEncode(m.token)
     lib = tvHttp({ url: m.base + "/api/library", token: m.token, timeout: 90000 })
     if lib.error <> invalid or lib.json = invalid
         err = lib.error
@@ -220,7 +221,7 @@ sub doWork()
     for each ar in tvSlice(artistList, 0, 30)
         n = CreateObject("roSGNode", "ContentNode")
         n.title = ar.name
-        n.HDPosterUrl = tvUrl(m.base, "/art/" + ar.cover, m.token)
+        n.HDPosterUrl = tvUrlEncoded(m.base, "/art/" + ar.cover, m.encodedToken)
         n.addFields({ kind: "artist", key: ar._t })
         arow.push(n)
     end for
@@ -237,7 +238,7 @@ sub doWork()
         for each c in tvr.json.channels
             n = CreateObject("roSGNode", "ContentNode")
             n.title = tvStr(c.name)
-            if c.logo <> invalid then n.HDPosterUrl = tvUrl(m.base, c.logo, m.token)
+            if c.logo <> invalid then n.HDPosterUrl = tvUrlEncoded(m.base, c.logo, m.encodedToken)
             n.addFields({ kind: "channel", itemId: c.id, info: "Canal en vivo" })
             ch.push(n)
         end for
@@ -249,13 +250,13 @@ sub doWork()
         for each s in rr.json.stations
             n = CreateObject("roSGNode", "ContentNode")
             n.title = tvStr(s.name)
-            if s.logo <> invalid then n.HDPosterUrl = tvUrl(m.base, s.logo, m.token)
+            if s.logo <> invalid then n.HDPosterUrl = tvUrlEncoded(m.base, s.logo, m.encodedToken)
             stream = "/radio/" + s.id
             if s.stream <> invalid then stream = s.stream
             fmt = "es.aac-adts"
             codec = LCase(tvStr(s.codec))
             if Instr(1, codec, "mp3") > 0 or Instr(1, codec, "mpeg") > 0 then fmt = "mp3"
-            n.addFields({ kind: "station", info: "Radio en vivo", itemId: s.id, streamUrl: tvUrl(m.base, stream, m.token), fmt: fmt })
+            n.addFields({ kind: "station", info: "Radio en vivo", itemId: s.id, streamUrl: tvUrlEncoded(m.base, stream, m.encodedToken), fmt: fmt })
             st.push(n)
         end for
     end if
@@ -393,9 +394,9 @@ function movieNode(it as Object) as Object
     n = CreateObject("roSGNode", "ContentNode")
     n.title = tvStr(it.title)
     n.description = tvStr(it.plot)
-    n.HDPosterUrl = tvUrl(m.base, "/art/" + it.id, m.token)
+    n.HDPosterUrl = tvUrlEncoded(m.base, "/art/" + it.id, m.encodedToken)
     back = ""
-    if it.backdrop <> invalid then back = tvUrl(m.base, it.backdrop, m.token)
+    if it.backdrop <> invalid then back = tvUrlEncoded(m.base, it.backdrop, m.encodedToken)
     pr = progressOf(it.id)
     extra = tvDuration(it.duration)
     if it.hdr = true then extra = extra + "  ·  HDR"
@@ -414,9 +415,9 @@ function showNode(s as Object) as Object
     n = CreateObject("roSGNode", "ContentNode")
     n.title = s.name
     n.description = tvStr(info.plot)
-    n.HDPosterUrl = tvUrl(m.base, "/art/" + info.id, m.token)
+    n.HDPosterUrl = tvUrlEncoded(m.base, "/art/" + info.id, m.encodedToken)
     back = ""
-    if info.backdrop <> invalid then back = tvUrl(m.base, info.backdrop, m.token)
+    if info.backdrop <> invalid then back = tvUrlEncoded(m.base, info.backdrop, m.encodedToken)
     seasons = {}
     for each e in s.eps
         seasons[tvStr(e.season)] = true
@@ -438,12 +439,12 @@ function episodeNode(e as Object, withShow as Boolean) as Object
     back = ""
     if withShow
         n.title = tvStr(e.showName) + " · " + label
-        n.HDPosterUrl = tvUrl(m.base, "/art/" + e.showId, m.token)
+        n.HDPosterUrl = tvUrlEncoded(m.base, "/art/" + e.showId, m.encodedToken)
         si = m.showsInfo[e.showId]
-        if si <> invalid and si.backdrop <> invalid then back = tvUrl(m.base, si.backdrop, m.token)
+        if si <> invalid and si.backdrop <> invalid then back = tvUrlEncoded(m.base, si.backdrop, m.encodedToken)
     else
         n.title = tvStr(e.episode) + ". " + title
-        n.HDPosterUrl = tvUrl(m.base, "/art/" + e.id, m.token)
+        n.HDPosterUrl = tvUrlEncoded(m.base, "/art/" + e.id, m.encodedToken)
     end if
     n.description = tvStr(e.plot)
     pr = progressOf(e.id)
@@ -483,7 +484,7 @@ function albumNode(a as Object) as Object
     n = CreateObject("roSGNode", "ContentNode")
     n.title = a.name
     n.description = a.artist
-    n.HDPosterUrl = tvUrl(m.base, "/art/" + a.tracks[0].id, m.token)
+    n.HDPosterUrl = tvUrlEncoded(m.base, "/art/" + a.tracks[0].id, m.encodedToken)
     n.addFields({ kind: "album", key: a.key, artist: a.artist, info: a.artist })
     return n
 end function
@@ -496,7 +497,7 @@ function albumTree(a as Object) as Object
     for each t in a.tracks
         n = CreateObject("roSGNode", "ContentNode")
         n.title = tvStr(t.title)
-        n.url = tvUrl(m.base, "/stream/" + t.id, m.token)
+        n.url = tvUrlEncoded(m.base, "/stream/" + t.id, m.encodedToken)
         n.streamFormat = audioFormat(LCase(tvStr(t.ext)))
         n.HDPosterUrl = root.HDPosterUrl
         n.description = tvStr(t.artist)

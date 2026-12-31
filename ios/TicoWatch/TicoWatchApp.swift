@@ -256,7 +256,8 @@ final class WatchDownloads {
     func file(_ id: String) -> URL? { files[id] }
 
     func download(_ songs: [WSong]) {
-        let todo = songs.filter { !has($0.id) && !busy.contains($0.id) }
+        var seen = Set<String>()
+        let todo = songs.filter { !has($0.id) && !busy.contains($0.id) && seen.insert($0.id).inserted }
         guard !todo.isEmpty else { return }
         busy.formUnion(todo.map(\.id))
         Task {
@@ -594,7 +595,7 @@ struct DownloadedView: View {
         }
         .navigationTitle("Descargado")
         // Se arma una vez al abrir (antes se recorrían todas las canciones y la carpeta en cada redibujo).
-        .task(id: dl.have.count) {
+        .task(id: dl.have) {
             let have = dl.have
             let all = catalog.lists + catalog.albums
             songs = await Task.detached(priority: .userInitiated) {

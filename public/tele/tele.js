@@ -57,6 +57,10 @@
   }
   function withToken(url) {
     if (!token) return url;
+    if (/^(?:https?:)?\/\//i.test(url)) {
+      try { if (new URL(url, location.href).origin !== location.origin) return url; }
+      catch (e) { return url; }
+    }
     return url + (url.indexOf('?') < 0 ? '?' : '&') + 'token=' + encodeURIComponent(token);
   }
   function bgUrl(url) { return url ? 'background-image:url("' + withToken(url) + '")' : ''; }
@@ -113,7 +117,7 @@
   window.addEventListener('resize', fit);
 
   // ---------- Estado ----------
-  var S = { me: null, items: [], byId: {}, shows: [], showById: {}, progress: {}, tv: [], radio: [], playlists: [] };
+  var S = { me: null, items: [], byId: {}, shows: [], showById: {}, episodes: Object.create(null), movies: [], songs: [], latest: Object.create(null), hasVideo: false, progress: {}, tv: [], radio: [], playlists: [] };
   var app = document.getElementById('app');
 
   function myList() {
@@ -369,7 +373,7 @@
     });
     app.appendChild(nav);
   }
-  function hasVideo() { return S.items.some(function (i) { return i.kind === 'video'; }); }
+  function hasVideo() { return S.hasVideo; }
 
   function go(name) {
     var f = SCREENS[name] || SCREENS.inicio;
@@ -400,17 +404,32 @@
   }
   function titleCard(x) { return x.kind === 'show' ? showCard(x.show) : movieCard(x.item); }
 
-  function movies() { return S.items.filter(function (i) { return i.kind === 'video' && i.category === 'movie'; }); }
-  function episodesOf(showId) {
-    return S.items.filter(function (i) { return i.showId === showId; }).sort(function (a, b) {
-      return (a.season || 0) - (b.season || 0) || (a.episode || 0) - (b.episode || 0);
-    });
-  }
+  function movies() { return S.movies.slice(); }
+  function episodesOf(showId) { return (S.episodes[showId] || []).slice(); }
   function newest(list) { return list.slice().sort(function (a, b) { return (b.addedAt || b.mtime || 0) - (a.addedAt || a.mtime || 0); }); }
   function showsNewest() {
-    var last = {};
-    S.items.forEach(function (i) { if (i.showId) last[i.showId] = Math.max(last[i.showId] || 0, i.addedAt || i.mtime || 0); });
+    var last = S.latest;
     return S.shows.filter(function (s) { return last[s.id]; }).sort(function (a, b) { return last[b.id] - last[a.id]; });
+  }
+  function indexCatalog(items) {
+    S.byId = Object.create(null);
+    S.episodes = Object.create(null);
+    S.latest = Object.create(null);
+    S.movies = []; S.songs = []; S.hasVideo = false;
+    items.forEach(function (i) {
+      S.byId[i.id] = i;
+      if (i.kind === 'video') {
+        S.hasVideo = true;
+        if (i.category === 'movie') S.movies.push(i);
+      } else if (i.kind === 'audio') S.songs.push(i);
+      if (i.showId) {
+        (S.episodes[i.showId] || (S.episodes[i.showId] = [])).push(i);
+        S.latest[i.showId] = Math.max(S.latest[i.showId] || 0, i.addedAt || i.mtime || 0);
+      }
+    });
+    Object.keys(S.episodes).forEach(function (id) {
+      S.episodes[id].sort(function (a, b) { return (a.season || 0) - (b.season || 0) || (a.episode || 0) - (b.episode || 0); });
+    });
   }
   // Continuar viendo: una tarjeta por película o por serie (el episodio más reciente).
   function continueList() {
@@ -958,8 +977,7 @@
   // ---------- Música ----------
   function albums() {
     var map = {};
-    S.items.forEach(function (i) {
-      if (i.kind !== 'audio') return;
+    S.songs.forEach(function (i) {
       var artist = i.albumArtist || i.artist || 'Desconocido';
       var key = artist + '|' + (i.album || i.folder);
       var a = map[key] || (map[key] = { key: key, artist: artist, name: i.album || i.folder || 'Sin álbum', year: i.year, tracks: [], added: 0, atmos: false });
@@ -981,7 +999,7 @@
     var all = albums();
     var kids = [el('h1', { class: 'big top-of-page', text: 'Música' })];
     if (!all.length) kids.push(el('p', { class: 'empty', text: 'Todavía no hay música en este server.' }));
-    var songs = S.items.filter(function (i) { return i.kind === 'audio'; });
+    var songs = S.songs.slice();
     if (songs.length) kids.push(el('div', { class: 'row-wrap' }, fbtn('btn primary', '⤮  Aleatorio con toda la música', function () { music.play(shuffle(songs).slice(0, 300), 0); })));
     kids.push(row('Agregados hace poco', all.slice().sort(function (a, b) { return b.added - a.added; }).slice(0, 30).map(albumCard), 'square'));
     kids.push(row('Tus playlists', S.playlists.map(function (pl) {
@@ -1124,7 +1142,7 @@
       var films = movies().filter(function (i) { return has(i.title); }).slice(0, 30);
       var shows = S.shows.filter(function (s) { return has(s.name) && episodesOf(s.id).length; }).slice(0, 30);
       var al = albums().filter(function (a) { return has(a.name) || has(a.artist); }).slice(0, 30);
-      var songs = S.items.filter(function (i) { return i.kind === 'audio' && has(i.title); }).slice(0, 30);
+      var songs = S.songs.filter(function (i) { return has(i.title); }).slice(0, 30);
       [row('Películas', films.map(movieCard)), row('Series', shows.map(showCard)), row('Álbumes y artistas', al.map(albumCard), 'square'),
         row('Canciones', songs.map(function (s) { return card({ shape: 'sq', img: '/art/' + s.id, cap: s.title + ' · ' + (s.artist || ''), onclick: function () { music.play([s], 0); } }); }), 'square')]
         .forEach(function (r) { if (r) results.appendChild(r); });
@@ -1188,7 +1206,7 @@
     ]).then(function (r) {
       var lib = r[0];
       S.me = lib.me; S.items = lib.items || []; S.shows = lib.shows || [];
-      S.byId = {}; S.items.forEach(function (i) { S.byId[i.id] = i; });
+      indexCatalog(S.items);
       S.showById = {}; S.shows.forEach(function (s) { S.showById[s.id] = s; });
       S.progress = r[1] || {};
       S.tv = r[2].channels || []; S.radio = r[3].stations || [];

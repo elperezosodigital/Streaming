@@ -7,28 +7,53 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { preferredEncoding } = require('./http-media');
 
 const TEXT = new Set(['.html', '.js', '.css', '.svg', '.json', '.txt', '.vtt']);
 const MAX_CACHED = 4 * 1024 * 1024; // archivos más grandes se mandan directo del disco
+const CACHE_BUDGET = 24 * 1024 * 1024; // límite de bytes originales (las variantes se calculan bajo demanda)
 
 function createStatic({ root, types }) {
-  const cache = new Map(); // archivo -> { size, mtimeMs, etag, type, raw, gz, br }
+  const cache = new Map();
+  let cachedBytes = 0;
+  function remove(file, entry) {
+    if (cache.get(file) !== entry) return;
+    cachedBytes -= entry.size;
+    cache.delete(file);
+  }
+  function remember(file, entry) {
+    cache.set(file, entry);
+    cachedBytes += entry.size;
+    while (cachedBytes > CACHE_BUDGET || cache.size > 256) {
+      const [key, oldest] = cache.entries().next().value;
+      remove(key, oldest);
+    }
+  }
 
   function load(file, st) {
     const ext = path.extname(file).toLowerCase();
     const entry = { size: st.size, mtimeMs: st.mtimeMs, etag: `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`,
-      type: types[ext] || 'application/octet-stream', text: TEXT.has(ext), raw: null, gz: null, br: null };
-    entry.ready = fs.promises.readFile(file).then((raw) => {
-      entry.raw = raw;
-      if (!entry.text || raw.length < 1024) return entry;
-      // Se comprime una sola vez, con la mejor compresión (no hay prisa: después sale de memoria).
-      return Promise.all([
-        new Promise((resolve) => zlib.gzip(raw, { level: 9 }, (err, out) => { if (!err) entry.gz = out; resolve(); })),
-        new Promise((resolve) => zlib.brotliCompress(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length } },
-          (err, out) => { if (!err) entry.br = out; resolve(); })),
-      ]).then(() => entry);
-    });
+      type: types[ext] || 'application/octet-stream', text: TEXT.has(ext), variants: new Map() };
+    entry.ready = fs.promises.readFile(file);
     return entry;
+  }
+
+  // No se bloquea una petición esperando por una variante que ese cliente ni siquiera usa.
+  function compressed(entry, encoding, raw) {
+    let pending = entry.variants.get(encoding);
+    if (!pending) {
+      pending = new Promise((resolve, reject) => {
+        const done = (err, out) => err ? reject(err) : resolve(out);
+        if (encoding === 'br') zlib.brotliCompress(raw, { params: {
+          [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
+          [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+        } }, done);
+        else zlib.gzip(raw, { level: 5 }, done);
+      });
+      entry.variants.set(encoding, pending);
+      pending.catch(() => { if (entry.variants.get(encoding) === pending) entry.variants.delete(encoding); });
+    }
+    return pending;
   }
 
   function serve(urlPath, req, res, fail) {
@@ -40,14 +65,21 @@ function createStatic({ root, types }) {
     const file = path.normalize(path.join(root, rel));
     if (!file.startsWith(root + path.sep)) return fail(404, 'No encontrado');
     fs.stat(file, (err, st) => {
+      if (res.destroyed) return;
       if (err || !st.isFile()) return fail(404, 'No encontrado');
       let entry = cache.get(file);
       if (!entry || entry.size !== st.size || entry.mtimeMs !== st.mtimeMs) {
+        if (entry) remove(file, entry);
         if (st.size > MAX_CACHED) return sendFromDisk(file, st, req, res);
         entry = load(file, st);
-        cache.set(file, entry);
+        remember(file, entry);
+      } else {
+        cache.delete(file); cache.set(file, entry);
       }
-      entry.ready.then(() => send(entry, req, res), () => { cache.delete(file); fail(404, 'No encontrado'); });
+      entry.ready.then((raw) => send(entry, raw, req, res), () => {
+        remove(file, entry);
+        if (!res.destroyed) fail(404, 'No encontrado');
+      }).catch(() => { if (!res.destroyed) res.destroy(); });
     });
   }
 
@@ -57,14 +89,21 @@ function createStatic({ root, types }) {
     return { 'Content-Type': entry.type, ETag: entry.etag, 'Cache-Control': entry.text ? 'no-cache' : 'public, max-age=3600' };
   }
 
-  function send(entry, req, res) {
+  async function send(entry, raw, req, res) {
+    if (res.destroyed) return;
     const headers = headersOf(entry);
-    if (entry.gz || entry.br) headers.Vary = 'Accept-Encoding';
+    if (entry.text) headers.Vary = 'Accept-Encoding';
     if (req.headers['if-none-match'] === entry.etag) { res.writeHead(304, headers); return res.end(); }
-    const accept = String(req.headers['accept-encoding'] || '');
-    let body = entry.raw;
-    if (entry.br && /\bbr\b/.test(accept)) { body = entry.br; headers['Content-Encoding'] = 'br'; }
-    else if (entry.gz && /\bgzip\b/.test(accept)) { body = entry.gz; headers['Content-Encoding'] = 'gzip'; }
+    const encoding = entry.text && raw.length >= 1024
+      ? preferredEncoding(req.headers['accept-encoding'], ['br', 'gzip']) : null;
+    let body = raw;
+    if (encoding) {
+      try {
+        body = await compressed(entry, encoding, raw);
+        headers['Content-Encoding'] = encoding;
+      } catch { /* si falla la compresión se envía el original */ }
+    }
+    if (res.destroyed) return;
     headers['Content-Length'] = body.length;
     res.writeHead(200, headers);
     res.end(req.method === 'HEAD' ? undefined : body);
@@ -78,6 +117,7 @@ function createStatic({ root, types }) {
     if (req.method === 'HEAD') return res.end();
     const stream = fs.createReadStream(file);
     stream.on('error', () => res.destroy());
+    res.once('close', () => stream.destroy());
     stream.pipe(res);
   }
 

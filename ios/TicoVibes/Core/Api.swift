@@ -237,6 +237,39 @@ struct Api {
         }
     }
 
+    enum LibraryUpdate {
+        case full(LibraryResponse, Data, String?, String?)
+        case light(LibraryLightStatus, String?, String)
+    }
+
+    func libraryUpdate(etag: String?, catalogTag: String?) async throws -> LibraryUpdate? {
+        var req = URLRequest(url: url("/api/library"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        if let catalogTag, !catalogTag.isEmpty { req.setValue(catalogTag, forHTTPHeaderField: "X-Tico-Catalog-Tag") }
+        let data: Data, response: URLResponse
+        do { (data, response) = try await URLSession.shared.data(for: req) }
+        catch { throw ApiError.offline(error.localizedDescription) }
+        let http = response as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        switch code {
+        case 304: return nil
+        case 200..<300:
+            let tag = http?.value(forHTTPHeaderField: "X-Tico-Catalog-Tag")
+            if let fullETag = http?.value(forHTTPHeaderField: "X-Tico-Full-ETag"),
+               let tag, tag == catalogTag {
+                return .light(try JSONDecoder().decode(LibraryLightStatus.self, from: data), fullETag, tag)
+            }
+            return .full(try JSONDecoder().decode(LibraryResponse.self, from: data), data, http?.value(forHTTPHeaderField: "ETag"), tag)
+        case 401: throw ApiError.unauthorized
+        case 404: throw ApiError.notFound
+        default:
+            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw ApiError.server(code, message)
+        }
+    }
+
     func progress() async throws -> [String: ServerProgress] { try await get("/api/progress") }
 
     /// Devuelve false si no se pudo (sin conexión): la app lo guarda y lo manda después.

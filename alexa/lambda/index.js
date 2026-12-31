@@ -8,6 +8,9 @@
 //
 // No necesita librerías: funciona con Node.js 16 (el de Alexa-hosted) o más nuevo.
 'use strict';
+const http = require('http');
+const https = require('https');
+const agents = { 'http:': new http.Agent({ keepAlive: true, maxSockets: 4 }), 'https:': new https.Agent({ keepAlive: true, maxSockets: 4 }) };
 
 // Datos en config.js (Alexa-hosted) o en variables de entorno (Lambda propia).
 // El servidor de TicoVibes también usa este archivo (POST /alexa) con createHandler(su config).
@@ -32,27 +35,39 @@ function createHandler(config) {
   // Alexa-hosted corre Node.js 16, que no trae fetch: usamos https/http de Node.
   function api(path, body) {
     const url = new URL(config.serverUrl.replace(/\/$/, '') + path);
-    const lib = url.protocol === 'http:' ? require('http') : require('https');
+    const lib = url.protocol === 'http:' ? http : https;
+    if (!agents[url.protocol]) return Promise.reject(new Error('Dirección del servidor inválida'));
     const payload = body ? JSON.stringify(body) : null;
     const headers = { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' };
     if (payload) headers['Content-Length'] = Buffer.byteLength(payload);
     return new Promise((resolve, reject) => {
+      let timer;
+      const finish = (err, data) => { clearTimeout(timer); if (err) reject(err); else resolve(data); };
       const req = lib.request(url, {
         method: body ? 'POST' : 'GET',
-        headers,
+        headers, agent: agents[url.protocol],
         timeout: 6500, // Alexa espera máximo ~8 s
       }, (res) => {
         let text = '';
         res.setEncoding('utf8');
-        res.on('data', (d) => { text += d; });
+        let bytes = 0;
+        res.on('data', (d) => {
+          bytes += Buffer.byteLength(d);
+          if (bytes > 2 * 1024 * 1024) { req.destroy(new Error('Respuesta demasiado grande')); return; }
+          text += d;
+        });
+        res.on('aborted', () => finish(new Error('Respuesta interrumpida')));
+        res.on('error', finish);
         res.on('end', () => {
           let data = {};
           try { data = JSON.parse(text); } catch (e) { /* respuesta sin JSON */ }
-          resolve({ status: res.statusCode, data });
+          finish(null, { status: res.statusCode, data });
         });
       });
-      req.on('timeout', () => { const e = new Error('Tiempo agotado'); e.name = 'AbortError'; req.destroy(e); });
-      req.on('error', reject);
+      const abort = () => { const e = new Error('Tiempo agotado'); e.name = 'AbortError'; req.destroy(e); };
+      timer = setTimeout(abort, 6500);
+      req.on('timeout', abort);
+      req.on('error', finish);
       if (payload) req.write(payload);
       req.end();
     });

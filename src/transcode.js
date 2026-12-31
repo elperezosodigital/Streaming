@@ -14,21 +14,14 @@ function hasFfmpeg() {
   });
 }
 
-// Limita cuántos ffmpeg/ffprobe corren a la vez, para no saturar la máquina.
-function limiter(max) {
-  let active = 0;
-  const queue = [];
-  const next = () => {
-    if (active >= max || !queue.length) return;
-    active++;
-    const { fn, resolve, reject } = queue.shift();
-    fn().then(resolve, reject).finally(() => { active--; next(); });
-  };
-  return (fn) => new Promise((resolve, reject) => { queue.push({ fn, resolve, reject }); next(); });
-}
-const limit = limiter(3);
-
+// Los ffprobe y las conversiones en vivo tienen límites independientes.
+const { limiter, gate, boundedNumber } = require('./work-limit');
+const limit = limiter(boundedNumber(process.env.TICOVIBES_PROBE_CONCURRENCY, 3));
+const live = gate(boundedNumber(process.env.TICOVIBES_MAX_LIVE_TRANSCODES, 4));
+const workStatus = () => ({ probes: limit.status(), live: live.status() });
 const probeCache = new Map();
+const pendingProbes = new Map();
+const MAX_PROBE_CACHE = 4096;
 
 function firstNumber(v) {
   const n = parseInt(String(v || ''), 10); // "3/12" -> 3
@@ -73,9 +66,23 @@ function chaptersOf(data) {
   return named.length >= 2 ? list.filter((c) => c.title).map((c) => ({ start: Math.round(c.start * 10) / 10, title: c.title })) : [];
 }
 
-function probe(file) {
-  if (probeCache.has(file)) return Promise.resolve(probeCache.get(file));
-  return limit(() => probeRun(file, probeFullOk ? PROBE_FULL : PROBE_BASIC));
+async function probe(file) {
+  let st;
+  try { st = await fs.promises.stat(file); } catch { return null; }
+  const key = JSON.stringify([file, st.size, st.mtimeMs, st.ctimeMs]);
+  const cached = probeCache.get(key);
+  if (cached) { probeCache.delete(key); probeCache.set(key, cached); return cached; }
+  if (pendingProbes.has(key)) return pendingProbes.get(key);
+  const job = limit(() => probeRun(file, probeFullOk ? PROBE_FULL : PROBE_BASIC))
+    .then(info => {
+      if (info) {
+        probeCache.set(key, info);
+        while (probeCache.size > MAX_PROBE_CACHE) probeCache.delete(probeCache.keys().next().value);
+      }
+      return info;
+    }).finally(() => pendingProbes.delete(key));
+  pendingProbes.set(key, job);
+  return job;
 }
 
 function probeRun(file, entries) {
@@ -84,7 +91,7 @@ function probeRun(file, entries) {
       '-v', 'error',
       '-show_entries', entries,
       '-of', 'json', file,
-    ], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    ], { maxBuffer: 4 * 1024 * 1024, timeout: 45000 }, (err, stdout, stderr) => {
       if (err && entries === PROBE_FULL && /show_entries|section|No match|Invalid/i.test(String(stderr || ''))) {
         probeFullOk = false;
         return resolve(probeRun(file, PROBE_BASIC));
@@ -134,7 +141,6 @@ function probeRun(file, entries) {
             genre: tags.genre || null,
           },
         };
-        probeCache.set(file, info);
         resolve(info);
       } catch {
         resolve(null);
@@ -358,16 +364,40 @@ function audioIndex(info, n) {
   return info && Array.isArray(info.audioTracks) && i > 0 && i < info.audioTracks.length ? i : 0;
 }
 
+function busyResponse(res) {
+  if (res.destroyed) return;
+  res.writeHead(503, { 'Retry-After': '2', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'El servidor está convirtiendo otros archivos; intenta de nuevo en unos segundos.' }));
+}
+function pipeConversion(ff, res, release) {
+  const stop = () => { try { ff.kill('SIGKILL'); } catch {} };
+  res.once('close', stop);
+  ff.on('error', () => { release(); if (!res.destroyed) res.destroy(); });
+  ff.on('close', (code) => {
+    release();
+    res.removeListener('close', stop);
+    if (res.destroyed) return;
+    if (code !== 0) res.destroy();
+    else res.end();
+  });
+  ff.stdout.pipe(res, { end: false });
+}
 async function streamTranscoded(item, startSeconds, req, res, quality = 'original', audioTrack = 0, voz = false) {
-  const info = (await probe(item.file)) || {};
-  const args = buildArgs(item.file, info, startSeconds, quality, audioTrack, voz);
-  const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
-  ff.stdout.pipe(res);
-  ff.stderr.on('data', (d) => console.warn(`[ffmpeg] ${String(d).trim()}`));
-  const stop = () => ff.kill('SIGKILL');
-  req.on('close', stop);
-  ff.on('close', () => res.end());
+  if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' }); return res.end(); }
+  const release = live.enter();
+  if (!release) return busyResponse(res);
+  try {
+    const info = (await probe(item.file)) || {};
+    if (res.destroyed) { release(); return; }
+    const args = buildArgs(item.file, info, startSeconds, quality, audioTrack, voz);
+    const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
+    ff.stderr.on('data', (d) => console.warn(`[ffmpeg] ${String(d).trim()}`));
+    pipeConversion(ff, res, release);
+  } catch (err) {
+    release();
+    throw err;
+  }
 }
 
 // Copia en estéreo (AAC) de una canción en Dolby Atmos / E-AC-3 / TrueHD, para navegadores que no
@@ -384,7 +414,10 @@ function makeStereo(file, out) {
     ff.stderr.on('data', (d) => { err += d; });
     ff.on('error', reject);
     ff.on('close', (code) => {
-      if (code === 0) { fs.renameSync(tmp, out); resolve(out); } else { fs.rmSync(tmp, { force: true }); reject(new Error(err.trim() || `ffmpeg ${code}`)); }
+      try {
+        if (code === 0) { fs.renameSync(tmp, out); resolve(out); }
+        else { fs.rmSync(tmp, { force: true }); reject(new Error(err.trim() || `ffmpeg ${code}`)); }
+      } catch (e) { reject(e); }
     });
   }).finally(() => stereoJobs.delete(out));
   stereoJobs.set(out, job);
@@ -394,14 +427,15 @@ function makeStereo(file, out) {
 // MP3 en vivo para Alexa: empieza a sonar enseguida mientras la copia AAC se hace aparte.
 // (Alexa espera pocos segundos; convertir la canción entera antes de mandar nada no le da tiempo.)
 function streamLiveMp3(file, req, res, startSeconds = 0) {
-  res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
-  if (req.method === 'HEAD') return res.end();
-  const ff = spawn(FFMPEG, ['-v', 'error', ...(startSeconds > 0 ? ['-ss', String(startSeconds)] : []), '-i', file, '-map', '0:a:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '256k', '-ac', '2',
-    '-ar', '44100', '-f', 'mp3', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
-  ff.stdout.pipe(res);
-  ff.on('error', () => res.end());
-  ff.on('close', () => res.end());
-  req.on('close', () => { try { ff.kill('SIGKILL'); } catch {} });
+  if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' }); return res.end(); }
+  const release = live.enter();
+  if (!release) return busyResponse(res);
+  try {
+    const ff = spawn(FFMPEG, ['-v', 'error', ...(startSeconds > 0 ? ['-ss', String(startSeconds)] : []), '-i', file, '-map', '0:a:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '256k', '-ac', '2',
+      '-ar', '44100', '-f', 'mp3', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
+    pipeConversion(ff, res, release);
+  } catch (err) { release(); throw err; }
 }
 
-module.exports = { audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };
+module.exports = { workStatus, audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };

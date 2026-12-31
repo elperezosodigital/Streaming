@@ -265,3 +265,32 @@ test('/tv lleva a la app de Android más nueva publicada en GitHub', async () =>
   assert.match(r.headers.get('location'), /^https:\/\/github\.com\/elperezosodigital\/Streaming\/releases\/latest\/download\/TicoVibes\.apk$/);
   assert.strictEqual(r.headers.get('cache-control'), 'no-store');
 });
+
+test('biblioteca paginada y huella ligera: compatibilidad y límites', async () => {
+  const full = await fetch(base + '/api/library');
+  assert.strictEqual(full.status, 200);
+  const catalog = await full.json();
+  assert.ok(catalog.items.length > 0);
+  const tag = full.headers.get('X-Tico-Catalog-Tag');
+  assert.ok(tag);
+  // Cliente nuevo: no manda ETag completo para comprobar expresamente el camino ligero.
+  // Si el escáner cambió en ese instante, el servidor debe responder con un catálogo completo.
+  let current = tag;
+  let light;
+  for (let i = 0; i < 5; i++) {
+    const r = await fetch(base + '/api/library', { headers: {'X-Tico-Catalog-Tag': current} });
+    assert.strictEqual(r.status,200);
+    light = await r.json();
+    if (light.catalogUnchanged) { assert.ok(r.headers.get('X-Tico-Full-ETag')); break; }
+    assert.ok(Array.isArray(light.items));current = r.headers.get('X-Tico-Catalog-Tag');
+  }
+  assert.strictEqual(light.catalogUnchanged,true);
+  assert.strictEqual(light.items,undefined);
+  const stale = await (await fetch(base + '/api/library', {headers:{'X-Tico-Catalog-Tag':'obsoleto'}})).json();
+  assert.ok(Array.isArray(stale.items));
+  const p = await (await fetch(base+'/api/library?limit=1&offset=0&showOffset=0')).json();
+  assert.strictEqual(p.items.length,1);
+  assert.ok(p.page.totalItems>=catalog.items.length);
+  assert.ok(p.page.catalogTag);
+  assert.strictEqual((await fetch(base+'/api/library?limit=2001')).status,400);
+});

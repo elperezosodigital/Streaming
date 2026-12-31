@@ -36,9 +36,14 @@ final class AppModel {
     var liveEnabled: Bool { radioEnabled || tvEnabled }
     private(set) var user: UserProfile?
     var palette: TicoPalette = Themes.volcan
-    var library: Library = .empty { didSet { myLibrary = library.filtered { mySongs.contains($0.id) } } }
+    var library: Library = .empty {
+        didSet {
+            if oldValue.catalogIdentity == library.catalogIdentity { myLibrary = myLibrary.applying(library.lightStatus) }
+            else { myLibrary = library.filtered { mySongs.contains($0.id) } }
+        }
+    }
     /// Canciones de "Mi biblioteca" (cada usuario agrega los álbumes que quiere).
-    var mySongs: Set<String> = [] { didSet { myLibrary = library.filtered { mySongs.contains($0.id) } } }
+    var mySongs: Set<String> = [] { didSet { if oldValue != mySongs { myLibrary = library.filtered { mySongs.contains($0.id) } } } }
     /// La biblioteca de música de este usuario: Artistas, Álbumes y Canciones muestran solo esto.
     private(set) var myLibrary: Library = .empty
     /// Playlists de este usuario (la que se tocó de último va primero).
@@ -212,11 +217,12 @@ final class AppModel {
         }
         loadPersistedProgress()
         if let data = ud.data(forKey: "videoPrefs"), let p = try? JSONDecoder().decode(VideoPrefs.self, from: data) { videoPrefs = p }
-        if let data = try? Data(contentsOf: Self.libraryCache),
+        if !token.isEmpty, user != nil, let data = try? Data(contentsOf: Self.libraryCache),
            let r = try? JSONDecoder().decode(LibraryResponse.self, from: data) {
             library = Library(response: r)
             // La huella de esa copia: si el servidor tiene la misma, al abrir no se baja otra vez.
             libraryEtag = ud.string(forKey: Self.libraryEtagKey)
+            libraryTag = ud.string(forKey: Self.libraryTagKey)
         }
         SharedState.defaults?.set(palette.id, forKey: "theme")
     }
@@ -272,6 +278,10 @@ final class AppModel {
         token = ""
         user = nil
         libraryEtag = nil
+        libraryTag = nil
+        ud.removeObject(forKey: Self.libraryTagKey)
+        library = .empty
+        try? FileManager.default.removeItem(at: Self.libraryCache)
         ud.removeObject(forKey: Self.libraryEtagKey)
         progress = [:]
         mySongs = []
@@ -286,6 +296,8 @@ final class AppModel {
     /// Huella (ETag) de la biblioteca que la app tiene cargada; nil = hay que bajarla entera.
     @ObservationIgnored private var libraryEtag: String?
     private static let libraryEtagKey = "libraryEtag"
+    @ObservationIgnored private var libraryTag: String?
+    private static let libraryTagKey = "libraryCatalogTag"
 
     /// Al volver a la app: solo si pasó un rato. Antes se recargaba todo (pruebas de red, biblioteca,
     /// progreso) cada vez que se entraba, y esa ráfaga de datos le quitaba red a la canción que sonaba.
@@ -295,6 +307,7 @@ final class AppModel {
     }
 
     func refresh() async {
+        guard !loading else { return }
         lastRefresh = Date()
         guard !token.isEmpty else { return }
         loading = true
@@ -305,15 +318,23 @@ final class AppModel {
             // pantalla no se redibuja: antes, cada vuelta a la app la bajaba y la ordenaba completa.
             var fresh: Data?
             var freshEtag: String?
-            if let (resp, data, etag) = try await api.library(ifChangedFrom: libraryEtag) {
-                library = Library(response: resp)
-                libraryEtag = nil // la del disco ya no corresponde hasta guardar la nueva
-                fresh = data
-                freshEtag = etag
-                // Quien entró antes de que se pidiera el correo también ve la ventana.
-                if let me = resp.me, me.needsEmail == true || me.needsPin == true { needsCompletion = true }
-                maxQuality = resp.me?.calidadMaxima.flatMap { VideoQuality(rawValue: $0) }
-                if let p = resp.me?.video, p != videoPrefs {
+            var freshTag: String?
+            if let update = try await api.libraryUpdate(etag: libraryEtag, catalogTag: libraryTag) {
+                let me: MeInfo?
+                switch update {
+                case let .full(resp, data, etag, tag):
+                    library = Library(response: resp)
+                    fresh = data; freshEtag = etag; freshTag = tag
+                    libraryEtag = nil; libraryTag = nil
+                    me = resp.me
+                case let .light(status, etag, tag):
+                    library = library.applying(status)
+                    libraryEtag = etag; libraryTag = tag
+                    me = status.me
+                }
+                if let me, me.needsEmail == true || me.needsPin == true { needsCompletion = true }
+                maxQuality = me?.calidadMaxima.flatMap { VideoQuality(rawValue: $0) }
+                if let p = me?.video, p != videoPrefs {
                     videoPrefs = p
                     ud.set(try? JSONEncoder().encode(p), forKey: "videoPrefs")
                 }
@@ -332,8 +353,10 @@ final class AppModel {
                 if !away { // afuera solo llega la música: la copia del disco sigue siendo la de casa
                     try? fresh.write(to: Self.libraryCache, options: .atomic)
                     ud.set(freshEtag, forKey: Self.libraryEtagKey)
+                    ud.set(freshTag, forKey: Self.libraryTagKey)
                 }
                 libraryEtag = freshEtag
+                libraryTag = freshTag
             }
             TicoShortcuts.updateAppShortcutParameters()
             await flushPendingProgress()

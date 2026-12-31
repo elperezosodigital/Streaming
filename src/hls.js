@@ -22,7 +22,8 @@ const AHEAD = 5; // si el trozo pedido está a menos de esto de lo que ffmpeg ha
 const IDLE_MS = 90 * 1000; // sin pedidos en este tiempo, se apaga y se borra
 const LANES = 2; // ffmpeg por video y calidad, para dos personas en partes distintas
 const LANE_IDLE_MS = 20 * 1000; // un carril que nadie usa mientras el otro sí se apaga antes (la PC es débil)
-const MAX_JOBS = 3;
+const { boundedNumber } = require('./work-limit');
+const MAX_JOBS = boundedNumber(process.env.TICOVIBES_MAX_HLS_JOBS, 3);
 
 function encoderArgs(kbps) {
   const rate = ['-b:v', `${kbps}k`, '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
@@ -152,8 +153,9 @@ class Hls {
 
   // Último trozo que ffmpeg ya terminó en este trabajo.
   produced(job) {
-    let n = job.start - 1;
+    let n = job.producedThrough ?? job.start - 1;
     while (fs.existsSync(path.join(job.dir, `seg-${n + 1}.ts`))) n++;
+    job.producedThrough = n;
     return n;
   }
 

@@ -65,6 +65,7 @@ export const App = () => {
   const ocultarSplash = useHideSplashScreenCallback();
   const splashFuera = useRef(false);
   const web = useRef<any>(null);
+  const intento = useRef(0);
   const [pantalla, setPantalla] = useState<Pantalla>({
     tipo: 'local',
     modo: 'cargando',
@@ -78,10 +79,14 @@ export const App = () => {
   }, [ocultarSplash]);
 
   const conectar = useCallback(async (escrito: string) => {
+    const id = ++intento.current;
     setPantalla({tipo: 'local', modo: 'cargando', servidor: escrito});
-    const url = await buscarServidor(escrito);
+    let url;
+    try { url = await buscarServidor(escrito); } catch { url = undefined; }
+    if (id !== intento.current) return;
     if (url) {
-      await guardarServidor(url);
+      try { await guardarServidor(url); } catch { /* puede entrar aunque falle el almacenamiento */ }
+      if (id !== intento.current) return;
       setPantalla({tipo: 'tele', servidor: url, vez: Date.now()});
     } else {
       setPantalla({tipo: 'local', modo: 'error', servidor: escrito});
@@ -118,6 +123,7 @@ export const App = () => {
           conectar(String(m.servidor || ''));
           break;
         case 'inicio': // Atrás en la pantalla principal de la tele
+          intento.current++;
           setPantalla({tipo: 'local', modo: 'menu', servidor});
           break;
         case 'volver':

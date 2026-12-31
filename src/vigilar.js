@@ -38,6 +38,7 @@ const relevantEvent = (name) => {
 // Firma de una carpeta: todo lo relevante con su tamaño y fecha. null si la carpeta no está.
 async function signature(dir) {
   const lines = [];
+  let incomplete = false;
   try {
     const st = await fsp.stat(dir);
     if (!st.isDirectory()) return null;
@@ -46,7 +47,7 @@ async function signature(dir) {
   }
   const walk = async (d, rel) => {
     let entries;
-    try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
+    try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch { incomplete = true; return; }
     for (const e of entries) {
       if (e.name.startsWith('.')) continue;
       const full = path.join(d, e.name);
@@ -57,11 +58,12 @@ async function signature(dir) {
         try {
           const st = await fsp.stat(full);
           lines.push(`${r}|${st.size}|${Math.floor(st.mtimeMs)}`);
-        } catch { /* se borró mientras se revisaba */ }
+        } catch (err) { if (err.code !== 'ENOENT') incomplete = true; }
       }
     }
   };
   await walk(dir, '');
+  if (incomplete) return null;
   lines.sort();
   return crypto.createHash('sha1').update(lines.join('\n')).digest('hex');
 }
@@ -153,10 +155,11 @@ class Vigilante {
           if (relevantEvent(name)) this.soon(id);
         });
         // Si el disco se desconecta, el vigilante se cae: se vuelve a crear en la próxima revisión.
-        w.on('error', () => { try { w.close(); } catch { /* */ } this.watchers.delete(key); });
+        w.on('error', () => { try { w.close(); } catch { /* */ } this.watchers.delete(key); this.soon(id); });
         this.watchers.set(key, w);
       } catch {
-        // Carpeta que no está o disco que no avisa: queda la revisión cada pocos minutos.
+        // Carpeta que no está o disco que no avisa: revisar por firma sin esperar todo el intervalo.
+        this.soon(id);
       }
     }
   }
@@ -203,7 +206,7 @@ class Vigilante {
   }
 
   publicStatus() {
-    return { active: this.running, everyMinutes: Math.round(this.everyMs / 60000), quietMinutes: Math.round(this.quietMs / 60000), lastAuto: this.lastAuto };
+    return { active: this.running, everyMinutes: Math.round(this.everyMs / 60000), quietMinutes: Math.round(this.quietMs / 60000), lastAuto: this.lastAuto, watchers: this.watchers.size };
   }
 }
 

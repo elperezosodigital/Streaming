@@ -291,8 +291,12 @@ data class Library(
     /** Id de cualquier versión (4K, doblada…) -> el título principal. */
     private val versionMain: Map<String, MediaItem> by lazy { items.flatMap { m -> m.versions.map { it.id to m } }.toMap() }
 
+    private val itemIndex: Map<String, MediaItem> by lazy {
+        buildMap { for (item in items) if (!containsKey(item.id)) put(item.id, item) }
+    }
+
     /** Busca por id; el id de otra versión del título lleva al título principal. */
-    fun byId(id: String) = items.firstOrNull { it.id == id } ?: versionMain[id]
+    fun byId(id: String) = itemIndex[id] ?: versionMain[id]
 
     /** Ids de todas las versiones de un título (comparten un solo progreso). */
     fun versionIds(id: String): List<String> = byId(id)?.versions?.map { it.id }?.ifEmpty { null } ?: listOf(id)
