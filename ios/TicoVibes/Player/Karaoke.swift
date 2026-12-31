@@ -15,7 +15,15 @@ final class KaraokeStore {
 
     /// Pregunta cómo está (sin pedir nada). Se llama al abrir la letra.
     func check(_ id: String) async {
-        guard let s = try? await AppModel.shared.api.karaokeStatus(id) else { return }
+        var answer: Api.KaraokeStatus?
+        // Si el servidor no contesta (cambio de red, por ejemplo), se insiste un par de veces.
+        for wait in [0, 3, 10] {
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            if Task.isCancelled { return }
+            answer = try? await AppModel.shared.api.karaokeStatus(id)
+            if answer != nil { break }
+        }
+        guard let s = answer else { return }
         status[id] = s
         available = s.available
         if s.state == "queued" || s.state == "working" { follow(id) }
@@ -67,7 +75,9 @@ struct KaraokeBar: View {
         let player = AudioPlayer.shared
         let pal = AppModel.shared.palette
         let on = player.karaokeOn
-        Group {
+        // ZStack y no Group: un Group vacío no existe en pantalla y su .task nunca corre, así que nunca se
+        // preguntaba si hay karaoke y el micrófono no salía.
+        ZStack {
             if store.available == true {
                 HStack(spacing: 14) {
                     Button { player.setKaraoke(!on) } label: {

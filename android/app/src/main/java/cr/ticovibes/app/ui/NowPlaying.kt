@@ -187,8 +187,8 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
                     }
                     NowPlayingLibraryButtons(id, title, api)
                 }
-                // Traducir la letra o ver cómo se pronuncia (japonés y coreano).
-                LyricsExtrasBar(api, id)
+                // Aviso de la traducción o la pronunciación; se prenden en el menú de los tres puntitos.
+                LyricsExtrasNote(api, id)
                 PhoneLyrics(player, api, id, Modifier.weight(1f).fillMaxWidth())
                 // Micrófono: bajar la voz para cantar encima (si el servidor tiene el karaoke instalado).
                 PhoneKaraokeBar(api, id)
@@ -207,7 +207,7 @@ fun NowPlaying(player: Player, api: Api, onClose: () -> Unit) {
         Row(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             SleepTimerButton(radio)
             // Calificar, posponer o excluir la canción; en libros y podcasts, un marcador con nota.
-            if (!radio) NowPlayingMore(player, api, id, listen)
+            if (!radio) NowPlayingMore(player, api, id, listen, lyricsMode)
             if (!radio && !listen) JamButton()
             if (!radio && !listen) AparatosButton()
             if (!radio && !listen && !Device.isTv) CastButton()

@@ -470,6 +470,7 @@ struct NowPlayingView: View {
             LinearGradient(colors: [color(for: player.current?.albumName ?? "", pal).opacity(0.85), pal.bg],
                            startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 22) {
+                let lyricsMode = showLyrics && !showQueue && !player.isRadio && !player.isListen && player.current != nil
                 // Arriba: temporizador para dormir (luna) y Sonido (crossfade, autoplay y ecualizador).
                 ZStack {
                     Capsule().fill(pal.fg.opacity(0.35)).frame(width: 40, height: 5)
@@ -479,7 +480,7 @@ struct NowPlayingView: View {
                         if !player.isRadio && !player.isListen { AparatosButton() }
                         Spacer()
                         // Calificar, posponer o excluir la canción; en libros y podcasts, un marcador con nota.
-                        if !player.isRadio { NowPlayingMoreMenu() }
+                        if !player.isRadio { NowPlayingMoreMenu(lyrics: lyricsMode) }
                         if !player.isRadio && !player.isListen {
                             Button { showSound = true } label: {
                                 Image(systemName: "slider.vertical.3").font(.title3).foregroundStyle(pal.fg.opacity(0.7))
@@ -490,7 +491,6 @@ struct NowPlayingView: View {
                     }
                 }
                 .padding(.top, 2)
-                let lyricsMode = showLyrics && !showQueue && !player.isRadio && !player.isListen && player.current != nil
                 if lyricsMode, let song = player.current {
                     // Arriba la carátula chiquita con el nombre; la letra ocupa el resto de la pantalla.
                     HStack(spacing: 12) {
@@ -508,7 +508,7 @@ struct NowPlayingView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         NowPlayingLibraryButtons(song: song)
                     }
-                    LyricsExtrasBar(songId: song.id)
+                    LyricsExtrasNote(songId: song.id)
                     LyricsView(songId: song.id)
                         .frame(maxHeight: .infinity)
                         .transition(.opacity)

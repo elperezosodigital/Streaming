@@ -319,7 +319,8 @@ struct SagaSection: View {
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        Group {
+        // ZStack y no Group: con el Group vacío, .task no corre y la colección nunca aparece.
+        ZStack(alignment: .topLeading) {
             if let sg = saga {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("\(sg.name) · tienes \(sg.items.count) de \(sg.total)").font(.headline).foregroundStyle(pal.fg)

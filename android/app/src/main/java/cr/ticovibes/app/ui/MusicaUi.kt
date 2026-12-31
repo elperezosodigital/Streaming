@@ -207,7 +207,10 @@ private fun QueueRow(c: CloudQueueState, i: Int?, api: Api, onClick: () -> Unit)
 // ---------- «⋯» en Reproduciendo: calificar, posponer, excluir; marcador en libros y podcasts ----------
 
 @Composable
-fun NowPlayingMore(player: Player, api: Api, songId: String?, listen: Boolean) {
+fun NowPlayingMore(player: Player, api: Api, songId: String?, listen: Boolean, lyrics: Boolean = false) {
+    // Con la letra abierta, el menú trae también Traducir y Pronunciación (pedido de Hernan, 2026-12-31).
+    var canTranslate by remember { mutableStateOf(true) }
+    LaunchedEffect(songId, lyrics) { if (lyrics && songId != null) canTranslate = api.canTranslate(songId) }
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -220,6 +223,15 @@ fun NowPlayingMore(player: Player, api: Api, songId: String?, listen: Boolean) {
             Icon(if (listen) Icons.Filled.BookmarkAdd else Icons.Filled.MoreHoriz, if (listen) "Marcador con nota" else "Más", Modifier.size(26.dp), tint = CR.Texto2)
         }
         if (!listen && songId != null) DropdownMenu(open, { open = false }) {
+            if (lyrics) {
+                @Composable fun toggle(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, mode: String) =
+                    DropdownMenuItem({ Text(label) }, { open = false; scope.launch { LyricsExtras.toggle(api, mode, songId) } },
+                        leadingIcon = { Icon(icon, null) }, enabled = !LyricsExtras.busy,
+                        trailingIcon = if (LyricsExtras.mode == mode) ({ Icon(Icons.Filled.Check, "Prendido") }) else null)
+                if (canTranslate) toggle("Traducir", Icons.Filled.Translate, "traduccion")
+                toggle("Pronunciación", Icons.Filled.RecordVoiceOver, "pronunciacion")
+                HorizontalDivider()
+            }
             DropdownMenuItem({ Text("Me encanta") }, { act { api.rate(songId, 2); "Guardado: me encanta." } }, leadingIcon = { Icon(Icons.Filled.Favorite, null) })
             DropdownMenuItem({ Text("Me gusta") }, { act { api.rate(songId, 1); "Guardado: me gusta." } }, leadingIcon = { Icon(Icons.Filled.ThumbUp, null) })
             DropdownMenuItem({ Text("No me gusta") }, { act { api.rate(songId, -1); "Guardado: no me gusta." } }, leadingIcon = { Icon(Icons.Filled.ThumbDown, null) })
@@ -974,25 +986,16 @@ fun FiestaScreen(library: Library, api: Api) {
 
 // ---------- Letra traducida y pronunciación ----------
 
+/** Aviso chiquito sobre la letra («Traducida al español.»). Los botones están en el menú de los tres puntitos. */
 @Composable
-fun LyricsExtrasBar(api: Api, songId: String) {
-    val scope = rememberCoroutineScope()
-    var canTranslate by remember { mutableStateOf(true) }
+fun LyricsExtrasNote(api: Api, songId: String) {
     LaunchedEffect(songId) {
-        canTranslate = api.canTranslate(songId)
         // Cambió la canción con la traducción o la pronunciación prendida: se pide la de esta.
         LyricsExtras.mode?.let { m -> LyricsExtras.mode = null; LyricsExtras.toggle(api, m, songId) }
     }
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (canTranslate) TvButton("Traducir", Icons.Filled.Translate, primary = LyricsExtras.mode == "traduccion") {
-                if (!LyricsExtras.busy) scope.launch { LyricsExtras.toggle(api, "traduccion", songId) }
-            }
-            TvButton("Pronunciación", Icons.Filled.RecordVoiceOver, primary = LyricsExtras.mode == "pronunciacion") {
-                if (!LyricsExtras.busy) scope.launch { LyricsExtras.toggle(api, "pronunciacion", songId) }
-            }
-        }
-        LyricsExtras.note?.let { Text(it, fontSize = 12.sp, color = CR.Blanco.copy(alpha = 0.6f), modifier = Modifier.padding(top = 4.dp)) }
+        if (LyricsExtras.busy) CircularProgressIndicator(Modifier.size(18.dp), color = CR.Blanco, strokeWidth = 2.dp)
+        else LyricsExtras.note?.let { Text(it, fontSize = 12.sp, color = CR.Blanco.copy(alpha = 0.6f), modifier = Modifier.padding(top = 4.dp)) }
     }
 }
 
