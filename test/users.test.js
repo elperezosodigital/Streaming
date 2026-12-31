@@ -154,3 +154,26 @@ test('foto de perfil: subir, verla con sesión, cambiarla y quitarla', async () 
   assert.strictEqual(del.data.avatar, null);
   assert.strictEqual((await fetch(base + byAdmin.avatar, { headers: { Authorization: `Bearer ${adminToken}` } })).status, 404);
 });
+
+test('consultas de catálogo aíslan usuarios, respetan revocación de biblioteca y de token', async () => {
+  const created = await call('POST', '/api/admin/users', { token: adminToken, body: { name: 'Consulta', pin: '7284' } });
+  assert.strictEqual(created.status, 201);
+  const id = created.data.id;
+  const login = await call('POST', '/api/login', { body: { userId: id, pin: '7284' } });
+  const token = login.data.token;
+  const path = '/api/library?view=movies&limit=1';
+  const adminPage = (await call('GET', path, { token: adminToken })).data;
+  const childPage = (await call('GET', path, { token })).data;
+  assert.strictEqual(childPage.rows.length, 1);
+  assert.notStrictEqual(adminPage.page.snapshot, childPage.page.snapshot);
+  assert.strictEqual((await call('GET', path + '&snapshot=' + adminPage.page.snapshot, { token })).status, 409);
+  const movieId = childPage.rows[0].id;
+  assert.strictEqual((await call('PUT', '/api/admin/permisos/' + id, { token: adminToken, body: { libs: [] } })).status, 200);
+  assert.strictEqual((await call('GET', path + '&snapshot=' + childPage.page.snapshot, { token })).status, 409);
+  const empty = await call('GET', path, { token });
+  assert.strictEqual(empty.status, 200);
+  assert.deepStrictEqual(empty.data.rows, []);
+  assert.strictEqual((await call('GET', '/api/library?view=detail&id=' + movieId, { token })).status, 404);
+  await call('POST', '/api/logout', { token });
+  assert.strictEqual((await call('GET', path, { token })).status, 401);
+});

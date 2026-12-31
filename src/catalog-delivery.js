@@ -2,6 +2,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const MAX_PAGE = 2000;
+const { parseQuery, createCatalogQuery } = require('./catalog-query');
 const { diff } = require('../public/catalog-sync');
 // Guardamos solo instantáneas serializadas y autorizadas; nunca mezclamos perfiles o ámbitos.
 class CatalogHistory {
@@ -79,9 +80,15 @@ function unchanged(heavy, clientTag) {
   return typeof clientTag === 'string' && clientTag === heavy.tag;
 }
 // Separación del protocolo HTTP del gran router, con dependencias explícitas para pruebas.
-function createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf, history = new CatalogHistory() }) {
+function createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf, history = new CatalogHistory(), queries = createCatalogQuery() }) {
   return function sendLibrary(req, res, heavy, light, scope) {
     const url = new URL(req.url, 'http://localhost');
+    const query = parseQuery(url);
+    if (query === false) return sendJSON(res, 400, { error: 'Consulta de catálogo inválida' });
+    if (query) {
+      const result = queries.query(heavy, scope, query);
+      return result.status === 200 ? sendBigJSON(req, res, result.body) : sendJSON(res, result.status, result.body);
+    }
     const page = pageSpec(url);
     res.setHeader('X-Tico-Catalog-Tag', heavy.tag);
     if (page === false) return sendJSON(res, 400, { error: 'Paginación inválida (limit: 1–2000, offset: entero positivo o cero)' });

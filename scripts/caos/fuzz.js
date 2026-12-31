@@ -82,6 +82,13 @@ async function main() {
     for (const q of QUERIES) await one('GET', r + q);
     for (const m of ['POST', 'PUT', 'DELETE', 'PATCH']) for (const b of BODIES) await one(m, r, b);
   }
+  // El contrato optativo usa parámetros distintos del catálogo legado.
+  for (const q of ['view=movies&limit=0', 'view=movies&limit=99999', 'view=movies&offset=1',
+    'view=items&offset=-1', 'view=items&snapshot=%00', 'view=items&view=music',
+    'view=detail&id=../../etc/passwd', 'view=episodes&id=%ff', 'view=music&q=' + 'x'.repeat(3000),
+    'view=shows&sort=__proto__', 'view=movies&limit=1&snapshot=' + 'x'.repeat(43)]) {
+    await one('GET', '/api/library?' + q);
+  }
   const sueltos = (log.match(/\[error\] (?:sin atrapar|promesa sin atrapar)[^\n]*\n[^\n]*/g) || []);
   stats.erroresSueltos = [...new Set(sueltos.map((x) => x.split('\n')[1].trim()))];
   console.log(`${stats.rutas} rutas, ${stats.pedidos} pedidos.`);

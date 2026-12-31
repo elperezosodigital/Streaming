@@ -364,7 +364,10 @@ async function logout() {
   resetPoll();
   await fetch('/api/logout', { method: 'POST' });
   closePlayer();
+  cancelCatalogView();
   state.me = null;
+  installCatalog({ items: [], shows: [] });
+  $('#view').replaceChildren();
   showUserChip();
   showLogin();
 }
@@ -496,7 +499,10 @@ let pollEtag = null;
 let pollTag = null;
 let pollLib = null;
 let pollGeneration = 0;
+let catalogView = null;
+function cancelCatalogView() { if (catalogView) catalogView.cancel(); catalogView = null; }
 function resetPoll() {
+  cancelCatalogView();
   clearTimeout(pollTimer);
   pollTimer = null;
   pollEtag = null;
@@ -613,6 +619,7 @@ function route() {
 }
 
 function render() {
+  cancelCatalogView();
   const { view, arg, sub } = route();
   if (state.publicMode && !PUBLIC_VIEWS.includes(view)) { location.hash = '#/explorar'; return; }
   if (view === 'tv') { location.hash = '#/radio'; return; } // la TV vive ahora dentro de «En vivo»
@@ -860,9 +867,60 @@ function appendPaged(container, values, appendRow, size = 120) {
   }
   add();
 }
+// Paginación de la cuadrícula: solo se dibuja y se conserva la página visible.
+// Las filas destacadas y las colas aún usan el catálogo completo (compatibilidad).
+function renderCatalogGrid(main, heading, grid, view, q, fallback, appendRow, empty) {
+  const generation = pollGeneration;
+  const connected = () => generation === pollGeneration && document.contains(grid);
+  const nav = el('div', { class: 'row-head' });
+  const prev = el('button', { class: 'secondary', disabled: true }, '← Anterior');
+  const next = el('button', { class: 'secondary', disabled: true }, 'Siguiente →');
+  const label = el('span', { class: 'card-sub', role: 'status' });
+  nav.append(prev, label, next);
+  main.append(grid, nav);
+  if (!TicoCatalogPages.querySession) { nav.remove(); fallback(); return; }
+  const session = TicoCatalogPages.querySession(async (url, signal) => {
+    const r = await fetch(url, { cache: 'no-store', ...(signal ? { signal } : {}) });
+    if (!r.ok) { const error = new Error('Catálogo HTTP ' + r.status); error.status = r.status; throw error; }
+    return r.json();
+  }, { view, q, limit: 60 });
+  catalogView = session;
+  let current = null;
+  async function show(offset) {
+    prev.disabled = next.disabled = true;
+    label.textContent = 'Cargando…';
+    try {
+      const result = await session.go(offset);
+      if (!connected() || catalogView !== session) return;
+      current = result.page;
+      grid.replaceChildren();
+      result.rows.forEach(appendRow);
+      if (q) heading.textContent = (view === 'movies' ? 'Películas' : 'Series') + ' (' + current.total + ')';
+      prev.disabled = current.offset === 0;
+      next.disabled = current.nextOffset === null;
+      label.textContent = current.total ? (current.offset + 1) + '–' + (current.offset + result.rows.length) + ' de ' + current.total : '';
+      if (!current.total) empty();
+    } catch (err) {
+      if (!connected() || catalogView !== session || err.cancelled || err.name === 'AbortError') return;
+      if (err.legacy) { nav.remove(); grid.replaceChildren(); fallback(); return; }
+      if (err.status === 401) { resetPoll(); state.me = null; showUserChip(); showLogin(); grid.replaceChildren(); nav.remove(); return; }
+      grid.replaceChildren();
+      label.textContent = 'No se pudo cargar el catálogo.';
+      next.disabled = false;
+      next.textContent = 'Reintentar';
+      next.onclick = () => { next.textContent = 'Siguiente →'; next.onclick = advance; show(offset); };
+    }
+  }
+  const advance = () => { if (current && current.nextOffset !== null) show(current.nextOffset); };
+  prev.onclick = () => { if (current) show(Math.max(0, current.offset - current.limit)); };
+  next.onclick = advance;
+  show(0);
+}
+
 function renderMovies(main, q) {
-  const movies = state.items.filter((i) => i.category === 'movie' && matches(q, i.title, i.year, i.folder))
+  const localMovies = () => state.items.filter((i) => i.category === 'movie' && matches(q, i.title, i.year, i.folder))
     .sort((a, b) => cmp(a.title, b.title));
+  const movies = q ? [] : localMovies();
   if (!q && movies.length) {
     renderFeatured(main, movies, (it) => playItem(it, movies));
     const fixedRows = (box) => {
@@ -878,26 +936,34 @@ function renderMovies(main, q) {
     const rows = el('div'); main.append(rows);
     if (typeof renderHomeRows === 'function') renderHomeRows(rows, movies, fixedRows); else fixedRows(rows);
   }
-  main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Películas (${movies.length})` : 'Todas las películas'),
-    identifyButton('pelicula', 'Pedir una película')));
+  const heading = el('h2', { class: 'row-title' }, q ? 'Películas' : 'Todas las películas');
+  main.append(el('div', { class: 'row-head' }, heading, identifyButton('pelicula', 'Pedir una película')));
   const grid = el('div', { class: 'grid' });
-  appendPaged(grid, movies, (it) => {
+  const appendRow = (it) => {
     const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : isReady(it) ? '⚡ 1080p' : resolutionLabel(it) === '4K' ? '4K' : null;
     grid.append(activate(el('div', { class: 'card', title: it.plot || it.title },
       thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge: badge === '4K' && (it.badges || []).includes('4K') ? null : badge, badges: it.badges }),
       el('div', { class: 'card-title' }, it.title),
       el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), ratingsText(it)].filter(Boolean).join(' · '))),
-    () => openMovie(it)));
-  });
-  main.append(grid);
-  if (!movies.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay películas. Agrega una biblioteca de Películas en ⚙ Bibliotecas.';
-  if (!movies.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('pelicula', q) }, `🔎 Pedir «${q}»`));
+    () => { openMovie(it); if (!state.byId.has(it.id)) load(); }));
+  };
+  const empty = () => {
+    $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay películas. Agrega una biblioteca de Películas en ⚙ Bibliotecas.';
+    if (q) grid.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('pelicula', q) }, `🔎 Pedir «${q}»`));
+  };
+  renderCatalogGrid(main, heading, grid, 'movies', q, () => {
+    const rows = q ? localMovies() : movies;
+    if (q) heading.textContent = `Películas (${rows.length})`;
+    appendPaged(grid, rows, appendRow);
+    if (!rows.length) empty();
+  }, appendRow, empty);
   if (q) iaSearch(main, q, 'movie'); // por lo que trata y por frases de diálogo (ia.js)
 }
 
 function renderShows(main, q) {
-  const shows = state.shows.filter((s) => matches(q, s.name, s.year) ||
+  const localShows = () => state.shows.filter((s) => matches(q, s.name, s.year) ||
     (q && state.catalog.forShow(s.id).some((i) => matches(q, i.title))));
+  const shows = q ? [] : localShows();
   if (!q && shows.length) {
     renderFeatured(main, shows.map((s) => ({ ...s, title: s.name })), (s) => { location.hash = `#/series/${s.id}`; });
     renderContinue(main, (i) => i.category === 'show');
@@ -909,21 +975,29 @@ function renderShows(main, q) {
     renderRecent(main, leavingSoon('show').map(({ x, hasta }) => ({ id: x.id, title: x.name, sub: `Se va el ${fmtLeaving(hasta)}`,
       open: () => { location.hash = `#/series/${x.id}`; } })), 'Se va pronto');
   }
-  main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Series (${shows.length})` : 'Todas las series'),
-    identifyButton('serie', 'Pedir una serie')));
+  const heading = el('h2', { class: 'row-title' }, q ? 'Series' : 'Todas las series');
+  main.append(el('div', { class: 'row-head' }, heading, identifyButton('serie', 'Pedir una serie')));
   const grid = el('div', { class: 'grid' });
-  appendPaged(grid, shows, (s) => {
+  const appendRow = (s) => {
     const eps = state.catalog.forShow(s.id);
-    const seasons = new Set(eps.map((e) => e.season)).size;
+    const seasons = s.seasonCount ?? new Set(eps.map((e) => e.season)).size;
+    const episodes = s.episodeCount ?? eps.length;
     grid.append(activate(el('div', { class: 'card', title: s.plot || s.name },
       thumb(`/art/${s.id}`, s.name, { badges: s.badges }),
       el('div', { class: 'card-title' }, s.name),
-      el('div', { class: 'card-sub' }, [s.year, `${seasons} temp.`, `${eps.length} ep.`, ratingsText(s)].filter(Boolean).join(' · '))),
-    () => { location.hash = `#/series/${s.id}`; }));
-  });
-  main.append(grid);
-  if (!shows.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay series. Agrega una biblioteca de Series en ⚙ Bibliotecas.';
-  if (!shows.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('serie', q) }, `🔎 Pedir «${q}»`));
+      el('div', { class: 'card-sub' }, [s.year, `${seasons} temp.`, `${episodes} ep.`, ratingsText(s)].filter(Boolean).join(' · '))),
+    () => { location.hash = `#/series/${s.id}`; if (!state.showById.has(s.id) || eps.length !== episodes) load(); }));
+  };
+  const empty = () => {
+    $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay series. Agrega una biblioteca de Series en ⚙ Bibliotecas.';
+    if (q) grid.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('serie', q) }, `🔎 Pedir «${q}»`));
+  };
+  renderCatalogGrid(main, heading, grid, 'shows', q, () => {
+    const rows = q ? localShows() : shows;
+    if (q) heading.textContent = `Series (${rows.length})`;
+    appendPaged(grid, rows, appendRow);
+    if (!rows.length) empty();
+  }, appendRow, empty);
   if (q) iaSearch(main, q, 'show'); // por lo que trata y por frases de diálogo (ia.js)
 }
 

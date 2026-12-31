@@ -321,3 +321,18 @@ test('primera página expone la huella completa para sincronización incremental
     assert.equal(page.showOffset,showOffset);
   }
 });
+
+test('consulta de pantalla real: búsqueda, detalle y cursor inválido', async () => {
+  const page = await fetch(base + '/api/library?view=movies&q=matrix&limit=1');
+  assert.strictEqual(page.status, 200);
+  const data = await page.json();
+  assert.strictEqual(data.page.total, 1);
+  assert.strictEqual(data.rows[0].title, 'The Matrix');
+  assert.strictEqual(data.items, undefined);
+  const detail = await fetch(base + '/api/library?view=detail&id=' + data.rows[0].id);
+  assert.strictEqual(detail.status, 200);
+  assert.strictEqual((await detail.json()).row.id, data.rows[0].id);
+  assert.strictEqual((await fetch(base + '/api/library?view=detail&id=missing')).status, 404);
+  assert.strictEqual((await fetch(base + '/api/library?view=music&snapshot=' + data.page.snapshot)).status, 409);
+  assert.strictEqual((await fetch(base + '/api/library?view=movies&offset=1')).status, 400);
+});

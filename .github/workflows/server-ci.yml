@@ -29,7 +29,9 @@ jobs:
         run: npm test
       - name: Benchmark de catálogo
         if: always()
-        run: node scripts/perf/catalog.js
+        run: |
+          node scripts/perf/catalog.js
+          node scripts/perf/catalog-query.js
       - name: Caos en un servidor de prueba
         if: always()
         timeout-minutes: 10

@@ -351,6 +351,16 @@ async function main() {
     const okN = rs.filter((r) => r.status === 200).length;
     return { ok: okN === 300 && worst < 1500, detalle: `${okN} de 300 contestados en ${Date.now() - t} ms; mientras tanto un pedido sencillo tardó hasta ${worst} ms` };
   });
+  await prueba('Consultas de catálogo concurrentes y cursores incompatibles', 'páginas acotadas; cambios de filtro no reutilizan cursor', async () => {
+    const first = await f('/api/library?view=movies&limit=1', { headers: H() });
+    if (first.status !== 200 || !first.json?.page || first.json.rows.length !== 1) return {ok:false, detalle:'primera página inválida'};
+    const snapshot = encodeURIComponent(first.json.page.snapshot);
+    const invalid = await f('/api/library?view=music&limit=1&snapshot=' + snapshot, { headers: H() });
+    const requests = await Promise.all(Array.from({length: 60}, (_, i) =>
+      f('/api/library?view=music&limit=2&q=' + (i % 2 ? 'cancion' : ''), { headers: H() })));
+    const valid = requests.filter(x => x.status === 200 && x.json?.rows?.length <= 2 && x.json?.page).length;
+    return { ok: invalid.status === 409 && valid === requests.length, detalle: `${valid}/${requests.length} páginas válidas; cursor incompatible HTTP ${invalid.status}` };
+  });
   await prueba('200 personas que cortan la conexión a media respuesta', 'no quedan archivos ni conexiones abiertas de más', async () => {
     const before = fds();
     await Promise.all(Array.from({ length: 200 }, (_, i) => new Promise((resolve) => {

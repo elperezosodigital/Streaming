@@ -62,5 +62,59 @@
       });
     });
   }
-  return {load:load, validate:validate};
+  // Una consulta conserva solo una página. Cada cambio de pantalla/filtro invalida
+  // la solicitud anterior, incluso si el transporte no admite AbortController.
+  function querySession(request, params) {
+    var page = null, sequence = 0, controller = null;
+    function cancel() {
+      sequence++;
+      if (controller) controller.abort();
+      controller = null;
+    }
+    function check(body, offset, previous) {
+      if (body && !body.page && Array.isArray(body.items) && Array.isArray(body.shows)) {
+        var legacy = new Error('Servidor anterior'); legacy.legacy = true; throw legacy;
+      }
+      var p = body && body.page;
+      if (!p || !Array.isArray(body.rows) || typeof p.snapshot !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(p.snapshot) ||
+          p.limit !== params.limit || p.offset !== offset || !integer(p.total) || p.total > 2000000 ||
+          offset > p.total || body.rows.length !== Math.min(p.limit, p.total - offset) ||
+          p.nextOffset !== (offset + body.rows.length < p.total ? offset + body.rows.length : null) ||
+          (previous && (previous.snapshot !== p.snapshot || previous.total !== p.total))) fail('Consulta de pantalla inválida');
+      var ids = new Set();
+      body.rows.forEach(function(row) {
+        if (!row || typeof row.id !== 'string' || !row.id || ids.has(row.id)) fail('Fila inválida');
+        ids.add(row.id);
+      });
+      return p;
+    }
+    function go(offset) {
+      cancel();
+      var seq = sequence;
+      controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var signal = controller && controller.signal;
+      function active() {
+        if (seq !== sequence) { var err = new Error('Consulta cancelada'); err.cancelled = true; throw err; }
+      }
+      function fetchPage(start, previous) {
+        active();
+        var url = '/api/library?view=' + encodeURIComponent(params.view) + '&limit=' + params.limit + '&offset=' + start;
+        ['q','library','id','sort'].forEach(function(k) { if (params[k]) url += '&' + k + '=' + encodeURIComponent(params[k]); });
+        if (previous) url += '&snapshot=' + encodeURIComponent(previous.snapshot);
+        return Promise.resolve().then(function() { active(); return request(url, signal); }).then(function(body) {
+          active();
+          page = check(body, start, previous);
+          return body;
+        });
+      }
+      return fetchPage(offset, offset === 0 ? null : page).catch(function(err) {
+        active();
+        // Nunca mezclar viejas y nuevas páginas: si pierde el cursor, vuelve al inicio una sola vez.
+        if (err && err.status === 409 && offset > 0) { page = null; return fetchPage(0, null); }
+        throw err;
+      });
+    }
+    return { go:go, cancel:cancel };
+  }
+  return {load:load, validate:validate, querySession:querySession};
 });
