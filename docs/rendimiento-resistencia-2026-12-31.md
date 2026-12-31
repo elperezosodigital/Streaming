@@ -64,3 +64,6 @@ Correcciones preparadas:
 - Pruebas de regresión: cambios/altas/bajas/orden, separación de ámbitos, límites de historial, recuperación de una base incorrecta, paginación, cancelación durante análisis y respaldo de GPU.
 
 La conexión local dejó de estar disponible durante esta fase. Se comprobó la sintaxis JS con el intérprete y 100 reconstrucciones de diferencias; la compilación nativa y las pruebas de integración del nuevo commit deben confirmarse en GitHub. Los clientes antiguos siguen usando la representación completa; las interfaces nativas no incorporan paginación remota integral. No se certifica el hardware GPU en runners compartidos ni se ha desplegado o fusionado el PR.
+
+### Segunda ejecución de GitHub (8b2192ac)
+476/477 pruebas de Node, 36/36 caos, cero caídas, y cero errores de carga. Fuzz: 275 rutas, 12.100 solicitudes, cero errores 500, cero solicitudes sin respuesta y cero caídas. La única regresión fue una expectativa del camino parcial de Quick Sync; se conserva la opción anterior y se introduce un modo CPU explícito para la recuperación, sin debilitar la prueba existente. Reejecución pendiente de este último ajuste.

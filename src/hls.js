@@ -32,14 +32,14 @@ function useQsv(item, info, soft) {
   return canQsv(info);
 }
 
-function buildHlsArgs(item, info, quality, start, dir, soft = false, audioTrack = 0, voz = false) {
+function buildHlsArgs(item, info, quality, start, dir, soft = false, audioTrack = 0, voz = false, cpuOnly = false) {
   const audioOnly = item.kind === 'audio';
-  const encoder = soft ? 'libx264' : caps.encoder;
+  const encoder = cpuOnly ? 'libx264' : caps.encoder;
   const am = `0:a:${audioIndex(info, audioTrack)}?`; // pista de audio elegida (idioma)
-  const qsv = useQsv(item, info, soft);
+  const qsv = useQsv(item, info, soft || cpuOnly);
   const args = ['-hide_banner', '-loglevel', 'error'];
   if (qsv) args.push(...qsvInputArgs());
-  else if (!soft && !audioOnly && caps.decoder) args.push('-hwaccel', caps.decoder);
+  else if (!cpuOnly && !audioOnly && caps.decoder) args.push('-hwaccel', caps.decoder);
   if (start > 0) args.push('-ss', String(start * SEG));
   args.push('-i', item.file);
   if (qsv) {
@@ -172,7 +172,7 @@ class Hls {
   launch(job, item, info, quality, soft, audioTrack = 0, voz = false) {
     let proc;
     try {
-      proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, job.start, job.dir, soft, audioTrack, voz), { stdio: ['ignore', 'ignore', 'pipe'] });
+      proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, job.start, job.dir, soft, audioTrack, voz, soft), { stdio: ['ignore', 'ignore', 'pipe'] });
     } catch { job.alive = false; return; }
     job.proc = proc;
     job.alive = true;
