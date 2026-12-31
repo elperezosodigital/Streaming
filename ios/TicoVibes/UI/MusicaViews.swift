@@ -298,7 +298,21 @@ struct BookmarkRows: View {
     var body: some View {
         let pal = AppModel.shared.palette
         Group {
-            if loaded && list.isEmpty { Text("Todavía no hay marcadores.").font(.footnote).foregroundStyle(pal.muted) }
+            // Esta fila siempre está: de ella cuelgan la carga y la ventana de la nota (en un Group vacío .task no corre).
+            Text(!loaded ? "Cargando marcadores…" : list.isEmpty ? "Todavía no hay marcadores."
+                 : "Deslice un marcador para borrarlo o ponerle una nota.")
+                .font(.footnote).foregroundStyle(pal.muted)
+                .task { await load() }
+                .alert("Nota del marcador", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
+                    TextField("Nota", text: $noteText)
+                    Button("Cancelar", role: .cancel) {}
+                    Button("Guardar") {
+                        guard let bm = editing else { return }
+                        Task {
+                            if let out = try? await AppModel.shared.api.editBookmark(bm.id, note: noteText), let i = list.firstIndex(where: { $0.id == bm.id }) { list[i] = out }
+                        }
+                    }
+                }
             ForEach(list) { bm in
                 Button { play(bm) } label: {
                     VStack(alignment: .leading, spacing: 2) {
@@ -309,17 +323,6 @@ struct BookmarkRows: View {
                 .swipeActions {
                     Button(role: .destructive) { Task { try? await AppModel.shared.api.deleteBookmark(bm.id); list.removeAll { $0.id == bm.id } } } label: { Label("Borrar", systemImage: "trash") }
                     Button { noteText = bm.note ?? ""; editing = bm } label: { Label("Nota", systemImage: "pencil") }
-                }
-            }
-        }
-        .task { await load() }
-        .alert("Nota del marcador", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-            TextField("Nota", text: $noteText)
-            Button("Cancelar", role: .cancel) {}
-            Button("Guardar") {
-                guard let bm = editing else { return }
-                Task {
-                    if let out = try? await AppModel.shared.api.editBookmark(bm.id, note: noteText), let i = list.firstIndex(where: { $0.id == bm.id }) { list[i] = out }
                 }
             }
         }

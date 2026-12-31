@@ -37,7 +37,8 @@ struct MixesRow: View {
 
     var body: some View {
         let pal = AppModel.shared.palette
-        Group {
+        // ZStack y no Group: con el Group vacío, .task no corre y la fila nunca aparece.
+        ZStack(alignment: .topLeading) {
             if !mixes.isEmpty {
                 Row(title: "Para ti") {
                     ForEach(mixes) { m in
