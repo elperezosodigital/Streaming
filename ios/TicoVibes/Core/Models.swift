@@ -345,6 +345,55 @@ extension KeyedDecodingContainer {
     }
 }
 
+struct LibraryLightStatus: Decodable {
+    let ffmpeg: Bool?
+    let requestsPending: Int?
+    let optimized: [String: OptimizedJob]?
+    let me: MeInfo?
+}
+struct CatalogRowPatch<Row: Decodable & Identifiable>: Decodable where Row.ID == String {
+    let upsert: [Row]
+    let order: [String]?
+
+    func applying(to previous: [Row]) throws -> [Row] {
+        var rows: [String: Row] = [:]
+        var changed = Set<String>()
+        for row in previous {
+            guard rows.updateValue(row, forKey: row.id) == nil else { throw CatalogDeltaError.invalid }
+        }
+        for row in upsert {
+            guard !row.id.isEmpty, changed.insert(row.id).inserted,
+                  order != nil || rows[row.id] != nil else { throw CatalogDeltaError.invalid }
+            rows[row.id] = row
+        }
+        guard let order else { return try previous.map {
+            guard let row = rows[$0.id] else { throw CatalogDeltaError.invalid }
+            return row
+        } }
+        var seen = Set<String>()
+        let result = try order.map { id -> Row in
+            guard seen.insert(id).inserted, let row = rows[id] else { throw CatalogDeltaError.invalid }
+            return row
+        }
+        guard changed.isSubset(of: seen) else { throw CatalogDeltaError.invalid }
+        return result
+    }
+}
+enum CatalogDeltaError: Error { case invalid }
+struct CatalogDelta: Decodable {
+    struct Patch: Decodable {
+        let base: String
+        let items: CatalogRowPatch<MediaItem>
+        let shows: CatalogRowPatch<ShowInfo>
+    }
+    let catalogDelta: Patch
+    let scannedAt: String?
+    let seVaPronto: [LeavingSoon]?
+    let ffmpeg: Bool?
+    let requestsPending: Int?
+    let optimized: [String: OptimizedJob]?
+    let me: MeInfo?
+}
 struct LibraryResponse: Codable {
     let scannedAt: String?
     let items: [MediaItem]
@@ -529,7 +578,7 @@ struct Album: Identifiable, Hashable {
 /// La biblioteca ya agrupada para las pantallas.
 struct Library {
     let items: [MediaItem]
-    let ffmpeg: Bool
+    private(set) var ffmpeg: Bool
     let movies: [MediaItem]
     let shows: [Show]
     let music: [MediaItem]
@@ -538,14 +587,19 @@ struct Library {
     let recentMovies: [MediaItem]
     let recentAlbums: [Album]
     let atmosAlbums: [Album]
-    let requestsPending: Int
-    let livianaReady: Set<String>
+    private(set) var requestsPending: Int
+    private(set) var livianaReady: Set<String>
     /// Fila «Se va pronto» (solo lo que esta persona puede ver; lo filtra el servidor).
     let leaving: [LeavingSoon]
     private let byId: [String: MediaItem]
     /// Id de cualquier versión (4K, doblada…) -> el título principal.
     private let versionMain: [String: MediaItem]
-    private let source: LibraryResponse
+    private var source: LibraryResponse
+    let catalogIdentity = UUID()
+    private let showIndex: [String: Show]
+    private let albumIndex: [String: Album]
+    private let artistIndex: [String: [Album]]
+    let songs: [MediaItem]
 
     static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil, me: nil))
 
@@ -573,7 +627,9 @@ struct Library {
             }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
+        showIndex = Dictionary(shows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         music = r.items.filter { $0.isAudio }
+        songs = music.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         albums = Dictionary(grouping: music, by: { $0.albumKey })
             .map { key, tracks in
                 let sorted = tracks.sorted { (($0.disc ?? 1), ($0.track ?? 999), $0.title) < (($1.disc ?? 1), ($1.track ?? 999), $1.title) }
@@ -583,7 +639,34 @@ struct Library {
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         artists = Array(Set(music.map { $0.artistName })).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         atmosAlbums = albums.filter { $0.isAtmos }
-        recentAlbums = Array(albums.sorted { ($0.tracks.map { $0.mtime ?? 0 }.max() ?? 0) > ($1.tracks.map { $0.mtime ?? 0 }.max() ?? 0) }.prefix(12))
+        albumIndex = Dictionary(albums.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        artistIndex = Dictionary(grouping: albums, by: { $0.artist })
+        recentAlbums = albums.map { (album: $0, newest: $0.tracks.reduce(0.0) { max($0, $1.mtime ?? 0) }) }
+            .sorted { $0.newest > $1.newest }.prefix(12).map { $0.album }
+    }
+
+    func applying(_ delta: CatalogDelta, base: String) throws -> LibraryResponse {
+        guard delta.catalogDelta.base == base else { throw CatalogDeltaError.invalid }
+        return LibraryResponse(scannedAt: delta.scannedAt,
+            items: try delta.catalogDelta.items.applying(to: source.items),
+            shows: try delta.catalogDelta.shows.applying(to: source.shows ?? []),
+            ffmpeg: delta.ffmpeg, requestsPending: delta.requestsPending,
+            optimized: delta.optimized, me: delta.me, seVaPronto: delta.seVaPronto)
+    }
+
+    var lightStatus: LibraryLightStatus {
+        LibraryLightStatus(ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized, me: source.me)
+    }
+    /// Conserva las colecciones e índices cuando el servidor solo manda estado.
+    func applying(_ light: LibraryLightStatus) -> Library {
+        var copy = self
+        copy.ffmpeg = light.ffmpeg ?? false
+        copy.requestsPending = light.requestsPending ?? 0
+        copy.livianaReady = Set((light.optimized ?? [:]).filter { $0.value.status == "done" }.keys)
+        copy.source = LibraryResponse(scannedAt: source.scannedAt, items: source.items, shows: source.shows,
+                                      ffmpeg: light.ffmpeg, requestsPending: light.requestsPending,
+                                      optimized: light.optimized, me: light.me, seVaPronto: source.seVaPronto)
+        return copy
     }
 
     /// Busca por id; el id de otra versión del título lleva al título principal.
@@ -607,10 +690,9 @@ struct Library {
                                           ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized, me: source.me,
                                           seVaPronto: source.seVaPronto))
     }
-    func show(_ id: String) -> Show? { shows.first { $0.id == id } }
-    func album(_ id: String) -> Album? { albums.first { $0.id == id } }
-    func albums(by artist: String) -> [Album] { albums.filter { $0.artist == artist } }
-    var songs: [MediaItem] { music.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } }
+    func show(_ id: String) -> Show? { showIndex[id] }
+    func album(_ id: String) -> Album? { albumIndex[id] }
+    func albums(by artist: String) -> [Album] { artistIndex[artist] ?? [] }
 }
 
 /// Perfil de la pantalla "¿Quién está viendo?".

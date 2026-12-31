@@ -37,7 +37,6 @@ struct SiriCatalog: Codable {
         let t = Self.fold(term)
         let a = artist.map(Self.fold)
         guard !t.isEmpty else { return [] }
-        let pool = entries.filter { kind == nil || $0.kind == kind }
         func score(_ e: Entry) -> Int {
             let n = Self.fold(e.name)
             var s = n == t ? 100 : n.hasPrefix(t) ? 60 : n.contains(t) ? 40 : 0
@@ -47,6 +46,15 @@ struct SiriCatalog: Codable {
             s += ["artist": 4, "album": 3, "playlist": 2, "song": 1][e.kind] ?? 0
             return s
         }
-        return pool.map { ($0, score($0)) }.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }.prefix(10).map(\.0)
+        var best: [(entry: Entry, score: Int)] = []
+        for entry in entries where kind == nil || entry.kind == kind {
+            let value = score(entry)
+            guard value > 0 else { continue }
+            if best.count == 10, value <= best[9].score { continue }
+            let index = best.firstIndex { $0.score < value } ?? best.count
+            best.insert((entry, value), at: index)
+            if best.count > 10 { best.removeLast() }
+        }
+        return best.map(\.entry)
     }
 }

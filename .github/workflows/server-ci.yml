@@ -1,0 +1,72 @@
+name: Servidor y web — pruebas de resistencia
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'test/**'
+      - 'scripts/**'
+      - 'package.json'
+      - '.github/workflows/server-ci.yml'
+  push:
+    branches: [main]
+    paths: ['src/**', 'public/**', 'test/**', 'scripts/perf/**', '.github/workflows/server-ci.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Instalar FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Pruebas unitarias e integración
+        run: npm test
+      - name: Benchmark de catálogo
+        if: always()
+        run: node scripts/perf/catalog.js
+      - name: Caos en un servidor de prueba
+        if: always()
+        timeout-minutes: 10
+        run: |
+          node scripts/caos/caos.js --json caos-resultados.json
+          node -e "const r=require('./caos-resultados.json'); if(r.total<30 || r.bien!==r.total || r.caidas) process.exit(1)"
+      - name: Carga aislada (10, 50, 100 y 500 clientes)
+        if: always()
+        timeout-minutes: 5
+        run: node scripts/perf/load.js --json carga-resultados.json
+      - name: Publicar informe de caos y carga
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: caos-resultados
+          path: |
+            caos-resultados.json
+            carga-resultados.json
+          if-no-files-found: ignore
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fuzz de rutas sobre datos temporales
+        timeout-minutes: 15
+        run: |
+          node scripts/caos/fuzz.js --json fuzz-resultados.json
+          node -e "const r=require('./fuzz-resultados.json'); if(r.caidas.length || Object.keys(r.e500).length || Object.keys(r.colgados).length || r.erroresSueltos.length) process.exit(1)"
+      - name: Publicar informe de fuzz
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-resultados
+          path: fuzz-resultados.json
+          if-no-files-found: warn

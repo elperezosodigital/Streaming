@@ -79,17 +79,26 @@ function haystack(item) {
   return numberize(normalize(`${item.showName || ''} ${item.folder || ''} ${item.title} ${item.year || ''}`));
 }
 
-function score(item, qWords, qJoined) {
-  const hay = haystack(item);
-  const title = numberize(normalize(item.title));
+const voiceIndex = new WeakMap();
+const voiceCollator = new Intl.Collator('es', { numeric: true });
+function indexed(item) {
+  const old = voiceIndex.get(item);
+  if (old && old.rawTitle === item.title && old.rawShow === item.showName && old.rawFolder === item.folder && old.rawYear === item.year) return old;
+  const next = { rawTitle: item.title, rawShow: item.showName, rawFolder: item.folder, rawYear: item.year,
+    hay: haystack(item), title: numberize(normalize(item.title)), show: normalize(item.showName) };
+  voiceIndex.set(item, next);
+  return next;
+}
+function score(item, qWords, qJoined, matchers) {
+  const { hay, title, show } = indexed(item);
   if (!qWords.length) return 0;
   let hits = 0;
-  for (const w of qWords) {
-    if (new RegExp(`\\b${w}\\b`).test(hay)) hits += 1;
+  for (let i = 0; i < qWords.length; i++) {
+    const w = qWords[i];
+    if (matchers[i].test(hay)) hits += 1;
     else if (w.length >= 4 && hay.includes(w)) hits += 0.6;
   }
   let s = hits / qWords.length;
-  const show = normalize(item.showName);
   if (title === qJoined || (show && show === qJoined)) s += 1;
   else if (title.startsWith(qJoined)) s += 0.5;
   else if (hay.includes(qJoined)) s += 0.3;
@@ -101,10 +110,12 @@ function search(items, query, { kind, limit = 5 } = {}) {
   const base = ep ? stripEpisodeWords(query) : normalize(query);
   const qWords = numberize(base).split(' ').filter((w) => w && !STOP.has(w));
   const qJoined = qWords.join(' ');
+  if (!qWords.length) return [];
+  const matchers = qWords.map(w => new RegExp(`\\b${w}\\b`));
   const results = [];
   for (const item of items) {
     if (kind && item.kind !== kind) continue;
-    let s = score(item, qWords, qJoined);
+    let s = score(item, qWords, qJoined, matchers);
     if (s <= 0.34) continue;
     if (ep) {
       const ie = episodeOf(item);
@@ -116,7 +127,7 @@ function search(items, query, { kind, limit = 5 } = {}) {
     }
     if (s > 0.34) results.push({ item, score: Math.round(s * 100) / 100 });
   }
-  results.sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title, 'es', { numeric: true }));
+  results.sort((a, b) => b.score - a.score || voiceCollator.compare(a.item.title, b.item.title));
   return results.slice(0, limit);
 }
 

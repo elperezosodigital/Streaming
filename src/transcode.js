@@ -14,21 +14,14 @@ function hasFfmpeg() {
   });
 }
 
-// Limita cuántos ffmpeg/ffprobe corren a la vez, para no saturar la máquina.
-function limiter(max) {
-  let active = 0;
-  const queue = [];
-  const next = () => {
-    if (active >= max || !queue.length) return;
-    active++;
-    const { fn, resolve, reject } = queue.shift();
-    fn().then(resolve, reject).finally(() => { active--; next(); });
-  };
-  return (fn) => new Promise((resolve, reject) => { queue.push({ fn, resolve, reject }); next(); });
-}
-const limit = limiter(3);
-
+// Los ffprobe y las conversiones en vivo tienen límites independientes.
+const { limiter, gate, boundedNumber } = require('./work-limit');
+const limit = limiter(boundedNumber(process.env.TICOVIBES_PROBE_CONCURRENCY, 3));
+const live = gate(boundedNumber(process.env.TICOVIBES_MAX_LIVE_TRANSCODES, 4));
+const workStatus = () => ({ probes: limit.status(), live: live.status() });
 const probeCache = new Map();
+const pendingProbes = new Map();
+const MAX_PROBE_CACHE = 4096;
 
 function firstNumber(v) {
   const n = parseInt(String(v || ''), 10); // "3/12" -> 3
@@ -73,9 +66,23 @@ function chaptersOf(data) {
   return named.length >= 2 ? list.filter((c) => c.title).map((c) => ({ start: Math.round(c.start * 10) / 10, title: c.title })) : [];
 }
 
-function probe(file) {
-  if (probeCache.has(file)) return Promise.resolve(probeCache.get(file));
-  return limit(() => probeRun(file, probeFullOk ? PROBE_FULL : PROBE_BASIC));
+async function probe(file) {
+  let st;
+  try { st = await fs.promises.stat(file); } catch { return null; }
+  const key = JSON.stringify([file, st.size, st.mtimeMs, st.ctimeMs]);
+  const cached = probeCache.get(key);
+  if (cached) { probeCache.delete(key); probeCache.set(key, cached); return cached; }
+  if (pendingProbes.has(key)) return pendingProbes.get(key);
+  const job = limit(() => probeRun(file, probeFullOk ? PROBE_FULL : PROBE_BASIC))
+    .then(info => {
+      if (info) {
+        probeCache.set(key, info);
+        while (probeCache.size > MAX_PROBE_CACHE) probeCache.delete(probeCache.keys().next().value);
+      }
+      return info;
+    }).finally(() => pendingProbes.delete(key));
+  pendingProbes.set(key, job);
+  return job;
 }
 
 function probeRun(file, entries) {
@@ -84,7 +91,7 @@ function probeRun(file, entries) {
       '-v', 'error',
       '-show_entries', entries,
       '-of', 'json', file,
-    ], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    ], { maxBuffer: 4 * 1024 * 1024, timeout: 45000 }, (err, stdout, stderr) => {
       if (err && entries === PROBE_FULL && /show_entries|section|No match|Invalid/i.test(String(stderr || ''))) {
         probeFullOk = false;
         return resolve(probeRun(file, PROBE_BASIC));
@@ -134,7 +141,6 @@ function probeRun(file, entries) {
             genre: tags.genre || null,
           },
         };
-        probeCache.set(file, info);
         resolve(info);
       } catch {
         resolve(null);
@@ -258,14 +264,14 @@ async function detectCapabilities(pref = 'auto') {
   return caps;
 }
 
-function encoderArgs(kbps) {
+function encoderArgs(kbps, encoder = caps.encoder, crf = '21', lowLatency = true) {
   const rate = ['-b:v', `${kbps}k`, '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
-  switch (caps.encoder) {
-    case 'h264_nvenc': return ['-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', ...rate];
+  switch (encoder) {
+    case 'h264_nvenc': return ['-c:v', 'h264_nvenc', '-preset', 'p4', ...(lowLatency ? ['-tune', 'll'] : []), ...rate];
     case 'h264_qsv': return ['-c:v', 'h264_qsv', '-preset', 'veryfast', ...rate];
     case 'h264_amf': return ['-c:v', 'h264_amf', '-quality', 'speed', ...rate];
     case 'h264_videotoolbox': return ['-c:v', 'h264_videotoolbox', '-realtime', '1', ...rate];
-    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
+    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', crf,
       '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
   }
 }
@@ -307,7 +313,8 @@ function voiceChannels(info, audioTrack = 0) {
   return (t && t.channels) || (info && info.channels) || 2;
 }
 
-function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = false) {
+function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = false, software = false) {
+  const encoder = software ? 'libx264' : caps.encoder;
   const q = QUALITIES[quality] || null;
   const needsScale = q && info.width && info.width > q.width;
   const copyVideo = info.video === 'h264' && !needsScale && !(q && info.hdr);
@@ -315,12 +322,12 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = fals
   const codec = a ? info.audioTracks[a].codec : info.audio;
   const copyAudio = !voz && (codec === 'aac' || codec === 'mp3');
 
-  const qsv = !copyVideo && canQsv(info);
+  const qsv = !software && !copyVideo && canQsv(info);
   const args = ['-hide_banner', '-loglevel', 'error'];
   // Decodificar en la GPU alivia mucho el 4K HEVC; si falla, ffmpeg sigue con el procesador.
   // Con Quick Sync de punta a punta, además se achica y se pasa HDR a SDR en la GPU.
   if (qsv) args.push(...qsvInputArgs());
-  else if (!copyVideo && caps.decoder) args.push('-hwaccel', caps.decoder);
+  else if (!software && !copyVideo && caps.decoder) args.push('-hwaccel', caps.decoder);
   if (startSeconds > 0) args.push('-ss', String(startSeconds));
   args.push('-i', file, '-map', '0:v:0', '-map', `0:a:${a}?`);
 
@@ -329,7 +336,7 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = fals
   } else if (qsv) {
     const w = needsScale ? q.width : info.width;
     const kbps = q ? q.bitrate : (info.width >= 3000 ? 20000 : info.width >= 1600 ? 8000 : 4000);
-    args.push('-vf', `vpp_qsv=${w ? `w=${w}:` : ''}format=nv12${info.hdr ? ':tonemap=1' : ''}`, ...encoderArgs(kbps), '-g', '48');
+    args.push('-vf', `vpp_qsv=${w ? `w=${w}:` : ''}format=nv12${info.hdr ? ':tonemap=1' : ''}`, ...encoderArgs(kbps, encoder), '-g', '48');
   } else {
     const filters = [];
     // Primero se achica y después se pasan los colores HDR a normales: el tonemap trabaja con
@@ -339,10 +346,10 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = fals
       filters.push('zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709',
         'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv');
     }
-    filters.push(caps.encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
+    filters.push(encoder === 'libx264' ? 'format=yuv420p' : 'format=nv12');
     // Sin calidad elegida (archivo mkv/avi en "original"): una tasa acorde al tamaño.
     const kbps = q ? q.bitrate : (info.width >= 3000 ? 20000 : info.width >= 1600 ? 8000 : 4000);
-    args.push('-vf', filters.join(','), ...encoderArgs(kbps), '-g', '48');
+    args.push('-vf', filters.join(','), ...encoderArgs(kbps, encoder), '-g', '48');
   }
   if (voz) args.push('-af', voiceFilter(voiceChannels(info, audioTrack)));
   args.push(...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2']));
@@ -358,16 +365,60 @@ function audioIndex(info, n) {
   return info && Array.isArray(info.audioTracks) && i > 0 && i < info.audioTracks.length ? i : 0;
 }
 
+function busyResponse(res) {
+  if (res.destroyed) return;
+  res.writeHead(503, { 'Retry-After': '2', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'El servidor está convirtiendo otros archivos; intenta de nuevo en unos segundos.' }));
+}
+// No se confirma HTTP 200 hasta que FFmpeg realmente haya producido datos. Si la GPU falla
+// antes de emitir bytes, se prueba CPU una sola vez sin mezclar dos flujos.
+function pipeConversion(ff, res, release, fallback = null) {
+  const stop = () => { try { ff.kill('SIGKILL'); } catch {} };
+  res.once('close', stop);
+  const startup = setTimeout(() => { if (!res.headersSent) stop(); }, 30000);
+  ff.stdout.once('data', () => clearTimeout(startup));
+  ff.on('error', () => { /* close también se emite cuando spawn falla */ });
+  ff.on('close', (code) => {
+    clearTimeout(startup);
+    res.removeListener('close', stop);
+    ff.stdout.unpipe(res);
+    if (res.destroyed) { release(); return; }
+    if (code !== 0 || !res.headersSent) {
+      if (!res.headersSent && fallback) {
+        try { pipeConversion(fallback(), res, release); return; } catch {}
+      }
+      release();
+      if (res.headersSent) return res.destroy();
+      res.writeHead(422, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ error: 'No se pudo convertir el archivo multimedia' }));
+    }
+    release();
+    res.end();
+  });
+  ff.stdout.pipe(res, { end: false });
+}
 async function streamTranscoded(item, startSeconds, req, res, quality = 'original', audioTrack = 0, voz = false) {
-  const info = (await probe(item.file)) || {};
-  const args = buildArgs(item.file, info, startSeconds, quality, audioTrack, voz);
-  const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
-  ff.stdout.pipe(res);
-  ff.stderr.on('data', (d) => console.warn(`[ffmpeg] ${String(d).trim()}`));
-  const stop = () => ff.kill('SIGKILL');
-  req.on('close', stop);
-  ff.on('close', () => res.end());
+  if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' }); return res.end(); }
+  const release = live.enter();
+  if (!release) return busyResponse(res);
+  try {
+    const info = (await probe(item.file)) || {};
+    if (res.destroyed) { release(); return; }
+    const args = buildArgs(item.file, info, startSeconds, quality, audioTrack, voz);
+    const launch = (a) => {
+      const ff = spawn(FFMPEG, a, { stdio: ['ignore', 'pipe', 'pipe'] });
+      ff.stderr.on('data', (d) => console.warn(`[ffmpeg] ${String(d).trim()}`));
+      return ff;
+    };
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+    const hardware = args.includes('-hwaccel') || (caps.encoder !== 'libx264' && args.includes(caps.encoder));
+    pipeConversion(launch(args), res, release, hardware ?
+      () => launch(buildArgs(item.file, info, startSeconds, quality, audioTrack, voz, true)) : null);
+  } catch (err) {
+    release();
+    throw err;
+  }
 }
 
 // Copia en estéreo (AAC) de una canción en Dolby Atmos / E-AC-3 / TrueHD, para navegadores que no
@@ -384,7 +435,10 @@ function makeStereo(file, out) {
     ff.stderr.on('data', (d) => { err += d; });
     ff.on('error', reject);
     ff.on('close', (code) => {
-      if (code === 0) { fs.renameSync(tmp, out); resolve(out); } else { fs.rmSync(tmp, { force: true }); reject(new Error(err.trim() || `ffmpeg ${code}`)); }
+      try {
+        if (code === 0) { fs.renameSync(tmp, out); resolve(out); }
+        else { fs.rmSync(tmp, { force: true }); reject(new Error(err.trim() || `ffmpeg ${code}`)); }
+      } catch (e) { reject(e); }
     });
   }).finally(() => stereoJobs.delete(out));
   stereoJobs.set(out, job);
@@ -394,14 +448,16 @@ function makeStereo(file, out) {
 // MP3 en vivo para Alexa: empieza a sonar enseguida mientras la copia AAC se hace aparte.
 // (Alexa espera pocos segundos; convertir la canción entera antes de mandar nada no le da tiempo.)
 function streamLiveMp3(file, req, res, startSeconds = 0) {
-  res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
-  if (req.method === 'HEAD') return res.end();
-  const ff = spawn(FFMPEG, ['-v', 'error', ...(startSeconds > 0 ? ['-ss', String(startSeconds)] : []), '-i', file, '-map', '0:a:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '256k', '-ac', '2',
-    '-ar', '44100', '-f', 'mp3', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
-  ff.stdout.pipe(res);
-  ff.on('error', () => res.end());
-  ff.on('close', () => res.end());
-  req.on('close', () => { try { ff.kill('SIGKILL'); } catch {} });
+  if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' }); return res.end(); }
+  const release = live.enter();
+  if (!release) return busyResponse(res);
+  try {
+    const ff = spawn(FFMPEG, ['-v', 'error', ...(startSeconds > 0 ? ['-ss', String(startSeconds)] : []), '-i', file, '-map', '0:a:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '256k', '-ac', '2',
+      '-ar', '44100', '-f', 'mp3', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    pipeConversion(ff, res, release);
+  } catch (err) { release(); throw err; }
 }
 
-module.exports = { audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };
+module.exports = { encoderArgs, workStatus, audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };

@@ -71,7 +71,7 @@ sealed interface ServerKind {
 /** Cliente del servidor TicoVibes (src/server.js). */
 /** La última biblioteca bajada, con su huella (ETag) y de qué servidor y cuenta es. Vive mientras la app esté abierta. */
 internal object LibraryCache {
-    class Entry(val key: String, val etag: String, val library: Library)
+    class Entry(val key: String, val etag: String, val library: Library, val catalogTag: String?)
     @Volatile var last: Entry? = null
 }
 
@@ -352,7 +352,10 @@ class Api(serverUrl: String, private val password: String, private val token: St
 
     suspend fun deleteAvatar() { request("/api/me/avatar", "DELETE") }
 
-    suspend fun logout() { runCatching { request("/api/logout", "POST") } }
+    suspend fun logout() {
+        try { request("/api/logout", "POST") } catch (_: Exception) { /* también se cierra localmente sin conexión */ }
+        finally { if (LibraryCache.last?.key == "$baseUrl|$authHeader") LibraryCache.last = null }
+    }
 
     val headers: Map<String, String> get() = authHeader?.let { mapOf("Authorization" to it) } ?: emptyMap()
 
@@ -371,18 +374,42 @@ class Api(serverUrl: String, private val password: String, private val token: St
             conn.readTimeout = 60000
             authHeader?.let { conn.setRequestProperty("Authorization", it) }
             conn.setRequestProperty("Accept", "application/json")
-            had?.let { conn.setRequestProperty("If-None-Match", it.etag) }
+            conn.setRequestProperty("X-Tico-Catalog-Delta", "1")
+            had?.let {
+                conn.setRequestProperty("If-None-Match", it.etag)
+                it.catalogTag?.let { tag -> conn.setRequestProperty("X-Tico-Catalog-Tag", tag) }
+            }
             when (val code = conn.responseCode) {
                 304 -> had?.library ?: throw Exception("El servidor respondió 304")
                 401 -> {
+                    if (LibraryCache.last?.key == key) LibraryCache.last = null
                     val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
                     throw AuthException(err?.contains("needsLogin") == true || token.isNotEmpty())
                 }
                 404 -> throw NotFoundException()
                 in 200..299 -> {
-                    val lib = Library.fromJson(JSONObject(conn.inputStream.bufferedReader().use { it.readText() }))
-                    val etag = conn.getHeaderField("ETag")
-                    LibraryCache.last = if (etag.isNullOrBlank()) null else LibraryCache.Entry(key, etag, lib)
+                    val body = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val catalogTag = conn.getHeaderField("X-Tico-Catalog-Tag")
+                    val lib = if (body.optBoolean("catalogUnchanged")) {
+                        require(had != null && catalogTag != null && catalogTag == had.catalogTag) { "Catálogo incompleto" }
+                        val video = body.optJSONObject("me")?.optJSONObject("video")
+                        val ffmpeg = body.optBoolean("ffmpeg")
+                        if (had.library.ffmpeg == ffmpeg && had.library.meVideo?.toString() == video?.toString()) had.library
+                        else had.library.copy(ffmpeg = ffmpeg, meVideo = video)
+                    } else if (body.has("catalogDelta")) {
+                        try {
+                            require(had != null && catalogTag != null && had.catalogTag != null)
+                            had.library.applyingDelta(body, had.catalogTag)
+                        } catch (err: Exception) {
+                            if (LibraryCache.last?.key == key) LibraryCache.last = null
+                            throw err
+                        }
+                    } else {
+                        require(body.optJSONArray("items") != null) { "Catálogo incompleto" }
+                        Library.fromJson(body)
+                    }
+                    val etag = conn.getHeaderField("X-Tico-Full-ETag") ?: conn.getHeaderField("ETag")
+                    LibraryCache.last = if (etag.isNullOrBlank()) null else LibraryCache.Entry(key, etag, lib, catalogTag)
                     lib
                 }
                 else -> {

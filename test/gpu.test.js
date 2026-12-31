@@ -59,3 +59,15 @@ test('miniaturas: decodifican en la GPU si hay una', () => {
     assert.doesNotMatch(trickArgs('x.mkv', {}, '/tmp/0.jpg', 136, 0).join(' '), /hwaccel/);
   });
 });
+
+test('ruta de respaldo sin GPU elimina dispositivos y usa libx264 para MP4 y HLS', () => {
+  withCaps({ encoder: 'h264_qsv', hwaccel: true, decoder: 'd3d11va', tonemap: true, qsvFull: true, qsvTonemap: true }, () => {
+    const info = { video: 'hevc', width: 3840, hdr: true, audio: 'aac' };
+    for (const args of [buildArgs('x.mkv', info, 0, '1080', 0, false, true),
+      buildHlsArgs({ kind: 'video', file: 'x.mkv' }, info, '1080', 0, '/tmp/x', true, 0, false, true)]) {
+      assert.ok(args.includes('libx264')); assert.ok(!args.includes('-hwaccel'));
+      assert.ok(!args.includes('h264_qsv'));
+      assert.match(args.join(' '), /scale=1920:-2,zscale/);
+    }
+  });
+});

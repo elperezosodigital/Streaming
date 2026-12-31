@@ -14,7 +14,7 @@ function onAudio(type, fn) {
 }
 
 const state = {
-  items: [], byId: new Map(), versionMain: new Map(), shows: [], showById: new Map(),
+  items: [], catalog: TicoCatalog.buildIndex([]), byId: new Map(), versionMain: new Map(), shows: [], showById: new Map(),
   progress: {}, ffmpeg: false, query: '',
   current: null, queue: [], seasonByShow: {},
   mySongs: new Set(), musicScope: 'todo', explore: null, artBust: new Map(),
@@ -41,7 +41,7 @@ function el(tag, attrs = {}, ...children) {
   node.append(...children.filter((c) => c != null && c !== false));
   return node;
 }
-const cmp = (a, b) => String(a).localeCompare(String(b), 'es', { numeric: true, sensitivity: 'base' });
+const cmp = TicoCatalog.compare;
 // Búsqueda sin importar mayúsculas ni tildes ("cancion" encuentra "Canción").
 const fold = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const matches = (q, ...fields) => !q || fields.some((f) => f != null && fold(f).includes(fold(q)));
@@ -361,6 +361,7 @@ function showPinPad(u, enter) {
 }
 
 async function logout() {
+  resetPoll();
   await fetch('/api/logout', { method: 'POST' });
   closePlayer();
   state.me = null;
@@ -370,30 +371,31 @@ async function logout() {
 
 // ---------- Datos ----------
 async function load() {
+  resetPoll();
+  const generation = pollGeneration;
   const reset = /^#\/recuperar\/([a-f0-9]{64})$/.exec(location.hash);
   if (reset) return showResetForm(reset[1]);
   const invite = /^#\/invitacion\/([a-f0-9]{48})$/.exec(location.hash);
   if (invite) return showInvitation(invite[1]);
-  const libRes = await fetch('/api/library');
+  const libRes = await fetch('/api/library', { headers: { 'X-Tico-Catalog-Delta': '1' }, cache: 'no-store' });
+  if (generation !== pollGeneration) return;
   if (libRes.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
   const [lib, progress] = await Promise.all([
     libRes.json(),
     fetch('/api/progress').then((r) => r.json()).catch(() => ({})),
   ]);
+  if (generation !== pollGeneration) return;
+  pollLib = lib;
+  pollTag = libRes.headers.get('X-Tico-Catalog-Tag');
+  pollEtag = libRes.headers.get('ETag');
   state.me = lib.me;
   state.cap = (lib.me && lib.me.calidadMaxima) || null;
   applyTheme(lib.me.theme);
   showUserChip();
   // Quien no tiene correo (o PIN) tiene que ponerlo antes de seguir.
   if (lib.me.needsEmail || lib.me.needsPin) openCompleteAccount(lib.me);
-  state.items = lib.items;
-  state.byId = new Map(lib.items.map((i) => [i.id, i]));
-  // Versiones de un mismo título (4K, 1080p, doblada): su id lleva a la ficha principal.
-  state.versionMain = new Map();
-  for (const i of lib.items) for (const v of i.versions || []) state.versionMain.set(v.id, i);
+  installCatalog(lib);
   state.sagas = null; // se piden al abrir Películas
-  state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
-  state.showById = new Map(lib.shows.map((s) => [s.id, s]));
   state.seVaPronto = lib.seVaPronto || [];
   state.ffmpeg = lib.ffmpeg;
   state.progress = progress;
@@ -404,7 +406,12 @@ async function load() {
   state.publicMode = !!lib.publicMode;
   $('#tab-admin').hidden = !lib.me.isAdmin || state.publicMode;
   // Radio apagada en este servidor (p. ej. el demo para Apple): sin pestaña Radio.
-  const setupInfo = await fetch('/api/setup').then((r) => r.json()).catch(() => ({}));
+  const [setupInfo, mine, pls] = await Promise.all([
+    fetch('/api/setup').then((r) => r.json()).catch(() => ({})),
+    fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] })),
+    fetch('/api/me/playlists').then((r) => r.json()).catch(() => ({})),
+  ]);
+  if (generation !== pollGeneration) return;
   state.noRadio = setupInfo.radio === false;
   const radioTab = document.querySelector('.tab[data-view="radio"]');
   if (radioTab) radioTab.hidden = state.noRadio;
@@ -412,9 +419,7 @@ async function load() {
   state.noTv = setupInfo.tv === false || state.publicMode || !!lib.me.kids;
   // La pestaña se llama «En vivo» (TV y radio): solo se esconde si no hay ninguna de las dos.
   if (radioTab) radioTab.hidden = state.noRadio && state.noTv;
-  const mine = await fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] }));
   state.mySongs = new Set(mine.songs || []);
-  const pls = await fetch('/api/me/playlists').then((r) => r.json()).catch(() => ({}));
   state.playlists = pls.playlists || [];
   state.sharedPlaylists = pls.shared || [];
   if (state.publicMode && !PUBLIC_VIEWS.includes(route().view)) { location.hash = '#/explorar'; return; }
@@ -424,9 +429,9 @@ async function load() {
   const y = window.scrollY;
   await render();
   window.scrollTo(0, y);
-  lastSig = jobsSignature(lib);
+  lastSig = jobsSignature(lib) + '|' + (pollTag || '');
   showJobStatus(lib);
-  if (jobsRunning(lib)) schedulePoll();
+  if (generation === pollGeneration && jobsRunning(lib)) schedulePoll();
 }
 
 // ---------- Avance de trabajos en segundo plano (escaneo, etiquetas, datos de internet, versiones livianas) ----------
@@ -477,46 +482,90 @@ function schedulePoll() {
   clearTimeout(pollTimer);
   pollTimer = setTimeout(poll, route().view === 'bibliotecas' ? 2000 : 4000);
 }
-let pollEtag = null; // huella de la última biblioteca leída por poll()
+let pollEtag = null;
+let pollTag = null;
 let pollLib = null;
+let pollGeneration = 0;
+function resetPoll() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  pollEtag = null;
+  pollTag = null;
+  pollLib = null;
+  pollGeneration++;
+}
 async function poll() {
   pollTimer = null;
-  let lib = null;
-  // Mientras hay trabajos se pregunta cada pocos segundos. Si el servidor contesta que la biblioteca es la misma
-  // de la vez pasada (misma huella ETag), no se vuelve a leer ni a armar: antes se releía entera cada 4 segundos.
-  let same = false;
+  if (!state.me) return;
+  const generation = pollGeneration;
+  let lib = null, sameCatalog = false, changedCatalog = false;
   try {
-    const r = await fetch('/api/library');
-    if (r.ok) {
-      const tag = r.headers.get('ETag');
-      if (tag && tag === pollEtag && pollLib) { same = true; lib = pollLib; if (r.body) r.body.cancel().catch(() => {}); }
-      else { lib = await r.json(); pollEtag = tag; pollLib = lib; }
+    const headers = { 'X-Tico-Catalog-Delta': '1' };
+    if (pollEtag && pollLib) headers['If-None-Match'] = pollEtag;
+    if (pollTag && pollLib) headers['X-Tico-Catalog-Tag'] = pollTag;
+    const r = await fetch('/api/library', { headers, cache: 'no-store' });
+    if (generation !== pollGeneration) return;
+    if (r.status === 401) {
+      resetPoll();
+      state.me = null;
+      showUserChip();
+      showLogin();
+      return;
+    }
+    if (r.status === 304 && pollLib) { lib = pollLib; sameCatalog = true; }
+    else if (r.ok) {
+      const incoming = await r.json();
+      if (generation !== pollGeneration) return;
+      const tag = r.headers.get('X-Tico-Catalog-Tag');
+      if (incoming.catalogUnchanged && pollLib && tag === pollTag) {
+        const { catalogUnchanged, ...light } = incoming;
+        lib = { ...pollLib, ...light };
+        sameCatalog = true;
+      } else if (incoming.catalogDelta && pollLib && tag && tag !== pollTag) {
+        try {
+          lib = TicoCatalogSync.apply(pollLib, incoming, pollTag);
+          changedCatalog = true;
+        } catch { /* base incorrecta: la próxima consulta baja el catálogo completo */ }
+      } else if (Array.isArray(incoming.items) && Array.isArray(incoming.shows)) {
+        lib = incoming;
+        changedCatalog = !!pollTag && tag !== pollTag;
+      }
+      if (lib) {
+        pollLib = lib; pollTag = tag;
+        pollEtag = r.headers.get('X-Tico-Full-ETag') || r.headers.get('ETag');
+      } else { pollTag = null; pollEtag = null; }
     }
   } catch { /* sin conexión: reintenta */ }
+  if (generation !== pollGeneration) return;
   if (!lib) { pollTimer = setTimeout(poll, 5000); return; }
-  if (!same) {
-    state.items = lib.items;
-    state.byId = new Map(lib.items.map((i) => [i.id, i]));
-    state.shows = lib.shows.sort((a, b) => cmp(a.name, b.name));
-    state.showById = new Map(lib.shows.map((x) => [x.id, x]));
-    state.libraryCount = lib.libraryCount;
-    state.optimized = lib.optimized || {};
-  }
-  const sig = jobsSignature(lib);
-  if (sig !== lastSig && !isInteracting()) {
+  if (!sameCatalog) installCatalog(lib);
+  state.libraryCount = lib.libraryCount;
+  state.optimized = lib.optimized || {};
+  state.seVaPronto = lib.seVaPronto || [];
+  const sig = jobsSignature(lib) + '|' + (pollTag || '');
+  if ((sig !== lastSig || changedCatalog) && !isInteracting()) {
     lastSig = sig;
     const y = window.scrollY;
     await render();
     window.scrollTo(0, y);
   }
+  if (generation !== pollGeneration) return;
   showJobStatus(lib);
-  // Sigue mientras haya trabajo o quede un cambio sin mostrar (porque estabas escribiendo).
   if (jobsRunning(lib) || sig !== lastSig) schedulePoll();
 }
 
+function installCatalog(lib) {
+  const index = TicoCatalog.buildIndex(lib.items);
+  state.items = lib.items;
+  state.catalog = index;
+  state.byId = index.byId;
+  state.versionMain = index.versionMain;
+  state.shows = lib.shows.slice().sort((a, b) => cmp(a.name, b.name));
+  state.showById = new Map(state.shows.map((show) => [show.id, show]));
+}
+
 function episodesOf(showId) {
-  return state.items.filter((i) => i.showId === showId)
-    .sort((a, b) => (a.season - b.season) || ((a.episode ?? 1e9) - (b.episode ?? 1e9)) || cmp(a.title, b.title));
+  return state.catalog ? state.catalog.episodes(showId) : [];
 }
 
 // Lo que estás viendo: lo más reciente primero; de una serie solo su último episodio.
@@ -786,6 +835,21 @@ async function renderChart(main, id) {
   main.append(table);
 }
 
+// Evita crear miles de nodos DOM al abrir una biblioteca. El filtro y la cola conservan todos los títulos.
+function appendPaged(container, values, appendRow, size = 120) {
+  let offset = 0;
+  const more = el('button', { class: 'secondary', style: 'grid-column:1/-1', onclick: () => add() });
+  function add() {
+    more.remove();
+    const end = Math.min(offset + size, values.length);
+    for (; offset < end; offset++) appendRow(values[offset], offset);
+    if (offset < values.length) {
+      more.textContent = `Mostrar más (${offset} de ${values.length})`;
+      container.append(more);
+    }
+  }
+  add();
+}
 function renderMovies(main, q) {
   const movies = state.items.filter((i) => i.category === 'movie' && matches(q, i.title, i.year, i.folder))
     .sort((a, b) => cmp(a.title, b.title));
@@ -807,14 +871,14 @@ function renderMovies(main, q) {
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Películas (${movies.length})` : 'Todas las películas'),
     identifyButton('pelicula', 'Pedir una película')));
   const grid = el('div', { class: 'grid' });
-  for (const it of movies) {
+  appendPaged(grid, movies, (it) => {
     const badge = it.needsTranscode && !state.ffmpeg ? 'necesita ffmpeg' : isReady(it) ? '⚡ 1080p' : resolutionLabel(it) === '4K' ? '4K' : null;
     grid.append(activate(el('div', { class: 'card', title: it.plot || it.title },
       thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge: badge === '4K' && (it.badges || []).includes('4K') ? null : badge, badges: it.badges }),
       el('div', { class: 'card-title' }, it.title),
       el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), ratingsText(it)].filter(Boolean).join(' · '))),
     () => openMovie(it)));
-  }
+  });
   main.append(grid);
   if (!movies.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay películas. Agrega una biblioteca de Películas en ⚙ Bibliotecas.';
   if (!movies.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('pelicula', q) }, `🔎 Pedir «${q}»`));
@@ -823,7 +887,7 @@ function renderMovies(main, q) {
 
 function renderShows(main, q) {
   const shows = state.shows.filter((s) => matches(q, s.name, s.year) ||
-    (q && state.items.some((i) => i.showId === s.id && matches(q, i.title))));
+    (q && state.catalog.forShow(s.id).some((i) => matches(q, i.title))));
   if (!q && shows.length) {
     renderFeatured(main, shows.map((s) => ({ ...s, title: s.name })), (s) => { location.hash = `#/series/${s.id}`; });
     renderContinue(main, (i) => i.category === 'show');
@@ -838,15 +902,15 @@ function renderShows(main, q) {
   main.append(el('div', { class: 'row-head' }, el('h2', { class: 'row-title' }, q ? `Series (${shows.length})` : 'Todas las series'),
     identifyButton('serie', 'Pedir una serie')));
   const grid = el('div', { class: 'grid' });
-  for (const s of shows) {
-    const eps = state.items.filter((i) => i.showId === s.id);
+  appendPaged(grid, shows, (s) => {
+    const eps = state.catalog.forShow(s.id);
     const seasons = new Set(eps.map((e) => e.season)).size;
     grid.append(activate(el('div', { class: 'card', title: s.plot || s.name },
       thumb(`/art/${s.id}`, s.name, { badges: s.badges }),
       el('div', { class: 'card-title' }, s.name),
       el('div', { class: 'card-sub' }, [s.year, `${seasons} temp.`, `${eps.length} ep.`, ratingsText(s)].filter(Boolean).join(' · '))),
     () => { location.hash = `#/series/${s.id}`; }));
-  }
+  });
   main.append(grid);
   if (!shows.length) $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay series. Agrega una biblioteca de Series en ⚙ Bibliotecas.';
   if (!shows.length && q) main.append(el('button', { class: 'primary', onclick: () => openIdentifyDialog('serie', q) }, `🔎 Pedir «${q}»`));
@@ -1035,7 +1099,7 @@ function renderMusic(main, q, sub, arg) {
   if (sub === 'genero') {
     body.append(el('h2', { class: 'music-h' }, arg));
     const grid = el('div', { class: 'grid square' });
-    all.filter((al) => al.songs.some((s) => (s.genres || []).includes(arg))).forEach((al) => grid.append(albumCard(al)));
+    appendPaged(grid, all.filter((al) => al.songs.some((s) => (s.genres || []).includes(arg))), (al) => grid.append(albumCard(al)));
     body.append(grid);
     return;
   }
@@ -1065,7 +1129,7 @@ function renderMusic(main, q, sub, arg) {
     const list = el('div', { class: 'artist-list' });
     const hits = [...byArtist].filter(([name]) => !q || matches(q, name)).sort((a, b) => cmp(a[0], b[0]));
     if (!hits.length) return noMatch();
-    for (const [name, als] of hits) list.append(artistRow(name, als));
+    appendPaged(list, hits, ([name, als]) => list.append(artistRow(name, als)));
     body.append(list);
     return;
   }
@@ -1084,7 +1148,7 @@ function renderMusic(main, q, sub, arg) {
     body.append(el('h2', { class: 'music-h' }, 'Dolby Atmos'),
       el('p', { class: 'card-sub' }, 'Música en audio espacial. Suena en espacial en el iPhone/iPad/Mac con AirPods o parlantes compatibles, y en la Fire TV con barra de sonido Atmos.'));
     const grid = el('div', { class: 'grid square' });
-    all.filter((a) => a.atmos).sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
+    appendPaged(grid, all.filter((a) => a.atmos).sort((a, b) => cmp(a.title, b.title)), (al) => grid.append(albumCard(al)));
     body.append(grid);
     return;
   }
@@ -1096,7 +1160,7 @@ function renderMusic(main, q, sub, arg) {
     const hits = src.filter((al) => !q || matches(q, al.title, al.artist));
     if (!hits.length) return noMatch();
     const grid = el('div', { class: 'grid square' });
-    hits.sort((a, b) => cmp(a.title, b.title)).forEach((al) => grid.append(albumCard(al)));
+    appendPaged(grid, hits.sort((a, b) => cmp(a.title, b.title)), (al) => grid.append(albumCard(al)));
     body.append(grid);
     return;
   }
@@ -1806,7 +1870,7 @@ function renderArtist(body, name, albums) {
 
 function songTable(songs, { numbered = false, showAlbum = false, onRemove = null } = {}) {
   const table = el('div', { class: 'songs' + (showAlbum ? ' with-album' : '') });
-  songs.forEach((s, i) => {
+  appendPaged(table, songs, (s, i) => {
     table.append(activate(el('div', { class: 'song' + (state.current && state.current.id === s.id ? ' playing' : ''), 'data-id': s.id },
       numbered ? el('span', { class: 'n' }, s.track ?? i + 1)
         : el('img', { class: 'song-art', src: `/art/${s.id}`, alt: '', loading: 'lazy', onerror: (e) => { e.target.style.visibility = 'hidden'; } }),
@@ -3212,7 +3276,7 @@ function renderOptimize(main) {
     groups.push({ id: m.id, title: m.title, sub: [m.year, resolutionLabel(m), m.hdr ? 'HDR' : ''].filter(Boolean).join(' · '), items: [m] });
   }
   for (const sh of state.shows) {
-    const eps = state.items.filter((i) => i.showId === sh.id && big(i));
+    const eps = state.catalog.forShow(sh.id).filter(big);
     if (eps.length) groups.push({ id: sh.id, title: sh.name, sub: `Serie · ${eps.length} episodios en 4K`, items: eps });
   }
   main.append(el('h2', { class: 'row-title' }, 'Versiones livianas (1080p)'));

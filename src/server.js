@@ -9,7 +9,7 @@ const os = require('os');
 const { Library, TYPE_LABELS, idFor } = require('./library');
 const { planRelocation, buildIdMap, migrateData } = require('./relocate');
 const { JsonStore } = require('./store');
-const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo, streamLiveMp3 } = require('./transcode');
+const { workStatus, hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo, streamLiveMp3 } = require('./transcode');
 const { Meta } = require('./meta');
 const { createVoice } = require('./voice');
 const { alexaModel } = require('./alexa-modelo');
@@ -95,7 +95,11 @@ const dj = require('./dj');
 const { crearIa } = require('./ia-rutas');
 const zlib = require('zlib');
 const { Memo, noteChange } = require('./memo');
+const { encodingQuality, parseRange } = require('./http-media');
+const { heavyPart, pageSpec, pageOf, unchanged, CatalogHistory, pageMatches } = require('./catalog-delivery');
 const { createStatic } = require('./estaticos');
+const { HttpMetrics } = require('./http-metrics');
+const httpMetrics = new HttpMetrics();
 
 // ---------- Configuración ----------
 function loadConfig() {
@@ -382,28 +386,36 @@ const STATIC_TYPES = {
 // Las últimas versiones comprimidas se guardan para no comprimirlas otra vez en cada pedido, y se comprime fuera
 // del hilo principal: mientras tanto el servidor sigue atendiendo a los demás.
 const gzCache = new Map(); // etag -> Promise<Buffer>
-function gzipCached(etag, buf) {
+function gzipCached(etag, makeBuffer) {
   let gz = gzCache.get(etag);
   if (!gz) {
-    gz = new Promise((resolve, reject) => zlib.gzip(buf, { level: 5 }, (err, out) => (err ? reject(err) : resolve(out))));
-    gz.catch(() => gzCache.delete(etag));
+    gz = new Promise((resolve, reject) => zlib.gzip(makeBuffer(), { level: 5 }, (err, out) => (err ? reject(err) : resolve(out))));
+    gz.catch(() => { if (gzCache.get(etag) === gz) gzCache.delete(etag); });
     gzCache.set(etag, gz);
     while (gzCache.size > 12) gzCache.delete(gzCache.keys().next().value);
   }
   return gz;
 }
-const acceptsGzip = (req) => /\bgzip\b/.test((req && req.headers['accept-encoding']) || '');
+const acceptsGzip = (req) => encodingQuality(req && req.headers['accept-encoding'], 'gzip') > 0;
 // body: un Buffer con el JSON ya armado, y su ETag.
-async function sendBigBuffer(req, res, buf, etag) {
-  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-cache', ETag: etag, Vary: 'Accept-Encoding' };
+async function sendBigBuffer(req, res, buf, etag, tail = null) {
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-cache', ETag: etag, Vary: 'Accept-Encoding, X-Tico-Catalog-Tag, X-Tico-Catalog-Delta' };
   if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
-  if (buf.length > 4096 && acceptsGzip(req)) {
-    const gz = await gzipCached(etag, buf);
-    res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
-    return res.end(req.method === 'HEAD' ? undefined : gz);
+  const length = buf.length + (tail ? tail.length : 0);
+  const makeBuffer = () => tail ? Buffer.concat([buf, tail], length) : buf;
+  if (length > 4096 && acceptsGzip(req)) {
+    let gz;
+    try { gz = await gzipCached(etag, makeBuffer); } catch { /* si falla la compresión, mandamos el JSON original */ }
+    if (res.destroyed) return;
+    if (gz) {
+      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
+      return res.end(req.method === 'HEAD' ? undefined : gz);
+    }
   }
-  res.writeHead(200, { ...headers, 'Content-Length': buf.length });
-  res.end(req.method === 'HEAD' ? undefined : buf);
+  res.writeHead(200, { ...headers, 'Content-Length': length });
+  if (req.method === 'HEAD') return res.end();
+  if (tail) { res.write(buf); return res.end(tail); }
+  res.end(buf);
 }
 const etagOf = (...parts) => { const h = crypto.createHash('sha1'); for (const x of parts) h.update(x); return `"${h.digest('base64url').slice(0, 22)}"`; };
 function sendBigJSON(req, res, body) {
@@ -417,12 +429,7 @@ function sendJSON(res, status, body) {
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
   if (text.length > 1400 && acceptsGzip(res.req)) {
     headers.Vary = 'Accept-Encoding';
-    if (text.length < 200000) {
-      const gz = zlib.gzipSync(text, { level: 4 });
-      res.writeHead(status, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
-      return res.end(gz);
-    }
-    // Las muy grandes se comprimen aparte para no frenar a los demás.
+    // Incluso las respuestas medianas se comprimen fuera del hilo de las conexiones.
     return zlib.gzip(text, { level: 4 }, (err, gz) => {
       if (res.headersSent || res.destroyed) return;
       if (err) { res.writeHead(status, headers); return res.end(text); }
@@ -1183,25 +1190,21 @@ function sendRange(item, req, res) {
     res.writeHead(200, { ...headers, 'Content-Length': size });
     if (req.method === 'HEAD' || size === 0) return res.end();
     const stream = pipeFile(item.file, res, big, size);
-    req.on('close', () => stream.destroy());
+    res.once('close', () => stream.destroy());
     return;
   }
 
-  const m = /^bytes=(\d*)-(\d*)$/.exec(range);
-  let start = m && m[1] !== '' ? Number(m[1]) : NaN;
-  let end = m && m[2] !== '' ? Number(m[2]) : size - 1;
-  // bytes=-500: los últimos 500 (si pide más de lo que hay, todo el archivo).
-  if (m && m[1] === '' && m[2] !== '' && Number(m[2]) > 0) { start = Math.max(0, size - Number(m[2])); end = size - 1; }
-  if (!m || Number.isNaN(start) || start < 0 || start >= size || end < start) {
+  const parsed = parseRange(range, size);
+  if (!parsed) {
     res.writeHead(416, { 'Content-Range': `bytes */${size}` });
     return res.end();
   }
-  end = Math.min(end, size - 1);
+  const { start, end } = parsed;
 
   res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
   if (req.method === 'HEAD') return res.end();
   const stream = pipeFile(item.file, res, { start, end, ...(end - start > BIG_FILE ? big : {}) }, end - start + 1);
-  req.on('close', () => stream.destroy());
+  res.once('close', () => stream.destroy());
 }
 
 // ---------- Rutas ----------
@@ -1342,7 +1345,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     });
     return sendLibrary(req, res, heavy, {
       ffmpeg: ffmpegAvailable, publicMode: true, onlineStatus: online.status, tagStatus: meta.status,
-      libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } });
+      libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } }, catalogScope(user, libsOk, null, true));
   }
   if (publicMode && p === '/api/progress' && req.method === 'GET') {
     const mine = meta.progressFor(user.id);
@@ -1898,7 +1901,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     return sendLibrary(req, res, heavy, { ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), calidadMaxima: control.capFor(user.id, remote) || null, video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
-      requestsPending: user.admin ? requests.pendingCount() : undefined });
+      requestsPending: user.admin ? requests.pendingCount() : undefined }, catalogScope(user, libsOk, kidAge, false));
   }
   if (p === '/api/rescan' && req.method === 'POST') {
     return runScan(null, url, res);
@@ -2591,7 +2594,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     return sendJSON(res, 200, {
       cpu: { ...cpu.read(), threads: os.cpus().length, model: (os.cpus()[0] || {}).model || '' },
       memory: recursos.memory(), disks: recursos.disks(library, config.dataDir), uptime: Math.round(process.uptime()),
-      fondo: fondo.status(), salud: saludDiscos.status(),
+      fondo: fondo.status(), salud: saludDiscos.status(), transcodeLimits: workStatus(), http: httpMetrics.snapshot(),
       now: {
         watching: Date.now() - activity.videoLast < 90000, streams: activity.open,
         converting: hls.jobs.size + activity.transcoding, encoder: caps.encoderLabel || null,
@@ -2973,20 +2976,43 @@ function progressView(userId) {
 const baseMemo = new Memo({ max: 1, ttl: 30000 });
 const exploreMemo = new Memo({ max: 12, ttl: 20000, counter: 'all' });
 const libraryMemo = new Memo({ max: 6, ttl: 30000 });
+const catalogHistory = new CatalogHistory();
+const catalogScope = (user, libs, age, publicMode) => JSON.stringify([user.id, !!publicMode, age || null, libs ? [...libs].sort() : null]);
 const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${JSON.stringify(meta.status)}|${JSON.stringify(online.status)}`;
 const libSig = (libsOk) => `${statusSig()}|${libsOk ? [...libsOk].join(',') : '*'}`;
 function libraryBase() { return baseMemo.get('base', statusSig(), () => library.toJSON()); }
 // Lo pesado, ya como texto JSON (sin la llave que cierra, para pegarle después lo liviano) y con su huella.
-function heavyPart(obj) {
-  const buf = Buffer.from(JSON.stringify(obj).slice(0, -1));
-  return { buf, hash: crypto.createHash('sha1').update(buf).digest() };
-}
-function sendLibrary(req, res, heavy, light) {
+function sendLibrary(req, res, heavy, light, scope) {
+  const url = new URL(req.url, 'http://localhost');
+  const page = pageSpec(url);
+  res.setHeader('X-Tico-Catalog-Tag', heavy.tag);
+  if (page === false) return sendJSON(res, 400, { error: 'Paginación inválida (limit: 1–2000, offset: entero positivo o cero)' });
+  // La huella cubre el catálogo autorizado de esta petición, nunca el de otro usuario o perfil.
+  if (page) {
+    if (!pageMatches(url, heavy.tag)) return sendJSON(res, 409, { error: 'El catálogo cambió; reinicia la paginación' });
+    const out = pageOf(heavy, light, page);
+    return sendBigJSON(req, res, out);
+  }
   const tail = Buffer.from(`,${JSON.stringify(light).slice(1)}`);
   const etag = etagOf(heavy.hash, tail);
-  // Si la app ya tiene esta misma biblioteca, no hace falta ni armar el texto completo.
+  const wantsDelta = req.method === 'GET' && req.headers['x-tico-catalog-delta'] === '1';
+  let patch = null;
+  if (wantsDelta) {
+    patch = catalogHistory.delta(scope, req.headers['x-tico-catalog-tag'], heavy);
+    catalogHistory.remember(scope, heavy);
+  }
   if (req.headers['if-none-match'] === etag) return sendBigBuffer(req, res, tail, etag);
-  return sendBigBuffer(req, res, Buffer.concat([heavy.buf, tail]), etag);
+  // Si solo cambió el estado liviano, no vuelvas a transferir decenas de miles de títulos.
+  // Solo se usa por clientes que mandan la huella explícitamente; las apps antiguas reciben todo.
+  if (req.method === 'GET' && unchanged(heavy, req.headers['x-tico-catalog-tag'])) {
+    res.setHeader('X-Tico-Full-ETag', etag);
+    return sendJSON(res, 200, { ...light, catalogUnchanged: true });
+  }
+  if (patch) {
+    res.setHeader('X-Tico-Full-ETag', etag);
+    return sendJSON(res, 200, { ...patch, ...light });
+  }
+  return sendBigBuffer(req, res, heavy.buf, etag, tail);
 }
 
 // Dos calificaciones a la vez: la de TMDB (rating) y la de la familia (familia: { pct, n }), que sale de los
@@ -3461,6 +3487,9 @@ async function main() {
   // en vez de abrir una nueva cada vez (fuera de casa, cada conexión nueva cuesta varios viajes de ida y vuelta).
   const listen = (port, host, opts, onReady) => {
     const srv = http.createServer((req, res) => {
+      const done = httpMetrics.start();
+      res.once('finish', () => done(res.statusCode));
+      res.once('close', () => done(res.statusCode, !res.writableFinished));
       handle(req, res, opts).catch((err) => {
         console.error(err);
         if (!res.headersSent) sendJSON(res, 500, { error: 'Error interno' });

@@ -478,23 +478,30 @@ async function scanShows(root, out) {
 // onlyThisDir: leer solo esa carpeta, sin entrar a sus subcarpetas.
 async function scanMusic(root, out, { start = root, onlyThisDir = false } = {}) {
   const onDir = async (dir, files, parts) => {
-    const cover = findCover(files);
-    for (const name of files) {
-      const type = mediaType('music', name);
-      if (!type) continue;
-      const file = path.join(dir, name);
-      let stat;
-      try { stat = await fs.stat(file); } catch { continue; }
-      const img = ownImage(name, files) || cover;
-      out.items.push({
-        ...baseItem(file, name, type, stat, []),
-        kind: 'audio',
-        category: 'music',
-        title: cleanName(stem(name)).replace(/^\d{1,3}\s*[-.]?\s+/, '') || cleanName(stem(name)),
-        // Música: Artista/Álbum/canción.mp3
-        folder: parts.length ? parts.join(' / ') : path.basename(root),
-        imageFile: img ? path.join(dir, img) : null,
-      });
+    const images = new Map();
+    for (const name of files) if (isImage(name)) {
+      const key = lower(stem(name));
+      if (!images.has(key)) images.set(key, name);
+    }
+    const cover = COVER_NAMES.map(name => images.get(name)).find(Boolean);
+    const folder = parts.length ? parts.join(' / ') : path.basename(root);
+    const candidates = files.map(name => ({ name, type: mediaType('music', name) })).filter(x => x.type);
+    // Ventana acotada de stat: reduce latencia de discos USB/red sin lanzar miles de operaciones.
+    for (let at = 0; at < candidates.length; at += 8) {
+      const batch = await Promise.all(candidates.slice(at, at + 8).map(async ({ name, type }) => {
+        const file = path.join(dir, name);
+        let stat;
+        try { stat = await fs.stat(file); } catch { return null; }
+        const key = lower(stem(name));
+        const img = ['', '-poster', '-thumb', '-cover'].map(suffix => images.get(key + suffix)).find(Boolean) || cover;
+        return {
+          ...baseItem(file, name, type, stat, []),
+          kind: 'audio', category: 'music',
+          title: cleanName(stem(name)).replace(/^\d{1,3}\s*[-.]?\s+/, '') || cleanName(stem(name)),
+          folder, imageFile: img ? path.join(dir, img) : null,
+        };
+      }));
+      for (const item of batch) if (item) out.items.push(item);
     }
   };
   if (!onlyThisDir) return walk(root, onDir, start);
@@ -666,6 +673,15 @@ class Library {
         this.status.library = lib.name;
         const scanner = SCANNERS[lib.type];
         if (!scanner) continue;
+        const rootStatus = await Promise.all(lib.paths.map(async dir => {
+          try { return (await fs.stat(dir)).isDirectory(); } catch { return false; }
+        }));
+        if (rootStatus.some(ok => !ok)) {
+          console.warn(`[biblioteca] «${lib.name}»: falta una carpeta; se conserva el catálogo anterior.`);
+          for (const it of this.items.values()) if (it.libraryId === lib.id) out.items.push(it);
+          for (const [id, sh] of this.shows) if (sh.libraryId === lib.id) out.shows.set(id, sh);
+          continue;
+        }
         const before = out.items.length;
         const showsBefore = new Set(out.shows.keys());
         for (const dir of lib.paths) await scanner(dir, out);
@@ -751,11 +767,14 @@ class Library {
 
   // Resumen por biblioteca para la pantalla de ajustes.
   summary() {
-    return this.libraries.map((lib) => {
-      const items = [...this.items.values()].filter((i) => i.libraryId === lib.id);
-      const shows = [...this.shows.values()].filter((s) => s.libraryId === lib.id).length;
-      return { ...lib, typeLabel: TYPE_LABELS[lib.type] || lib.type, count: items.length, shows };
-    });
+    const counts = new Map();
+    const showCounts = new Map();
+    for (const item of this.items.values()) counts.set(item.libraryId, (counts.get(item.libraryId) || 0) + 1);
+    for (const show of this.shows.values()) showCounts.set(show.libraryId, (showCounts.get(show.libraryId) || 0) + 1);
+    return this.libraries.map((lib) => ({
+      ...lib, typeLabel: TYPE_LABELS[lib.type] || lib.type,
+      count: counts.get(lib.id) || 0, shows: showCounts.get(lib.id) || 0,
+    }));
   }
 
   // Lo que ve el navegador: sin rutas del disco. Las otras versiones y los extras no van sueltos en la lista:
