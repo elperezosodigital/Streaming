@@ -244,7 +244,8 @@ struct Api {
     }
 
     func libraryUpdate(etag: String?, catalogTag: String?) async throws -> LibraryUpdate? {
-        var req = URLRequest(url: url("/api/library"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        let query = etag == nil && catalogTag == nil ? [URLQueryItem(name: "limit", value: "2000")] : []
+        var req = URLRequest(url: url("/api/library", query), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
@@ -259,6 +260,18 @@ struct Api {
         case 304: return nil
         case 200..<300:
             let tag = http?.value(forHTTPHeaderField: "X-Tico-Catalog-Tag")
+            if !query.isEmpty, let first = try JSONSerialization.jsonObject(with: data) as? [String: Any], first["page"] != nil {
+                do {
+                    let complete = try await collectLibraryPages(first)
+                    return .full(try JSONDecoder().decode(LibraryResponse.self, from: complete), complete,
+                        http?.value(forHTTPHeaderField: "X-Tico-Full-ETag"), tag)
+                } catch ApiError.unauthorized { throw ApiError.unauthorized }
+                catch is CancellationError { throw CancellationError() }
+                catch {
+                    let complete = try await raw("/api/library")
+                    return .full(try JSONDecoder().decode(LibraryResponse.self, from: complete), complete, nil, nil)
+                }
+            }
             if let fullETag = http?.value(forHTTPHeaderField: "X-Tico-Full-ETag"),
                let tag, tag == catalogTag {
                 return .light(try JSONDecoder().decode(LibraryLightStatus.self, from: data), fullETag, tag)
@@ -273,6 +286,49 @@ struct Api {
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
             throw ApiError.server(code, message)
         }
+    }
+
+    private func collectLibraryPages(_ first: [String: Any]) async throws -> Data {
+        enum PageError: Error { case invalid }
+        guard let expected = first["page"] as? [String: Any],
+              let tag = expected["catalogTag"] as? String, !tag.isEmpty,
+              let limit = expected["limit"] as? Int, (1...2000).contains(limit),
+              let total = expected["totalItems"] as? Int, (0...2000000).contains(total),
+              let totalShows = expected["totalShows"] as? Int, (0...2000000).contains(totalShows) else { throw PageError.invalid }
+        var rows: [[String: Any]] = [], shows: [[String: Any]] = []
+        var body = first
+        var offset = 0, showOffset = 0
+        while true {
+            try Task.checkCancellation()
+            guard let page = body["page"] as? [String: Any], page["catalogTag"] as? String == tag,
+                  page["limit"] as? Int == limit, page["totalItems"] as? Int == total,
+                  page["totalShows"] as? Int == totalShows, page["offset"] as? Int == offset,
+                  page["showOffset"] as? Int == showOffset,
+                  let items = body["items"] as? [[String: Any]], items.count == min(limit, total - offset),
+                  let series = body["shows"] as? [[String: Any]], series.count == min(limit, totalShows - showOffset) else { throw PageError.invalid }
+            rows.append(contentsOf: items)
+            shows.append(contentsOf: series)
+            offset += items.count
+            showOffset += series.count
+            guard (offset == total ? page["nextOffset"] is NSNull : page["nextOffset"] as? Int == offset),
+                  (showOffset == totalShows ? page["nextShowOffset"] is NSNull : page["nextShowOffset"] as? Int == showOffset) else { throw PageError.invalid }
+            if offset == total && showOffset == totalShows { break }
+            let query = [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "offset", value: String(offset)),
+                         URLQueryItem(name: "showOffset", value: String(showOffset)), URLQueryItem(name: "snapshot", value: tag)]
+            var req = URLRequest(url: url("/api/library", query), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 401 { throw ApiError.unauthorized }
+            guard code == 200, let next = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw PageError.invalid }
+            body = next
+        }
+        var result = first
+        result.removeValue(forKey: "page")
+        result["items"] = rows
+        result["shows"] = shows
+        return try JSONSerialization.data(withJSONObject: result)
     }
 
     func progress() async throws -> [String: ServerProgress] { try await get("/api/progress") }

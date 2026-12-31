@@ -1216,7 +1216,7 @@
   // ---------- Arranque ----------
   function loadAll() {
     return Promise.all([
-      api('/api/library'),
+      TicoCatalogPages.load(function (url) { return api(url).then(function (body) { return { body: body }; }); }, 1000).then(function (r) { return r.body; }),
       api('/api/progress').catch(function () { return {}; }),
       api('/api/tv').catch(function () { return { channels: [] }; }),
       api('/api/radio').catch(function () { return { stations: [] }; }),

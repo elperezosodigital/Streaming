@@ -377,17 +377,27 @@ async function load() {
   if (reset) return showResetForm(reset[1]);
   const invite = /^#\/invitacion\/([a-f0-9]{48})$/.exec(location.hash);
   if (invite) return showInvitation(invite[1]);
-  const libRes = await fetch('/api/library', { headers: { 'X-Tico-Catalog-Delta': '1' }, cache: 'no-store' });
-  if (generation !== pollGeneration) return;
-  if (libRes.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
-  const [lib, progress] = await Promise.all([
-    libRes.json(),
-    fetch('/api/progress').then((r) => r.json()).catch(() => ({})),
-  ]);
+  const requestPage = async (url) => {
+    if (generation !== pollGeneration) throw new Error('Sesión modificada');
+    const response = await fetch(url, { headers: { 'X-Tico-Catalog-Delta': '1' }, cache: 'no-store' });
+    if (generation !== pollGeneration) throw new Error('Sesión modificada');
+    if (!response.ok) { const error = new Error('Biblioteca HTTP ' + response.status); error.status = response.status; throw error; }
+    return { body: await response.json(), tag: response.headers.get('X-Tico-Catalog-Tag'),
+      etag: response.headers.get('ETag'), fullEtag: response.headers.get('X-Tico-Full-ETag') };
+  };
+  let catalog;
+  try { catalog = await TicoCatalogPages.load(requestPage, 2000); }
+  catch (error) {
+    if (generation !== pollGeneration) return;
+    if (error.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
+    throw error;
+  }
+  const lib = catalog.body;
+  const progress = await fetch('/api/progress').then((r) => r.json()).catch(() => ({}));
   if (generation !== pollGeneration) return;
   pollLib = lib;
-  pollTag = libRes.headers.get('X-Tico-Catalog-Tag');
-  pollEtag = libRes.headers.get('ETag');
+  pollTag = catalog.tag;
+  pollEtag = catalog.etag;
   state.me = lib.me;
   state.cap = (lib.me && lib.me.calidadMaxima) || null;
   applyTheme(lib.me.theme);

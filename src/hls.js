@@ -14,7 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { encoderArgs, probe, caps, QUALITIES, audioIndex, canQsv, qsvInputArgs, voiceFilter, voiceChannels } = require('./transcode');
+const { gpuDecodeAllowed, encoderArgs, probe, caps, QUALITIES, audioIndex, canQsv, qsvInputArgs, voiceFilter, voiceChannels } = require('./transcode');
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const SEG = 6; // segundos por trozo
@@ -22,8 +22,8 @@ const AHEAD = 5; // si el trozo pedido está a menos de esto de lo que ffmpeg ha
 const IDLE_MS = 90 * 1000; // sin pedidos en este tiempo, se apaga y se borra
 const LANES = 2; // ffmpeg por video y calidad, para dos personas en partes distintas
 const LANE_IDLE_MS = 20 * 1000; // un carril que nadie usa mientras el otro sí se apaga antes (la PC es débil)
-const { boundedNumber } = require('./work-limit');
-const MAX_JOBS = boundedNumber(process.env.TICOVIBES_MAX_HLS_JOBS, 3);
+const { profile, budget } = require('./resource-profile');
+const MAX_JOBS = profile.hls;
 
 // Argumentos de ffmpeg para producir trozos desde el número `start`.
 // ¿Este video puede ir entero por Quick Sync (decodificar, achicar, HDR->SDR y codificar en la GPU)?
@@ -39,7 +39,7 @@ function buildHlsArgs(item, info, quality, start, dir, soft = false, audioTrack 
   const qsv = useQsv(item, info, soft || cpuOnly);
   const args = ['-hide_banner', '-loglevel', 'error'];
   if (qsv) args.push(...qsvInputArgs());
-  else if (!cpuOnly && !audioOnly && caps.decoder) args.push('-hwaccel', caps.decoder);
+  else if (!cpuOnly && !audioOnly && caps.decoder && gpuDecodeAllowed(info)) args.push('-hwaccel', caps.decoder);
   if (start > 0) args.push('-ss', String(start * SEG));
   args.push('-i', item.file);
   if (qsv) {
@@ -170,14 +170,17 @@ class Hls {
   }
 
   launch(job, item, info, quality, soft, audioTrack = 0, voz = false) {
+    const release = budget.enter('hls');
+    if (!release) { job.alive = false; return; }
     let proc;
     try {
       proc = spawn(FFMPEG, buildHlsArgs(item, info, quality, job.start, job.dir, soft, audioTrack, voz, soft), { stdio: ['ignore', 'ignore', 'pipe'] });
-    } catch { job.alive = false; return; }
+    } catch { release(); job.alive = false; return; }
     job.proc = proc;
     job.alive = true;
     proc.stderr.on('data', (d) => console.warn(`[hls] ${String(d).trim()}`));
     proc.on('close', (code) => {
+      release();
       if (job.proc !== proc) return;
       job.alive = false;
       // Si La GPU no pudo con este archivo y no salió ni un trozo, se repite por el camino normal.

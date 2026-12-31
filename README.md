@@ -157,6 +157,30 @@ Copia `config.example.json` a `config.json` si quieres cambiar algo:
 
 También sirven las variables de entorno `PORT`, `PASSWORD`, `DATA_DIR` y `HWACCEL`.
 
+### Perfil ThinkCentre M920x (16 GB)
+
+En un equipo compacto que también sirve el catálogo y descarga archivos, añade
+`"resourceProfile": "m920x"` al objeto existente de `config.json` (o define
+`TICOVIBES_PROFILE=m920x` antes de iniciar Node). El perfil limita a 2 análisis
+FFprobe, 2 conversiones directas, 2 HLS y **3 conversiones de reproducción en
+total**, con 2 hilos del codificador CPU. Son valores iniciales, no una garantía
+de capacidad. La reproducción directa no consume esos turnos. El modo `auto`
+de GPU prueba Quick Sync primero y vuelve a CPU si no está disponible. El perfil UHD 630 evita forzar la decodificación física de AV1 y HEVC de muestreo o profundidad no admitidos. Las tareas
+de fondo tienen sus propios controles existentes; no están incluidas en el límite de reproducción.
+
+Para verificar la GPU en el servidor real, sin tocar tu biblioteca:
+```powershell
+$env:TICOVIBES_PROFILE = 'm920x'
+node scripts/perf/hardware.js --json hardware-resultados.json
+```
+El diagnóstico genera un clip sintético y verifica MP4/HLS por CPU y, si existe,
+por GPU. Añade `--require-hardware` si quieres que falle cuando no haya aceleración
+física. No se considera verificada la GPU solo por aparecer en la lista de FFmpeg.
+La opción se aplica al reiniciar el servidor. Se puede ajustar con
+`TICOVIBES_MAX_PLAYBACK_TRANSCODES`, `TICOVIBES_MAX_LIVE_TRANSCODES`,
+`TICOVIBES_MAX_HLS_JOBS`, `TICOVIBES_PROBE_CONCURRENCY` y `TICOVIBES_SOFTWARE_THREADS`.
+
+
 Para fuera de casa, Siri y Alexa: `voiceToken`, `publicPort`, `publicUrl` y `privateUrl`
 (o `VOICE_TOKEN`, `PUBLIC_PORT`, `PUBLIC_URL`, `PRIVATE_URL`).
 

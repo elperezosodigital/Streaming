@@ -302,3 +302,22 @@ test('paginación rechaza una instantánea obsoleta y conserva los clientes anti
   assert.strictEqual(opt.status,200);
   assert.ok(Array.isArray((await opt.json()).items));
 });
+
+test('primera página expone la huella completa para sincronización incremental', async () => {
+  const first = await fetch(base+'/api/library?limit=1', {headers:{'X-Tico-Catalog-Delta':'1'}});
+  assert.equal(first.status,200);
+  const data = await first.json();
+  const tag = first.headers.get('X-Tico-Catalog-Tag');
+  assert.equal(tag,data.page.catalogTag);
+  assert.ok(first.headers.get('X-Tico-Full-ETag'));
+  const offset = data.page.nextOffset === null ? data.page.totalItems : data.page.nextOffset;
+  const showOffset = data.page.nextShowOffset === null ? data.page.totalShows : data.page.nextShowOffset;
+  const next = await fetch(base+'/api/library?limit=1&offset='+offset+'&showOffset='+showOffset+'&snapshot='+encodeURIComponent(tag));
+  assert.ok(next.status===200 || next.status===409); // un escaneo concurrente obliga a reiniciar, nunca mezclar
+  if(next.status===200){
+    const page = (await next.json()).page;
+    assert.equal(page.catalogTag,tag);
+    assert.equal(page.offset,offset);
+    assert.equal(page.showOffset,showOffset);
+  }
+});

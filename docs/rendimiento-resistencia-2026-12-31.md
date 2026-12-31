@@ -67,3 +67,14 @@ La conexión local dejó de estar disponible durante esta fase. Se comprobó la 
 
 ### Segunda ejecución de GitHub (8b2192ac)
 476/477 pruebas de Node, 36/36 caos, cero caídas, y cero errores de carga. Fuzz: 275 rutas, 12.100 solicitudes, cero errores 500, cero solicitudes sin respuesta y cero caídas. La única regresión fue una expectativa del camino parcial de Quick Sync; se conserva la opción anterior y se introduce un modo CPU explícito para la recuperación, sin debilitar la prueba existente. Reejecución pendiente de este último ajuste.
+
+## Cuarta fase — transporte paginado y perfil del ThinkCentre M920x
+
+El propietario confirmó **16 GB RAM e Intel UHD Graphics 630 integrada**. Se creó el perfil optativo `resourceProfile: "m920x"` (o `TICOVIBES_PROFILE=m920x`) para configuración antes del arranque: dos FFprobe, dos conversiones MP4 directas, dos HLS, tres conversiones de reproducción compartidas y dos hilos del codificador CPU. Quick Sync se prueba primero; no se presupone GPU dedicada ni capacidad de convertir cientos de videos simultáneos. No se instala ni modifica la configuración del servidor real desde el PR.
+
+- El protocolo HTTP de biblioteca sale del router principal y se prueba independientemente. Las páginas leen la instantánea serializada, no los objetos mutables. El ETag completo permite usar delta después de descargar el catálogo por páginas.
+- Web/escritorio, Android, iOS, Roku y TV Samsung/LG/Vega usan la paginación remota al cargar el catálogo sin caché; validan offsets, totales y etiqueta estable, y recurren a la respuesta íntegra al detectar una instantánea inválida. Los clientes conservan los modelos completos en memoria para búsqueda global, progreso, colas y uso sin conexión; no se afirmó virtualización remota de todas las pantallas.
+- Se comparte presupuesto de conversiones de reproducción MP4/HLS, liberado al finalizar el proceso. Los trabajos de fondo mantienen sus límites existentes.
+- Diagnóstico reproducible con clip sintético: `node scripts/perf/hardware.js --json hardware-resultados.json`; exige hardware solo con `--require-hardware`. Localmente CPU MP4 y HLS se verificaron y se decodificaron las salidas; VideoToolbox no abrió sesión física. El M920x real no estaba accesible y su GPU UHD 630 todavía no fue probada físicamente.
+- Se agregaron ocho pruebas unitarias y una de integración de páginas/recursos, además de ejecución diagnóstica en GitHub. 186 pruebas locales seleccionadas pasaron antes de añadir la última prueba específica UHD 630; el entorno no permite abrir puertos localhost. Validación completa en CI.
+- La prueba de 72 horas se omitió expresamente a petición del propietario. Siguen pendientes pruebas de dispositivos físicos y la aceleración real del equipo, y la refactorización modular integral más allá del protocolo extraído.
