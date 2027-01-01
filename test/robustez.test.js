@@ -120,6 +120,12 @@ test('memo: reutiliza mientras nada cambie y se bota con cualquier cambio', () =
   assert.strictEqual(all.get('k', '', () => ++m), 2, 'Explorar sí depende del avance');
   const corto = new Memo({ ttl: -1 }); let c = 0; corto.get('k', '', () => ++c);
   assert.strictEqual(corto.get('k', '', () => ++c), 2, 'vence con el tiempo');
+  const fondo = new Memo({ ttl: 60000 }); let f = 0;
+  const conCalma = (sig = 's', ms = 5000) => fondo.get('k', sig, () => ++f, ms);
+  conCalma(); st.set('x', 2); assert.strictEqual(conCalma(), 1, 'un trabajo de fondo no obliga a rearmar en cada consulta');
+  assert.strictEqual(conCalma('s', 0), 2, 'sin trabajo de fondo, sí');
+  noteChange(); assert.strictEqual(conCalma(), 3, 'lo que pide una persona se ve enseguida aunque haya trabajo de fondo');
+  assert.strictEqual(conCalma('terminó'), 4, 'al terminar el trabajo se arma de nuevo');
   for (const s of [st, quiet]) clearTimeout(s.timer);
   fs.rmSync(dir, { recursive: true, force: true });
 });

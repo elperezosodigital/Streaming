@@ -1050,7 +1050,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     const heavy = libraryMemo.get(`pub|${user.id}`, libSig(libsOk), () => {
       const all = libraryBase();
       return heavyPart({ scannedAt: all.scannedAt, items: all.items.filter((i) => i.kind === 'audio' && permisos.canSeeItem(i, libsOk)), shows: [] });
-    });
+    }, calm());
     return sendLibrary(req, res, heavy, {
       ffmpeg: ffmpegAvailable, publicMode: true, onlineStatus: online.status, tagStatus: meta.status,
       libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } }, catalogScope(user, libsOk, null, true), () => personal.songs(user.id));
@@ -1159,7 +1159,7 @@ async function handle(req, res, { publicMode = false } = {}) {
       // «Se va pronto»: lo que el administrador marcó en la limpieza, solo lo que esta persona puede ver.
       const visible = new Set([...seen.items.map((i) => i.id), ...seen.shows.map((x) => x.id)]);
       return heavyPart({ scannedAt: all.scannedAt, items: seen.items, shows: seen.shows, seVaPronto: limpieza.leaving((id) => visible.has(id)) });
-    });
+    }, calm());
     return sendLibrary(req, res, heavy, { ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), calidadMaxima: control.capFor(user.id, remote) || null, video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
@@ -1353,9 +1353,13 @@ const baseMemo = new Memo({ max: 1, ttl: 30000 });
 const exploreMemo = new Memo({ max: 12, ttl: 20000, counter: 'all' });
 const libraryMemo = new Memo({ max: 6, ttl: 30000 });
 const catalogScope = (user, libs, age, publicMode) => JSON.stringify([user.id, !!publicMode, age || null, libs ? [...libs].sort() : null]);
-const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${JSON.stringify(meta.status)}|${JSON.stringify(online.status)}`;
+// Solo si el análisis o los metadatos están corriendo, no por cuántos van: el avance va en la parte liviana.
+// Al terminar cambia la firma y se arma de nuevo enseguida.
+const busy = () => meta.status.running || online.status.running;
+const calm = () => (busy() ? 5000 : 0);
+const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${meta.status.running}|${online.status.running}`;
 const libSig = (libsOk) => `${statusSig()}|${libsOk ? [...libsOk].join(',') : '*'}`;
-function libraryBase() { return baseMemo.get('base', statusSig(), () => library.toJSON()); }
+function libraryBase() { return baseMemo.get('base', statusSig(), () => library.toJSON(), calm()); }
 // Lo pesado, ya como texto JSON (sin la llave que cierra, para pegarle después lo liviano) y con su huella.
 const sendLibrary = createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf });
 
