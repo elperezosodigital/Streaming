@@ -24,16 +24,60 @@ func minuteLabel(_ t: Double) -> String {
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, r) : String(format: "%d:%02d", m, r)
 }
 
-/// Una película o serie del servidor convertida a lo que muestran las filas de TV.
-@MainActor func tvTitle(_ h: Api.TitleHit, _ lib: Library) -> TVTitle? {
-    if h.type == "show" { return lib.show(h.id).map { TVTitle(movie: nil, show: $0) } }
-    guard let m = lib.item(h.id), m.isVideo, !m.isEpisode else { return nil }
-    return TVTitle(movie: m, show: nil)
+/// Un resultado conserva el tipo de título y permite navegar sin materializar episodios.
+fileprivate enum IaVideoResult: Identifiable {
+    case local(TVTitle)
+    case remote(CatalogVideoTitle)
+
+    var id: String { key }
+    var key: String {
+        switch self { case .local(let title): return title.key; case .remote(let title): return title.key }
+    }
+
+    @MainActor @ViewBuilder var card: some View {
+        let api = AppModel.shared.api
+        switch self {
+        case .local(let title):
+            TitleLink(title: title) {
+                PosterCard(item: title.movie, title: title.name, subtitle: title.year.map(String.init), url: title.poster(api), width: 110)
+            }
+        case .remote(.movie(let movie)):
+            NavigationLink(value: movie) {
+                PosterCard(item: movie, title: movie.title, subtitle: movie.year.map(String.init), url: api.artURL(movie.id), width: 110)
+            }.buttonStyle(.plain)
+        case .remote(.show(let info)):
+            NavigationLink(value: CatalogShowRef(info: info)) {
+                PosterCard(item: nil, title: info.name, subtitle: info.year.map(String.init), url: api.artURL(info.id), width: 110)
+            }.buttonStyle(.plain)
+        }
+    }
+
+    @MainActor static func resolve(_ hits: [Api.TitleHit], api: Api) async -> [IaVideoResult] {
+        let lib = AppModel.shared.videoLibrary
+        var found: [String: IaVideoResult] = [:], missing: [String] = []
+        var keys: [String] = [], seen = Set<String>()
+        for hit in hits {
+            let key = (hit.type == "show" ? "s:" : "m:") + hit.id
+            guard seen.insert(key).inserted else { continue }
+            keys.append(key)
+            if hit.type == "show", let show = lib.show(hit.id) {
+                found[key] = .local(TVTitle(movie: nil, show: show))
+            } else if hit.type != "show", let item = lib.item(hit.id), item.isVideo, !item.isEpisode {
+                found[key] = .local(TVTitle(movie: item, show: nil))
+            } else { missing.append(hit.id) }
+        }
+        if !missing.isEmpty, let titles = try? await api.catalogVideoTitles(missing), soundSessionIsCurrent(api) {
+            let wanted = Set(keys)
+            for title in titles where wanted.contains(title.key) { found[title.key] = .remote(title) }
+        }
+        guard soundSessionIsCurrent(api) else { return [] }
+        return keys.compactMap { found[$0] }
+    }
 }
 
 /// Lo que encuentra la IA para lo escrito en el buscador de películas y series.
 struct IaFound {
-    var titles: [TVTitle]
+    fileprivate var titles: [IaVideoResult]
     var mode: String
     var frases: [Api.FraseHit]
 
@@ -44,12 +88,14 @@ struct IaFound {
         guard q.count >= 3, !app.away else { return nil }
         try? await Task.sleep(for: .milliseconds(450))
         if Task.isCancelled { return nil }
-        let meaning = try? await app.api.significado(q)
-        let frases = (try? await app.api.frases(q)) ?? []
-        if Task.isCancelled { return nil }
-        let lib = app.videoLibrary
-        return IaFound(titles: (meaning?.results ?? []).compactMap { tvTitle($0, lib) }, mode: meaning?.mode ?? "palabras",
-                       frases: Array(frases.prefix(20)))
+        let api = app.api
+        let meaning = try? await api.significado(q)
+        guard soundSessionIsCurrent(api) else { return nil }
+        let frases = (try? await api.frases(q)) ?? []
+        guard soundSessionIsCurrent(api) else { return nil }
+        let titles = await IaVideoResult.resolve(meaning?.results ?? [], api: api)
+        guard soundSessionIsCurrent(api) else { return nil }
+        return IaFound(titles: titles, mode: meaning?.mode ?? "palabras", frases: Array(frases.prefix(20)))
     }
 
     func has(skip: Set<String>) -> Bool { titles.contains { !skip.contains($0.key) } || !frases.isEmpty }
@@ -61,16 +107,13 @@ struct IaSearchSection: View {
     var skip: Set<String> = []
 
     var body: some View {
-        let app = AppModel.shared
         if let f = found {
             let titles = f.titles.filter { !skip.contains($0.key) }
             VStack(alignment: .leading, spacing: 18) {
                 if !titles.isEmpty {
                     Row(title: f.mode == "ia" ? "Por lo que trata (con IA)" : "Por lo que trata") {
                         ForEach(titles) { t in
-                            TitleLink(title: t) {
-                                PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 110)
-                            }
+                            t.card
                         }
                     }
                 }
@@ -129,7 +172,7 @@ struct FraseRow: View {
 /// «Más como esto» en el detalle de una película o serie (id de la película o de la serie).
 struct MoreLikeThis: View {
     let id: String
-    @State private var list: [TVTitle] = []
+    @State private var list: [IaVideoResult] = []
     var body: some View {
         let app = AppModel.shared
         // Un VStack (no un Group): así .task corre aunque todavía no haya nada que mostrar.
@@ -139,17 +182,17 @@ struct MoreLikeThis: View {
             } else {
                 Row(title: "Más como esto") {
                     ForEach(list) { t in
-                        TitleLink(title: t) {
-                            PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 110)
-                        }
+                        t.card
                     }
                 }
             }
         }
         .task(id: id) {
-            guard !app.away, let r = try? await app.api.parecidos(id) else { return }
-            let lib = app.videoLibrary
-            list = r.results.compactMap { tvTitle($0, lib) }
+            let api = app.api
+            guard !app.away, let r = try? await api.parecidos(id), soundSessionIsCurrent(api) else { return }
+            let resolved = await IaVideoResult.resolve(r.results, api: api)
+            guard soundSessionIsCurrent(api) else { return }
+            list = resolved
         }
     }
 }
