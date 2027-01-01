@@ -244,6 +244,8 @@ final class AppModel {
 
     func signedIn(_ r: LoginResponse) {
         Aparatos.shared.stop()
+        CloudQueue.shared.reset()
+        MusicaStore.shared.reset()
         sessionGeneration &+= 1
         loading = false
         lastRefresh = .distantPast
@@ -281,6 +283,8 @@ final class AppModel {
 
     private func signOutLocally() {
         Aparatos.shared.stop()
+        CloudQueue.shared.reset()
+        MusicaStore.shared.reset()
         sessionGeneration &+= 1
         loading = false
         lastRefresh = .distantPast

@@ -54,10 +54,15 @@ struct MusicaHomeTop: View {
                     HStack(spacing: 10) {
                         Button { cloud.resume(c) } label: { Label("Seguir aquí", systemImage: "play.fill") }
                             .buttonStyle(TicoButtonStyle(palette: pal, filled: true))
+                            .disabled(cloud.resuming)
                         Button { cloud.dismiss() } label: { Text("Ahora no") }
                             .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     }
+                    if let error = cloud.resumeError {
+                        Text(error).font(.caption).foregroundStyle(pal.muted)
+                    }
                 }
+                .overlay(alignment: .topTrailing) { if cloud.resuming { ProgressView().padding(4) } }
                 .padding(14)
                 .background(pal.panel, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal)
@@ -173,9 +178,14 @@ struct QueuesView: View {
         let pal = app.palette
         let cur = c.ids.indices.contains(c.index) ? c.ids[c.index] : c.ids.first
         return Button {
+            let client = app.api
             Task {
-                if let i, let back = try? await app.api.restoreCloudQueue(i, device: CloudQueue.shared.deviceId) { CloudQueue.shared.resume(back) }
-                else if i == nil { CloudQueue.shared.resume(c) }
+                if let i, let back = try? await client.restoreCloudQueue(i, device: CloudQueue.shared.deviceId) {
+                    guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                    CloudQueue.shared.resume(back)
+                } else if i == nil, app.api.baseURL == client.baseURL, app.api.token == client.token {
+                    CloudQueue.shared.resume(c)
+                }
             }
         } label: {
             HStack(spacing: 12) {
