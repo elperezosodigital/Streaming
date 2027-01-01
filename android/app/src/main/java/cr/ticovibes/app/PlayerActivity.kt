@@ -1,5 +1,6 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.item
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -826,9 +827,10 @@ class PlayerActivity : ComponentActivity() {
         val api = prefs.api()
         io.execute {
             val on = api.ownChannelNowBlocking(canal)
+            val found = on?.let { runCatching { kotlinx.coroutines.runBlocking { api.item(RemoteControl.library, it.itemId) } }.getOrNull() }
             handler.post {
                 if (isFinishing || isDestroyed) return@post
-                val item = on?.let { RemoteControl.library?.byId(it.itemId) }
+                val item = found
                 if (on == null || item == null) { finish(); return@post }
                 startActivity(PlayerActivity.intent(this, listOf(item), 0, false).putExtra(EXTRA_START_SECONDS, on.offset).putExtra(EXTRA_CANAL, canal))
                 finish()

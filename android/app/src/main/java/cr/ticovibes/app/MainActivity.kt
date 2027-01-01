@@ -1,5 +1,6 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.startLibrary
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
@@ -48,6 +49,7 @@ sealed interface Screen {
     data class Series(val key: String) : Screen
     data class Album(val folder: String) : Screen
     data class Artist(val name: String) : Screen
+    data class Genre(val name: String) : Screen
     data class Playlist(val id: String) : Screen
     data object Downloads : Screen
     data object Resumen : Screen
@@ -102,6 +104,7 @@ class MainActivity : ComponentActivity() {
         override fun openSeries(key: String) { stack.add(Screen.Series(key)) }
         override fun openAlbum(folder: String) { stack.add(Screen.Album(folder)) }
         override fun openArtist(name: String) { stack.add(Screen.Artist(name)) }
+        override fun openGenre(name: String) { stack.add(Screen.Genre(name)) }
         override fun openPlaylist(id: String) { stack.add(Screen.Playlist(id)) }
         override fun openDownloads() { if (stack.lastOrNull() != Screen.Downloads) stack.add(Screen.Downloads) }
         override fun openResumen() { if (stack.lastOrNull() != Screen.Resumen) stack.add(Screen.Resumen) }
@@ -124,6 +127,8 @@ class MainActivity : ComponentActivity() {
         }
         override fun play(queue: List<MediaItem>, index: Int, resume: Boolean) {
             if (queue.isEmpty()) return
+            // Lo que se abre queda a mano: volumen parejo, Mis aparatos, Ver juntos y el siguiente episodio.
+            library?.memory?.remember(queue.take(1000))
             // Para "Lo más escuchado" en Explorar.
             queue.getOrNull(index)?.takeIf { it.isAudio }?.let { markPlayed(it.id) }
             Widgets.recordSongs(this@MainActivity, queue) // widget «Seguir escuchando» (solo álbumes y playlists)
@@ -198,7 +203,7 @@ class MainActivity : ComponentActivity() {
                                 else MissingCatalogDetail(s.id, false, api, prefs, refreshTick, isTv, nav, offline || Route.away)
                             }
                             is Screen.Series -> {
-                                val show = library?.series?.get(s.key)
+                                val show = library?.show(s.key)
                                 if (show != null && (show.episodes.isNotEmpty() || library?.catalogOnly != true)) SeriesScreen(show, api, prefs, refreshTick, isTv, nav, library)
                                 else MissingCatalogDetail(s.key, true, api, prefs, refreshTick, isTv, nav, offline || Route.away)
                             }
@@ -208,6 +213,7 @@ class MainActivity : ComponentActivity() {
                             is Screen.Artist -> if (s.name.startsWith("artist_") && s.name.matches(Regex("artist_[A-Za-z0-9_-]+"))) {
                                 RemoteArtistScreen(s.name, api, nav)
                             } else library?.let { ArtistScreen(s.name, it, api, nav) }
+                            is Screen.Genre -> library?.let { GenreScreen(s.name, it, api, nav, offline) }
                             is Screen.Playlist -> library?.let { PlaylistScreen(s.id, it, api, nav) { stack.removeAt(stack.lastIndex) } }
                             Screen.Downloads -> DownloadsTab(api, nav) { d -> playDownload(d) }
                             Screen.Resumen -> ResumenScreen(api, library, nav)
@@ -310,10 +316,7 @@ class MainActivity : ComponentActivity() {
                 val api = prefs.api()
                 launch { IaExtras.refresh(api) } // ligada a esta sesión y a este arranque
                 val account = prefs.userId
-                val nextLibrary = try { api.catalogHome().library } catch (e: Exception) {
-                    if (e is LegacyCatalogException || e is NotFoundException ||
-                        (e is ApiHttpException && e.status == 400)) api.library() else throw e
-                }
+                val nextLibrary = api.startLibrary()
                 val sameSession = {
                     prefs.userId == account && prefs.api().authHeader == api.authHeader &&
                         prefs.api().baseUrl == api.baseUrl
@@ -344,7 +347,8 @@ class MainActivity : ComponentActivity() {
                 if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
                 launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
                 RemoteControl.library = library
-                if (library?.catalogOnly != true) Widgets.publishFavorites(this@MainActivity, library)
+                Widgets.publishFavorites(this@MainActivity, library)
+                Downloads.downloadPendingNext(this@MainActivity)
                 RemoteControl.start(this@MainActivity)
                 runCatching { prefs.applyServer(api.progress()) }
                 refreshTick++

@@ -33,7 +33,7 @@ function parseQuery(url) {
   if ((atmos!==null && (atmos!=='1'||!['albums','music'].includes(view))) || (mine !== null && (mine !== '1' || !['albums','artists','music','tracks'].includes(view))) || !VIEWS.has(view) || !SORTS.has(sort) || (sort === 'episode' && view !== 'episodes') ||
       (sort === 'track' && view !== 'tracks' && view !== 'music') ||
       (sort === 'rating' && !['movies', 'shows'].includes(view)) ||
-      (rawGenre !== null && (!['movies', 'shows'].includes(view) || !rawGenre.trim() || rawGenre.length > 80)) ||
+      (rawGenre !== null && (!['movies', 'shows', 'music'].includes(view) || !rawGenre.trim() || rawGenre.length > 80)) ||
       (view === 'details' ? !ids || ids.length > 60 || ids.some(v => !validId(v)) || new Set(ids).size !== ids.length : ids !== null) ||
       rawQ.length > 160 || (library !== null && !validId(library)) ||
       (['episodes', 'detail', 'tracks'].includes(view) ? !validId(id) : view === 'albums' ? id !== null && !validId(id) : id !== null) ||

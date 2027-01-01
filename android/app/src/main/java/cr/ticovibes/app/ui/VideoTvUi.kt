@@ -1,5 +1,7 @@
 package cr.ticovibes.app.ui
 
+import cr.ticovibes.app.data.startLibrary
+import cr.ticovibes.app.data.item
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -74,8 +76,8 @@ suspend fun playOwnChannel(ctx: Context, api: Api, id: String) {
     val on = runCatching { api.ownChannelNow(id) }.getOrElse {
         Toast.makeText(ctx, it.message ?: "No se pudo conectar con el servidor", Toast.LENGTH_LONG).show(); return
     }
-    val lib = RemoteControl.library ?: runCatching { api.library() }.getOrNull()?.also { RemoteControl.library = it }
-    val item = lib?.byId(on.itemId)
+    val lib = RemoteControl.library ?: runCatching { api.startLibrary() }.getOrNull()?.also { RemoteControl.library = it }
+    val item = runCatching { api.item(lib, on.itemId) }.getOrNull()
     if (item == null) { Toast.makeText(ctx, "No se encontró lo que pasa en este canal", Toast.LENGTH_LONG).show(); return }
     runCatching { cr.ticovibes.app.MusicService.player(ctx).pause() }
     ctx.startActivity(PlayerActivity.intent(ctx, listOf(item), 0, false)
@@ -541,6 +543,7 @@ fun ClipsFeed(api: Api, lib: Library?, nav: Nav) {
                     Text(if (c.kind == "escena") "ESCENA" else "TRÁILER", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f), letterSpacing = 1.5.sp)
                     Text(c.title, fontSize = 22.sp, fontWeight = FontWeight.Black, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     c.sub?.let { Text(it, color = Color.White.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    ResolveIds(api, lib, remember(c.itemId) { listOf(c.itemId) })
                     val item = lib?.byId(c.itemId)
                     if (item != null) TvButton("Ver completa", Icons.Filled.PlayArrow, modifier = Modifier.padding(top = 10.dp)) {
                         player.pause()

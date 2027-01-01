@@ -294,10 +294,10 @@ object FiestaMic {
             val now = System.nanoTime() / 1000
             if (!want || s?.song == null || !s.has(FiestaNet.PLAYING) || !s.has(FiestaNet.CLOCK_OK)) { player?.pause(); return }
             val p = player ?: build().also { player = it }
-            val src = s.song + s.has(FiestaNet.INSTRUMENTAL)
-            if (loaded != src) {
-                loaded = src
-                val url = if (s.has(FiestaNet.INSTRUMENTAL)) api.karaokeUrl(s.song, "instrumental") else FiestaHost.songUrl(api, s.song)
+            // La dirección cambia si llega después que es Dolby Atmos (entonces va en estéreo).
+            val url = if (s.has(FiestaNet.INSTRUMENTAL)) api.karaokeUrl(s.song, "instrumental") else FiestaHost.songUrl(api, s.song)
+            if (loaded != url) {
+                loaded = url
                 p.setMediaItem(MediaItem.fromUri(url))
                 p.prepare()
                 jumpedAt = 0

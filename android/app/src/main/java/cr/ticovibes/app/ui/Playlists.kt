@@ -40,14 +40,14 @@ fun songCount(n: Int) = if (n == 1) "1 canción" else "$n canciones"
 
 /** Canciones de una playlist que existen en la biblioteca (por internet o tras un borrado, algunas pueden faltar). */
 fun Library.songsOf(p: Playlist): List<MediaItem> {
-    val byId = music.associateBy { it.id }
-    return p.songs.mapNotNull { byId[it] }
+    return p.songs.mapNotNull { byId(it) }.filter { it.isAudio }
 }
 
 /** Portada: las carátulas de 4 álbumes distintos en cuadrícula (o una sola si hay menos). */
 @Composable
 fun PlaylistCover(p: Playlist, library: Library, api: Api, size: Dp) {
-    val covers = remember(p, library) { library.songsOf(p).distinctBy { it.album ?: it.folder }.take(4) }
+    ResolveIds(api, library, remember(p.songs) { p.songs.take(12) })
+    val covers = remember(p, library, library.revision) { library.songsOf(p).distinctBy { it.album ?: it.folder }.take(4) }
     val shape = RoundedCornerShape(6.dp)
     when {
         covers.size >= 4 -> Column(Modifier.size(size).clip(shape)) {

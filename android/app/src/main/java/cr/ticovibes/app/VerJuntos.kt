@@ -1,5 +1,8 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.item
+import cr.ticovibes.app.data.resolve
+import cr.ticovibes.app.data.unresolved
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
@@ -36,6 +39,7 @@ object VerJuntos {
     private var watchJob: Job? = null
     private var version = -1
     private var appliedAt = 0L
+    private var resolving: String? = null
     private var lastPos = 0.0
     private var lastCheck = 0L
     private var lastPlaying = false
@@ -114,7 +118,10 @@ object VerJuntos {
                     if (!it.isVideo) { Jam.join(context, code); return@onSuccess }
                     // Si la película no está en la biblioteca de esta persona (p. ej. perfil infantil), se dice en vez de no hacer nada.
                     val cur = it.current
-                    if (cur != null && RemoteControl.library?.byId(cur) == null) {
+                    val known = if (cur == null) true else try { api().item(RemoteControl.library, cur) != null }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { error = "No se pudo unir: ${e.message}"; return@onSuccess }
+                    if (!known) {
                         error = "Esa película o serie no está en su biblioteca de TicoVibes, así que no se puede abrir aquí."
                         runCatching { withContext(Dispatchers.IO) { api().jamLeave(it.code) } }
                         return@onSuccess
@@ -222,7 +229,22 @@ object VerJuntos {
         version = s.version
         val ctx = app ?: return
         val id = s.current ?: return
-        val item = RemoteControl.library?.byId(id) ?: return
+        val lib = RemoteControl.library ?: return
+        val item = lib.byId(id)
+        if (item == null) {
+            // Con el arranque liviano el título puede no estar cargado: se pide y se vuelve a aplicar lo último.
+            if (lib.unresolved(listOf(id)).isNotEmpty() && resolving != id) {
+                resolving = id
+                scope.launch {
+                    val ok = try { api().resolve(lib, listOf(id)); true }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { delay(3000); false }
+                    resolving = null
+                    state?.takeIf { code != null && (ok || it.current == id) }?.let { apply(it, fresh = false) }
+                }
+            }
+            return
+        }
         val pos = sessionNow(s)
         appliedAt = now
         lastCheck = now

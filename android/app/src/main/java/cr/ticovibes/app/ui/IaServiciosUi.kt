@@ -1,5 +1,7 @@
 package cr.ticovibes.app.ui
 
+import cr.ticovibes.app.data.resolve
+import cr.ticovibes.app.data.songs
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -120,15 +122,17 @@ fun LocutorSettings(api: Api) {
 // ---------- Asistente ----------
 
 /** Lo que pide el asistente: poner música o abrir una película o serie. */
-private fun abrir(id: String, clase: String?, library: Library?, nav: Nav) {
+private suspend fun abrir(id: String, clase: String?, api: Api, library: Library?, nav: Nav) {
     val lib = library ?: return
-    if (clase == "serie" || lib.series.containsKey(id)) { if (lib.series.containsKey(id)) nav.openSeries(id); return }
+    api.resolve(lib, listOf(id))
+    if (clase == "serie" || lib.show(id) != null) { if (lib.show(id) != null) nav.openSeries(id); return }
     val it = lib.byId(id) ?: return
-    if (it.isAudio) nav.play(listOf(it), 0, false) else nav.openMovie(it)
+    if (it.isAudio) nav.play(listOf(it), 0, false) else if (it.isEpisode) it.seriesKey?.let(nav::openSeries) else nav.openMovie(it)
 }
 
 @Composable
 fun AsistenteScreen(api: Api, library: Library?, nav: Nav, onBack: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val mensajes = remember { mutableStateListOf<Api.IaMensaje>() }
     var fichas by remember { mutableStateOf<List<Api.IaFicha>>(emptyList()) }
@@ -150,9 +154,9 @@ fun AsistenteScreen(api: Api, library: Library?, nav: Nav, onBack: () -> Unit) {
                         fichas = r.fichas
                         r.acciones.forEach { a ->
                             if (a.tipo == "musica") {
-                                val songs = a.ids.mapNotNull { library?.byId(it) }.filter { it.isAudio }
+                                val songs = runCatching { api.songs(library, a.ids) }.getOrNull().orEmpty()
                                 if (songs.isNotEmpty()) nav.play(songs, 0, false)
-                            } else if (a.tipo == "abrir" && a.id != null) abrir(a.id, a.clase, library, nav)
+                            } else if (a.tipo == "abrir" && a.id != null) runCatching { abrir(a.id, a.clase, api, library, nav) }
                         }
                     }
                     .onFailure { mensajes.removeAt(mensajes.lastIndex); error = it.message ?: "No se pudo." }
@@ -183,7 +187,7 @@ fun AsistenteScreen(api: Api, library: Library?, nav: Nav, onBack: () -> Unit) {
             }
             items(fichas) { f ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(CR.AzulPanel)
-                    .tvFocusable(RoundedCornerShape(4.dp)) { abrir(f.id, f.tipo, library, nav) }.padding(6.dp),
+                    .tvFocusable(RoundedCornerShape(4.dp)) { scope.launchOrSay(ctx) { abrir(f.id, f.tipo, api, library, nav) } }.padding(6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Poster(f.titulo, "${api.baseUrl}/art/${f.id}", api, Modifier.size(40.dp, 60.dp).clip(RoundedCornerShape(3.dp)))
                     Spacer(Modifier.width(10.dp))

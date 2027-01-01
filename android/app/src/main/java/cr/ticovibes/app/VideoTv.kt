@@ -1,5 +1,7 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.startLibrary
+import cr.ticovibes.app.data.item
 import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
@@ -208,14 +210,14 @@ class DeepLinkActivity : ComponentActivity() {
         val prefs = Prefs(this)
         if (id == null || !prefs.isLoggedIn) { startActivity(Intent(this, MainActivity::class.java)); finish(); return }
         lifecycleScope.launch {
-            val lib = RemoteControl.library ?: runCatching { prefs.api().library() }.getOrNull()?.also { RemoteControl.library = it }
-            val item = lib?.byId(id)
+            val lib = RemoteControl.library ?: runCatching { prefs.api().startLibrary() }.getOrNull()?.also { RemoteControl.library = it }
+            val item = lib?.let { runCatching { prefs.api().item(it, id) }.getOrNull() }
             if (lib == null || item == null) {
                 Toast.makeText(this@DeepLinkActivity, "No se encontró ese video en el servidor", Toast.LENGTH_LONG).show()
                 startActivity(Intent(this@DeepLinkActivity, MainActivity::class.java))
             } else {
-                val q = cr.ticovibes.app.ui.queueFor(lib, item)
-                startActivity(PlayerActivity.intent(this@DeepLinkActivity, q, q.indexOf(item).coerceAtLeast(0), true))
+                val q = runCatching { cr.ticovibes.app.ui.loadQueue(prefs.api(), lib, item) }.getOrDefault(listOf(item))
+                startActivity(PlayerActivity.intent(this@DeepLinkActivity, q, q.indexOfFirst { it.id == item.id }.coerceAtLeast(0), true))
             }
             finish()
         }

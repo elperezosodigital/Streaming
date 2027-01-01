@@ -37,7 +37,9 @@ import kotlinx.coroutines.launch
 /** Portada: 4 carátulas con el nombre encima. */
 @Composable
 fun MixCover(m: Api.Mix, library: Library, api: Api, size: Dp) {
-    val covers = remember(m, library) { (m.cover.ifEmpty { m.songs }).mapNotNull { library.byId(it) }.distinctBy { it.album ?: it.folder }.take(4) }
+    val ids = remember(m) { m.cover.ifEmpty { m.songs }.take(12) }
+    ResolveIds(api, library, ids)
+    val covers = remember(ids, library, library.revision) { ids.mapNotNull { library.byId(it) }.distinctBy { it.album ?: it.folder }.take(4) }
     Box(Modifier.size(size).clip(RoundedCornerShape(8.dp))) {
         if (covers.size >= 4) Column(Modifier.fillMaxSize()) {
             for (row in covers.chunked(2)) Row(Modifier.weight(1f)) {

@@ -66,6 +66,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0") // avisos al celular (revisa el buzón cada 15 min)
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // en las pruebas el org.json de Android es solo el cascarón
 
     val media3 = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3")

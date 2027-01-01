@@ -36,7 +36,6 @@ import cr.ticovibes.app.data.Prefs
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import cr.ticovibes.app.data.catalogPage
-import cr.ticovibes.app.data.optStringOrNull
 
 /**
  * Pestaña TV del celular y la tablet (pedido de Hernan, 2026-12-12): películas y series juntas y a la vez
@@ -103,8 +102,8 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav,
         }
         when (view) {
             PhoneTvView.MiLista -> {
-                val byKey = remember(all) { all.associateBy { it.key } }
-                val mine = myList.mapNotNull { byKey[it] }
+                ResolveIds(api, lib, remember(myList) { myList.map { it.drop(2) } })
+                val mine = myList.mapNotNull { lib.title(it) }
                 if (mine.isEmpty()) Text("Toque “Mi lista” en una película o serie para guardarla aquí.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
                 else TitleGrid(mine, api, nav)
             }
@@ -127,19 +126,20 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                         myList: List<String>, toggle: (Title) -> Unit, offline: Boolean) {
     val all = remember(lib, which) { titlesOf(lib, which) }
     var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
-    val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
-    val byKey = remember(all) { all.associateBy { it.key } }
-    val catalog = rememberCatalogBrowse(api, which, all, refreshTick, offline || cr.ticovibes.app.data.Route.away)
-    fun titleOfItem(id: String): Title? {
-        val it = lib.byId(id) ?: return null
-        return if (it.isEpisode) byKey["s:" + it.seriesKey] else byKey["m:" + it.id]
+    val genres = remember(all, lib.catalogGenres) {
+        lib.catalogGenres.ifEmpty { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
     }
+    val g = genre
+    val shelf = remember(all, g) { if (g == null) all else all.filter { g in it.genres } }
+    val catalog = rememberCatalogBrowse(api, which, shelf, refreshTick, offline || cr.ticovibes.app.data.Route.away, genre = g)
+    fun wanted(t: Title?) = t?.takeIf { which == null || it.isShow == which }
+    fun byKey(key: String) = wanted(lib.title(key))
+    fun titleOfItem(id: String) = wanted(lib.titleOfItem(id))
     Column(Modifier.fillMaxSize()) {
         if (which != null && genres.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp)) {
             (listOf<String?>(null) + genres).forEach { g -> UnderlineTab(g ?: "Todos", g == genre) { genre = g } }
         }
-        val g = genre
-        if (g != null) { TitleGrid(all.filter { g in it.genres }.sortedBy { it.name.lowercase() }, api, nav); return@Column }
+        if (g != null) { TitleGrid(catalog.rows, api, nav) { CatalogBrowseControls(catalog) }; return@Column }
         if (all.isEmpty()) {
             Text(if (which == true) "No hay series aquí." else "No hay películas aquí.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
             return@Column
@@ -148,15 +148,16 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
         val hero = remember(all, day) { all.filter { it.backdropPath != null }.ifEmpty { all }.let { it[day % it.size] } }
         var hideTick by remember { mutableIntStateOf(0) }
         val scope = rememberCoroutineScope()
-        val continuing = remember(lib, refreshTick, which, hideTick) {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val continuing = remember(lib, lib.revision, refreshTick, which, hideTick) {
             prefs.continueWatching().mapNotNull { lib.byId(it) }.filter { which == null || it.isEpisode == which }.distinctBy { it.seriesKey ?: it.id }.take(20)
         }
-        val mine = myList.mapNotNull { byKey[it] }
+        val mine = myList.mapNotNull { byKey(it) }
         val topIds = explore?.topVideo.orEmpty().mapNotNull { titleOfItem(it) }.distinctBy { it.key }
         val newest = remember(all) { all.sortedByDescending { it.added }.take(20) }
         LaunchedEffect(api.baseUrl, api.authHeader, refreshTick) { Descubrir.load(api, force = true) }
-    val recs = recRows(byKey)
-    val because = remember(continuing, all) {
+        val recs = recRows(::byKey)
+        val because = remember(continuing, all, lib.revision) {
             val seen = continuing.firstNotNullOfOrNull { titleOfItem(it.id) } ?: return@remember null
             val like = all.filter { it.key != seen.key && it.genres.any { x -> x in seen.genres } }.take(15)
             if (like.isEmpty()) null else seen to like
@@ -165,6 +166,7 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
         // Inicio: las filas en el orden que dejó el administrador (con las de temporada, canales 24/7 y escenas).
         // Si el server es viejo y no las manda, queda como antes. Igual que el iPhone.
         val serverRows = if (which == null) rememberHomeRows(api, refreshTick) else null
+        ResolveIds(api, lib, remember(lib, refreshTick, myList, serverRows, explore, Descubrir.recs) { homeIds(lib, prefs, myList, serverRows, explore) }, series = true)
         val own = if (which == null) rememberOwnChannels(api, refreshTick) else emptyList()
         val scenes = if (which == null) rememberSharedScenes(api, refreshTick) else emptyList()
         val continuingRow: LazyListScope.() -> Unit = {
@@ -174,7 +176,9 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                     items(continuing, key = { "c" + it.id }) { item ->
                         // ✕: quitar de esta fila sin perder el minuto.
                         MediaCard(item.series ?: item.title, item.episodeLabel() ?: "Seguir viendo", api.posterUrl(item), api,
-                            progress = prefs.progress(item.id), onRemove = { scope.launch { hideFromContinue(item, lib, prefs, api); hideTick++ } }) { val q = queueFor(lib, item); nav.play(q, q.indexOf(item).coerceAtLeast(0), true) }
+                            progress = prefs.progress(item.id), onRemove = { scope.launch { hideFromContinue(item, lib, prefs, api); hideTick++ } }) {
+                            scope.launchOrSay(ctx) { val q = loadQueue(api, lib, item); if (sameSession(ctx, api)) nav.play(q, q.indexOfFirst { it.id == item.id }.coerceAtLeast(0), true) }
+                        }
                     }
                 }
             }
@@ -185,13 +189,13 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
         }
         val rows = serverRows
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-            item { PhoneHero(hero, api, prefs, nav, hero.key in myList) { toggle(hero) } }
+            item { PhoneHero(hero, lib, api, prefs, nav, hero.key in myList) { toggle(hero) } }
             if (which == null && rows != null) {
                 val used = mutableSetOf("Mi lista", "Nuevo en TicoVibes", "Continuar viendo")
                 rows.forEach { r ->
                     when (r.kind) {
                         "continuar" -> continuingRow()
-                        "titulos" -> if (used.add(r.title)) posterRow(r.title, r.ids.mapNotNull { byKey["m:$it"] ?: byKey["s:$it"] }, api, nav)
+                        "titulos" -> if (used.add(r.title)) posterRow(r.title, r.ids.mapNotNull { byKey("m:$it") ?: byKey("s:$it") }, api, nav)
                         "canales" -> if (own.isNotEmpty()) item(key = "own") { OwnChannelsRow(api, own, r.title) }
                         "escenas" -> if (scenes.isNotEmpty()) item(key = "escenas") {
                             SectionTitle(r.title)
@@ -213,10 +217,7 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                         }
                     }
                 }
-                genres.take(6).filter { it !in used }.forEach { gn ->
-                    val list = all.filter { gn in it.genres }
-                    if (list.size >= 2) posterRow(gn, list, api, nav)
-                }
+                genres.take(6).filter { it !in used }.forEach { gn -> genreRow(gn, which, lib, all, refreshTick, api, nav) }
                 return@LazyColumn
             }
             continuingRow()
@@ -228,7 +229,7 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
             else because?.let { (seen, like) -> posterRow("Porque viste ${seen.name}", like, api, nav) }
             posterRow("Nuevo en TicoVibes", newest, api, nav, tags = true)
             // «Se va pronto»: lo que el administrador va a quitar, con la fecha de salida. Igual que iPhone.
-            val leaving = lib.leaving.mapNotNull { l -> byKey[(if (l.kind == "show") "s:" else "m:") + l.id]?.let { it to l.dateText } }
+            val leaving = lib.leaving.mapNotNull { l -> byKey((if (l.kind == "show") "s:" else "m:") + l.id)?.let { it to l.dateText } }
             posterRow("Se va pronto", leaving.map { it.first }, api, nav, subtitles = leaving.associate { it.first.key to it.second })
             if (which == null) {
                 val watching = explore?.watching.orEmpty().mapNotNull { w -> titleOfItem(w.id)?.let { w.name to it } }
@@ -241,10 +242,7 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                     }
                 }
             }
-            genres.take(6).forEach { gn ->
-                val list = all.filter { gn in it.genres }
-                if (list.size >= 2) posterRow(gn, list, api, nav)
-            }
+            genres.take(6).filter { gn -> recs.none { it.first == gn } }.forEach { gn -> genreRow(gn, which, lib, all, refreshTick, api, nav) }
             // Todo el catálogo de la A a la Z (se perdió en el rediseño: antes era «Todas las películas / series»). Igual que iPhone.
             if (which != null) {
                 item(key = "todas") { SectionTitle(if (which) "Todas las series" else "Todas las películas") }
@@ -265,7 +263,19 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
 
 private fun LazyListScope.posterRow(title: String, list: List<Title>, api: Api, nav: Nav, tags: Boolean = false, subtitles: Map<String, String> = emptyMap()) {
     if (list.isEmpty()) return
-    item(key = "r:$title") {
+    item(key = "r:$title") { PosterRow(title, list, api, nav, tags, subtitles) }
+}
+
+private fun LazyListScope.genreRow(genre: String, which: Boolean?, lib: Library, all: List<Title>, tick: Int, api: Api, nav: Nav) {
+    item(key = "g:$genre") {
+        val list = rememberGenreTitles(api, lib, all, genre, which, tick)
+        if (list.size >= 2) PosterRow(genre, list, api, nav)
+    }
+}
+
+@Composable
+private fun PosterRow(title: String, list: List<Title>, api: Api, nav: Nav, tags: Boolean = false, subtitles: Map<String, String> = emptyMap()) {
+    Column {
         SectionTitle(title)
         LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
             items(list, key = { "p$title" + it.key }) { t ->
@@ -300,8 +310,9 @@ private fun LazyListScope.phoneTop10(list: List<Title>, title: String, api: Api,
 
 /** Portada: en el celular el póster vertical, en la tablet la imagen ancha; encima, título y los botones. */
 @Composable
-private fun PhoneHero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit) {
+private fun PhoneHero(t: Title, lib: Library, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit) {
     val openTrailer = rememberTrailerOpener(api)
+    val play = rememberPlayTitle(api, lib, prefs, nav)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(6.dp)) {
         val wide = maxWidth > 600.dp
         Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 6f else 4f / 5f).clip(RoundedCornerShape(14.dp))
@@ -321,14 +332,14 @@ private fun PhoneHero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolea
                 val ep = target?.let { it.first[it.second] }
                 val resume = ep?.let { prefs.position(it.id) > 0 } == true
                 val label = when {
-                    ep == null -> "Ver episodios"
+                    ep == null -> "Ver"
                     t.isShow -> ((if (resume) "Continuar " else "Ver ") + (ep.episodeLabel() ?: "")).trim()
                     resume -> "Seguir viendo"
                     else -> "Reproducir"
                 }
                 Row(if (wide) Modifier else Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HeroButton(label, Icons.Filled.PlayArrow, true, if (wide) Modifier else Modifier.weight(1f)) {
-                        if (target == null) t.open(nav) else nav.play(target.first, target.second, true)
+                        play(t)
                     }
                     HeroButton("Mi lista", if (inList) Icons.Filled.Check else Icons.Filled.Add, false, if (wide) Modifier else Modifier.weight(1f), onList)
                     TrailerRef.of(t)?.let { tr -> HeroButton("Tráiler", TrailerIcon, false, if (wide) Modifier else Modifier.weight(1f)) { openTrailer(tr) } }
@@ -383,12 +394,7 @@ internal fun rememberCatalogBrowse(api: Api, series: Boolean?, all: List<Title>,
                 // El transporte bloqueante puede acabar después de salir de la pantalla.
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 state.rows = page.rows.map { row ->
-                    if (series) Title(null, cr.ticovibes.app.data.Show(
-                        id = row.getString("id"), name = row.getString("name"),
-                        year = row.optInt("year").takeIf { it > 0 }, plot = row.optStringOrNull("plot"),
-                        episodes = emptyList(), backdrop = row.optStringOrNull("backdrop"),
-                        badges = row.optJSONArray("badges")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
-                    ), row.optInt("episodeCount"), row.optInt("seasonCount")) else Title(cr.ticovibes.app.data.MediaItem.fromJson(row), null)
+                    if (series) summaryTitle(row) else Title(cr.ticovibes.app.data.MediaItem.fromJson(row), null)
                 }
                 state.total = page.total
                 state.snapshot = page.snapshot

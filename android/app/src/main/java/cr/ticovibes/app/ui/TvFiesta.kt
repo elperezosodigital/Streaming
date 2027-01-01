@@ -89,6 +89,7 @@ private fun TvFiesta(library: Library, api: Api, onClose: () -> Unit) {
         LaunchedEffect(Unit) { delay(150); runCatching { focus.requestFocus() } }
 
         val id = s?.current
+        ResolveIds(api, library, remember(id, s?.queue) { (listOfNotNull(id) + s?.queue.orEmpty()).distinct() })
         val song = id?.let { library.byId(it) }
         val title = song?.title ?: "Canción"
         var lyrics by remember { mutableStateOf<Api.Lyrics?>(null) }

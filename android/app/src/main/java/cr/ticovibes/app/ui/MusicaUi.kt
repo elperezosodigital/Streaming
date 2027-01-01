@@ -54,8 +54,7 @@ private fun weekLetter(iso: String): String {
 private fun secs(t: Double) = formatTime((t * 1000).toLong())
 private fun songsFor(library: Library?, ids: List<String>): List<MediaItem> {
     val lib = library ?: cr.ticovibes.app.RemoteControl.library ?: return emptyList()
-    val byId = lib.music.associateBy { it.id }
-    return ids.mapNotNull { byId[it] }
+    return ids.mapNotNull { lib.byId(it) }.filter { it.isAudio }
 }
 
 /** Títulos de las secciones nuevas de Música (para la barra de arriba). */
@@ -479,6 +478,7 @@ fun PeriodScreen(kind: String, library: Library?, api: Api, nav: Nav) {
     var back by remember { mutableIntStateOf(0) }
     var data by remember { mutableStateOf<PeriodSummary?>(null) }
     var failed by remember { mutableStateOf(false) }
+    val withSongs = rememberWithSongs(api, library)
     LaunchedEffect(back) { runCatching { api.periodSummary(kind, back) }.onSuccess { data = it; failed = false }.onFailure { failed = true } }
     val r = data
     if (r == null) {
@@ -515,7 +515,7 @@ fun PeriodScreen(kind: String, library: Library?, api: Api, nav: Nav) {
         if (r.plays == 0) item { Text("No hubo música en este tiempo.", color = CR.Texto2) }
         else {
             item { Text("Lo que más sonó", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
-            item { TvButton("Escuchar el top", Icons.Filled.PlayArrow) { songsFor(library, r.topSongs.map { it.id }).let { if (it.isNotEmpty()) nav.play(it, 0, false) } } }
+            item { TvButton("Escuchar el top", Icons.Filled.PlayArrow) { withSongs(r.topSongs.map { it.id }) { nav.play(it, 0, false) } } }
             item { TopSongRows(r.topSongs, library, api, nav) }
             if (r.topArtists.isNotEmpty()) {
                 item { Text("Artistas", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
@@ -539,10 +539,11 @@ private fun Stat(n: Int, label: String, modifier: Modifier) {
 
 @Composable
 private fun TopSongRows(songs: List<PeriodSong>, library: Library?, api: Api, nav: Nav) {
+    val withSongs = rememberWithSongs(api, library)
     Column {
         songs.forEachIndexed { i, s ->
             Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) {
-                songsFor(library, songs.drop(i).map { it.id }).let { if (it.isNotEmpty()) nav.play(it, 0, false) }
+                withSongs(songs.drop(i).map { it.id }) { nav.play(it, 0, false) }
             }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Poster(s.title, "${api.baseUrl}/art/${s.id}", api, Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)), Icons.Filled.MusicNote)
                 Spacer(Modifier.width(10.dp))
@@ -558,6 +559,7 @@ private fun TopSongRows(songs: List<PeriodSong>, library: Library?, api: Api, na
 
 @Composable
 fun OnThisDayScreen(library: Library?, api: Api, nav: Nav) {
+    val withSongs = rememberWithSongs(api, library)
     var data by remember { mutableStateOf<OnThisDay?>(null) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { api.onThisDay() }.onSuccess { data = it }.onFailure { failed = true } }
@@ -573,7 +575,7 @@ fun OnThisDayScreen(library: Library?, api: Api, nav: Nav) {
             item { Text("Hace ${plural(y.ago, "año", "años")} (${y.year})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
             item { Text("Escuchó ${plural(y.minutes, "minuto", "minutos")} ese día.", style = MaterialTheme.typography.bodySmall, color = CR.Texto2) }
             if (y.songs.isNotEmpty()) {
-                item { TvButton("Escuchar lo de ese día", Icons.Filled.PlayArrow) { songsFor(library, y.songs.map { it.id }).let { if (it.isNotEmpty()) nav.play(it, 0, false) } } }
+                item { TvButton("Escuchar lo de ese día", Icons.Filled.PlayArrow) { withSongs(y.songs.map { it.id }) { nav.play(it, 0, false) } } }
                 item { TopSongRows(y.songs, library, api, nav) }
             }
         }
@@ -582,7 +584,7 @@ fun OnThisDayScreen(library: Library?, api: Api, nav: Nav) {
             r.albums.forEach { a ->
                 item {
                     Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) {
-                        songsFor(library, a.songs).let { if (it.isNotEmpty()) nav.play(it, 0, false) }
+                        withSongs(a.songs) { nav.play(it, 0, false) }
                     }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Poster(a.album, "${api.baseUrl}/art/${a.cover}", api, Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)), Icons.Filled.Album)
                         Spacer(Modifier.width(12.dp))
@@ -1019,10 +1021,12 @@ fun FiestaScreen(library: Library, api: Api) {
         runCatching { api.fiestaJoin(c) }.onSuccess { state = it; error = null }.onFailure { error = it.message }
     }
 
+    val found = rememberSongHits(api, library, query, 15)
     val s = state
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(8.dp, 8.dp, 8.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (s != null && !s.ended) {
-            item { Text("La fiesta de ${s.hostName ?: ""}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+            item { ResolveIds(api, library, remember(s.queue, s.current) { (listOfNotNull(s.current) + s.queue).distinct() })
+                Text("La fiesta de ${s.hostName ?: ""}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
             item {
                 val cur = s.current?.let { library.byId(it) }
                 Text(if (s.current == null) "Esperando la primera canción…" else "Suena: ${cur?.title ?: "Canción"}${cur?.let { " — ${it.artistName()}" } ?: ""}")
@@ -1053,7 +1057,7 @@ fun FiestaScreen(library: Library, api: Api) {
             }
             if (query.trim().length >= 2) {
                 val q = query.trim().lowercase()
-                val hits = library.music.filter { it.title.lowercase().contains(q) || it.artistName().lowercase().contains(q) }.take(15)
+                val hits = if (library.catalogOnly) found else library.music.filter { it.title.lowercase().contains(q) || it.artistName().lowercase().contains(q) }.take(15)
                 hits.forEach { it0 ->
                     item(key = "h" + it0.id) {
                         Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) {

@@ -78,9 +78,16 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
     }
 
     val folderOf = remember(library) { library.music.associate { it.id to it.folder } }
-    fun albumsOf(ids: List<String>): List<String> = ids.mapNotNull { folderOf[it] }.distinct().filter { library.albums.containsKey(it) }
+    val wanted = remember(data, musicOnly) {
+        data?.let { d -> (d.surprise + d.family.flatMap { it.songs } + d.topMusic).distinct() }.orEmpty()
+    }
+    ResolveIds(api, library, wanted)
+    if (!musicOnly) ResolveIds(api, videoLib, remember(data) { data?.let { d -> (d.newest + d.topVideo + d.watching.map { it.id }).distinct() }.orEmpty() })
+    fun albumsOf(ids: List<String>): List<String> = if (library.catalogOnly)
+        ids.mapNotNull { library.byId(it)?.takeIf { s -> s.isAudio && s.catalogAlbum != null } }.distinctBy { it.catalogAlbum }.map { it.id }
+    else ids.mapNotNull { folderOf[it] }.distinct().filter { library.albums.containsKey(it) }
     // Sorpréndeme: la mezcla la arma el servidor (no está en su biblioteca, parecida a lo que escucha, varios artistas).
-    val surprise = remember(data, library, mySongs) {
+    val surprise = remember(data, library, library.revision, mySongs) {
         data?.surprise.orEmpty().mapNotNull { library.byId(it) }.filter { it.isAudio && !mySongs.contains(it.id) }
     }
 
@@ -145,7 +152,7 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
         }
         // Lo nuevo: álbumes y videos más recientes.
         val newest = d.newest.mapNotNull { id -> library.byId(id) ?: videoLib.byId(id) }
-        val newAlbums = albumsOf(newest.filter { it.isAudio }.map { it.id })
+        val newAlbums = if (library.catalogOnly) emptyList() else albumsOf(newest.filter { it.isAudio }.map { it.id }) // arriba ya salieron
         // En la tele (estilo Netflix) películas y series tienen sus pestañas: aquí solo va la música.
         val newVideos = if (musicOnly) emptyList() else newest.filter { it.isVideo }.distinctBy { it.seriesKey ?: it.id }
         if (newAlbums.isNotEmpty() || newVideos.isNotEmpty()) item {
@@ -194,9 +201,8 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
             SectionTitle("Géneros por descubrir")
             LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
                 items(d.genres, key = { "g$it" }) { g ->
-                    val first = library.albums.entries.firstOrNull { (_, t) -> t.any { it.genres.contains(g) } }
                     Box(Modifier.padding(6.dp).width(160.dp).height(80.dp)
-                        .tvFocusable(RoundedCornerShape(8.dp)) { first?.let { nav.openAlbum(it.key) } }
+                        .tvFocusable(RoundedCornerShape(8.dp)) { nav.openGenre(g) }
                         .background(Brush.linearGradient(listOf(colorFor(g), CR.AzulPanel))).padding(10.dp),
                         contentAlignment = Alignment.BottomStart) {
                         Text(g, fontWeight = FontWeight.Bold)
@@ -209,6 +215,11 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
 
 @Composable
 private fun AlbumCard(folder: String, library: Library, api: Api, nav: Nav) {
+    if (library.catalogOnly) { // aquí «folder» es una canción del álbum (albumsOf)
+        val s = library.byId(folder) ?: return
+        MediaCard(s.album ?: s.title, s.artistName(), api.posterUrl(s), api, icon = Icons.Filled.Album, aspect = 1f) { s.catalogAlbum?.let(nav::openAlbum) }
+        return
+    }
     val tracks = library.albums[folder] ?: return
     MediaCard(albumTitle(folder, tracks), tracks.first().artistName(), api.posterUrl(tracks.first()), api, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }
 }

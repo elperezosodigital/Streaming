@@ -69,9 +69,9 @@ object Descubrir {
 }
 
 /** Filas del servidor para la lista de títulos que se ve (Inicio, Series o Películas). */
-internal fun recRows(byKey: Map<String, Title>): List<Pair<String, List<Title>>> =
+internal fun recRows(byKey: (String) -> Title?): List<Pair<String, List<Title>>> =
     // Sin repetidos (un título dos veces en la misma fila o dos filas con el mismo nombre hacen caer la lista).
-    Descubrir.recs.map { r -> r.title to r.titles.mapNotNull { (type, id) -> byKey[(if (type == "show") "s:" else "m:") + id] }.distinctBy { it.key } }
+    Descubrir.recs.map { r -> r.title to r.titles.mapNotNull { (type, id) -> byKey((if (type == "show") "s:" else "m:") + id) }.distinctBy { it.key } }
         .filter { it.second.size >= 3 }.distinctBy { it.first }
 
 /** Edad recomendada para mostrar junto al año: «Todo público», «13+». */

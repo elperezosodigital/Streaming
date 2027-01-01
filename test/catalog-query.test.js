@@ -251,6 +251,12 @@ test('géneros exactos ignorando tildes, filtro y orden por calificación ligado
   assert.equal(run(e, 'view=movies&genre=ficcion&sort=rating', 'ana', h).body.page.total, 0);
   assert.equal(run(e, 'view=movies&genre=accion&sort=rating&limit=1&offset=1&snapshot=' + first.page.snapshot, 'ana', h).body.rows[0].id, 'a');
   assert.equal(run(e, 'view=movies&genre=ciencia%20ficcion&sort=rating&limit=1&offset=1&snapshot=' + first.page.snapshot, 'ana', h).status, 409);
+  // «Géneros por descubrir» del iPhone y Android: canciones de un género, sin mezclar películas.
+  const m = { tag: 'm', data: { shows: [], items: [
+    { id: 's1', category: 'music', kind: 'audio', title: 'Uno', genres: ['Acción'] },
+    { id: 's2', category: 'music', kind: 'audio', title: 'Dos', genres: ['Salsa'] },
+    { id: 'p', category: 'movie', kind: 'video', title: 'Peli', genres: ['Salsa'] }] } };
+  assert.deepEqual(run(createCatalogQuery(), 'view=music&genre=salsa', 'ana', m).body.rows.map(r => r.id), ['s2']);
 });
 
 test('inicio acotado con contexto ligero autorizado y colecciones de audio, incluso con catálogo vacío', () => {

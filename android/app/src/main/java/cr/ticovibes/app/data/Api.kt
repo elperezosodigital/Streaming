@@ -1505,46 +1505,19 @@ suspend fun Api.catalogDetail(id: String, series: Boolean): Library {
 
 
 // Una cola se materializa sólo al elegir un grupo o una acción explícita.
-suspend fun Api.catalogTracks(id: String, mine: Boolean = false): List<MediaItem> {
-    val rows = mutableListOf<MediaItem>()
-    val seen = mutableSetOf<String>()
-    var offset = 0
-    var snapshot: String? = null
-    var total: Int? = null
-    while (true) {
-        val p = catalogPage("tracks", offset, snapshot, id, 120, mine = mine)
-        require(total == null || total == p.total)
-        for (row in p.rows) {
-            val item = MediaItem.fromJson(row)
-            require(item.isAudio && seen.add(item.id))
-            rows.add(item)
-        }
-        total = p.total
-        offset = p.nextOffset ?: break
-        snapshot = p.snapshot
-    }
-    return rows
-}
+suspend fun Api.catalogTracks(id: String, mine: Boolean = false): List<MediaItem> = catalogSongs("tracks", id = id, mine = mine)
 
 /** Resuelve únicamente los IDs pedidos, conservando su orden y omitiendo IDs no autorizados. */
 suspend fun Api.catalogDetails(ids: List<String>): List<MediaItem> {
     val requested = ids.distinct()
     require(requested.all { it.matches(Regex("[A-Za-z0-9_-]{1,80}")) })
     val found = mutableMapOf<String, MediaItem>()
-    for (batch in requested.chunked(60)) {
-        val body = getJson("/api/library?view=details&ids=" + batch.joinToString(","))
-        if (!body.has("rows") && body.has("items")) throw LegacyCatalogException()
-        val rows = body.getJSONArray("rows")
-        require(rows.length() <= batch.size) { "Respuesta inválida del catálogo" }
-        val allowed = batch.toSet()
-        for (i in 0 until rows.length()) {
-            val row = rows.getJSONObject(i)
-            val id = row.getString("id")
-            require(id in allowed && id !in found) { "Respuesta inválida del catálogo" }
-            found[id] = MediaItem.fromJson(row)
-        }
+    for (item in catalogRecords(requested).first) {
+        // El id de otra versión (4K, doblada…) trae el título principal.
+        item.versions.forEach { v -> found.getOrPut(v.id) { item } }
+        found[item.id] = item
     }
-    return requested.mapNotNull { found[it] }
+    return requested.mapNotNull { found[it] }.distinctBy { it.id }
 }
 
 /** La representación de Inicio es independiente de la caché íntegra legada. */
@@ -1573,5 +1546,6 @@ suspend fun Api.catalogHome(): HomeCatalog {
     }
     val lib = Library.fromJson(JSONObject(context.toString()).put("items", JSONArray(movies))
         .put("shows", JSONArray(shows)).put("seVaPronto", body.getJSONArray("leaving")))
-    return HomeCatalog(lib.copy(catalogOnly = true), movies, shows, albums, artists, genres)
+    return HomeCatalog(lib.copy(catalogOnly = true, memory = CatalogMemory(), catalogGenres = genres,
+        catalogCounts = body.optJSONObject("counts")?.let { Triple(it.optInt("movies"), it.optInt("shows"), it.optInt("music")) }), movies, shows, albums, artists, genres)
 }

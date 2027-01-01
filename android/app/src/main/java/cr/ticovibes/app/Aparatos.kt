@@ -165,6 +165,7 @@ object Aparatos {
         val now = Prefs(app)
         val current = now.api()
         if (now.userId != user || current.baseUrl != client.baseUrl || current.authHeader != client.authHeader) return null
+        RemoteControl.library?.memory?.remember(rows.values.toList())
         return ids.mapNotNull { rows[it] } // repeticiones de una cola explícita conservan su posición
     }
 

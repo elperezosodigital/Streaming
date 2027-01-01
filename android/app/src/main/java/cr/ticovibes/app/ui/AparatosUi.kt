@@ -1,5 +1,6 @@
 package cr.ticovibes.app.ui
 
+import cr.ticovibes.app.data.Prefs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -142,6 +143,7 @@ fun AparatosPanel() {
                     }
                     val q = st?.queue.orEmpty()
                     if (q.isNotEmpty()) {
+                        ResolveIds(Prefs(LocalContext.current).api(), lib, remember(q) { q.take(30) })
                         Text("Fila", color = CR.Texto2, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                         q.take(30).forEachIndexed { i, id ->
                             val it = lib?.byId(id)
@@ -152,7 +154,7 @@ fun AparatosPanel() {
                             }
                         }
                         val curId = MusicService.instance?.currentMediaItem?.mediaId
-                        if (curId != null && lib?.byId(curId)?.isAudio == true) {
+                        if (curId != null && lib?.byId(curId)?.isAudio.let { it == true || (it == null && lib?.catalogOnly == true) }) {
                             TextButton({ Aparatos.command(d, JSONObject().put("action", "add").put("ids", JSONArray(listOf(curId)))) }) {
                                 Text("Agregar la canción de aquí a su fila", color = CR.Rojo)
                             }
@@ -173,6 +175,7 @@ fun AparatosPanel() {
                         Text(g.name, fontWeight = FontWeight.SemiBold)
                         Text(g.members.joinToString(", ") { it.name + if (!it.online) " (apagado)" else "" }, color = CR.Texto2, style = MaterialTheme.typography.bodySmall)
                         g.current?.let { c ->
+                            ResolveIds(Prefs(LocalContext.current).api(), lib, remember(c) { listOf(c) })
                             Text((if (g.playing) "Sonando: " else "En pausa: ") + (lib?.byId(c)?.title ?: "Canción"),
                                 color = if (g.playing) CR.Rojo else CR.Texto2, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                         }

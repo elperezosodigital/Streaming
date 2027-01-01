@@ -1,5 +1,11 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.startLibrary
+import cr.ticovibes.app.data.songs
+import cr.ticovibes.app.data.resolve
+import cr.ticovibes.app.data.catalogTracks
+import cr.ticovibes.app.data.catalogSongs
+import cr.ticovibes.app.data.catalogPage
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
@@ -41,7 +47,7 @@ class CarLibrary(private val app: Context) : MediaLibrarySession.Callback {
     private suspend fun library(): Library {
         RemoteControl.library?.let { lib = it; return it }
         lib?.let { return it }
-        return api.library().also { lib = it; if (RemoteControl.library == null) RemoteControl.library = it }
+        return api.startLibrary().also { lib = it; if (RemoteControl.library == null) RemoteControl.library = it }
     }
 
     private fun <T> future(block: suspend () -> T): ListenableFuture<T> {
@@ -83,16 +89,35 @@ class CarLibrary(private val app: Context) : MediaLibrarySession.Callback {
     private suspend fun songsOf(parent: String): List<cr.ticovibes.app.data.MediaItem> {
         val l = library()
         return when {
-            parent.startsWith("mix:") -> mixes.firstOrNull { it.id == parent.removePrefix("mix:") }?.songs.orEmpty().mapNotNull { l.byId(it) }
+            parent.startsWith("mix:") -> mixes.firstOrNull { it.id == parent.removePrefix("mix:") }?.songs.orEmpty().let { api.songs(l, it) }
             parent.startsWith("pl:") -> {
                 if (MyMusic.playlists.isEmpty() && MyMusic.shared.isEmpty()) MyMusic.reload(api)
-                MyMusic.find(parent.removePrefix("pl:"))?.songs.orEmpty().mapNotNull { l.byId(it) }
+                MyMusic.find(parent.removePrefix("pl:"))?.songs.orEmpty().let { api.songs(l, it) }
             }
+            parent.startsWith("album:album_") -> api.catalogTracks(parent.removePrefix("album:"))
             parent.startsWith("album:") -> l.albums[parent.removePrefix("album:")].orEmpty()
+            parent == RECENT && l.catalogOnly -> api.catalogSongs("music", 100, sort = "recent")
             parent == RECENT -> l.music.sortedByDescending { it.mtime }.take(100)
             parent.startsWith(SEARCH) -> searchSongs(parent.removePrefix(SEARCH))
             else -> emptyList()
         }.filter { it.isAudio }
+    }
+
+    /** Los álbumes de Mi biblioteca; si no tiene, todos. Con tope: una lista más larga no se usa manejando. */
+    private suspend fun albumRows(): List<org.json.JSONObject> {
+        for (mine in listOf(true, false)) {
+            val out = mutableListOf<org.json.JSONObject>()
+            var offset = 0
+            var snapshot: String? = null
+            while (out.size < 1200) {
+                val p = api.catalogPage("albums", offset, snapshot, limit = 120, mine = mine)
+                out += p.rows
+                offset = p.nextOffset ?: break
+                snapshot = p.snapshot
+            }
+            if (out.isNotEmpty()) return out
+        }
+        return emptyList()
     }
 
     private suspend fun children(parentId: String): List<MediaItem> {
@@ -106,15 +131,20 @@ class CarLibrary(private val app: Context) : MediaLibrarySession.Callback {
             )
             parentId == MIXES -> {
                 mixes = runCatching { api.mixes() }.getOrDefault(mixes)
+                runCatching { api.resolve(l, mixes.mapNotNull { it.cover.firstOrNull() }) } // sin la carátula la lista igual sirve
                 listOf(folder(RECENT, "Agregado recientemente")) +
                     mixes.map { m -> folder("mix:" + m.id, m.name, m.subtitle, m.cover.firstOrNull()?.let { l.byId(it) }?.let { api.posterUrl(it) }, MediaMetadata.MEDIA_TYPE_PLAYLIST) }
             }
             parentId == PLAYLISTS -> {
                 MyMusic.reload(api)
+                runCatching { api.resolve(l, (MyMusic.playlists + MyMusic.shared).mapNotNull { it.songs.firstOrNull() }) }
                 (MyMusic.playlists + MyMusic.shared).map { p ->
                     val first = p.songs.firstNotNullOfOrNull { l.byId(it) }
                     folder("pl:" + p.id, p.name, p.ownerName?.let { "De $it" }, first?.let { api.posterUrl(it) }, MediaMetadata.MEDIA_TYPE_PLAYLIST)
                 }
+            }
+            parentId == ALBUMS && l.catalogOnly -> albumRows().map { a ->
+                folder("album:" + a.getString("id"), a.getString("title"), a.optString("artist"), api.absolute("/art/" + a.getString("coverId")), MediaMetadata.MEDIA_TYPE_ALBUM)
             }
             parentId == ALBUMS -> {
                 // Primero los de Mi biblioteca; si no tiene, todos.
@@ -169,6 +199,7 @@ class CarLibrary(private val app: Context) : MediaLibrarySession.Callback {
     /** Los que llegan sin dirección (solo el id) se arman con la biblioteca. */
     private suspend fun resolve(items: List<MediaItem>): List<MediaItem> {
         val l = library()
+        api.resolve(l, items.filter { it.localConfiguration == null }.map { it.mediaId.substringAfter('|') })
         return items.map { m ->
             if (m.localConfiguration != null) m
             else l.byId(m.mediaId.substringAfter('|'))?.let { PlayerActivity.musicItem(app, it) } ?: m
@@ -193,10 +224,27 @@ class CarLibrary(private val app: Context) : MediaLibrarySession.Callback {
     private suspend fun searchSongs(q: String): List<cr.ticovibes.app.data.MediaItem> {
         val words = q.lowercase().split(' ').filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
-        return library().music.filter { s ->
+        val l = library()
+        if (l.catalogOnly) return searchRemote(l, q)
+        return l.music.filter { s ->
             val text = "${s.title} ${s.artistName()} ${s.album ?: ""}".lowercase()
             words.all { it in text }
         }.take(50)
+    }
+
+    /** «Pon Shakira»: el servidor busca la frase en título, artista y álbum; si no hay nada, por la palabra más larga. */
+    private suspend fun searchRemote(l: Library, q: String): List<cr.ticovibes.app.data.MediaItem> {
+        val words = q.lowercase().split(' ').filter { it.isNotBlank() }
+        val whole = api.catalogSongs("music", 50, q = q.trim())
+        val songs = whole.ifEmpty {
+            if (words.size < 2) emptyList()
+            else api.catalogSongs("music", 600, q = words.maxBy { it.length }).filter { s ->
+                val text = "${s.title} ${s.artistName()} ${s.album ?: ""}".lowercase()
+                words.all { it in text }
+            }.take(50)
+        }
+        l.memory?.remember(songs)
+        return songs
     }
 
     private suspend fun search(q: String): List<MediaItem> = searchSongs(q).map { song(SEARCH + q, it) }

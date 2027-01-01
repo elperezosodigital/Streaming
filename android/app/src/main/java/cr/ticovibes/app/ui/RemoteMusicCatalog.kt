@@ -23,7 +23,7 @@ import kotlinx.coroutines.ensureActive
 /** Una sola página de resultados; cambiar búsqueda, identidad o grupo descarta el cursor anterior. */
 @Composable
 internal fun RemoteMusicPage(api: Api, nav: Nav, view: String, query: String = "", group: String? = null,
-                             mine: Boolean = false, atmos: Boolean = false, sort: String? = null, onLegacy: (() -> Unit)? = null) {
+                             mine: Boolean = false, atmos: Boolean = false, sort: String? = null, genre: String? = null, onLegacy: (() -> Unit)? = null) {
     var offset by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos, sort) { mutableIntStateOf(0) }
     var snapshot by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos, sort) { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
@@ -33,7 +33,7 @@ internal fun RemoteMusicPage(api: Api, nav: Nav, view: String, query: String = "
         page = null; failure = null
         if (query.isNotBlank()) delay(250)
         try {
-            val result = api.catalogPage(view, offset, snapshot, group, q = query, sort = sort, mine = mine, atmos = atmos)
+            val result = api.catalogPage(view, offset, snapshot, group, q = query, sort = sort, mine = mine, atmos = atmos, genre = genre)
             currentCoroutineContext().ensureActive()
             snapshot = result.snapshot
             page = result
@@ -100,7 +100,7 @@ internal fun RemoteMusicPage(api: Api, nav: Nav, view: String, query: String = "
 }
 
 @Composable
-internal fun RemoteMusicSearch(api: Api, nav: Nav, query: String, startMine: Boolean, onLegacy: () -> Unit) {
+internal fun RemoteMusicSearch(library: Library, api: Api, nav: Nav, query: String, startMine: Boolean, onLegacy: () -> Unit) {
     var view by remember { mutableStateOf("albums") }
     var mine by remember(startMine) { mutableStateOf(startMine) }
     Column(Modifier.fillMaxSize()) {
@@ -113,6 +113,11 @@ internal fun RemoteMusicSearch(api: Api, nav: Nav, query: String, startMine: Boo
                 FilterChip(view == key, { view = key }, label = { Text(name) })
             }
         }
+        // Las playlists están en el aparato: las que coinciden por nombre salen arriba.
+        val n = plainText(query.trim())
+        (cr.ticovibes.app.MyMusic.playlists + cr.ticovibes.app.MyMusic.shared).distinctBy { it.id }
+            .filter { plainText(it.name).contains(n) }.take(3)
+            .forEach { p -> SearchHitRow(SearchHit.Pl(p), true, emptyList(), library, api, nav) }
         RemoteMusicPage(api, nav, view, query, mine = mine, onLegacy = onLegacy)
     }
 }

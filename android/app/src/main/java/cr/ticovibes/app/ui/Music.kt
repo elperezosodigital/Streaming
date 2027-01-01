@@ -1,5 +1,8 @@
 package cr.ticovibes.app.ui
 
+import cr.ticovibes.app.data.catalogArtistId
+import cr.ticovibes.app.data.catalogSongs
+import cr.ticovibes.app.data.songs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -77,7 +80,7 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
             trailingIcon = { if (text.isNotEmpty()) IconButton({ setText("") }) { Icon(Icons.Filled.Close, "Borrar") } },
             shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).tvTypeOnClick())
         if (q.isNotBlank()) {
-            if (library.catalogOnly) RemoteMusicSearch(api, nav, q, false) { }
+            if (library.catalogOnly) RemoteMusicSearch(library, api, nav, q, false) { }
             else MusicSearchArea(library, myLib, api, nav, q, startMine = false)
             return@Column
         }
@@ -209,6 +212,28 @@ private fun AlbumGrid(albums: List<Map.Entry<String, List<MediaItem>>>, api: Api
 
 @Composable
 fun ArtistScreen(name: String, library: Library, api: Api, nav: Nav) {
+    if (library.catalogOnly) {
+        // Se abre por nombre (menús, fijados): el servidor dice cuál es y se muestran sus álbumes.
+        var id by remember(api.baseUrl, api.authHeader, name) { mutableStateOf<String?>(null) }
+        var error by remember(api.baseUrl, api.authHeader, name) { mutableStateOf<String?>(null) }
+        var retry by remember { mutableIntStateOf(0) }
+        LaunchedEffect(api.baseUrl, api.authHeader, name, retry) {
+            error = null
+            try { id = api.catalogArtistId(name); if (id == null) error = "No se encontró este artista." }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { error = e.message ?: "No se pudo abrir el artista." }
+        }
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            Text(name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 16.dp))
+            if (!Device.isTv) { PinButton(api, cr.ticovibes.app.data.MusicPin("artista", name, name), Modifier.fillMaxWidth()); Spacer(Modifier.height(10.dp)) }
+            when {
+                error != null -> { Text(error.orEmpty(), color = CR.Texto2); TvButton("Reintentar", Icons.Filled.Refresh) { retry++ } }
+                id == null -> Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
+                else -> RemoteMusicPage(api, nav, "albums", group = id)
+            }
+        }
+        return
+    }
     val albums = remember(library, name) { library.albums.entries.filter { (_, t) -> t.any { it.artistName() == name } } }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Text(name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 16.dp))
@@ -685,7 +710,7 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                 trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
                 shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).tvTypeOnClick())
             if (q.isNotBlank()) {
-                if (useRemote) RemoteMusicSearch(api, nav, q, false) { legacyCatalog = true }
+                if (useRemote) RemoteMusicSearch(library, api, nav, q, false) { legacyCatalog = true }
                 else MusicSearchArea(library, myLib, api, nav, q, startMine = false)
                 return@Column
             }
@@ -727,7 +752,8 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
             val view = when (section) { "artistas" -> "artists"; "canciones" -> "music"; else -> "albums" }
             if (sectionQ.isBlank()) {
                 val actionSongs = if (section == "atmos") library.music.filter { it.atmos } else myLib.music
-                if (actionSongs.isNotEmpty()) SectionButtons(actionSongs, nav, canDownload = true)
+                if (library.catalogOnly) RemoteSectionButtons(api, library, nav, mySongs, atmos = section == "atmos")
+                else if (actionSongs.isNotEmpty()) SectionButtons(actionSongs, nav, canDownload = true)
                 if (section == "albumes") AlbumShuffleButton(api, nav, mine = true, modifier = Modifier.fillMaxWidth().padding(6.dp), catalogOnly = true)
             }
             RemoteMusicPage(api, nav, view, sectionQ, mine = section != "atmos", atmos = section == "atmos") { legacyCatalog = true }
@@ -758,7 +784,9 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
             MusicSearchArea(library, myLib, api, nav, sectionQ, startMine = true)
             return@Column
         }
-        if (!searching && songs.isNotEmpty()) SectionButtons(songs, nav, canDownload = section != "descargadas")
+        if (library.catalogOnly && section == "playlists")
+            RemoteSectionButtons(api, library, nav, remember(cr.ticovibes.app.MyMusic.playlists) { cr.ticovibes.app.MyMusic.playlists.flatMap { it.songs }.toSet() }, atmos = false)
+        else if (!searching && songs.isNotEmpty()) SectionButtons(songs, nav, canDownload = section != "descargadas")
         when (section) {
             "pedidos" -> RequestsView(api, isAdmin)
             "podcasts" -> PodcastsSection(api)
@@ -833,6 +861,53 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
 }
 
 /** Aleatorio (sin fin) y Descargar todo, que dice «Descargando N %» mientras baja y «Descargado» al terminar. */
+/**
+ * Aleatorio y Descargar todo con el arranque liviano: las canciones se piden al tocar. Aleatorio toma 300 al azar
+ * (suena horas sin pedir toda la biblioteca); Descargar todo sí las pide todas. Igual que en el iPhone.
+ */
+@Composable
+private fun RemoteSectionButtons(api: Api, library: Library, nav: Nav, ids: Set<String>, atmos: Boolean) {
+    if (!atmos && ids.isEmpty()) return
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember(api.baseUrl, api.authHeader, atmos) { mutableStateOf(false) }
+    fun run(all: Boolean, use: (List<MediaItem>) -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launchOrSay(ctx) {
+            try {
+                val songs = if (atmos) api.catalogSongs("music", atmos = true) else api.songs(library, if (all) ids.toList() else ids.shuffled().take(300))
+                if (songs.isNotEmpty() && sameSession(ctx, api)) use(songs)
+            } finally { busy = false }
+        }
+    }
+    val dls = cr.ticovibes.app.Downloads.list
+    val have = remember(dls, ids) { dls.filter { it.state != "error" }.mapTo(HashSet()) { it.id } }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        TvButton(if (busy) "Preparando…" else "Aleatorio", Icons.Filled.Shuffle, primary = false, modifier = Modifier.weight(1f)) { run(false) { nav.shuffleAll(it) } }
+        if (!atmos && ids.all { it in have }) TvButton("Descargado", Icons.Filled.DownloadDone, primary = false, modifier = Modifier.weight(1f)) { nav.openDownloads() }
+        else TvButton("Descargar todo", Icons.Filled.Download, primary = false, modifier = Modifier.weight(1f)) {
+            run(true) { songs -> songs.filter { it.id !in have }.let { if (it.isEmpty()) nav.openDownloads() else nav.download(it) } }
+        }
+    }
+}
+
+/** Las canciones de un género («Géneros por descubrir»). Igual que en el iPhone. */
+@Composable
+fun GenreScreen(genre: String, library: Library, api: Api, nav: Nav, offline: Boolean) {
+    var legacy by remember(api.baseUrl, api.authHeader) { mutableStateOf(offline || !library.catalogOnly) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Text(genre, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 16.dp))
+        if (!legacy) RemoteMusicPage(api, nav, "music", genre = genre) { legacy = true }
+        else {
+            val songs = remember(library, genre) { library.music.filter { genre in it.genres } }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+                itemsIndexed(songs, key = { _, it -> it.id }) { i, t -> SongRow(t, api, leadingArt = true, number = null, nav = nav) { nav.play(songs, i, false) } }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SectionButtons(songs: List<MediaItem>, nav: Nav, canDownload: Boolean) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

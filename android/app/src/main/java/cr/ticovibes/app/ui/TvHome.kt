@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Library
+import cr.ticovibes.app.data.catalogPage
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Prefs
 import cr.ticovibes.app.data.Show
@@ -100,7 +101,7 @@ class Title(val movie: MediaItem?, val show: Show?, val catalogEpisodeCount: Int
     val overview get() = if (show != null) show.plot else movie!!.overview
     val tagline get() = if (show != null) show.tagline else movie!!.tagline
     val backdropPath get() = if (show != null) show.backdrop else movie!!.backdrop
-    val added get() = if (show != null) show.episodes.maxOfOrNull { it.mtime } ?: 0L else movie!!.mtime
+    val added get() = if (show != null) show.episodes.maxOfOrNull { it.mtime } ?: show.mtime else movie!!.mtime
     /** Insignias del póster (4K, HDR, Dolby Vision, Atmos, Nuevo) y las dos calificaciones. */
     val badges get() = if (show != null) show.badges else movie!!.badges
     val ratings get() = if (show != null) ratingsText(show.rating, show.familyPct) else ratingsText(movie!!.rating, movie!!.familyPct)
@@ -275,20 +276,22 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
                    tabFocus: FocusRequester? = null, barTick: Int = 0, chrome: () -> Float = { 1f }, wake: () -> Unit = {},
                    offline: Boolean = false, onTop: (Boolean) -> Unit = {}) {
     val all = remember(lib, which) { titlesOf(lib, which) }
-    val catalog = rememberCatalogBrowse(api, which, all, refreshTick, offline || cr.ticovibes.app.data.Route.away)
     var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
-    val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
+    val g = genre
+    val shelf = remember(all, g) { if (g == null) all else all.filter { g in it.genres } }
+    val catalog = rememberCatalogBrowse(api, which, shelf, refreshTick, offline || cr.ticovibes.app.data.Route.away, genre = g)
+    val genres = remember(all, lib.catalogGenres) {
+        lib.catalogGenres.ifEmpty { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
+    }
     if (all.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(top = 90.dp), Alignment.Center) {
             Text(if (cr.ticovibes.app.data.Route.away) "Fuera de casa solo se ve lo que descargó en este aparato." else "Todavía no hay nada aquí.", color = CR.Texto2)
         }
         return
     }
-    val byKey = remember(all) { all.associateBy { it.key } }
-    fun titleOfItem(id: String): Title? {
-        val it = lib.byId(id) ?: return null
-        return if (it.isEpisode) byKey["s:" + it.seriesKey] else byKey["m:" + it.id]
-    }
+    fun wanted(t: Title?) = t?.takeIf { which == null || it.isShow == which }
+    fun byKey(key: String) = wanted(lib.title(key))
+    fun titleOfItem(id: String) = wanted(lib.titleOfItem(id))
     // mark: en la cuadrícula de un género, el género elegido es adonde baja la barra de arriba.
     val hasGenres = which != null && genres.isNotEmpty()
     val genreFocus = remember { FocusRequester() }
@@ -300,9 +303,8 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         }
     }
     // Un género elegido: todos los de ese género en una cuadrícula.
-    val g = genre
     if (g != null) {
-        val list = all.filter { g in it.genres }.sortedBy { it.name.lowercase() }
+        val list = catalog.rows
         LazyVerticalGrid(GridCells.Adaptive(300.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 80.dp, bottom = 60.dp)) {
             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 Column {
@@ -311,6 +313,7 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
                 }
             }
             items(list.size) { i -> NfCard(list[i], api, nav, grow = false) }
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { CatalogBrowseControls(catalog) }
         }
         return
     }
@@ -338,16 +341,16 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
         wake() // el título nuevo se muestra con sus letras, como en el Fire TV
     }
     var hideTick by remember { mutableIntStateOf(0) }
-    val continuing = remember(lib, refreshTick, which, hideTick) {
+    val continuing = remember(lib, lib.revision, refreshTick, which, hideTick) {
         prefs.continueWatching().mapNotNull { lib.byId(it) }.filter { which == null || it.isEpisode == which }.distinctBy { it.seriesKey ?: it.id }.take(20)
     }
-    val mine = myList.mapNotNull { byKey[it] }
+    val mine = myList.mapNotNull { byKey(it) }
     val topIds = explore?.topVideo.orEmpty().mapNotNull { titleOfItem(it) }.distinctBy { it.key }
     val newest = remember(all) { all.sortedByDescending { it.added }.take(20) }
     LaunchedEffect(api.baseUrl, api.authHeader, refreshTick) { Descubrir.load(api, force = true) }
-    val recs = recRows(byKey)
+    val recs = recRows(::byKey)
     // "Porque viste…": si el servidor aún no recomienda nada, lo último que vio y otros títulos con los mismos géneros.
-    val because = remember(continuing, all) {
+    val because = remember(continuing, all, lib.revision) {
         val seen = continuing.firstNotNullOfOrNull { titleOfItem(it.id) } ?: return@remember null
         val like = all.filter { it.key != seen.key && it.genres.any { x -> x in seen.genres } }.take(15)
         if (like.isEmpty()) null else seen to like
@@ -388,6 +391,9 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
     val serverRows = if (which == null) rememberHomeRows(api, refreshTick) else null
     val own = if (which == null) rememberOwnChannels(api, refreshTick) else emptyList()
     val scenes = if (which == null) rememberSharedScenes(api, refreshTick) else emptyList()
+    ResolveIds(api, lib, remember(lib, refreshTick, myList, serverRows, explore, Descubrir.recs, own, scenes) {
+        (homeIds(lib, prefs, myList, serverRows, explore) + own.mapNotNull { it.now?.itemId } + scenes.map { it.itemId }).distinct()
+    }, series = true)
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val continuingRow: LazyListScope.() -> Unit = {
         if (continuing.isNotEmpty()) row(if (prefs.userName.isBlank()) "Continuar viendo" else "Continuar viendo para ${prefs.userName}") {
@@ -401,13 +407,13 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
                         scope.launch { hideFromContinue(item, lib, prefs, api); hideTick++ }
                         android.widget.Toast.makeText(ctx, "Quitado de Continuar viendo (el minuto se guarda)", android.widget.Toast.LENGTH_SHORT).show()
                     }) {
-                    val q = queueFor(lib, item); nav.play(q, q.indexOf(item).coerceAtLeast(0), true)
+                    scope.launchOrSay(ctx) { val q = loadQueue(api, lib, item); if (sameSession(ctx, api)) nav.play(q, q.indexOfFirst { it.id == item.id }.coerceAtLeast(0), true) }
                 }
             }
         }
     }
     LazyColumn(Modifier.fillMaxSize().padding(top = listTop).clipToBounds(), state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
-        item { Hero({ inHero = true; scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null, chrome,
+        item { Hero({ inHero = true; scope.launch { kotlinx.coroutines.delay(60); listState.animateScrollToItem(0, 0) } }, hero, lib, api, prefs, nav, hero.key in myList, { toggleList(hero) }, { genreBar(false) }, entry, tabFocus, if (hasGenres) genreFocus else null, chrome,
             dots = heroes.size to heroIdx % heroes.size) }
         val rows = serverRows
         if (which == null && rows != null) {
@@ -416,7 +422,7 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
                 when (r.kind) {
                     "continuar" -> continuingRow()
                     "titulos" -> if (used.add(r.title)) {
-                        val list = r.ids.mapNotNull { byKey["m:$it"] ?: byKey["s:$it"] }
+                        val list = r.ids.mapNotNull { byKey("m:$it") ?: byKey("s:$it") }
                         if (list.isNotEmpty()) row(r.title) { items(list, key = { "h${r.key}" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
                     }
                     "canales" -> if (own.isNotEmpty() && used.add(r.title)) row(r.title) {
@@ -452,10 +458,7 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
             if (watching.isNotEmpty()) row("Lo que están viendo los demás") {
                 items(watching, key = { (n, t) -> "w$n${t.key}" }) { (n, t) -> NfCard(t, api, nav, tag = kindTag(t), sub = "Lo está viendo $n") }
             }
-            genres.take(6).filter { it !in used }.forEach { gn ->
-                val list = all.filter { gn in it.genres }
-                if (list.size >= 2) row(gn) { items(list, key = { "g$gn" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
-            }
+            genres.take(6).filter { it !in used }.forEach { gn -> genreRow(gn, null, lib, all, refreshTick, api, nav) }
             return@LazyColumn
         }
         continuingRow()
@@ -474,10 +477,7 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
                 items(watching, key = { (n, t) -> "w$n${t.key}" }) { (n, t) -> NfCard(t, api, nav, tag = kindTag(t), sub = "Lo está viendo $n") }
             }
         }
-        genres.take(6).filter { gn -> recs.none { it.first == gn } }.forEach { gn ->
-            val list = all.filter { gn in it.genres }
-            if (list.size >= 2) row(gn) { items(list, key = { "g$gn" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
-        }
+        genres.take(6).filter { gn -> recs.none { it.first == gn } }.forEach { gn -> genreRow(gn, which, lib, all, refreshTick, api, nav) }
         // Todo el catálogo de la A a la Z al final de Series y de Películas (igual que en el celular, PR 104).
         if (which != null) {
             item(key = "todas") {
@@ -531,14 +531,24 @@ private val LocalCardFocus = staticCompositionLocalOf<((Title) -> Unit)?> { null
 private val LocalRowSpec = staticCompositionLocalOf<androidx.compose.foundation.gestures.BringIntoViewSpec?> { null }
 
 private fun LazyListScope.row(title: String, content: LazyListScope.() -> Unit) {
-    item(key = "t:$title") {
-        Column {
-            Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 30.dp, top = 22.dp, bottom = 6.dp))
-            val spec = LocalRowSpec.current
-            if (spec == null) LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), verticalAlignment = Alignment.Top, content = content)
-            else CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides spec) {
-                LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), verticalAlignment = Alignment.Top, content = content)
-            }
+    item(key = "t:$title") { TitledRow(title, content) }
+}
+
+private fun LazyListScope.genreRow(genre: String, which: Boolean?, lib: Library, all: List<Title>, tick: Int, api: Api, nav: Nav) {
+    item(key = "g:$genre") {
+        val list = rememberGenreTitles(api, lib, all, genre, which, tick)
+        if (list.size >= 2) TitledRow(genre) { items(list, key = { "g$genre" + it.key }) { NfCard(it, api, nav, tag = if (which == null) kindTag(it) else null) } }
+    }
+}
+
+@Composable
+private fun TitledRow(title: String, content: LazyListScope.() -> Unit) {
+    Column {
+        Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 30.dp, top = 22.dp, bottom = 6.dp))
+        val spec = LocalRowSpec.current
+        if (spec == null) LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), verticalAlignment = Alignment.Top, content = content)
+        else CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides spec) {
+            LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), verticalAlignment = Alignment.Top, content = content)
         }
     }
 }
@@ -605,11 +615,12 @@ private fun InfoPanel(t: Title, api: Api, height: androidx.compose.ui.unit.Dp) {
 
 /** Portada grande: imagen de fondo, tipo, título, datos y los botones Reproducir, Más información y Mi lista. */
 @Composable
-private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?,
+private fun Hero(onFocus: () -> Unit, t: Title, lib: Library, api: Api, prefs: Prefs, nav: Nav, inList: Boolean, onList: () -> Unit, genreBar: @Composable () -> Unit, entry: TvEntry?,
                  tabFocus: FocusRequester? = null, genreFocus: FocusRequester? = null, chrome: () -> Float = { 1f },
                  dots: Pair<Int, Int> = 1 to 0) {
     val openTrailer = rememberTrailerOpener(api)
     val trailer = TrailerRef.of(t)
+    val play = rememberPlayTitle(api, lib, prefs, nav)
     // Flecha arriba en la portada: de los botones al género elegido (Series/Películas) o directo a la pestaña
     // de la barra; antes se perdía detrás de la barra y había que darle la vuelta por la derecha.
     // Casi toda la pantalla (como Netflix): «Continuar viendo» asoma abajo. La imagen y el tráiler van en
@@ -631,7 +642,7 @@ private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav
             Spacer(Modifier.height(14.dp))
             Row(Modifier.upTo(genreFocus)) {
                 if (t.show?.episodes?.isEmpty() == true) {
-                    TvButton("Ver episodios", Icons.Filled.PlayArrow, modifier = Modifier.tvEntry(entry)) { t.open(nav) }
+                    TvButton("Ver", Icons.Filled.PlayArrow, modifier = Modifier.tvEntry(entry)) { play(t) }
                 } else {
                     val (q, i) = playTarget(t, prefs)
                     val ep = q[i]
@@ -711,8 +722,8 @@ private fun NfCard(t: Title, api: Api, nav: Nav, tag: String? = null, progress: 
 
 @Composable
 private fun MyListGrid(lib: Library, myList: List<String>, api: Api, prefs: Prefs, nav: Nav, toggle: (Title) -> Unit) {
-    val all = remember(lib) { titlesOf(lib, null).associateBy { it.key } }
-    val list = myList.mapNotNull { all[it] }
+    ResolveIds(api, lib, remember(myList) { myList.map { it.drop(2) } })
+    val list = myList.mapNotNull { lib.title(it) }
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
         Text("Mi lista", fontSize = 30.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(start = 6.dp))
         if (list.isEmpty()) Text("Toque “Mi lista” en una película o serie para guardarla aquí.", color = CR.Texto2, modifier = Modifier.padding(6.dp))
@@ -722,21 +733,43 @@ private fun MyListGrid(lib: Library, myList: List<String>, api: Api, prefs: Pref
     }
 }
 
+/** Lo que encontró el servidor para lo escrito en Buscar. */
+private class TvFound(val titles: List<Title> = emptyList(), val albums: List<org.json.JSONObject> = emptyList(),
+                      val songs: List<MediaItem> = emptyList(), val failed: Boolean = false)
+
 @Composable
 private fun TvSearch(library: Library?, lib: Library, api: Api, prefs: Prefs, nav: Nav, myList: List<String>, toggle: (Title) -> Unit,
                      barFocus: FocusRequester) {
     var q by rememberSaveable { mutableStateOf("") }
     val n = q.trim().lowercase()
     val all = remember(lib) { titlesOf(lib, null) }
-    val videos = if (n.isEmpty()) emptyList() else all.filter { it.name.lowercase().contains(n) }
-    val albums = if (n.isEmpty() || library == null) emptyList() else library.albums.entries.filter { (f, t) -> (albumTitle(f, t) + " " + t.first().artistName()).lowercase().contains(n) }.take(20)
-    val songs = if (n.isEmpty() || library == null) emptyList() else library.music.filter { it.title.lowercase().contains(n) }.take(12)
+    // Con el arranque liviano busca el servidor en todo el catálogo; si no, sale de la biblioteca que ya se tiene.
+    var remote by remember(api.baseUrl, api.authHeader) { mutableStateOf<TvFound?>(null) }
+    LaunchedEffect(api.baseUrl, api.authHeader, n, lib, library) {
+        remote = null
+        if (n.isEmpty() || (!lib.catalogOnly && library?.catalogOnly != true)) return@LaunchedEffect
+        kotlinx.coroutines.delay(300)
+        try {
+            val titles = if (!lib.catalogOnly) emptyList() else
+                api.catalogPage("movies", limit = 30, q = n).rows.map { Title(MediaItem.fromJson(it), null) } +
+                api.catalogPage("shows", limit = 30, q = n).rows.map { summaryTitle(it) }
+            val groups = if (library?.catalogOnly != true) emptyList() else api.catalogPage("albums", limit = 20, q = n).rows
+            val tracks = if (library?.catalogOnly != true) emptyList() else api.catalogPage("music", limit = 12, q = n).rows.map { MediaItem.fromJson(it) }
+            remote = TvFound(titles, groups, tracks)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { remote = TvFound(failed = true) }
+    }
+    val videos = if (n.isEmpty()) emptyList() else if (lib.catalogOnly) remote?.titles.orEmpty() else all.filter { it.name.lowercase().contains(n) }
+    val albums = if (n.isEmpty() || library == null || library.catalogOnly) emptyList() else library.albums.entries.filter { (f, t) -> (albumTitle(f, t) + " " + t.first().artistName()).lowercase().contains(n) }.take(20)
+    val songs = if (n.isEmpty() || library == null) emptyList() else if (library.catalogOnly) remote?.songs.orEmpty() else library.music.filter { it.title.lowercase().contains(n) }.take(12)
+    val searching = n.isNotEmpty() && remote == null && (lib.catalogOnly || library?.catalogOnly == true)
     // Por lo que trata y por frases dichas (IaUi.kt): la frase abre el video en ese minuto.
     val ia = rememberIaSearch(q, api, lib)
     val videoKeys = videos.map { it.key }.toSet()
     val iaTitles = ia?.titles.orEmpty().filter { it.key !in videoKeys }
     val frases = ia?.frases.orEmpty()
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
         item {
             Column(Modifier.padding(horizontal = 30.dp)) {
@@ -761,8 +794,8 @@ private fun TvSearch(library: Library?, lib: Library, api: Api, prefs: Prefs, na
             }
         }
         if (n.isEmpty()) row("Lo más nuevo") { items(all.sortedByDescending { it.added }.take(12), key = { "x" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
-        if (n.isNotEmpty() && videos.isEmpty() && albums.isEmpty() && songs.isEmpty() && iaTitles.isEmpty() && frases.isEmpty()) item {
-            Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(30.dp))
+        if (n.isNotEmpty() && !searching && videos.isEmpty() && albums.isEmpty() && songs.isEmpty() && remote?.albums.orEmpty().isEmpty() && iaTitles.isEmpty() && frases.isEmpty()) item {
+            Text(if (remote?.failed == true) "No se pudo buscar. Revise la conexión." else "Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(30.dp))
         }
         if (videos.isNotEmpty()) row("Películas y series") { items(videos, key = { "v" + it.key }) { NfCard(it, api, nav, tag = kindTag(it)) } }
         if (iaTitles.isNotEmpty()) row(if (ia?.mode == "ia") "Por lo que trata (con IA)" else "Por lo que trata") {
@@ -771,12 +804,19 @@ private fun TvSearch(library: Library?, lib: Library, api: Api, prefs: Prefs, na
         if (frases.isNotEmpty()) {
             item { Text("Frases dichas", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 30.dp, top = 22.dp, bottom = 6.dp)) }
             items(frases.size, key = { i -> "f$i" }) { i -> val h = frases[i]
-                Box(Modifier.padding(horizontal = 24.dp).widthIn(max = 900.dp)) { FraseRow(h) { openFrase(ctx, h) } }
+                Box(Modifier.padding(horizontal = 24.dp).widthIn(max = 900.dp)) { FraseRow(h) { openFrase(ctx, api, scope, h) } }
             }
         }
         if (albums.isNotEmpty()) row("Álbumes") {
             items(albums, key = { "a" + it.key }) { (folder, tracks) ->
                 MediaCard(albumTitle(folder, tracks), tracks.first().artistName(), api.posterUrl(tracks.first()), api, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(folder) }
+            }
+        }
+        remote?.albums?.takeIf { it.isNotEmpty() && n.isNotEmpty() }?.let { found ->
+            row("Álbumes") {
+                items(found, key = { "a" + it.getString("id") }) { a ->
+                    MediaCard(a.getString("title"), a.optString("artist"), api.absolute("/art/" + a.getString("coverId")), api, icon = Icons.Filled.Album, aspect = 1f) { nav.openAlbum(a.getString("id")) }
+                }
             }
         }
         if (songs.isNotEmpty() && library != null) {

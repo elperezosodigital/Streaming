@@ -62,6 +62,8 @@ interface Nav {
     fun openAlbum(folder: String)
     fun openArtist(name: String)
     fun openPlaylist(id: String) {}
+    /** Las canciones de un género («Géneros por descubrir»). */
+    fun openGenre(name: String) {}
     fun openDownloads()
     fun play(queue: List<MediaItem>, index: Int, resume: Boolean)
     /** Aleatorio de toda la biblioteca de música: no se detiene, al acabarse vuelve a mezclar. */
@@ -245,7 +247,7 @@ private fun ErrorBox(msg: String, onRetry: () -> Unit) {
 
 /** Para "Continuar viendo": un episodio sigue con el resto de la serie. */
 fun queueFor(library: Library, item: MediaItem): List<MediaItem> = when {
-    item.isEpisode -> library.series[item.seriesKey]?.episodes ?: listOf(item)
+    item.isEpisode -> library.show(item.seriesKey)?.episodes?.takeIf { eps -> eps.any { it.id == item.id } } ?: listOf(item)
     item.isAudio -> library.albums[item.folder] ?: listOf(item)
     else -> listOf(item)
 }
@@ -309,7 +311,8 @@ internal fun SettingsTab(
         SectionTitle("Servidor")
         Text(api.baseUrl)
         if (library != null) {
-            Text("${library.movies.size} películas · ${library.series.size} series · ${library.music.size} canciones", color = CR.Texto2)
+            val (movies, series, songs) = library.catalogCounts ?: Triple(library.movies.size, library.series.size, library.music.size)
+            Text("$movies películas · $series series · $songs canciones", color = CR.Texto2)
             library.scannedAt?.let { Text("Último escaneo: $it", color = CR.Texto2) }
             if (!library.ffmpeg) Text("El servidor no tiene ffmpeg: algunos MKV/AVI podrían no reproducirse.", color = CR.Dorado)
         }

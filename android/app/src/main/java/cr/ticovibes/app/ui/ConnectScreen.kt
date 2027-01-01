@@ -1,5 +1,6 @@
 package cr.ticovibes.app.ui
 
+import cr.ticovibes.app.data.startLibrary
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,7 +39,7 @@ fun ConnectScreen(prefs: Prefs, onServer: (ServerKind) -> Unit, onLegacyConnecte
             try {
                 val api = Api(server, password)
                 if (legacy) {
-                    api.library()
+                    api.startLibrary()
                     prefs.server = api.baseUrl; prefs.password = password; prefs.logout()
                     onLegacyConnected()
                 } else {
@@ -46,7 +47,7 @@ fun ConnectScreen(prefs: Prefs, onServer: (ServerKind) -> Unit, onLegacyConnecte
                     prefs.server = api.baseUrl
                     if (kind is ServerKind.Legacy) {
                         // Servidor sin usuarios: probar sin contraseña, o pedirla.
-                        try { api.library(); prefs.password = ""; prefs.logout(); onLegacyConnected() }
+                        try { api.startLibrary(); prefs.password = ""; prefs.logout(); onLegacyConnected() }
                         catch (e: AuthException) { legacy = true; error = "Este servidor pide contraseña." }
                     } else onServer(kind)
                 }
