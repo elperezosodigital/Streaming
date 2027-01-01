@@ -342,3 +342,28 @@ test('consulta de pantalla real: búsqueda, detalle y cursor inválido', async (
   assert.strictEqual((await fetch(base + '/api/library?view=music&snapshot=' + data.page.snapshot)).status, 409);
   assert.strictEqual((await fetch(base + '/api/library?view=movies&offset=1')).status, 400);
 });
+
+test('inicio acotado y navegación remota de audio, series y favoritos via HTTP', async () => {
+  const startup = await fetch(base + '/api/library?view=home&boot=1');
+  assert.strictEqual(startup.status, 200);
+  const h = await startup.json();
+  assert.ok(h.context.me.id);
+  assert.strictEqual(h.items, undefined);
+  assert.strictEqual(h.counts.movies, 1);
+  assert.strictEqual(h.counts.shows, 1);
+  assert.strictEqual(h.counts.music, 1);
+  assert.strictEqual(h.albums.length, 1);
+  const albums = await (await fetch(base + '/api/library?view=albums&limit=1')).json();
+  assert.strictEqual(albums.rows[0].id, h.albums[0].id);
+  const tracks = await (await fetch(base + '/api/library?view=tracks&id=' + albums.rows[0].id)).json();
+  assert.strictEqual(tracks.rows.length, 1);
+  assert.strictEqual(tracks.rows[0].id, h.albums[0].coverId);
+  const artists = await (await fetch(base + '/api/library?view=artists')).json();
+  const artistAlbums = await (await fetch(base + '/api/library?view=albums&id=' + artists.rows[0].id)).json();
+  assert.strictEqual(artistAlbums.rows[0].id, albums.rows[0].id);
+  const eps = await (await fetch(base + '/api/library?view=episodes&id=' + h.shows[0].id)).json();
+  assert.strictEqual(eps.rows.length, 3);
+  const batch = await (await fetch(base + '/api/library?view=details&ids=' + [h.movies[0].id, 'missing', eps.rows[0].id].join(','))).json();
+  assert.deepStrictEqual(batch.rows.map(x => x.id), [h.movies[0].id, eps.rows[0].id]);
+  assert.ok(!JSON.stringify({ h, tracks, batch }).includes(root));
+});

@@ -279,3 +279,11 @@ test('inicio acotado con contexto ligero autorizado y colecciones de audio, incl
   assert.equal(result.body.movies.length, 24);
   for (const invalid of ['view=home&limit=1','view=home&offset=0','view=home&q=a','view=artists&genre=rock','view=movies&genre=', 'view=tracks','view=artists&id=a','view=albums&sort=episode','view=home&boot=2']) assert.equal(spec(invalid), false, invalid);
 });
+
+test('fichas por lote limitadas, en orden pedido y sin indicar IDs no autorizados', () => {
+  const e = createCatalogQuery();
+  const h = heavyPart({ items: data.items.filter(i => i.libraryId === 'a'), shows: [] });
+  assert.deepEqual(run(e, 'view=details&ids=a,b,missing,c', 'restricted', h).body.rows.map(r => r.id), ['b', 'c']);
+  assert.deepEqual(run(e, 'view=details&ids=song,b&library=b').body.rows, []);
+  for (const invalid of ['view=details','view=details&ids=', 'view=details&ids=b,b','view=details&ids=../a', 'view=details&ids=b&limit=3', 'view=details&ids=b&boot=1', 'view=movies&ids=b','view=details&ids=' + Array.from({length:61}, (_,i)=>'a'+i).join(',')]) assert.equal(spec(invalid), false, invalid);
+});

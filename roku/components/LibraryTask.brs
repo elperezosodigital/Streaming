@@ -9,7 +9,32 @@ sub doWork()
     m.base = m.top.base
     m.token = m.top.token
     m.encodedToken = tvEncode(m.token)
-    lib = loadLibraryPages(m.base, m.token)
+    m.progress = {}
+    m.showsInfo = {}
+    if m.top.mode = "page"
+        remotePage(m.top.request)
+        return
+    else if m.top.mode = "detail"
+        remoteDetail(m.top.request)
+        return
+    else if m.top.mode = "favorites"
+        remoteFavorites(m.top.request)
+        return
+    end if
+    initial = tvHttp({ url: m.base + "/api/library?view=home&boot=1", token: m.token, timeout: 30000 })
+    if initial.code = 200 and validRemoteHome(initial.json)
+        remoteHome(initial.json)
+        return
+    end if
+    ' Sólo un servidor viejo puede ignorar view o rechazar su valor. Errores de red/auth no descargan todo.
+    if initial.code = 200 and initial.json <> invalid and type(initial.json.items) = "roArray"
+        lib = initial
+    else if initial.code = 400 or initial.code = 404
+        lib = loadLibraryPages(m.base, m.token)
+    else
+        remoteFail(initial, "No se pudo cargar el inicio")
+        return
+    end if
     if lib.error <> invalid or lib.json = invalid
         err = lib.error
         if err = invalid then err = "El servidor no mandó la biblioteca"
@@ -17,9 +42,7 @@ sub doWork()
         m.top.result = err
         return
     end if
-    prog = tvHttp({ url: m.base + "/api/progress", token: m.token })
-    m.progress = {}
-    if prog.json <> invalid and type(prog.json) = "roAssociativeArray" then m.progress = prog.json
+    loadCatalogProgress()
 
     data = lib.json
     if data.me <> invalid then m.top.me = data.me
@@ -230,6 +253,12 @@ sub doWork()
     addAZRows(musicRows, albumList, "a")
     m.top.musicRows = musicRows
 
+    buildLiveRows()
+
+    m.top.result = "ok"
+end sub
+
+sub buildLiveRows()
     ' ----- En vivo: TV y radio -----
     live = CreateObject("roSGNode", "ContentNode")
     tvr = tvHttp({ url: m.base + "/api/tv", token: m.token })
@@ -263,7 +292,6 @@ sub doWork()
     addRow(live, "Radio", st)
     m.top.liveRows = live
 
-    m.top.result = "ok"
 end sub
 
 ' ---------- Filas ----------
@@ -423,6 +451,7 @@ function showNode(s as Object) as Object
         seasons[tvStr(e.season)] = true
     end for
     ns = seasons.count()
+    if ns = 0 and info.seasonCount <> invalid then ns = Int(tvNum(info.seasonCount))
     extra = ns.toStr() + " temporadas"
     if ns = 1 then extra = "1 temporada"
     n.addFields({

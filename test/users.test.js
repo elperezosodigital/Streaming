@@ -174,6 +174,12 @@ test('consultas de catálogo aíslan usuarios, respetan revocación de bibliotec
   assert.strictEqual(empty.status, 200);
   assert.deepStrictEqual(empty.data.rows, []);
   assert.strictEqual((await call('GET', '/api/library?view=detail&id=' + movieId, { token })).status, 404);
+  const home = await call('GET', '/api/library?view=home&boot=1', { token });
+  assert.strictEqual(home.status, 200);
+  assert.strictEqual(home.data.counts.movies, 0);
+  assert.deepStrictEqual(home.data.movies, []);
+  assert.deepStrictEqual((await call('GET', '/api/library?view=details&ids=' + movieId, { token })).data.rows, []);
   await call('POST', '/api/logout', { token });
   assert.strictEqual((await call('GET', path, { token })).status, 401);
+  assert.strictEqual((await call('GET', '/api/library?view=home&boot=1', { token })).status, 401);
 });

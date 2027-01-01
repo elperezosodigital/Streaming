@@ -4,7 +4,7 @@
 const crypto = require('node:crypto');
 const { buildIndex, compare } = require('../public/catalog-index');
 const { createMusicGroups, trackOrder, albumOf } = require('./catalog-groups');
-const VIEWS = new Set(['movies', 'shows', 'music', 'episodes', 'items', 'detail', 'albums', 'artists', 'tracks', 'home']);
+const VIEWS = new Set(['movies', 'shows', 'music', 'episodes', 'items', 'detail', 'albums', 'artists', 'tracks', 'home', 'details']);
 const SORTS = new Set(['title', 'recent', 'episode', 'track', 'rating']);
 const MAX_PAGE = 120;
 const fold = (v) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -14,7 +14,7 @@ const matches = (q, values) => !q || values.some((v) => fold(v).includes(q));
 function parseQuery(url) {
   const p = url.searchParams;
   if (!p.has('view')) return null;
-  const allowed = new Set(['view', 'q', 'library', 'id', 'sort', 'limit', 'offset', 'snapshot', 'boot', 'genre']);
+  const allowed = new Set(['view', 'q', 'library', 'id', 'sort', 'limit', 'offset', 'snapshot', 'boot', 'genre', 'ids']);
   for (const k of p.keys()) if (!allowed.has(k) || p.getAll(k).length !== 1) return false;
   function integer(name, fallback, max) {
     const raw = p.get(name);
@@ -26,6 +26,7 @@ function parseQuery(url) {
   const view = p.get('view'), rawQ = p.get('q') || '', library = p.get('library'), id = p.get('id');
   const sort = p.get('sort') || (view === 'episodes' ? 'episode' : view === 'tracks' ? 'track' : 'title');
   const rawGenre = p.get('genre');
+  const ids = p.has('ids') ? p.get('ids').split(',') : null;
   const limit = integer('limit', 60, MAX_PAGE), offset = integer('offset', 0, 2000000);
   const snapshot = p.get('snapshot');
   const boot = p.get('boot');
@@ -33,13 +34,14 @@ function parseQuery(url) {
       (sort === 'track' && view !== 'tracks' && view !== 'music') ||
       (sort === 'rating' && !['movies', 'shows'].includes(view)) ||
       (rawGenre !== null && (!['movies', 'shows'].includes(view) || !rawGenre.trim() || rawGenre.length > 80)) ||
+      (view === 'details' ? !ids || ids.length > 60 || ids.some(v => !validId(v)) || new Set(ids).size !== ids.length : ids !== null) ||
       rawQ.length > 160 || (library !== null && !validId(library)) ||
       (['episodes', 'detail', 'tracks'].includes(view) ? !validId(id) : view === 'albums' ? id !== null && !validId(id) : id !== null) ||
       limit < 1 || offset < 0 || (offset > 0 && !snapshot) ||
       (snapshot !== null && !/^[a-zA-Z0-9_-]{43}$/.test(snapshot)) ||
       (boot !== null && (!['detail', 'home'].includes(view) || boot !== '1')) ||
-      (['detail', 'home'].includes(view) && (p.has('offset') || p.has('q') || p.has('sort') || p.has('limit') || snapshot))) return false;
-  return { view, q: fold(rawQ.trim()), genre: rawGenre === null ? null : fold(rawGenre.trim()), library, id, sort, limit, offset, snapshot, boot: boot === '1' };
+      (['detail', 'home', 'details'].includes(view) && (p.has('offset') || p.has('q') || p.has('sort') || p.has('limit') || snapshot))) return false;
+  return { view, q: fold(rawQ.trim()), genre: rawGenre === null ? null : fold(rawGenre.trim()), library, id, ids, sort, limit, offset, snapshot, boot: boot === '1' };
 }
 
 function createCatalogQuery({ maxEntries = 12, maxRows = 500000, ttl = 30000, now = Date.now } = {}) {
@@ -132,14 +134,25 @@ function createCatalogQuery({ maxEntries = 12, maxRows = 500000, ttl = 30000, no
     while (summaries.size > 8) summaries.delete(summaries.keys().next().value);
     return summary;
   }
+  function detailRow(index, id, library) {
+    const row = index.byId.get(id) || index.versionMain.get(id) || index.shows.get(id);
+    if (row && libraryMatches(row, library)) return index.shows.get(id) === row ? showSummary(row, index, library) : row;
+    return /^(album|artist)_/.test(id) ? groupsOf(index).detail(id, library) : null;
+  }
   function query(heavy, scope, spec) {
+    if (spec.view === 'details') {
+      const index = indexOf(heavy);
+      const seen = new Set(), rows = [];
+      for (const id of spec.ids) {
+        const row = detailRow(index, id, spec.library);
+        if (row && !seen.has(row.id)) { seen.add(row.id); rows.push(row); }
+      }
+      return { status: 200, body: { rows } };
+    }
     if (spec.view === 'home') return { status: 200, body: home(heavy, scope, spec) };
     if (spec.view === 'detail') {
-      const idx = indexOf(heavy);
-      const row = idx.byId.get(spec.id) || idx.versionMain.get(spec.id) || idx.shows.get(spec.id);
-      if (row && libraryMatches(row, spec.library)) return { status: 200, body: { row } };
-      const group = /^(album|artist)_/.test(spec.id) ? groupsOf(idx).detail(spec.id, spec.library) : null;
-      return group ? { status: 200, body: { row: group } } : { status: 404, body: { error: 'No existe' } };
+      const row = detailRow(indexOf(heavy), spec.id, spec.library);
+      return row ? { status: 200, body: { row } } : { status: 404, body: { error: 'No existe' } };
     }
     // El cursor liga la identidad, permisos, modo de conexión, catálogo y filtro; no es reutilizable entre cuentas.
     const key = cacheKey(heavy, scope, spec);

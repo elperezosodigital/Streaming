@@ -15,6 +15,7 @@ sub init()
     m.audio.observeField("contentIndex", "onAudioChange")
     m.audio.observeField("state", "onAudioChange")
     m.stack = []
+    m.remote = false
     m.beaconSent = false
     m.lastQuery = ""
     m.quality = tvRegRead("quality")
@@ -58,6 +59,11 @@ sub onRoute()
 end sub
 
 sub showLogin(message as String)
+    cancelCatalog()
+    m.remote = false
+    m.remoteTree = invalid
+    m.catalogScreen = invalid
+    m.home = invalid
     clearStack()
     m.loading.visible = false
     s = CreateObject("roSGNode", "LoginScreen")
@@ -117,6 +123,11 @@ sub setLoading(text as String)
 end sub
 
 sub loadLibrary()
+    cancelCatalog()
+    m.remote = false
+    m.remoteTree = invalid
+    m.catalogScreen = invalid
+    m.home = invalid
     clearStack()
     setLoading("Cargando tu biblioteca…")
     m.libTask = CreateObject("roSGNode", "LibraryTask")
@@ -140,6 +151,7 @@ sub onLibrary()
         return
     end if
     m.waitRetry = false
+    m.remote = t.remote
     if t.me <> invalid then m.user = t.me
     m.showsIndex = t.showsIndex
     m.albumsIndex = t.albumsIndex
@@ -234,6 +246,12 @@ function myListRows() as Object
     root = CreateObject("roSGNode", "ContentNode")
     row = CreateObject("roSGNode", "ContentNode")
     row.title = "Mi lista"
+    if m.remote
+        n = sceneCatalogControl("Abrir Mi lista", { mode: "favorites", offset: 0 })
+        row.appendChild(n)
+        root.appendChild(row)
+        return root
+    end if
     for each id in myList()
         n = invalid
         if m.movieById[id] <> invalid
@@ -260,6 +278,7 @@ end sub
 sub popScreen()
     if m.stack.count() = 0 then return
     s = m.stack.pop()
+    if m.catalogScreen <> invalid and s.isSameNode(m.catalogScreen) then m.catalogScreen = invalid
     s.unobserveField("action")
     m.screens.removeChild(s)
     if m.stack.count() > 0
@@ -321,6 +340,18 @@ end sub
 sub openItem(item as Object)
     if item = invalid then return
     k = item.kind
+    if k = "catalog"
+        startCatalog(item.catalogRequest)
+        return
+    end if
+    if m.remote
+        if k = "movie" or k = "show" or k = "album" or k = "artist" or k = "episode"
+            req = { mode: "detail", id: item.itemId, intent: "open" }
+            if k = "episode" then req.intent = "play"
+            startCatalog(req)
+            return
+        end if
+    end if
     if k = "movie"
         d = CreateObject("roSGNode", "DetailScreen")
         d.inMyList = inMyList(item.itemId)
@@ -411,6 +442,10 @@ sub playItem(item as Object, from as Float)
     if item = invalid then return
     k = item.kind
     if k = "show"
+        if m.remote
+            startCatalog({ mode: "detail", id: item.itemId, intent: "open" })
+            return
+        end if
         idx = m.showById[item.itemId]
         if idx = invalid then return
         d = CreateObject("roSGNode", "DetailScreen")
@@ -421,6 +456,10 @@ sub playItem(item as Object, from as Float)
         return
     end if
     if k = "album"
+        if m.remote
+            startCatalog({ mode: "detail", id: item.itemId, intent: "play" })
+            return
+        end if
         idx = m.albumByKey[item.key]
         if idx <> invalid then playTracks(m.albumsIndex.getChild(idx), 0, false)
         return
@@ -446,9 +485,8 @@ sub playItem(item as Object, from as Float)
 end sub
 
 function findEpisode(showId as String, id as String) as Object
-    idx = m.showById[showId]
-    if idx = invalid then return invalid
-    tree = m.showsIndex.getChild(idx)
+    tree = sceneSeriesTree(showId)
+    if tree = invalid then return invalid
     for s = 0 to tree.getChildCount() - 1
         season = tree.getChild(s)
         for e = 0 to season.getChildCount() - 1
@@ -459,9 +497,8 @@ function findEpisode(showId as String, id as String) as Object
 end function
 
 function nextEpisodeOf(ep as Object) as Object
-    idx = m.showById[ep.showId]
-    if idx = invalid then return invalid
-    tree = m.showsIndex.getChild(idx)
+    tree = sceneSeriesTree(ep.showId)
+    if tree = invalid then return invalid
     takeNext = false
     for s = 0 to tree.getChildCount() - 1
         season = tree.getChild(s)
@@ -475,6 +512,10 @@ function nextEpisodeOf(ep as Object) as Object
 end function
 
 sub playById(id as String)
+    if m.remote
+        startCatalog({ mode: "detail", id: id, intent: "play" })
+        return
+    end if
     if m.movieById[id] <> invalid
         playItem(m.moviesIndex.getChild(m.movieById[id]), 0)
         return
@@ -588,6 +629,24 @@ sub onSearchDialog()
 end sub
 
 sub runSearch(q as String)
+    if m.remote
+        root = CreateObject("roSGNode", "ContentNode")
+        row = CreateObject("roSGNode", "ContentNode")
+        row.title = "Buscar en el catálogo"
+        row.appendChildren([
+            sceneCatalogControl("Películas", { view: "movies", q: q }),
+            sceneCatalogControl("Series", { view: "shows", q: q }),
+            sceneCatalogControl("Álbumes", { view: "albums", q: q }),
+            sceneCatalogControl("Artistas", { view: "artists", q: q }),
+            sceneCatalogControl("Canciones", { view: "music", q: q })
+        ])
+        root.appendChild(row)
+        s = CreateObject("roSGNode", "HomeScreen")
+        s.extraTabs = []
+        s.sections = [{ name: "Resultados para «" + q + "»", rows: root, emptyText: "" }]
+        pushScreen(s)
+        return
+    end if
     lq = LCase(q)
     root = CreateObject("roSGNode", "ContentNode")
     addResultRow(root, "Películas", m.moviesIndex, lq, 0)
@@ -718,6 +777,11 @@ end sub
 function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
     if m.loading.visible
+        if key = "back" and m.catalogTask <> invalid
+            cancelCatalog()
+            hideCatalogLoading()
+            return true
+        end if
         if key = "OK" and m.waitRetry = true
             m.waitRetry = false
             start()
@@ -746,4 +810,144 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         return true
     end if
     return false
+end function
+
+' ---------- Catálogo remoto: una pantalla / una ficha por petición ----------
+function sceneCatalogControl(title as String, request as Object) as Object
+    n = CreateObject("roSGNode", "ContentNode")
+    n.title = title
+    n.addFields({ kind: "catalog", info: title, catalogRequest: request })
+    return n
+end function
+
+sub cancelCatalog()
+    if m.catalogTask <> invalid
+        m.catalogTask.unobserveField("result")
+        m.catalogTask.control = "STOP"
+        m.catalogTask = invalid
+    end if
+end sub
+
+sub hideCatalogLoading()
+    m.loading.visible = false
+    m.spinner.control = "stop"
+    if m.stack.count() > 0 then m.stack.peek().setFocus(true)
+end sub
+
+sub startCatalog(req as Object)
+    cancelCatalog()
+    if req.mode = "favorites"
+        req.ids = myList()
+    end if
+    t = CreateObject("roSGNode", "LibraryTask")
+    t.base = m.base
+    t.token = m.token
+    t.request = req
+    mode = "page"
+    if req.mode <> invalid then mode = req.mode
+    t.mode = mode
+    t.observeField("result", "onCatalogResult")
+    m.catalogTask = t
+    setLoading("Cargando…")
+    t.control = "RUN"
+end sub
+
+sub onCatalogResult()
+    t = m.catalogTask
+    if t = invalid then return
+    if t.result = "" then return
+    if t.base <> m.base or t.token <> m.token
+        cancelCatalog()
+        hideCatalogLoading()
+        return
+    end if
+    t.unobserveField("result")
+    m.catalogTask = invalid
+    req = t.request
+    hideCatalogLoading()
+    if t.result <> "ok"
+        if t.failCode = 401
+            tvRegWrite("token", "")
+            m.token = ""
+            showLogin("Tu sesión se cerró. Entra otra vez.")
+        else
+            showMessage("Catálogo", t.result + ". Vuelve a seleccionar el título para reintentar.")
+        end if
+        return
+    end if
+    if t.mode = "detail"
+        item = t.catalogItem
+        if item = invalid then return
+        if item.kind = "show"
+            m.remoteTree = item
+            if req.intent = "play" and req.id <> item.itemId
+                ep = findEpisode(item.itemId, req.id)
+                if ep <> invalid
+                    playItem(ep, ep.progressT)
+                    return
+                end if
+            end if
+            d = CreateObject("roSGNode", "DetailScreen")
+            d.inMyList = inMyList(item.itemId)
+            d.tree = item
+            d.item = item
+            pushScreen(d)
+        else if item.kind = "album" or item.kind = "artist"
+            if req.intent = "play"
+                playTracks(item, 0, false)
+            else
+                a = CreateObject("roSGNode", "AlbumScreen")
+                a.album = item
+                pushScreen(a)
+            end if
+        else if item.kind = "movie"
+            if req.intent = "play"
+                playItem(item, item.progressT)
+            else
+                d = CreateObject("roSGNode", "DetailScreen")
+                d.inMyList = inMyList(item.itemId)
+                d.item = item
+                pushScreen(d)
+            end if
+        else if item.kind = "track"
+            root = CreateObject("roSGNode", "ContentNode")
+            root.appendChild(item)
+            playTracks(root, 0, false)
+        end if
+        return
+    end if
+    name = "Catálogo"
+    if t.mode = "favorites" then name = "Mi lista"
+    if req.view = "movies" then name = "Películas"
+    if req.view = "shows" then name = "Series"
+    if req.view = "albums" then name = "Álbumes"
+    if req.view = "artists" then name = "Artistas"
+    if req.view = "music" then name = "Canciones"
+    if tvStr(req.genre) <> "" then name = tvStr(req.genre)
+    if tvStr(req.q) <> "" then name = name + ": " + tvStr(req.q)
+    sections = [{ name: name, rows: t.catalogRows, emptyText: "No hay resultados." }]
+    replacePage = false
+    if req.replace = true and m.catalogScreen <> invalid and m.stack.count() > 0
+        replacePage = m.stack.peek().isSameNode(m.catalogScreen)
+    end if
+    if replacePage
+        m.catalogScreen.sections = sections
+        m.catalogScreen.setFocus(true)
+    else
+        s = CreateObject("roSGNode", "HomeScreen")
+        s.extraTabs = []
+        s.sections = sections
+        pushScreen(s)
+        m.catalogScreen = s
+    end if
+end sub
+
+function sceneSeriesTree(id as String) as Object
+    if m.remote
+        if m.remoteTree <> invalid and m.remoteTree.itemId = id then return m.remoteTree
+        return invalid
+    end if
+    idx = m.showById[id]
+    if idx = invalid then return invalid
+    return m.showsIndex.getChild(idx)
 end function
