@@ -93,9 +93,8 @@ struct ResumenView: View {
             card(pal) {
                 kicker("Tus canciones", pal)
                 list(r.topSongs.map { ($0.title, "\($0.artist) · \($0.plays) \($0.plays == 1 ? "vez" : "veces")", Optional($0.id)) }, pal)
-                let songs = r.topSongs.compactMap { app.library.item($0.id) }
-                if !songs.isEmpty {
-                    Button { AudioPlayer.shared.play(songs) } label: { Label("Escuchar tu top", systemImage: "play.fill") }
+                if !r.topSongs.isEmpty {
+                    Button { app.withSongs(r.topSongs.map(\.id)) { AudioPlayer.shared.play($0) } } label: { Label("Escuchar tu top", systemImage: "play.fill") }
                         .buttonStyle(TicoButtonStyle(palette: pal))
                 }
             }

@@ -19,10 +19,18 @@ extension View {
     /// Destinos de navegación compartidos por todas las pestañas.
     func mediaDestinations() -> some View {
         navigationDestination(for: MediaItem.self) { MovieDetailView(item: $0) }
-            .navigationDestination(for: Show.self) { ShowDetailView(show: $0) }
+            .navigationDestination(for: Show.self) { ShowScreen(show: $0) }
             .navigationDestination(for: CatalogShowRef.self) { CatalogShowDetail(info: $0.info) }
             .navigationDestination(for: Album.self) { AlbumView(album: $0) }
             .navigationDestination(for: ArtistRef.self) { ArtistView(name: $0.name) }
+    }
+}
+
+/// Una serie conocida solo por su resumen pide sus episodios al abrirse.
+struct ShowScreen: View {
+    let show: Show
+    var body: some View {
+        if show.isSummary, let info = show.summary { CatalogShowDetail(info: info) } else { ShowDetailView(show: show) }
     }
 }
 
@@ -363,6 +371,7 @@ struct SagaSection: View {
             guard let cid = item.collectionId, !app.away else { return }
             saga = (try? await app.api.sagas())?.first { $0.id == cid }
         }
+        .resolves(saga?.items ?? [])
     }
 
     private func pedir(_ x: Api.SagaMissing, _ sg: Api.Saga) {

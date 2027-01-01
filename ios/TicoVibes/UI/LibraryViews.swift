@@ -429,6 +429,8 @@ struct ExploreSections: View {
                             ForEach(d.genres, id: \.self) { g in
                                 if let a = lib.albums.first(where: { $0.tracks.contains { ($0.genres ?? []).contains(g) } }) {
                                     NavigationLink(value: a) { genreTile(g) }
+                                } else if lib.isPartial {
+                                    NavigationLink { GenreSongsView(genre: g) } label: { genreTile(g) }
                                 } else {
                                     genreTile(g)
                                 }
@@ -514,5 +516,24 @@ struct ExploreSections: View {
             .padding(10)
             .background(LinearGradient(colors: [pal.accent, pal.panel], startPoint: .topLeading, endPoint: .bottomTrailing),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+/// Canciones de un género, por páginas.
+struct GenreSongsView: View {
+    let genre: String
+    var body: some View {
+        ScrollView {
+            NativeCatalogGrid<MediaItem, MediaItem>(view: "music", revision: 0, legacy: [], legacyID: { $0.id }, genre: genre,
+                allowAway: true, singleColumn: true,
+                pageCard: { song, page in
+                    AnyView(Button { AudioPlayer.shared.play(page, startAt: page.firstIndex(where: { $0.id == song.id }) ?? 0) } label: {
+                        SongRow(song: song, showArt: true)
+                    }.buttonStyle(.plain).contextMenu { queueMenu(song) })
+                }, remoteCard: { SongRow(song: $0, showArt: true) }, legacyCard: { SongRow(song: $0, showArt: true) })
+                .padding(.vertical)
+        }
+        .navigationTitle(genre)
+        .ticoScreen()
     }
 }

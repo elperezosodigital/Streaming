@@ -172,6 +172,8 @@ struct SearchHitRow: View {
     var onArtist: (String) -> Void = { _ in }
     var onAlbum: (Album) -> Void = { _ in }
     var onPlaylist: (Playlist) -> Void = { _ in }
+    /// Con el catálogo por páginas: abre el álbum o artista que contestó el servidor.
+    var onGroup: ((MusicCatalogRow) -> Void)? = nil
     var onSong: () -> Void = {}
 
     var body: some View {
@@ -213,7 +215,7 @@ struct SearchHitRow: View {
         switch hit {
         case .artist(let n): artistMenu(n)
         case .album(let a): albumMenu(a, onArtist: onArtist)
-        case .song(let s): songMenu(s, onAlbum: onAlbum, onArtist: onArtist)
+        case .song(let s): songMenu(s, onAlbum: onAlbum, onArtist: onGroup == nil ? onArtist : nil, onGroup: onGroup)
         case .playlist(let p): playlistMenu(p)
         }
     }
@@ -259,7 +261,7 @@ struct SearchHitRow: View {
         case .album(let a): parts = [showKind ? "Álbum" : nil, a.artist, showKind ? nil : a.year.map(String.init)]
         case .song(let s): parts = [showKind ? "Canción" : nil, s.songArtist]
         case .playlist(let p):
-            parts = [showKind ? "Playlist" : nil, p.ownerName.map { "De \($0)" }, songCount(app.songs(of: p).count)]
+            parts = [showKind ? "Playlist" : nil, p.ownerName.map { "De \($0)" }, songCount(app.library.isPartial ? p.songs.count : app.songs(of: p).count)]
         }
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
@@ -288,7 +290,8 @@ private func shareText(_ parts: String...) -> String { parts.joined(separator: "
 
 /// Menú de una canción. «Ir al álbum» e «Ir al artista» salen solo donde se puede abrir otra pantalla.
 @MainActor @ViewBuilder
-func songMenu(_ s: MediaItem, onAlbum: ((Album) -> Void)? = nil, onArtist: ((String) -> Void)? = nil) -> some View {
+func songMenu(_ s: MediaItem, onAlbum: ((Album) -> Void)? = nil, onArtist: ((String) -> Void)? = nil,
+              onGroup: ((MusicCatalogRow) -> Void)? = nil) -> some View {
     let app = AppModel.shared
     let inMine = app.mySongs.contains(s.id)
     Button {
@@ -307,6 +310,10 @@ func songMenu(_ s: MediaItem, onAlbum: ((Album) -> Void)? = nil, onArtist: ((Str
     }
     if let onArtist {
         Button { onArtist(s.artistName) } label: { Label("Ir al artista", systemImage: "music.mic") }
+    }
+    if let onGroup {
+        Button { app.openGroup(of: s, artist: false, onGroup) } label: { Label("Ir al álbum", systemImage: "square.stack") }
+        Button { app.openGroup(of: s, artist: true, onGroup) } label: { Label("Ir al artista", systemImage: "music.mic") }
     }
     Button { app.startStation(from: s) } label: { Label("Crear estación", systemImage: "dot.radiowaves.left.and.right") }
     // Por cómo suena (IaViews.swift): las parecidas, una radio que va cambiando poco a poco y el camino hasta otra canción.
@@ -355,37 +362,57 @@ func artistMenu(_ name: String) -> some View {
 @MainActor @ViewBuilder
 func playlistMenu(_ p: Playlist) -> some View {
     let app = AppModel.shared
-    let songs = app.songs(of: p)
-    Button { AudioPlayer.shared.play(songs) } label: { Label("Reproducir", systemImage: "play.fill") }
-    Button { AudioPlayer.shared.play(songs, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+    let ids = p.songs
+    Button { app.withSongs(ids) { AudioPlayer.shared.play($0) } } label: { Label("Reproducir", systemImage: "play.fill") }
+    Button { app.withSongs(ids) { AudioPlayer.shared.play($0, shuffle: true) } } label: { Label("Aleatorio", systemImage: "shuffle") }
     Divider()
-    collectionDownload(songs, label: "Descargar")
-    Button { AudioPlayer.shared.playNext(songs) } label: { Label("Reproducir después", systemImage: "text.line.first.and.arrowtriangle.forward") }
-    Button { AudioPlayer.shared.addToQueue(songs) } label: { Label("Reproducir al final", systemImage: "text.line.last.and.arrowtriangle.forward") }
+    let missing = ids.filter { needsDownload($0) }
+    if !missing.isEmpty {
+        Button { app.withSongs(missing) { DownloadManager.shared.download($0, quality: .original) } } label: { Label("Descargar", systemImage: "arrow.down.circle") }
+    }
+    Button { app.withSongs(ids) { AudioPlayer.shared.playNext($0) } } label: { Label("Reproducir después", systemImage: "text.line.first.and.arrowtriangle.forward") }
+    Button { app.withSongs(ids) { AudioPlayer.shared.addToQueue($0) } } label: { Label("Reproducir al final", systemImage: "text.line.last.and.arrowtriangle.forward") }
+}
+
+@MainActor private func needsDownload(_ id: String) -> Bool {
+    switch DownloadManager.shared.state(id) {
+    case nil, .failed?: return true
+    default: return false
+    }
 }
 
 /// «Descargar» de un álbum o playlist: baja lo que falta; si ya está todo, no sale.
 @MainActor @ViewBuilder
 private func collectionDownload(_ tracks: [MediaItem], label: String) -> some View {
     let dm = DownloadManager.shared
-    let missing = tracks.filter { t in
-        switch dm.state(t.id) {
-        case nil, .failed?: return true
-        default: return false
-        }
-    }
+    let missing = tracks.filter { needsDownload($0.id) }
     if !missing.isEmpty {
         Button { for t in missing { dm.download(t, quality: .original) } } label: { Label(label, systemImage: "arrow.down.circle") }
     }
 }
 
 extension AppModel {
+    /// «Ir al álbum» / «Ir al artista» desde una canción encontrada en el servidor.
+    func openGroup(of s: MediaItem, artist: Bool, _ open: @escaping @MainActor (MusicCatalogRow) -> Void) {
+        let client = api
+        Task {
+            do {
+                var row = try await client.catalogDetails([s.id]).first?.catalogAlbum
+                if artist {
+                    if let id = row?.artistId { row = try await client.catalogGroup(id) } else { row = try await client.catalogArtist(named: s.artistName) }
+                }
+                guard api.baseURL == client.baseURL, api.token == client.token, let row else { return }
+                open(row)
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
     /// «Crear estación»: suena la canción y detrás canciones parecidas de TicoVibes (las mismas del autoplay).
     func startStation(from s: MediaItem) {
         AudioPlayer.shared.play([s])
         Task {
             let ids = (try? await api.autoplay(seeds: [s.id], exclude: [s.id])) ?? []
-            let more = ids.compactMap { library.item($0) }
+            let more = (try? await resolvedSongs(ids)) ?? []
             guard !more.isEmpty, AudioPlayer.shared.current?.id == s.id else { return }
             AudioPlayer.shared.addToQueue(more)
         }
@@ -478,7 +505,7 @@ struct RemoteMusicSearchResults: View {
         return NativeCatalogGrid<MediaItem, MediaItem>(view: "music", revision: mine ? app.mySongs.hashValue : 0,
             legacy: [], legacyID: { $0.id }, query: query, mine: mine, allowAway: true,
             limit: limit, showControls: limit == 60, singleColumn: true, onLegacy: onLegacy,
-            pageCard: { song, songs in AnyView(SearchHitRow(hit: .song(song), songs: songs, onSong: onSong)) },
+            pageCard: { song, songs in AnyView(SearchHitRow(hit: .song(song), songs: songs, onGroup: onGroup, onSong: onSong)) },
             remoteCard: { Text($0.title) }, legacyCard: { Text($0.title) })
     }
 }

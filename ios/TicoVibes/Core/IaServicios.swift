@@ -84,14 +84,25 @@ final class IaExtras {
     func ejecutar(_ a: IaAccion) {
         let app = AppModel.shared
         if a.tipo == "musica" {
-            let songs = (a.ids ?? []).compactMap { app.library.item($0) }.filter { $0.isAudio }
-            if !songs.isEmpty { AudioPlayer.shared.play(songs) }
+            app.withSongs(a.ids ?? []) { AudioPlayer.shared.play($0) }
         } else if a.tipo == "abrir", let id = a.id {
             abrir(id: id, clase: a.clase)
         }
     }
 
     func abrir(id: String, clase: String?) {
+        let app = AppModel.shared
+        if !app.library.unresolved([id]).isEmpty {
+            Task {
+                do { try await app.resolve([id], series: true) }
+                catch is CancellationError { return }
+                catch { app.errorMessage = error.localizedDescription; return }
+                mostrar(id: id, clase: clase)
+            }
+        } else { mostrar(id: id, clase: clase) }
+    }
+
+    private func mostrar(id: String, clase: String?) {
         let app = AppModel.shared
         if clase == "serie" || app.library.show(id) != nil {
             if let s = app.library.show(id) { showChat = false; abrirSerie = s }

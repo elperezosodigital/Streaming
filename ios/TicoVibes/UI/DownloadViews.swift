@@ -212,6 +212,65 @@ struct SectionButtons: View {
     }
 }
 
+/// Aleatorio y Descargar todo de Mi biblioteca cuando el catálogo no está entero en el aparato: se sabe cuáles
+/// canciones son por su id y solo se piden al tocar. Aleatorio toma 300 al azar; Descargar todo, todas.
+struct MySongsButtons: View {
+    var atmos = false
+    @State private var busy = false
+    @State private var failure: String?
+
+    var body: some View {
+        let app = AppModel.shared
+        let dm = DownloadManager.shared
+        let pal = app.palette
+        let lib = app.library
+        // Las que el servidor ya contestó que no existen no cuentan (si no, nunca diría «Descargado»).
+        let ids = app.mySongs.filter { !(lib.memory?.isSettled($0) == true && lib.item($0) == nil) }
+        if !ids.isEmpty {
+            let done = ids.reduce(0) { $0 + (dm.isDownloaded($1) ? 1 : 0) }
+            let active = ids.contains { dm.isActive($0) }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    Button { run(sample: true) { AudioPlayer.shared.play($0, shuffle: true, endless: true) } } label: { Label("Aleatorio", systemImage: "shuffle") }
+                    if !atmos && done == ids.count {
+                        NavigationLink { DownloadsView() } label: { Label("Descargado", systemImage: "arrow.down.circle.fill") }
+                    } else if !atmos && active {
+                        Button { dm.stop(ids: Array(ids)) } label: { Label("Descargando \(done * 100 / max(1, ids.count)) %", systemImage: "stop.circle") }
+                            .accessibilityHint("Toque para detener")
+                    } else {
+                        Button { run(sample: false) { songs in dm.download(songs.filter { !dm.isDownloaded($0.id) }, quality: .original) } } label: {
+                            Label("Descargar todo", systemImage: "arrow.down.circle")
+                        }
+                    }
+                }
+                .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
+                .disabled(busy)
+                if let failure { Text(failure).font(.caption).foregroundStyle(pal.muted) }
+            }
+        }
+    }
+
+    private func run(sample: Bool, _ use: @escaping @MainActor ([MediaItem]) -> Void) {
+        let app = AppModel.shared
+        let client = app.api
+        busy = true; failure = nil
+        Task {
+            defer { busy = false }
+            do {
+                let songs: [MediaItem]
+                if atmos { songs = try await client.catalogAtmosSongs() }
+                else {
+                    let ids = sample ? Array(app.mySongs.shuffled().prefix(300)) : Array(app.mySongs)
+                    songs = try await app.resolvedSongs(ids)
+                }
+                guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                if songs.isEmpty { failure = "No hay canciones disponibles." } else { use(songs) }
+            } catch is CancellationError {
+            } catch { failure = error.localizedDescription }
+        }
+    }
+}
+
 /// Música → Descargadas: las canciones que están en este aparato (se oyen sin internet).
 struct DownloadedSongsView: View {
     var body: some View {

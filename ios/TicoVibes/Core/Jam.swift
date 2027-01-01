@@ -25,6 +25,8 @@ final class JamClient {
     @ObservationIgnored private var receivedAt = Date()
     /// Este aparato ya se puso igual que `state` (falso si la biblioteca no había cargado o no tiene la canción).
     @ObservationIgnored private var applied = false
+    @ObservationIgnored private var fetching: Task<Void, Never>?
+    @ObservationIgnored private var fetchAfter = Date.distantPast
     /// Mandando un cambio de este aparato: mientras contesta no se corrige ni se manda otro.
     @ObservationIgnored private var pushing = false
     @ObservationIgnored private var retryAt = Date.distantPast
@@ -213,9 +215,21 @@ final class JamClient {
         if news || !applied { applied = put(s) }
     }
 
+    private func fetch(_ ids: [String]) {
+        guard fetching == nil, Date() >= fetchAfter else { return }
+        fetching = Task {
+            do { try await AppModel.shared.resolve(ids) } catch { fetchAfter = Date().addingTimeInterval(3) }
+            fetching = nil
+        }
+    }
+
     /// Pone este aparato igual que la sesión: la misma fila, canción y segundo, sonando o en pausa.
     private func put(_ s: Api.JamState) -> Bool {
         let lib = AppModel.shared.library
+        // Con el arranque liviano las canciones de la sesión se piden por id. Hasta tenerlas todas no se toca la fila:
+        // una fila a medias se mandaría después a los demás. tick() vuelve a intentar.
+        let missing = lib.unresolved([s.current].compactMap { $0 } + (s.queue ?? []))
+        if !missing.isEmpty { fetch(missing); return false }
         guard let curId = s.current, let cur = lib.item(curId) else { return false }
         let ids = s.queue ?? []
         var items = ids.compactMap { lib.item($0) }.filter(\.isAudio)

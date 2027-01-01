@@ -69,7 +69,7 @@ final class AppModel {
     }
     var loading = false
     /// Video abierto en pantalla completa.
-    var watching: MediaItem?
+    var watching: MediaItem? { didSet { if let watching, watching.id != oldValue?.id { prepareWatching(watching) } } }
     /// Canal propio 24/7: desde qué segundo empieza lo que se abre (y de qué canal es, para seguir con lo que toca).
     var watchingStart: Double?
     var watchingCanal: String?
@@ -224,7 +224,11 @@ final class AppModel {
         loadPersistedProgress()
         migrateLegacyPendingProgress()
         if let data = ud.data(forKey: "videoPrefs"), let p = try? JSONDecoder().decode(VideoPrefs.self, from: data) { videoPrefs = p }
-        if !token.isEmpty, user != nil, let data = try? Data(contentsOf: Self.libraryCache),
+        if !token.isEmpty, user != nil, let data = try? Data(contentsOf: Self.homeCache),
+           let home = try? JSONDecoder().decode(NativeCatalogHome.self, from: data), home.isValid {
+            // El último Inicio: se ve al instante mientras llega el de ahora.
+            library = Library(home: home, memory: CatalogMemory())
+        } else if !token.isEmpty, user != nil, let data = try? Data(contentsOf: Self.libraryCache),
            let r = try? JSONDecoder().decode(LibraryResponse.self, from: data) {
             library = Library(response: r)
             // La huella de esa copia: si el servidor tiene la misma, al abrir no se baja otra vez.
@@ -236,6 +240,11 @@ final class AppModel {
 
     private static var libraryCache: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("library.json")
+    }
+
+    /// Copia del Inicio acotado (unos pocos KB). Solo de la cuenta abierta: se borra al entrar otra o salir.
+    private static var homeCache: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("inicio.json")
     }
 
     // MARK: Conexión y cuentas
@@ -263,6 +272,7 @@ final class AppModel {
             ud.removeObject(forKey: Self.libraryEtagKey)
             ud.removeObject(forKey: Self.libraryTagKey)
             try? FileManager.default.removeItem(at: Self.libraryCache)
+            try? FileManager.default.removeItem(at: Self.homeCache)
             library = .empty
             mySongs = []; playlists = []; sharedPlaylists = []; playlistPick = nil
             progress = [:]; ratings = [:]; recommendations = []
@@ -317,6 +327,7 @@ final class AppModel {
         ud.removeObject(forKey: Self.libraryTagKey)
         library = .empty
         try? FileManager.default.removeItem(at: Self.libraryCache)
+        try? FileManager.default.removeItem(at: Self.homeCache)
         ud.removeObject(forKey: Self.libraryEtagKey)
         progress = [:]
         ratings = [:]
@@ -354,24 +365,41 @@ final class AppModel {
         let generation = sessionGeneration
         loading = true
         defer { if generation == sessionGeneration { loading = false } }
+        library.memory?.seed(local: DownloadManager.shared.done.map(\.item))
         await pickRoute()
         guard generation == sessionGeneration, !token.isEmpty else { return }
         let client = api
         do {
-            // Si la biblioteca es la misma que ya está cargada (304), no se baja, no se vuelve a armar y la
-            // pantalla no se redibuja: antes, cada vuelta a la app la bajaba y la ordenaba completa.
+            // Solo el Inicio acotado. La biblioteca entera queda para un servidor anterior, que no lo conoce; un fallo
+            // de red, de sesión o de formato nunca la baja.
             var fresh: Data?
             var freshEtag: String?
             var freshTag: String?
-            if let update = try await client.libraryUpdate(etag: libraryEtag, catalogTag: libraryTag) {
-                guard generation == sessionGeneration else { return }
-                let me: MeInfo?
+            var update: Api.LibraryUpdate?
+            var me: MeInfo??
+            do {
+                switch try await client.catalogStart(etag: libraryEtag) {
+                case let .home(home, data):
+                    guard generation == sessionGeneration else { return }
+                    await adopt(home, data: data, using: client, generation: generation)
+                    guard generation == sessionGeneration else { return }
+                    me = .some(home.context.me)
+                case let .legacy(found): update = found
+                }
+            } catch ApiError.notFound {
+                update = try await client.libraryUpdate(etag: libraryEtag, catalogTag: libraryTag)
+            } catch ApiError.server(400, _) {
+                update = try await client.libraryUpdate(etag: libraryEtag, catalogTag: libraryTag)
+            }
+            guard generation == sessionGeneration else { return }
+            if let update {
+                try? FileManager.default.removeItem(at: Self.homeCache)
                 switch update {
                 case let .full(resp, data, etag, tag):
                     library = Library(response: resp)
                     fresh = data; freshEtag = etag; freshTag = tag
                     libraryEtag = nil; libraryTag = nil
-                    me = resp.me
+                    me = .some(resp.me)
                 case let .delta(delta, etag, tag):
                     do {
                         guard let base = libraryTag else { throw CatalogDeltaError.invalid }
@@ -380,7 +408,7 @@ final class AppModel {
                         library = Library(response: response)
                         fresh = encoded; freshEtag = etag; freshTag = tag
                         libraryEtag = nil; libraryTag = nil
-                        me = response.me
+                        me = .some(response.me)
                     } catch {
                         // Si la base local ya no sirve, el siguiente refresh pide todo de nuevo.
                         libraryEtag = nil; libraryTag = nil
@@ -389,8 +417,10 @@ final class AppModel {
                 case let .light(status, etag, tag):
                     library = library.applying(status)
                     libraryEtag = etag; libraryTag = tag
-                    me = status.me
+                    me = .some(status.me)
                 }
+            }
+            if case let .some(me) = me {
                 if let me, me.needsEmail == true || me.needsPin == true { needsCompletion = true }
                 maxQuality = me?.calidadMaxima.flatMap { VideoQuality(rawValue: $0) }
                 if let p = me?.video, p != videoPrefs {
@@ -432,7 +462,11 @@ final class AppModel {
                 for (id, local) in progress where (local.updatedAt ?? 0) > (p[id]?.updatedAt ?? 0) { merged[id] = local }
                 progress = merged
                 persistProgress()
+                try? await resolve(continueIds)
+                guard generation == sessionGeneration else { return }
             }
+            await DownloadManager.shared.downloadPendingNext()
+            guard generation == sessionGeneration else { return }
             errorMessage = nil
         } catch ApiError.unauthorized {
             if generation == sessionGeneration { signOutLocally() }
@@ -443,6 +477,111 @@ final class AppModel {
             guard generation == sessionGeneration else { return }
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Cambia al Inicio recién llegado. La memoria de títulos empieza de cero (así lo que el servidor quitó o ya no
+    /// deja ver desaparece), pero antes se traen los de «Continuar viendo» para que la fila no parpadee.
+    private func adopt(_ home: NativeCatalogHome, data: Data, using client: Api, generation: Int) async {
+        let memory = CatalogMemory()
+        memory.seed(local: DownloadManager.shared.done.map(\.item))
+        let ids = continueIds
+        if !ids.isEmpty, !away, let found = try? await client.catalogRecords(ids) {
+            memory.remember(found.items, shows: found.shows, requested: ids)
+        }
+        guard generation == sessionGeneration else { return }
+        // Lo que se está viendo sigue sabiendo cuál es su siguiente episodio.
+        if let watching {
+            memory.remember([library.main(of: watching)])
+            if let sid = watching.showId, let show = library.memory?.show(sid) { memory.remember(show: show) }
+        }
+        library = Library(home: home, memory: memory)
+        libraryEtag = nil; libraryTag = nil
+        ud.removeObject(forKey: Self.libraryEtagKey)
+        ud.removeObject(forKey: Self.libraryTagKey)
+        try? FileManager.default.removeItem(at: Self.libraryCache) // copia completa de la versión anterior
+        if !away { try? data.write(to: Self.homeCache, options: .atomic) }
+    }
+
+    // MARK: Títulos por id (sin la biblioteca completa)
+
+    /// Trae los ids que falten; después `library.item` y `library.show` ya los conocen. Con la biblioteca completa no
+    /// pide nada. `series`: también el resumen de las series de los episodios encontrados.
+    func resolve(_ ids: [String], series: Bool = false) async throws {
+        try await fetchMissing(ids)
+        guard series else { return }
+        try await fetchMissing(ids.compactMap { library.item($0)?.showId })
+    }
+
+    private func fetchMissing(_ ids: [String]) async throws {
+        let missing = library.unresolved(ids).filter { $0.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) != nil }
+        guard !missing.isEmpty, activeURL != nil else { return }
+        let client = api, generation = sessionGeneration
+        let found = try await client.catalogRecords(missing)
+        guard sessionIsCurrent(client, generation) else { throw CancellationError() }
+        library.memory?.remember(found.items, shows: found.shows, requested: missing)
+    }
+
+    /// Las canciones de una lista de ids, en orden (sin las que ya no existen).
+    func resolvedSongs(_ ids: [String]) async throws -> [MediaItem] {
+        let missing = library.unresolved(ids)
+        guard !missing.isEmpty, activeURL != nil else { return ids.compactMap { library.item($0) }.filter(\.isAudio) }
+        let client = api, generation = sessionGeneration
+        let found = try await client.catalogRecords(missing).items
+        guard sessionIsCurrent(client, generation) else { throw CancellationError() }
+        library.memory?.remember(found, requested: missing)
+        // De lo recién llegado y no de la memoria: una lista más larga que su tope no pierde canciones.
+        let fresh = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return ids.compactMap { fresh[$0] ?? library.item($0) }.filter(\.isAudio)
+    }
+
+    /// Botones que reproducen o agregan una lista de ids: primero trae los que falten; si no se puede, avisa.
+    func withSongs(_ ids: [String], _ use: @escaping @MainActor ([MediaItem]) -> Void) {
+        Task {
+            do {
+                let songs = try await resolvedSongs(ids)
+                if !songs.isEmpty { use(songs) }
+            } catch is CancellationError {
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    /// La serie con sus episodios; los pide si solo se tiene el resumen.
+    func loadShow(_ id: String, reload: Bool = false) async throws -> Show {
+        if !reload, let show = loadedShow(id) { return show }
+        if library.show(id) == nil { try await resolve([id]) }
+        guard library.isPartial else {
+            guard let show = library.show(id) else { throw ApiError.notFound }
+            return show
+        }
+        guard let info = library.show(id)?.summary else { throw ApiError.notFound }
+        let client = api, generation = sessionGeneration
+        let episodes = try await client.catalogEpisodes(id)
+        guard sessionIsCurrent(client, generation) else { throw CancellationError() }
+        guard !episodes.isEmpty else { throw ApiError.notFound }
+        let show = Show(info: info, episodes: episodes)
+        library.memory?.remember(show: show)
+        return show
+    }
+
+    /// La serie si sus episodios ya están aquí (cargados o descargados en el aparato).
+    func loadedShow(_ id: String) -> Show? {
+        if let show = library.show(id), !show.isSummary { return show }
+        if let show = videoLibrary.show(id), !show.isSummary { return show }
+        return nil
+    }
+
+    /// Reproduce el episodio que toca de una serie de la que quizás solo se tiene el resumen.
+    func play(show: Show) async throws {
+        let full = show.isSummary ? try await loadShow(show.id) : show
+        watching = nextEpisode(of: full)
+    }
+
+    /// Al abrir un video: recordarlo (versiones, progreso compartido) y traer su serie para el siguiente episodio.
+    private func prepareWatching(_ item: MediaItem) {
+        guard library.isPartial, item.isVideo else { return }
+        if library.item(item.id) == nil { library.memory?.remember([item]) }
+        guard let sid = item.showId, loadedShow(sid) == nil, !away, activeURL != nil else { return }
+        Task { _ = try? await loadShow(sid) }
     }
 
     // MARK: Progreso ("Continuar viendo")
@@ -623,6 +762,12 @@ final class AppModel {
         guard let u = user, let data = ud.data(forKey: "progress_\(u.id)"),
               let p = try? JSONDecoder().decode([String: ServerProgress].self, from: data) else { return }
         progress = p
+    }
+
+    /// Los ids a medias más recientes, para traer sus títulos en una sola consulta.
+    private var continueIds: [String] {
+        Array(progress.filter { $0.value.finished != true && ($0.value.t ?? 0) > 15 && $0.value.hidden != true }
+            .sorted { ($0.value.updatedAt ?? 0) > ($1.value.updatedAt ?? 0) }.prefix(60).map(\.key))
     }
 
     /// Videos a medias, del más reciente al más viejo (sin los que la persona quitó de la fila).

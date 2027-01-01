@@ -35,13 +35,13 @@ struct MusicHomeView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ConnectionBanner().padding(.bottom, 8)
                     // «Seguir donde ibas en …» y lo fijado arriba (playlists, álbumes, artistas).
-                    if !lib.music.isEmpty { MusicaHomeTop() }
-                    if lib.music.isEmpty {
+                    if lib.hasMusic { MusicaHomeTop() }
+                    if !lib.hasMusic {
                         Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
                             .foregroundStyle(pal.muted).padding()
                         requestsLink(pal, lib)
                     } else {
-                        ForEach(MusicList.allCases.filter { $0 != .atmos || !mine.atmosAlbums.isEmpty }, id: \.self) { list in
+                        ForEach(MusicList.allCases.filter { $0 != .atmos || lib.isPartial || !mine.atmosAlbums.isEmpty }, id: \.self) { list in
                             NavigationLink(value: list) {
                                 HStack(spacing: 14) {
                                     Image(systemName: list.icon).font(.title3).foregroundStyle(pal.accent).frame(width: 30)
@@ -180,7 +180,8 @@ struct AlbumsView: View {
           ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading) {
-                    if mine && !albums.isEmpty { SectionButtons(items: albums.flatMap(\.tracks)).padding(.horizontal) }
+                    if mine && AppModel.shared.library.isPartial { MySongsButtons(atmos: title == "Dolby Atmos").padding(.horizontal) }
+                    else if mine && !albums.isEmpty { SectionButtons(items: albums.flatMap(\.tracks)).padding(.horizontal) }
                     Button { Task { await playAlbumShuffle(mine: mine) } } label: { Label("Álbumes completos al azar", systemImage: "square.stack") }
                         .buttonStyle(TicoButtonStyle(palette: AppModel.shared.palette, filled: false))
                         .padding(.horizontal)
@@ -215,7 +216,8 @@ struct ArtistsView: View {
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
             ScrollView {
                 VStack(alignment: .leading) {
-                    if !mine.music.isEmpty { SectionButtons(items: mine.music).padding(.horizontal) }
+                    if app.library.isPartial { MySongsButtons().padding(.horizontal) }
+                    else if !mine.music.isEmpty { SectionButtons(items: mine.music).padding(.horizontal) }
                     NativeCatalogGrid<MusicCatalogRow, String>(view: "artists", revision: app.mySongs.hashValue, legacy: mine.artists, legacyID: { $0 },
                         mine: true, allowAway: true, cardWidth: 120,
                         remoteCard: { row in
@@ -301,6 +303,7 @@ struct MusicCatalogArtistView: View {
                     Button("Reproducir") { play(shuffle: false) }.disabled(busy)
                     Button("Aleatorio") { play(shuffle: true) }.disabled(busy)
                 }.buttonStyle(TicoButtonStyle(palette: app.palette, filled: false)).padding(.horizontal)
+                PinButton(pin: MusicPin(type: "artista", id: row.label, name: row.label)).padding(.horizontal)
                 if busy { ProgressView() }
                 if let failure { Text(failure) }
                 NativeCatalogGrid<MusicCatalogRow, Album>(view: "albums", revision: 0, legacy: [], legacyID: { $0.id },
@@ -324,7 +327,17 @@ struct MusicCatalogArtistView: View {
     }
 }
 
+/// La página de un artista por su nombre. Con el catálogo por páginas, primero busca su grupo.
 struct ArtistView: View {
+    let name: String
+    var body: some View {
+        if AppModel.shared.library.isPartial {
+            CatalogGroupLookup(pin: MusicPin(type: "artista", id: name, name: name))
+        } else { LocalArtistView(name: name) }
+    }
+}
+
+private struct LocalArtistView: View {
     let name: String
     // Los álbumes se abren con estado propio, no con NavigationLink(value:). Cuando esta página se abre desde el
     // buscador (navigationDestination(item:)), un enlace por valor encima la mezcla con la pila: iOS sacaba el
@@ -361,7 +374,8 @@ struct SongsView: View {
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
             ScrollView {
                 VStack {
-                    if !songs.isEmpty { SectionButtons(items: songs).padding(.horizontal) }
+                    if app.library.isPartial { MySongsButtons().padding(.horizontal) }
+                    else if !songs.isEmpty { SectionButtons(items: songs).padding(.horizontal) }
                     NativeCatalogGrid<MediaItem, MediaItem>(view: "music", revision: app.mySongs.hashValue,
                         legacy: songs, legacyID: { $0.id }, mine: true, allowAway: true, singleColumn: true,
                         pageCard: { song, page in

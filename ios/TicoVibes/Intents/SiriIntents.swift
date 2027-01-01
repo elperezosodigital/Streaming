@@ -233,6 +233,17 @@ struct PlayMusicIntent: AudioPlaybackIntent {
     }
 }
 
+/// Un atajo guardado con una versión anterior trae la clave local y no el id del servidor: se busca por nombre.
+@MainActor
+private func groupTracks(_ id:String, prefix:String, find:(Api) async throws -> MusicCatalogRow?, local:(Library) -> [MediaItem]) async throws -> [MediaItem] {
+    if id.hasPrefix(prefix) { return try await SiriQueries.tracks(id) }
+    let app=AppModel.shared
+    let known=local(app.library)
+    guard known.isEmpty, app.library.isPartial else { return known }
+    guard let row=try await find(app.api) else { return [] }
+    return try await SiriQueries.tracks(row.id)
+}
+
 struct PlayAlbumIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Poner un álbum"
     @Parameter(title: "Álbum") var album: AlbumEntity
@@ -248,7 +259,7 @@ struct PlayAlbumIntent: AudioPlaybackIntent {
     }
     @MainActor private func play(_ id:String, shuffle:Bool) async throws {
         try requireLogin()
-        let tracks = id.hasPrefix("album_") ? try await SiriQueries.tracks(id) : AppModel.shared.library.album(id)?.tracks ?? []
+        let tracks = try await groupTracks(id, prefix:"album_") { try await $0.catalogAlbum(key:id) } local: { $0.album(id)?.tracks ?? [] }
         guard !tracks.isEmpty else { throw TicoIntentError.emptyLibrary }
         AudioPlayer.shared.play(tracks,shuffle:shuffle)
     }
@@ -267,7 +278,7 @@ struct PlayArtistIntent: AudioPlaybackIntent {
     }
     @MainActor private func play(_ id:String) async throws {
         try requireLogin()
-        let tracks=id.hasPrefix("artist_") ? try await SiriQueries.tracks(id) : AppModel.shared.library.albums(by:id).flatMap(\.tracks)
+        let tracks=try await groupTracks(id,prefix:"artist_") { try await $0.catalogArtist(named:id) } local: { $0.albums(by:id).flatMap(\.tracks) }
         guard !tracks.isEmpty else { throw TicoIntentError.emptyLibrary }
         AudioPlayer.shared.play(tracks,shuffle:true)
     }

@@ -188,6 +188,7 @@ private struct AdivinaGame: View {
                         if let m = v.mine { Text(m.ok ? "¡Bien! +\(m.points) puntos" : "Esta vez no").foregroundStyle(m.ok ? .green : .red) }
                     }
                 }
+                .resolves([song])
             }
             Text(v.phase == "final" ? "Resultado final" : "Puntos").font(.headline)
             scores(players)

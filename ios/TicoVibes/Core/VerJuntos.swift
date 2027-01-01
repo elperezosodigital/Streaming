@@ -73,6 +73,10 @@ final class VerJuntos {
             let s = try await api.jamJoin(code)
             if !s.isVideo { await JamClient.shared.join(code); return } // era de música
             // Si la película no está en la biblioteca de esta persona (p. ej. perfil infantil), se dice en vez de no hacer nada.
+            if let cur = s.current {
+                do { try await AppModel.shared.resolve([cur], series: true) }
+                catch { await api.jamLeave(s.code); throw error }
+            }
             if let cur = s.current, AppModel.shared.library.item(cur) == nil {
                 self.error = "Esa película o serie no está en su biblioteca de TicoVibes, así que no se puede abrir aquí."
                 await api.jamLeave(s.code)
@@ -133,10 +137,12 @@ final class VerJuntos {
         model = nil
     }
 
+    @ObservationIgnored private var fetching: Task<Void, Never>?
     private func stop() {
         openedFor = nil
         model?.jamRate(1)
         listenTask?.cancel(); listenTask = nil
+        fetching?.cancel(); fetching = nil
         watchTask?.cancel(); watchTask = nil
         code = nil
         state = nil
@@ -178,12 +184,30 @@ final class VerJuntos {
         }
     }
 
+    /// Otro puso un título que aquí no se ha consultado: se pide y se aplica lo último que diga la sesión.
+    private func fetch(_ id: String) {
+        fetching?.cancel()
+        fetching = Task { [weak self] in
+            for wait in [0.0, 2, 5, 15] {
+                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                guard !Task.isCancelled, self?.state?.current == id else { return }
+                do { try await AppModel.shared.resolve([id], series: true) } catch { continue }
+                guard !Task.isCancelled, let self, let s = self.state, s.current == id else { return }
+                if AppModel.shared.library.item(id) != nil { self.apply(s, fresh: false) }
+                return
+            }
+        }
+    }
+
     /// Pone este aparato igual que la sesión: la misma película, el mismo segundo, en pausa o corriendo.
     private func apply(_ s: Api.JamState, fresh: Bool = true) {
         if fresh { receivedAt = Date() }
         state = s
         version = s.version ?? version
-        guard let curId = s.current, let item = AppModel.shared.library.item(curId) else { return }
+        guard let curId = s.current, let item = AppModel.shared.library.item(curId) else {
+            if let id = s.current, !AppModel.shared.library.unresolved([id]).isEmpty { fetch(id) }
+            return
+        }
         appliedAt = Date()
         let pos = sessionNow(s)
         lastPosition = pos

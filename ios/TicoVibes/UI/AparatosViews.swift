@@ -226,6 +226,7 @@ struct AparatosSheet: View {
             }
         }
         .padding(.vertical, 4)
+        .resolves(Array((st?.queue ?? []).prefix(30)))
     }
 
     @ViewBuilder
@@ -247,6 +248,7 @@ struct AparatosSheet: View {
                 Spacer()
                 if ap.group?.id == g.id { Image(systemName: "checkmark").foregroundStyle(pal.accent) }
             }
+            .resolves([g.current].compactMap { $0 })
             HStack(spacing: 10) {
                 Button("Poner lo de aquí") { Task { await ap.playHere(on: g) } }
                     .buttonStyle(TicoButtonStyle(palette: pal))

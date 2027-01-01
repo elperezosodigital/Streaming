@@ -113,9 +113,8 @@ final class VideoModel {
     }
 
     var nextEpisode: MediaItem? {
-        let lib = AppModel.shared.library
-        let cur = lib.main(of: item) // si se ve otra versión (doblada, 4K…), se busca el episodio principal
-        guard let sid = item.showId, let show = lib.show(sid),
+        let cur = AppModel.shared.library.main(of: item) // si se ve otra versión (doblada, 4K…), se busca el episodio principal
+        guard let sid = item.showId, let show = AppModel.shared.loadedShow(sid),
               let i = show.episodes.firstIndex(where: { $0.id == cur.id }), i + 1 < show.episodes.count else { return nil }
         return AppModel.shared.preferredVersion(show.episodes[i + 1])
     }

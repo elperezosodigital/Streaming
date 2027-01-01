@@ -79,7 +79,7 @@ struct MainTabs: View {
         .fullScreenCover(isPresented: Binding(get: { IaExtras.shared.showFotos }, set: { IaExtras.shared.showFotos = $0 })) { FotosView() }
         .sheet(item: Binding(get: { IaExtras.shared.abrirSerie }, set: { IaExtras.shared.abrirSerie = $0 })) { show in
             NavigationStack {
-                ShowDetailView(show: show)
+                ShowScreen(show: show)
                     .mediaDestinations()
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { IaExtras.shared.abrirSerie = nil } } }
             }
