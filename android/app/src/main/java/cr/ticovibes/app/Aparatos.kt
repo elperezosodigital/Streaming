@@ -57,6 +57,7 @@ object Aparatos {
     private var syncJob: Job? = null
     private var pendingPlay: Job? = null
     private var pendingGroupQueue: Job? = null
+    private var awaitingGroupQueue = false
     private lateinit var app: Context
     /** Diferencia entre el reloj del server y el de este aparato (ms) y cuándo se midió. */
     private var clockOffset = 0.0
@@ -109,6 +110,7 @@ object Aparatos {
         syncJob?.cancel(); syncJob = null
         pendingPlay = null
         pendingGroupQueue = null
+        awaitingGroupQueue = false
         group = null
         devices = emptyList()
         groups = emptyList()
@@ -362,7 +364,8 @@ object Aparatos {
         val p = MusicService.player(app)
         p.pauseAtEndOfMediaItems = true // al terminar cada canción se avisa al grupo (no sigue sola)
         val cur = g.current
-        if (cur != null && p.currentMediaItem?.mediaId != cur) {
+        awaitingGroupQueue = cur != null && p.currentMediaItem?.mediaId != cur
+        if (awaitingGroupQueue) {
             val loadRows: (List<MediaItem>) -> Unit = { list ->
                 val idx = list.indexOfFirst { it.id == cur }
                 if (idx >= 0 && group?.id == g.id && group?.current == cur && group?.queue == g.queue &&
@@ -372,6 +375,7 @@ object Aparatos {
                     p.setMediaItems(list.map { PlayerActivity.musicItem(app, it) }, idx, 0)
                     p.prepare()
                     p.playWhenReady = false
+                    awaitingGroupQueue = false
                     rememberLocal()
                 }
             }
@@ -404,6 +408,7 @@ object Aparatos {
 
     fun leaveGroupLocally() {
         pendingGroupQueue?.cancel(); pendingGroupQueue = null
+        awaitingGroupQueue = false
         syncJob?.cancel(); syncJob = null
         group = null
         MusicService.instance?.let { it.pauseAtEndOfMediaItems = SleepTimer.endOfSong; it.playbackParameters = PlaybackParameters(1f) }
@@ -428,7 +433,7 @@ object Aparatos {
      * Más de medio segundo de diferencia: salto; menos: un poquito más rápido o más lento hasta alcanzar.
      */
     private fun correct() {
-        if (pendingGroupQueue?.isActive == true) return
+        if (awaitingGroupQueue || pendingGroupQueue?.isActive == true) return
         val g = group ?: return
         val p = player() ?: return
         if (System.currentTimeMillis() - ownActionAt > 2500) {
