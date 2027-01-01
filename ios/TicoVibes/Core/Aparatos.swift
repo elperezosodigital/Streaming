@@ -34,6 +34,10 @@ final class Aparatos {
     @ObservationIgnored private var listenTask: Task<Void, Never>?
     @ObservationIgnored private var beatTask: Task<Void, Never>?
     @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingPlayTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingGroupTask: Task<Void, Never>?
+    @ObservationIgnored private var awaitingGroupQueue = false
+    @ObservationIgnored private var groupSequence = 0
     @ObservationIgnored private var sessionEpoch = 0
     /// Diferencia entre el reloj del server y el de este aparato (ms) y cuándo se midió.
     @ObservationIgnored private var clockOffset: Double = 0
@@ -67,9 +71,13 @@ final class Aparatos {
 
     func stop() {
         sessionEpoch &+= 1
+        groupSequence &+= 1
         listenTask?.cancel(); listenTask = nil
         beatTask?.cancel(); beatTask = nil
         syncTask?.cancel(); syncTask = nil
+        pendingPlayTask?.cancel(); pendingPlayTask = nil
+        pendingGroupTask?.cancel(); pendingGroupTask = nil
+        awaitingGroupQueue = false
         group = nil
         devices = []
         groups = []
@@ -150,23 +158,48 @@ final class Aparatos {
         return ids.compactMap { lib.item($0) }.filter(\.isAudio)
     }
 
+    private func resolve(_ ids: [String], client: Api, epoch: Int, token: String) async throws -> [MediaItem]? {
+        let rows = try await client.catalogDetails(ids)
+        try Task.checkCancellation()
+        guard epoch == sessionEpoch, AppModel.shared.token == token else { return nil }
+        return rows.filter(\.isAudio)
+    }
+
     /// Lo que manda otro aparato (o el grupo).
     func handle(_ o: Api.Orden) {
         switch o.action {
         case "play":
             guard let id = o.id ?? o.item else { return }
-            if group != nil { leaveGroupLocally() }
-            let q = items(o.queue ?? [id])
-            let list = q.isEmpty ? items([id]) : q
-            guard !list.isEmpty else { return }
-            let idx = list.firstIndex { $0.id == id } ?? 0
-            if let v = o.volume { player.setAppVolume(v) }
-            ownActionAt = Date()
-            player.play(list, startAt: idx)
-            if let t = o.t, t > 1 {
-                Task { try? await Task.sleep(for: .milliseconds(600)); self.player.seek(to: t + 0.6) }
+            let ids = (o.queue?.isEmpty == false ? o.queue! : [id])
+            let playRows: ([MediaItem]) -> Void = { [self] list in
+                guard let idx = list.firstIndex(where: { $0.id == id }) else { return }
+                if group != nil { leaveGroupLocally() }
+                if let v = o.volume { player.setAppVolume(v) }
+                ownActionAt = Date()
+                player.play(list, startAt: idx)
+                if let t = o.t, t > 1 {
+                    let epoch = sessionEpoch
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(600))
+                        guard let self, epoch == self.sessionEpoch else { return }
+                        self.player.seek(to: t + 0.6)
+                    }
+                }
+            }
+            pendingPlayTask?.cancel()
+            let cached = items(ids)
+            if cached.count == ids.count { playRows(cached) }
+            else {
+                let client = api, epoch = sessionEpoch, token = AppModel.shared.token
+                pendingPlayTask = Task { [weak self] in
+                    guard let self else { return }
+                    do { if let rows = try await self.resolve(ids, client: client, epoch: epoch, token: token) { playRows(rows) } }
+                    catch is CancellationError { }
+                    catch { if epoch == self.sessionEpoch { self.error = error.localizedDescription } }
+                }
             }
         case "pause", "resume", "next", "previous":
+            if o.action == "pause" { pendingPlayTask?.cancel(); pendingPlayTask = nil }
             if let g = group { Task { _ = try? await api.groupCommand(g.id, ["action": o.action]) }; return }
             ownActionAt = Date()
             switch o.action {
@@ -187,13 +220,29 @@ final class Aparatos {
                 if songs.indices.contains(i) { player.jump(to: i) }
             }
         case "add":
-            let list = items(o.ids ?? [])
-            if o.next == true { player.playNext(list) } else { player.addToQueue(list) }
+            let ids = o.ids ?? []
+            let cached = items(ids)
+            let addRows: ([MediaItem]) -> Void = { [self] list in
+                if o.next == true { player.playNext(list) } else { player.addToQueue(list) }
+            }
+            if cached.count == ids.count, pendingPlayTask == nil { addRows(cached) }
+            else {
+                let client = api, epoch = sessionEpoch, token = AppModel.shared.token, before = pendingPlayTask
+                Task { [weak self] in
+                    guard let self else { return }
+                    await before?.value
+                    do { if let rows = try await self.resolve(ids, client: client, epoch: epoch, token: token) { addRows(rows) } }
+                    catch is CancellationError { }
+                    catch { if epoch == self.sessionEpoch { self.error = error.localizedDescription } }
+                }
+            }
         case "stop":
+            pendingPlayTask?.cancel(); pendingPlayTask = nil
             if group != nil { leaveGroupLocally() }
             ownActionAt = Date()
             player.pause()
         case "grupo":
+            pendingPlayTask?.cancel(); pendingPlayTask = nil
             if let g = o.group, g.members.contains(where: { $0.id == myId }) { follow(g) }
             else if o.left == nil || o.left == group?.id { leaveGroupLocally() }
             Task { await refresh() }
@@ -270,22 +319,42 @@ final class Aparatos {
 
     private func follow(_ g: Api.Grupo) {
         let first = group?.id != g.id
+        let sameQueue = group?.id == g.id && group?.current == g.current && group?.queue == g.queue
         group = g
+        if !sameQueue {
+            groupSequence &+= 1
+            pendingGroupTask?.cancel(); pendingGroupTask = nil
+        }
         player.groupEnded = { [weak self] in
             guard let self, let g = self.group else { return }
             Task { _ = try? await self.api.groupCommand(g.id, ["action": "ended", "index": g.index]) }
         }
-        if let cur = g.current, player.current?.id != cur {
-            let list = items(g.queue)
-            if let idx = list.firstIndex(where: { $0.id == cur }) {
-                ownActionAt = Date()
-                player.play(list, startAt: idx)
-                player.pause()
+        if let cur = g.current {
+            let loadRows: ([MediaItem]) -> Void = { [self] list in
+                guard group?.id == g.id, group?.current == cur, group?.queue == g.queue,
+                      let idx = list.firstIndex(where: { $0.id == cur }) else { return }
+                if player.current?.id != cur {
+                    ownActionAt = Date()
+                    player.play(list, startAt: idx)
+                    player.pause()
+                } else { player.replaceQueue(list, currentIndex: idx) }
+                awaitingGroupQueue = false
+                lastSeen = (player.current?.id, g.playing, player.position, Date())
             }
-        } else if let cur = g.current, player.current?.id == cur {
-            let list = items(g.queue)
-            if let idx = list.firstIndex(where: { $0.id == cur }) { player.replaceQueue(list, currentIndex: idx) }
-        }
+            let cached = items(g.queue)
+            awaitingGroupQueue = cached.count != g.queue.count || !cached.contains(where: { $0.id == cur })
+            if !awaitingGroupQueue { loadRows(cached) }
+            else if pendingGroupTask == nil {
+                let client = api, epoch = sessionEpoch, token = AppModel.shared.token, sequence = groupSequence
+                pendingGroupTask = Task { [weak self] in
+                    guard let self else { return }
+                    defer { if sequence == self.groupSequence { self.pendingGroupTask = nil } }
+                    do { if let rows = try await self.resolve(g.queue, client: client, epoch: epoch, token: token) { loadRows(rows) } }
+                    catch is CancellationError { }
+                    catch { if epoch == self.sessionEpoch { self.error = error.localizedDescription } }
+                }
+            }
+        } else { awaitingGroupQueue = false }
         lastSeen = (player.current?.id, g.playing, player.position, Date())
         guard first || syncTask == nil else { return }
         syncTask?.cancel()
@@ -301,6 +370,9 @@ final class Aparatos {
     }
 
     func leaveGroupLocally() {
+        groupSequence &+= 1
+        pendingGroupTask?.cancel(); pendingGroupTask = nil
+        awaitingGroupQueue = false
         syncTask?.cancel(); syncTask = nil
         group = nil
         player.groupEnded = nil
@@ -310,6 +382,7 @@ final class Aparatos {
     /// Cada medio segundo: dónde debería ir la canción según el ancla del grupo y corrige.
     /// Más de medio segundo de diferencia: salto; menos: un poquito más rápido o más lento hasta alcanzar.
     private func correct() {
+        guard !awaitingGroupQueue else { return }
         guard let g = group else { return }
         let mine = player.current?.id
         // Algo que hizo la persona en este aparato se manda a todo el grupo.
