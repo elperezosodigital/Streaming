@@ -317,16 +317,19 @@ private fun PhoneHero(t: Title, api: Api, prefs: Prefs, nav: Nav, inList: Boolea
                 val info = (listOfNotNull(ageLabel(t.age)) + t.genres.take(3)).joinToString(" · ")
                 if (info.isNotEmpty()) Text(info, fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f))
                 Spacer(Modifier.height(12.dp))
-                val (q, i) = playTarget(t, prefs)
-                val ep = q[i]
-                val resume = prefs.position(ep.id) > 0
+                val target = if (t.show?.episodes?.isEmpty() == true) null else playTarget(t, prefs)
+                val ep = target?.let { it.first[it.second] }
+                val resume = ep?.let { prefs.position(it.id) > 0 } == true
                 val label = when {
+                    ep == null -> "Ver episodios"
                     t.isShow -> ((if (resume) "Continuar " else "Ver ") + (ep.episodeLabel() ?: "")).trim()
                     resume -> "Seguir viendo"
                     else -> "Reproducir"
                 }
                 Row(if (wide) Modifier else Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HeroButton(label, Icons.Filled.PlayArrow, true, if (wide) Modifier else Modifier.weight(1f)) { nav.play(q, i, true) }
+                    HeroButton(label, Icons.Filled.PlayArrow, true, if (wide) Modifier else Modifier.weight(1f)) {
+                        if (target == null) t.open(nav) else nav.play(target.first, target.second, true)
+                    }
                     HeroButton("Mi lista", if (inList) Icons.Filled.Check else Icons.Filled.Add, false, if (wide) Modifier else Modifier.weight(1f), onList)
                     TrailerRef.of(t)?.let { tr -> HeroButton("Tráiler", TrailerIcon, false, if (wide) Modifier else Modifier.weight(1f)) { openTrailer(tr) } }
                 }
