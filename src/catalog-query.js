@@ -4,7 +4,7 @@
 const crypto = require('node:crypto');
 const { buildIndex, compare } = require('../public/catalog-index');
 const { createMusicGroups, trackOrder, albumOf } = require('./catalog-groups');
-const VIEWS = new Set(['movies', 'shows', 'music', 'episodes', 'items', 'detail', 'albums', 'artists', 'tracks', 'home', 'details']);
+const VIEWS = new Set(['movies', 'shows', 'music', 'episodes', 'items', 'detail', 'albums', 'artists', 'tracks', 'home', 'details', 'continue']);
 const SORTS = new Set(['title', 'recent', 'episode', 'track', 'rating']);
 const MAX_PAGE = 120;
 const fold = (v) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -40,7 +40,7 @@ function parseQuery(url) {
       limit < 1 || offset < 0 || (offset > 0 && !snapshot) ||
       (snapshot !== null && !/^[a-zA-Z0-9_-]{43}$/.test(snapshot)) ||
       (boot !== null && (!['detail', 'home'].includes(view) || boot !== '1')) ||
-      (['detail', 'home', 'details'].includes(view) && (p.has('offset') || p.has('q') || p.has('sort') || p.has('limit') || snapshot))) return false;
+      (['detail', 'home', 'details', 'continue'].includes(view) && (p.has('offset') || p.has('q') || p.has('sort') || p.has('limit') || snapshot))) return false;
   return { view, q: fold(rawQ.trim()), genre: rawGenre === null ? null : fold(rawGenre.trim()), library, id, ids, sort, limit, offset, snapshot, boot: boot === '1', mine: mine === '1' };
 }
 
@@ -125,7 +125,8 @@ function createCatalogQuery({ maxEntries = 12, maxRows = 500000, ttl = 30000, no
       const k = fold(g); const entry = genres.get(k) || { name: g, count: 0 };
       entry.count++; genres.set(k, entry);
     }
-    const summary = { movies: movies.slice(0, 24), shows: shows.slice(0, 24).map(s => showSummary(s, index, spec.library)),
+    const leaving = (heavy.data.seVaPronto || []).filter(row=>row && (row.kind==='movie'||row.kind==='show') && detailRow(index,row.id,spec.library));
+    const summary = { leaving: [...leaving.filter(r=>r.kind==='movie').slice(0,20),...leaving.filter(r=>r.kind==='show').slice(0,20)], movies: movies.slice(0, 24), shows: shows.slice(0, 24).map(s => showSummary(s, index, spec.library)),
       albums: albums.slice(0, 24), artists: artists.slice(0, 24),
       genres: [...genres.values()].sort((a,b) => b.count - a.count || compare(a.name,b.name)).slice(0, 12),
       counts: { movies: movies.length, shows: shows.length, albums: albums.length, artists: artists.length,
@@ -139,7 +140,33 @@ function createCatalogQuery({ maxEntries = 12, maxRows = 500000, ttl = 30000, no
     if (row && libraryMatches(row, library)) return index.shows.get(id) === row ? showSummary(row, index, library) : row;
     return /^(album|artist)_/.test(id) ? groupsOf(index).detail(id, library) : null;
   }
-  function query(heavy, scope, spec) {
+  function continueRows(heavy, spec, progress) {
+    const index = indexOf(heavy), seen = new Set(), movies = [], shows = [];
+    const entries = Object.entries(progress || {}).sort((a,b)=>(b[1].updatedAt||0)-(a[1].updatedAt||0));
+    for (const [id,p] of entries) {
+      const row = index.byId.get(id) || index.versionMain.get(id);
+      if (!row || row.kind !== 'video' || !libraryMatches(row,spec.library)) continue;
+      const key=row.showId||row.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (p.hidden) continue;
+      const target=row.showId ? shows : movies;
+      if (target.length>=20) continue;
+      let selected=row;
+      if (p.finished) {
+        if (!row.showId) continue;
+        const eps=index.forShow(row.showId).filter(ep=>libraryMatches(ep,spec.library)).sort((a,b)=>(a.season-b.season)||((a.episode??1e9)-(b.episode??1e9)));
+        const pos=eps.findIndex(ep=>ep.id===row.id);
+        selected=pos>=0?eps[pos+1]:null;
+        if (!selected || (progress[selected.id]||{}).finished) continue;
+      }
+      target.push({...selected,continueProgressId:id});
+      if (movies.length>=20 && shows.length>=20) break;
+    }
+    return {movies,shows};
+  }
+  function query(heavy, scope, spec, progress) {
+    if (spec.view === 'continue') return {status:200,body:continueRows(heavy,spec,progress)};
     if (spec.view === 'details') {
       const index = indexOf(heavy);
       const seen = new Set(), rows = [];

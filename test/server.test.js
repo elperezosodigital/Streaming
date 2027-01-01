@@ -367,3 +367,25 @@ test('inicio acotado y navegación remota de audio, series y favoritos via HTTP'
   assert.deepStrictEqual(batch.rows.map(x => x.id), [h.movies[0].id, eps.rows[0].id]);
   assert.ok(!JSON.stringify({ h, tracks, batch }).includes(root));
 });
+
+test('consultas de música personal y continuar viendo usan la identidad HTTP actual', async () => {
+  const songs = await (await fetch(base + '/api/library?view=music')).json();
+  const song = songs.rows[0];
+  const previous = await (await fetch(base + '/api/me/music')).json();
+  try {
+    await fetch(base + '/api/me/music',json('POST',{remove:[song.id]}));
+    const before = await (await fetch(base + '/api/library?view=music&mine=1')).json();
+    assert.ok(!before.rows.some(row=>row.id===song.id));
+    await fetch(base + '/api/me/music',json('POST',{add:[song.id]}));
+    const after = await (await fetch(base + '/api/library?view=music&mine=1')).json();
+    assert.ok(after.rows.some(row=>row.id===song.id));
+    assert.strictEqual((await fetch(base + '/api/library?view=music&mine=1&snapshot='+before.page.snapshot)).status,409);
+  } finally {
+    await fetch(base+'/api/me/music',json('POST',previous.songs.includes(song.id)?{add:[song.id]}:{remove:[song.id]}));
+  }
+  const resume = await fetch(base + '/api/library?view=continue');
+  assert.strictEqual(resume.status,200);
+  const view = await resume.json();
+  assert.ok(view.movies.length<=20 && view.shows.length<=20);
+  assert.strictEqual(view.items,undefined);
+});

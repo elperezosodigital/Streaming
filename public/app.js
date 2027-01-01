@@ -438,7 +438,7 @@ async function load(options = {}) {
   if (lib.me.needsEmail || lib.me.needsPin) openCompleteAccount(lib.me);
   installCatalog(lib);
   state.sagas = null; // se piden al abrir Películas
-  state.seVaPronto = lib.seVaPronto || [];
+  state.seVaPronto = home ? home.leaving || [] : lib.seVaPronto || [];
   state.ffmpeg = lib.ffmpeg;
   state.progress = progress;
   state.libraryCount = lib.libraryCount;
@@ -540,7 +540,7 @@ function cancelCatalogView() {
   if (screenController) screenController.abort(); screenController = null;
 }
 function supportsHomeCatalog(r) {
-  return (r.view === 'explorar' && !r.arg) || (r.view === 'biblioteca' && !r.arg) ||
+  return (r.view === 'peliculas' && !r.arg) || r.view === 'series' || (r.view === 'explorar' && !r.arg) || (r.view === 'biblioteca' && !r.arg) ||
     (r.view === 'musica' && (['albumremoto', 'artistaremoto'].includes(r.sub) && !!r.arg || !r.arg && ['artistas','albumes','canciones','recientes',undefined].includes(r.sub)));
 }
 function screenCatalogContext() {
@@ -726,7 +726,7 @@ function render() {
   else if (view === 'ia' && state.me && state.me.isAdmin) return renderIaAdmin(main);
   else if (view === 'ia-servicios' && state.me && state.me.isAdmin) return renderIaServicios(main);
   else if (view === 'fotos') return renderFotos(main);
-  else if (view === 'series' && arg) renderShow(main, arg);
+  else if (view === 'series' && arg) { if (partialHome) return renderRemoteShow(main,arg); renderShow(main,arg); }
   else if (view === 'series') renderShows(main, q);
   else if (view === 'musica') renderMusic(main, q, sub, arg);
   else if (view === 'radio') renderRadio(main, q);
@@ -738,8 +738,9 @@ function render() {
   else renderExplore(main);
 }
 
-function renderContinue(main, filter) {
-  const list = continueWatching().filter(filter);
+function renderContinue(main, filter, supplied = null) {
+  if (partialHome && supplied === null) return renderRemoteContinue(main,filter);
+  const list = (supplied || continueWatching()).filter(filter);
   if (!list.length) return;
   main.append(el('h2', { class: 'row-title' }, 'Continuar viendo'));
   const row = el('div', { class: 'row' });
@@ -751,7 +752,7 @@ function renderContinue(main, filter) {
     row.append(activate(el('div', { class: 'card' }, box,
       el('div', { class: 'card-title' }, it.showId ? it.showName : it.title),
       el('div', { class: 'card-sub' }, it.showId ? `${epCode(it)} · ${it.title}` : (it.year || ''))),
-    () => playItem(it)));
+    () => partialHome ? playRemoteVideo(it) : playItem(it)));
   }
   main.append(row);
 }
@@ -1048,7 +1049,8 @@ function renderMovies(main, q) {
       const sagas = el('div'); box.append(sagas); renderSagasRow(sagas);
       renderRecent(box, [...movies].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, 20).map((it) => ({
         id: it.id, title: it.title, sub: it.year || '', badges: it.badges, open: () => openMovie(it) })));
-      renderRecent(box, leavingSoon('movie').map(({ x, hasta }) => ({ id: x.id, title: x.title, sub: `Se va el ${fmtLeaving(hasta)}`,
+      if (partialHome) renderRemoteLeaving(box,'movie');
+      else renderRecent(box, leavingSoon('movie').map(({ x, hasta }) => ({ id: x.id, title: x.title, sub: `Se va el ${fmtLeaving(hasta)}`,
         open: () => playItem(x, movies) })), 'Se va pronto');
     };
     // Filas de Inicio en el orden que puso el administrador (temporada, canales, escenas…). Ver video-tv.js.
@@ -1064,7 +1066,7 @@ function renderMovies(main, q) {
       thumb(`/art/${it.id}`, it.title, { progress: progressOf(it), badge: badge === '4K' && (it.badges || []).includes('4K') ? null : badge, badges: it.badges }),
       el('div', { class: 'card-title' }, it.title),
       el('div', { class: 'card-sub' }, [it.year, fmtDuration(it.duration), ratingsText(it)].filter(Boolean).join(' · '))),
-    () => { openMovie(it); if (!state.byId.has(it.id)) load(); }));
+    () => { openMovie(it); if (!partialHome && !state.byId.has(it.id)) load(); }));
   };
   const empty = () => {
     $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay películas. Agrega una biblioteca de Películas en ⚙ Bibliotecas.';
@@ -1087,11 +1089,12 @@ function renderShows(main, q) {
     renderFeatured(main, shows.map((s) => ({ ...s, title: s.name })), (s) => { location.hash = `#/series/${s.id}`; });
     renderContinue(main, (i) => i.category === 'show');
     const recs = el('div'); main.append(recs); renderRecsRows(recs, 'show');
-    const newest = new Map();
+    const newest = new Map(shows.map(sh=>[sh.id,sh.mtime||0]));
     for (const i of state.items) if (i.showId) newest.set(i.showId, Math.max(newest.get(i.showId) || 0, i.mtime || 0));
     renderRecent(main, [...shows].sort((a, b) => (newest.get(b.id) || 0) - (newest.get(a.id) || 0)).slice(0, 20).map((s) => ({
       id: s.id, title: s.name, sub: s.year || '', badges: s.badges, open: () => { location.hash = `#/series/${s.id}`; } })));
-    renderRecent(main, leavingSoon('show').map(({ x, hasta }) => ({ id: x.id, title: x.name, sub: `Se va el ${fmtLeaving(hasta)}`,
+    if (partialHome) renderRemoteLeaving(main,'show');
+    else renderRecent(main, leavingSoon('show').map(({ x, hasta }) => ({ id: x.id, title: x.name, sub: `Se va el ${fmtLeaving(hasta)}`,
       open: () => { location.hash = `#/series/${x.id}`; } })), 'Se va pronto');
   }
   const heading = el('h2', { class: 'row-title' }, q ? 'Series' : 'Todas las series');
@@ -1105,7 +1108,7 @@ function renderShows(main, q) {
       thumb(`/art/${s.id}`, s.name, { badges: s.badges }),
       el('div', { class: 'card-title' }, s.name),
       el('div', { class: 'card-sub' }, [s.year, `${seasons} temp.`, `${episodes} ep.`, ratingsText(s)].filter(Boolean).join(' · '))),
-    () => { location.hash = `#/series/${s.id}`; if (!state.showById.has(s.id) || eps.length !== episodes) load(); }));
+    () => { location.hash = `#/series/${s.id}`; if (!partialHome && (!state.showById.has(s.id) || eps.length !== episodes)) load(); }));
   };
   const empty = () => {
     $('#status').textContent = q ? 'Nada coincide con la búsqueda.' : 'No hay series. Agrega una biblioteca de Series en ⚙ Bibliotecas.';
@@ -1120,10 +1123,10 @@ function renderShows(main, q) {
   if (q) iaSearch(main, q, 'show'); // por lo que trata y por frases de diálogo (ia.js)
 }
 
-function renderShow(main, showId) {
-  const show = state.showById.get(showId);
+function renderShow(main, showId, selectedShow = null, selectedEpisodes = null) {
+  const show = selectedShow || state.showById.get(showId);
   if (!show) { main.append(el('p', {}, 'Serie no encontrada.')); return; }
-  const eps = episodesOf(showId);
+  const eps = selectedEpisodes || episodesOf(showId);
   const seasons = [...new Set(eps.map((e) => e.season))].sort((a, b) => a - b);
   // Temporada inicial: la del episodio que toca ver, o la primera (sin contar especiales).
   const nextUp = nextEpisode(eps);

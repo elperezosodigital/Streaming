@@ -370,3 +370,13 @@ test('biblioteca musical personal intersecta autorización e invalida cursores c
   assert.equal(spec('view=movies&mine=1'),false);
   assert.equal(spec('view=music&mine=2'),false);
 });
+
+test('continuar viendo filtra progreso por autorización, elige siguiente episodio y respeta ocultos',()=>{
+  const e=createCatalogQuery();
+  const progress={e1:{finished:true,updatedAt:5},a:{t:15,updatedAt:4},b:{t:12,hidden:true,updatedAt:3},c:{t:30,updatedAt:2},unknown:{t:10,updatedAt:6}};
+  const r=e.query(heavy,'ana',spec('view=continue'),progress).body;
+  assert.deepEqual(r.movies.map(x=>x.id),['a','c']);
+  assert.deepEqual(r.shows.map(x=>[x.id,x.continueProgressId]),[['e2','e1']]);
+  assert.deepEqual(e.query(heavy,'ana',spec('view=continue&library=a'),progress).body.movies.map(x=>x.id),['c']);
+  assert.equal(spec('view=continue&offset=1'),false);
+});

@@ -83,7 +83,7 @@ function unchanged(heavy, clientTag) {
 function createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf, history = new CatalogHistory(), queries = createCatalogQuery() }) {
   // Una sola proyección personal por representación autorizada: no copiar los metadatos de cada pista.
   const personalViews = new WeakMap();
-  return function sendLibrary(req, res, heavy, light, scope, personalSongs) {
+  return function sendLibrary(req, res, heavy, light, scope, personalSongs, progressForUser) {
     const url = new URL(req.url, 'http://localhost');
     const query = parseQuery(url);
     if (query === false) return sendJSON(res, 400, { error: 'Consulta de catálogo inválida' });
@@ -102,7 +102,7 @@ function createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf, 
         heavy = saved.heavy;
         scope = JSON.stringify([scope,'mine']);
       }
-      const result = queries.query(heavy, scope, query);
+      const result = queries.query(heavy, scope, query, query.view === 'continue' && typeof progressForUser === 'function' ? progressForUser() : undefined);
       return result.status === 200 ? sendBigJSON(req, res, query.boot ? { ...result.body, context: light } : result.body) : sendJSON(res, result.status, result.body);
     }
     const page = pageSpec(url);

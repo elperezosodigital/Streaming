@@ -74,17 +74,24 @@ function heroTrailer(box, t) {
 
 // Filas «Recomendado para ti» y «Porque viste…» para Películas (type movie) o Series (type show).
 async function renderRecsRows(slot, type) {
+  const ctx = screenCatalogContext();
   const data = await fetch('/api/me/recommendations').then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  if (!data || !slot.isConnected) return;
+  if (!data || !slot.isConnected || !ctx.active()) return;
+  let resolved=null;
+  if (partialHome) {
+    try { resolved=await TicoCatalogPages.details(ctx.request,data.rows.flatMap(row=>row.titles.filter(t=>t.type===type).slice(0,20).map(t=>t.id)),ctx.active); }
+    catch (e) { screenCatalogError(slot,e,ctx,render); return; }
+  }
+  if(!ctx.active())return;
   const movies = state.items.filter((i) => i.category === 'movie');
   for (const row of data.rows) {
-    const list = row.titles.filter((t) => t.type === type).map((t) => {
+    const list = row.titles.filter((t) => t.type === type).slice(0,20).map((t) => {
       if (t.type === 'show') {
-        const s = state.showById.get(t.id);
+        const s = resolved ? resolved.get(t.id):state.showById.get(t.id);
         return s && { id: s.id, title: s.name, sub: s.year || '', open: () => { location.hash = `#/series/${s.id}`; } };
       }
-      const it = state.byId.get(t.id);
-      return it && { id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, movies) };
+      const it = resolved ? resolved.get(t.id):state.byId.get(t.id);
+      return it && { id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, resolved ? [it] : movies) };
     }).filter(Boolean);
     if (list.length >= 3) renderRecent(slot, list.slice(0, 20), row.title);
   }

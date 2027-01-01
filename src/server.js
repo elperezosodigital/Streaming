@@ -1861,7 +1861,7 @@ async function handle(req, res, { publicMode = false } = {}) {
     return sendLibrary(req, res, heavy, { ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), calidadMaxima: control.capFor(user.id, remote) || null, video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
-      requestsPending: user.admin ? requests.pendingCount() : undefined }, catalogScope(user, libsOk, kidAge, false), () => personal.songs(user.id));
+      requestsPending: user.admin ? requests.pendingCount() : undefined }, catalogScope(user, libsOk, kidAge, false), () => personal.songs(user.id), () => progressView(user.id));
   }
   if (p === '/api/rescan' && req.method === 'POST') {
     return runScan(null, url, res);

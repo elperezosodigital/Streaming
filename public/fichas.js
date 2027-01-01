@@ -64,8 +64,8 @@ function ratingsText(x) {
 // ---------- Quitar de «Continuar viendo» sin perder el progreso ----------
 async function hideFromContinue(it) {
   // De una serie se esconde el último episodio que se tocó (es el que la pone en la fila).
-  let id = it.id;
-  if (it.showId) {
+  let id = it.continueProgressId || it.id;
+  if (it.showId && !it.continueProgressId) {
     const eps = new Set(episodesOf(it.showId).flatMap((e) => versionIds(e)));
     const last = Object.entries(state.progress).filter(([k]) => eps.has(k)).sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
     if (last) id = last[0];

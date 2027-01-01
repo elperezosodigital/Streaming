@@ -107,3 +107,47 @@ function renderRemoteMusicListing(body,q,sub) {
     ()=>grid.append(el('p',{class:'card-sub'},q?'Nada coincide con la búsqueda.':'No hay resultados en esta biblioteca.')),
     extra,view==='music'?rows=>grid.append(songTable(rows,{showAlbum:true,onPlay:s=>playSongs(s,false)})):null);
 }
+
+async function renderRemoteContinue(main,filter) {
+  const ctx = screenCatalogContext(), slot=el('div'); main.append(slot);
+  try {
+    const data=await ctx.request('/api/library?view=continue');
+    if (!Array.isArray(data.movies)||data.movies.length>20||!Array.isArray(data.shows)||data.shows.length>20) throw Error('Progreso inválido');
+    if (ctx.active()) renderContinue(slot,filter,[...data.movies,...data.shows]);
+  } catch(e) { screenCatalogError(slot,e,ctx,render); }
+}
+async function playRemoteVideo(item,opts={}) {
+  const generation=pollGeneration, active=()=>generation===pollGeneration&&!!state.me;
+  try {
+    const queue=item.showId?await TicoCatalogPages.collect(async url=>{
+      const response=await fetch(url,{cache:'no-store'});
+      if (!response.ok) throw Error('Catálogo HTTP '+response.status);
+      return response.json();
+    },{view:'episodes',id:item.showId},active):[item];
+    if(active()) playItem(queue.find(x=>x.id===item.id)||item,queue,opts);
+  } catch(_) { if(active()) alert('No se pudo cargar la cola de reproducción.'); }
+}
+async function renderRemoteLeaving(main,type) {
+  const ctx=screenCatalogContext(), slot=el('div'); main.append(slot);
+  try {
+    const entries=(partialHome.leaving||[]).filter(row=>row.kind===type);
+    const map=await TicoCatalogPages.details(ctx.request,entries.map(row=>row.id),ctx.active);
+    if(!ctx.active())return;
+    renderRecent(slot,entries.map(row=>{
+      const item=map.get(row.id); if(!item)return null;
+      return {id:item.id,title:item.title||item.name,sub:'Se va el '+fmtLeaving(row.hasta),
+        open:()=>type==='show'?location.hash='#/series/'+item.id:openMovie(item)};
+    }).filter(Boolean),'Se va pronto');
+  } catch(e){screenCatalogError(slot,e,ctx,render);}
+}
+async function renderRemoteShow(main,id) {
+  const ctx=screenCatalogContext(), loading=el('p',{role:'status'},'Cargando serie…'); main.append(loading);
+  try {
+    const data=await ctx.request('/api/library?view=detail&id='+encodeURIComponent(id));
+    if(!data.row||data.row.id!==id||!data.row.name)throw Error('Serie inválida');
+    const episodes=await TicoCatalogPages.collect(ctx.request,{view:'episodes',id},ctx.active);
+    if(!ctx.active())return;
+    loading.remove();
+    renderShow(main,id,data.row,episodes);
+  } catch(e){loading.remove();screenCatalogError(main,e,ctx,render);}
+}

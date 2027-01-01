@@ -189,14 +189,21 @@ function titleCards(row, resolved = null) {
   }).filter(Boolean);
 }
 async function renderHomeRows(box, movies, fixedRows) {
+  const ctx=screenCatalogContext();
   const r = await vtGet('/api/inicio');
-  if (route().view !== 'peliculas') return;
+  if (!ctx.active() || route().view !== 'peliculas') return;
   if (!r || !Array.isArray(r.rows)) return fixedRows(box);
   for (const row of r.rows) {
+    if(!ctx.active())return;
     const slot = el('div');
     box.append(slot);
     if (row.key === 'continuar') renderContinue(slot, (i) => i.category === 'movie');
-    else if (row.kind === 'titulos') renderRecent(slot, titleCards(row), row.title);
+    else if (row.kind === 'titulos') {
+      try {
+        const resolved=partialHome?await TicoCatalogPages.details(ctx.request,(row.items||[]).map(x=>x.id),ctx.active):null;
+        if(ctx.active())renderRecent(slot,titleCards(row,resolved),row.title);
+      } catch(e){screenCatalogError(slot,e,ctx,render);}
+    }
     else if (row.key === 'canales') renderCanalesRow(slot);
     else if (row.key === 'escenas') renderEscenasRow(slot);
     else if (row.key === 'recomendadas') renderRecsRows(slot, 'movie');
