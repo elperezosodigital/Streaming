@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.HomeCatalog
 import cr.ticovibes.app.data.catalogHome
+import cr.ticovibes.app.data.catalogDetails
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Prefs
@@ -250,11 +251,53 @@ private fun ChartCard(c: Api.ChartSummary, onClick: () -> Unit) {
 /** Una lista completa: lo que está en TicoVibes se toca; lo demás dice si ya está en Pedidos. */
 @Composable
 private fun ChartScreen(c: Api.ChartSummary, library: Library, api: Api, nav: Nav, onBack: () -> Unit) {
-    var list by remember(c.id) { mutableStateOf<Api.ChartList?>(null) }
-    var failed by remember(c.id) { mutableStateOf(false) }
-    LaunchedEffect(c.id) { runCatching { api.chart(c.id) }.onSuccess { list = it }.onFailure { failed = true } }
+    var list by remember(api.baseUrl, api.authHeader, c.id) { mutableStateOf<Api.ChartList?>(null) }
+    var failed by remember(api.baseUrl, api.authHeader, c.id) { mutableStateOf(false) }
+    var retryList by remember(api.baseUrl, api.authHeader, c.id) { mutableIntStateOf(0) }
+    LaunchedEffect(api.baseUrl, api.authHeader, c.id, retryList) {
+        list = null
+        failed = false
+        try {
+            val next = api.chart(c.id)
+            currentCoroutineContext().ensureActive()
+            list = next
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failed = true }
+    }
     val songs = list?.songs.orEmpty()
-    val here = remember(list, library) { songs.mapNotNull { s -> s.id?.let { library.byId(it) } } }
+    val ids = remember(list) { songs.mapNotNull { it.id } }
+    var remote by remember(api.baseUrl, api.authHeader, c.id, ids) { mutableStateOf<List<MediaItem>?>(null) }
+    var remoteError by remember(api.baseUrl, api.authHeader, c.id, ids) { mutableStateOf<String?>(null) }
+    var retrySongs by remember(api.baseUrl, api.authHeader, c.id, ids) { mutableIntStateOf(0) }
+    LaunchedEffect(api.baseUrl, api.authHeader, c.id, list, ids, library.catalogOnly, retrySongs) {
+        if (!library.catalogOnly || list == null) return@LaunchedEffect
+        remote = null
+        remoteError = null
+        try {
+            val rows = api.catalogDetails(ids)
+            currentCoroutineContext().ensureActive()
+            remote = rows.filter { it.isAudio }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            remoteError = e.message ?: "No se pudo abrir la lista"
+        }
+    }
+    if (library.catalogOnly && list != null && (remoteError != null || remote == null)) {
+        Column(Modifier.padding(16.dp)) {
+            TvButton("Atrás", null, primary = false, onClick = onBack)
+            if (remoteError != null) {
+                Text(remoteError.orEmpty())
+                TvButton("Reintentar", Icons.Filled.Refresh) { retrySongs++ }
+            } else CircularProgressIndicator()
+        }
+        return
+    }
+    val byId = remember(list, library, remote) {
+        if (library.catalogOnly) remote.orEmpty().associateBy { it.id }
+        else ids.mapNotNull { library.byId(it) }.associateBy { it.id }
+    }
+    val here = remember(songs, byId) { songs.mapNotNull { s -> s.id?.let { byId[it] } } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 110.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
@@ -268,11 +311,11 @@ private fun ChartScreen(c: Api.ChartSummary, library: Library, api: Api, nav: Na
                 TvButton("Aleatorio", Icons.Filled.Shuffle, primary = false) { if (here.isNotEmpty()) nav.play(here.shuffled(), 0, false) }
             }
             if (list == null) Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
-                if (failed) Text("No se pudo cargar la lista.", color = CR.Texto2) else CircularProgressIndicator(color = CR.Dorado)
+                if (failed) TvButton("Reintentar lista", Icons.Filled.Refresh) { retryList++ } else CircularProgressIndicator(color = CR.Dorado)
             }
         }
         items(songs, key = { "s" + it.rank }) { s ->
-            val item = s.id?.let { library.byId(it) }
+            val item = s.id?.let { byId[it] }
             val rowMod = if (item != null) Modifier.tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { nav.play(here, here.indexOf(item).coerceAtLeast(0), false) } else Modifier
             Column {
                 Row(Modifier.fillMaxWidth().then(rowMod).padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -24,6 +24,11 @@ import androidx.compose.ui.unit.dp
 import cr.ticovibes.app.MyMusic
 import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Library
+import cr.ticovibes.app.data.MediaItem
+import cr.ticovibes.app.data.catalogDetails
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 // «Para ti»: mezclas que arma el servidor para cada persona (como Discover Weekly o los Mix diarios),
@@ -68,14 +73,45 @@ fun MixesRow(mixes: List<Api.Mix>, library: Library, api: Api, onOpen: (Api.Mix)
 @Composable
 fun MixScreen(m: Api.Mix, library: Library, api: Api, nav: Nav, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val songs = remember(m, library) { m.songs.mapNotNull { library.byId(it) }.filter { it.isAudio } }
+    var resolved by remember(api.baseUrl, api.authHeader, m.id, m.songs) { mutableStateOf<List<MediaItem>?>(null) }
+    var resolveError by remember(api.baseUrl, api.authHeader, m.id, m.songs) { mutableStateOf<String?>(null) }
+    var retry by remember(api.baseUrl, api.authHeader, m.id) { mutableIntStateOf(0) }
+    LaunchedEffect(api.baseUrl, api.authHeader, m.id, m.songs, library.catalogOnly, retry) {
+        if (!library.catalogOnly) return@LaunchedEffect
+        resolved = null
+        resolveError = null
+        try {
+            val rows = api.catalogDetails(m.songs)
+            currentCoroutineContext().ensureActive()
+            resolved = rows.filter { it.isAudio }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            resolveError = e.message ?: "No se pudo abrir la mezcla"
+        }
+    }
+    if (library.catalogOnly && (resolveError != null || resolved == null)) {
+        Column(Modifier.padding(16.dp)) {
+            TvButton("Atrás", null, primary = false, onClick = onBack)
+            if (resolveError != null) {
+                Text(resolveError.orEmpty())
+                TvButton("Reintentar", Icons.Filled.Refresh) { retry++ }
+            } else CircularProgressIndicator()
+        }
+        return
+    }
+    val songs = if (library.catalogOnly) resolved.orEmpty()
+        else remember(m, library) { m.songs.mapNotNull { library.byId(it) }.filter { it.isAudio } }
+    val displayLibrary = remember(library, songs) {
+        if (library.catalogOnly) library.copy(items = library.items + songs) else library
+    }
     var saved by remember(m.id) { mutableStateOf(false) }
     val totalMin = songs.sumOf { it.durationSec } / 60
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp).widthIn(max = 900.dp), contentPadding = PaddingValues(bottom = 110.dp)) {
         item {
             Row(Modifier.padding(top = 8.dp)) { TvButton("Atrás", null, primary = false, onClick = onBack) }
             Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                MixCover(m, library, api, 220.dp)
+                MixCover(m, displayLibrary, api, 220.dp)
                 Spacer(Modifier.height(12.dp))
                 Text("Para ti", color = CR.Rojo, style = MaterialTheme.typography.bodySmall)
                 Text(m.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
