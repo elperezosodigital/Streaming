@@ -447,10 +447,19 @@ class MainActivity : ComponentActivity() {
 
     /** Agregar o quitar canciones de la biblioteca de este usuario. */
     private fun changeMyMusic(add: List<String>, remove: List<String>) {
+        val api = prefs.api()
+        val account = prefs.userId
         lifecycleScope.launch {
-            runCatching { prefs.api().changeMyMusic(add, remove) }
-                .onSuccess { mySongs = it; if (add.isNotEmpty()) Toast.makeText(this@MainActivity, "Agregado a su biblioteca", Toast.LENGTH_SHORT).show() }
-                .onFailure { Toast.makeText(this@MainActivity, "No se pudo cambiar su biblioteca", Toast.LENGTH_SHORT).show() }
+            val result = runCatching { api.changeMyMusic(add, remove) }
+            if (prefs.userId != account || prefs.api().authHeader != api.authHeader ||
+                prefs.api().baseUrl != api.baseUrl) return@launch
+            result.onSuccess {
+                mySongs = it
+                if (add.isNotEmpty()) Toast.makeText(this@MainActivity, "Agregado a su biblioteca", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                if (it is CancellationException) throw it
+                Toast.makeText(this@MainActivity, "No se pudo cambiar su biblioteca", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
