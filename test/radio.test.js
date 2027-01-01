@@ -197,3 +197,19 @@ test('canal de YouTube de una emisora: solo el administrador lo pone; todos preg
   const off = await (await fetch(`${base}/api/radio/${stationId}`, auth({ method: 'PUT', body: JSON.stringify({ youtube: '' }) }))).json();
   assert.strictEqual(off.video, false);
 });
+
+test('una emisora que cambió de servidor pasa sola al enlace nuevo y conserva su id', () => {
+  const { Radio } = require('../src/radio');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-radio-mov-'));
+  try {
+    const old = 'https://alba-cr-momentosreloj-momentosreloj.stream.mediatiquestream.com/index.m3u8';
+    fs.writeFileSync(path.join(dataDir, 'radio.json'), JSON.stringify({ list: [
+      { id: 'reloj1', name: 'Momentos Reloj', url: old, youtube: null }, { id: 'otra', name: 'Otra', url: 'https://x.test/vivo.mp3', youtube: null }] }));
+    const r = new Radio({ dataDir });
+    assert.equal(r.get('reloj1').url, 'https://ddycmnicl95kp.cloudfront.net/live/bvc7sfhf1o5g/master.m3u8');
+    assert.equal(r.get('otra').url, 'https://x.test/vivo.mp3');
+    const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'radio.json'), 'utf8'));
+    assert.ok(!JSON.stringify(saved).includes(old), 'queda guardado');
+    assert.equal(r.catalog().find((c) => c.name === 'Momentos Reloj').added, true);
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+});

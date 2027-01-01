@@ -20,6 +20,11 @@ const MIRRORS = (process.env.RADIO_BROWSER_URL || 'https://de1.api.radio-browser
   .split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
 // Emisoras de Costa Rica revisadas (Radio Browser y Online Radio Box, diciembre 2026).
 const CATALOG = require('./radio-cr.json');
+// Emisoras que cambiaron de servidor: enlace viejo -> el que publica hoy su página oficial.
+const MOVED = new Map([
+  ['https://alba-cr-momentosreloj-momentosreloj.stream.mediatiquestream.com/index.m3u8', 'https://ddycmnicl95kp.cloudfront.net/live/bvc7sfhf1o5g/master.m3u8'],
+  ['https://alba-cr-lamejor-lamejor.stream.mediatiquestream.com/index.m3u8', 'https://ddycmnicl95kp.cloudfront.net/live/7tkjz1kikav2/master.m3u8'],
+]);
 const USER_AGENT = 'TicoVibes/0.5 (servidor personal de streaming)';
 const clip = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
 const isHttp = (u) => /^https?:\/\//i.test(String(u || ''));
@@ -155,6 +160,8 @@ class Radio {
     const list = this.list();
     let changed = false;
     for (const st of list) if (st.youtube === undefined && withVideo.has(st.url)) { st.youtube = withVideo.get(st.url); changed = true; }
+    // Las que cambiaron de servidor pasan solas al enlace nuevo, con el mismo id (no se pierden favoritas).
+    for (const st of list) if (MOVED.has(st.url)) { st.url = MOVED.get(st.url); changed = true; }
     if (changed) this.save(list);
     this.videoCache = new Map(); // id -> { at, info }
   }
