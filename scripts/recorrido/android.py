@@ -59,7 +59,10 @@ def campo(i=0, seg=20):
     raise Falla('No hay campo para escribir')
 
 def entrar():
-    abrir(); ver('Conectar', True, 60); campo(); escribir(DESDE); atras(); tocar('Conectar')
+    abrir(); time.sleep(5)
+    # Un emulador recién encendido a veces ignora la primera apertura. Solo se repite si la app ni arrancó ni se cayó.
+    if not sh(f'pidof {PKG}').strip() and PKG not in adb('logcat', '-d', '-b', 'crash'): print('El emulador ignoró la primera apertura'); abrir()
+    ver('Conectar', True, 60); campo(); escribir(DESDE); atras(); tocar('Conectar')
     ver('Entrar', True); campo(0); escribir('Recorrido'); atras(); campo(1); escribir('246810'); atras(); tocar('Entrar')
     ver('Música', True, 60)
 def musica(): abrir(); tocar('Música', seg=60, ultimo=True); ver('Artistas', True)
