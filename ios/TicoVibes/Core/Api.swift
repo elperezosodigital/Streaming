@@ -1302,7 +1302,7 @@ enum CatalogPageError: LocalizedError {
 
 extension Api {
     func catalogPage<Row: Decodable & Identifiable>(_ view: String, offset: Int = 0,
-                snapshot: String? = nil, id: String? = nil, limit: Int = 60, q: String? = nil, sort: String? = nil, mine: Bool = false) async throws -> CatalogPage<Row> {
+                snapshot: String? = nil, id: String? = nil, limit: Int = 60, q: String? = nil, sort: String? = nil, mine: Bool = false, genre: String? = nil, atmos: Bool = false) async throws -> CatalogPage<Row> {
         var c = URLComponents()
         c.queryItems = [URLQueryItem(name: "view", value: view), URLQueryItem(name: "limit", value: String(limit)),
                         URLQueryItem(name: "offset", value: String(offset))]
@@ -1311,13 +1311,16 @@ extension Api {
         if let q, !q.isEmpty { c.queryItems?.append(URLQueryItem(name: "q", value: String(q.prefix(160)))) }
         if let sort { c.queryItems?.append(URLQueryItem(name: "sort", value: sort)) }
         if mine { c.queryItems?.append(URLQueryItem(name: "mine", value: "1")) }
+        if let genre, !genre.isEmpty { c.queryItems?.append(URLQueryItem(name: "genre", value: String(genre.prefix(80)))) }
+        if atmos { c.queryItems?.append(URLQueryItem(name: "atmos", value: "1")) }
+        guard (1...120).contains(limit), (0...2_000_000).contains(offset), offset == 0 || snapshot != nil else { throw CatalogPageError.invalid }
         let data = try await raw("/api/library?" + (c.percentEncodedQuery ?? ""))
         // Servidor anterior: reconoce únicamente el formato completo conocido, nunca un fallo de sesión.
         if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            o["rows"] == nil, o["page"] == nil, o["items"] is [Any] { throw CatalogPageError.legacy }
         let result = try JSONDecoder().decode(CatalogPage<Row>.self, from: data)
         let p = result.page
-        guard p.limit == limit, p.offset == offset, p.total >= offset,
+        guard p.limit == limit, p.offset == offset, p.total >= offset, p.total <= 2_000_000,
               p.snapshot.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
               snapshot == nil || snapshot == p.snapshot,
               result.rows.count == min(limit, p.total - offset),
@@ -1325,5 +1328,68 @@ extension Api {
               p.nextOffset == (offset + result.rows.count < p.total ? offset + result.rows.count : nil)
         else { throw CatalogPageError.invalid }
         return result
+    }
+}
+
+// Los grupos se decodifican sin materializar sus canciones ni sus carátulas.
+struct MusicCatalogRow: Decodable, Identifiable, Hashable {
+    let id: String
+    let kind: String
+    let title: String?
+    let name: String?
+    let artist: String?
+    let artistId: String?
+    let coverId: String
+    let trackCount: Int
+    let albumCount: Int?
+    let year: Int?
+    let atmos: Bool?
+    var label: String { title ?? name ?? "" }
+}
+
+struct NativeCatalogHome: Decodable {
+    struct Genre: Decodable { let name: String; let count: Int }
+    let movies: [MediaItem]
+    let shows: [ShowInfo]
+    let albums: [MusicCatalogRow]
+    let artists: [MusicCatalogRow]
+    let genres: [Genre]
+    let leaving: [LeavingSoon]
+    let counts: [String: Int]
+    let context: LibraryLightStatus
+}
+
+extension Api {
+    func catalogHome() async throws -> NativeCatalogHome {
+        let data = try await raw("/api/library?view=home&boot=1")
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], json["context"] == nil, json["items"] is [Any] {
+            throw CatalogPageError.legacy
+        }
+        let home = try JSONDecoder().decode(NativeCatalogHome.self, from: data)
+        guard home.movies.count <= 24, home.shows.count <= 24, home.albums.count <= 24, home.artists.count <= 24,
+              home.genres.count <= 12, home.leaving.count <= 40,
+              Set(home.movies.map(\.id)).count == home.movies.count,
+              Set(home.shows.map(\.id)).count == home.shows.count,
+              Set(home.albums.map(\.id)).count == home.albums.count,
+              Set(home.artists.map(\.id)).count == home.artists.count
+        else { throw CatalogPageError.invalid }
+        return home
+    }
+
+    func catalogTracks(_ id: String, mine: Bool = false) async throws -> [MediaItem] {
+        var tracks: [MediaItem] = [], seen = Set<String>(), offset = 0
+        var snapshot: String?, total: Int?
+        while true {
+            let p: CatalogPage<MediaItem> = try await catalogPage("tracks", offset: offset, snapshot: snapshot, id: id, limit: 120, mine: mine)
+            try Task.checkCancellation()
+            guard total == nil || total == p.page.total else { throw CatalogPageError.invalid }
+            for track in p.rows {
+                guard track.isAudio, seen.insert(track.id).inserted else { throw CatalogPageError.invalid }
+                tracks.append(track)
+            }
+            total = p.page.total
+            guard let next = p.page.nextOffset else { return tracks }
+            offset = next; snapshot = p.page.snapshot
+        }
     }
 }

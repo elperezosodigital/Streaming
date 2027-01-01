@@ -172,3 +172,9 @@ En el CI de `0b665ab`, las dos integraciones que antes fallaron pasaron; apareci
 - En el teléfono, la búsqueda de películas y series separa categorías con páginas remotas y conserva la sección de búsqueda semántica. En modo sin conexión conserva la ruta local.
 - El arranque de Android y las rutas especiales aún conservan el catálogo íntegro; el lector de Inicio está listo para integrarse, no se considera suficiente hasta migrar las dependencias restantes. Pendiente CI Android de este cambio.
 - El commit anterior `5e5e994` pasó servidor completo, Android, escritorio, Roku, Samsung/LG y Vega. El workflow iPhone seguía en ejecución al consultar. La corrección de espera de listeners se publicó en `2dc4c1f`, con todos los workflows iniciados. Pruebas locales de contrato/servidor: 33/33.
+
+### iPhone: filtros de vídeo y agrupaciones musicales
+
+- La búsqueda por título se separa por películas y series con cursores del servidor, cancela consultas obsoletas y mantiene la búsqueda semántica/frases y el pedido de contenido. Los géneros abren páginas del catálogo autorizado; 409 reinicia desde cero y la ruta offline/legada mantiene datos locales.
+- Álbumes y artistas consultan páginas de 60 grupos personales, incluido Dolby Atmos. Se conservan carátulas, controles de reproducción/descarga, y la ficha de álbum solicita sólo las pistas del grupo elegido. El artista pide sus propios álbumes y materializa sus pistas al elegir reproducir. La API Swift tiene lector de Inicio acotado y comprobación de límites; no se ha sustituido aún el arranque inicial de AppModel ni la búsqueda global de música.
+- Swift frontend parse de API y vistas completado; la compilación iPhone debe hacerse en GitHub Actions. No se ha probado en dispositivo físico.

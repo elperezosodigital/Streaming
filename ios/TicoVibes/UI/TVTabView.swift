@@ -45,6 +45,7 @@ struct TVTabView: View {
     @State private var genre: String?
     @State private var catalogRefresh = 0
     @State private var query = ""
+    @State private var searchSeries = false
     @State private var identifying = false
     @State private var explore: Api.Explore?
     @State private var verJuntos = false
@@ -66,15 +67,14 @@ struct TVTabView: View {
                 ConnectionBanner()
                 if !q.isEmpty {
                     let found = all.filter { $0.name.localizedStandardContains(q) }.sorted { $0.name < $1.name }
-                    let skip = Set(found.map(\.key))
-                    if found.isEmpty && !(ia?.has(skip: skip) ?? false) {
-                        Text("Nada coincide con “\(q)”.").foregroundStyle(pal.muted).padding(.horizontal)
-                        Button { identifying = true } label: { Label("Pedir “\(q)”", systemImage: "magnifyingglass") }
-                            .foregroundStyle(pal.accent).padding(.horizontal)
-                    } else {
-                        grid(found)
-                    }
-                    IaSearchSection(found: ia, skip: skip)
+                    Picker("Tipo", selection: $searchSeries) {
+                        Text("Películas").tag(false)
+                        Text("Series").tag(true)
+                    }.pickerStyle(.segmented).padding(.horizontal)
+                    remoteVideoGrid(lib, series: searchSeries, query: q)
+                    Button { identifying = true } label: { Label("Pedir “\(q)”", systemImage: "magnifyingglass") }
+                        .foregroundStyle(pal.accent).padding(.horizontal)
+                    IaSearchSection(found: ia, skip: Set(found.map(\.key)))
                 } else {
                     tabs
                     if all.isEmpty {
@@ -178,8 +178,8 @@ struct TVTabView: View {
                 .padding(.horizontal)
             }
         }
-        if let g = genre {
-            grid(all.filter { $0.genres.contains(g) }.sorted { $0.name < $1.name })
+        if let g = genre, let which {
+            remoteVideoGrid(lib, series: which, genre: g)
         } else if all.isEmpty {
             Text(which == true ? "No hay series aquí." : "No hay películas aquí.").foregroundStyle(pal.muted).padding(.horizontal)
         } else {
@@ -401,6 +401,28 @@ struct TVTabView: View {
         }
     }
 
+    @ViewBuilder
+    private func remoteVideoGrid(_ lib: Library, series: Bool, query: String = "", genre: String? = nil) -> some View {
+        let app = AppModel.shared
+        if series {
+            let local = lib.shows.filter { (query.isEmpty || $0.name.localizedStandardContains(query)) && (genre == nil || $0.genres.contains(genre!)) }
+            NativeCatalogGrid<ShowInfo, Show>(view: "shows", revision: catalogRefresh, legacy: local, legacyID: { $0.id }, query: query, genre: genre,
+                remoteCard: { info in
+                    NavigationLink(value: CatalogShowRef(info: info)) {
+                        PosterCard(item: nil, title: info.name, subtitle: info.year.map(String.init), url: app.api.artURL(info.id), width: 105, badges: info.badges ?? [])
+                    }.buttonStyle(.plain)
+                }, legacyCard: { show in
+                    NavigationLink(value: show) {
+                        PosterCard(item: nil, title: show.name, subtitle: show.year.map(String.init), url: app.api.artURL(show.id), width: 105, badges: show.badges)
+                    }.buttonStyle(.plain)
+                })
+        } else {
+            let local = lib.movies.filter { (query.isEmpty || $0.title.localizedStandardContains(query)) && (genre == nil || ($0.genres ?? []).contains(genre!)) }
+            NativeCatalogGrid<MediaItem, MediaItem>(view: "movies", revision: catalogRefresh, legacy: local, legacyID: { $0.id }, query: query, genre: genre,
+                remoteCard: { movie in movieCatalogCard(movie) }, legacyCard: { movie in movieCatalogCard(movie) })
+        }
+    }
+
     private func movieCatalogCard(_ movie: MediaItem) -> some View {
         let app = AppModel.shared
         return NavigationLink(value: movie) {
@@ -466,6 +488,11 @@ private struct NativeCatalogScope: Hashable {
     let view: String
     let revision: Int
     let local: Bool
+    let query: String
+    let genre: String?
+    let group: String?
+    let mine: Bool
+    let atmos: Bool
 }
 
 private struct NativeCatalogRequest: Hashable {
@@ -475,11 +502,18 @@ private struct NativeCatalogRequest: Hashable {
     var retry = 0
 }
 
-private struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View {
+struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View {
     let view: String
     let revision: Int
     let legacy: [Local]
     let legacyID: (Local) -> String
+    let query: String
+    let genre: String?
+    let group: String?
+    let mine: Bool
+    let atmos: Bool
+    let allowAway: Bool
+    let cardWidth: CGFloat
     let remoteCard: (Remote) -> AnyView
     let legacyCard: (Local) -> AnyView
     @State private var target: NativeCatalogRequest?
@@ -489,8 +523,12 @@ private struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View 
     @State private var failure: String?
 
     init<R: View, L: View>(view: String, revision: Int, legacy: [Local], legacyID: @escaping (Local) -> String,
+                           query: String = "", genre: String? = nil, group: String? = nil, mine: Bool = false,
+                           atmos: Bool = false, allowAway: Bool = false, cardWidth: CGFloat = 105,
                            @ViewBuilder remoteCard: @escaping (Remote) -> R, @ViewBuilder legacyCard: @escaping (Local) -> L) {
         self.view = view; self.revision = revision; self.legacy = legacy; self.legacyID = legacyID
+        self.query = query; self.genre = genre; self.group = group; self.mine = mine; self.atmos = atmos
+        self.allowAway = allowAway; self.cardWidth = cardWidth
         self.remoteCard = { AnyView(remoteCard($0)) }; self.legacyCard = { AnyView(legacyCard($0)) }
     }
 
@@ -498,7 +536,7 @@ private struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View 
         let app = AppModel.shared
         let api = app.api
         let scope = NativeCatalogScope(url: api.baseURL, token: api.token, view: view, revision: revision,
-                                       local: app.away || app.activeURL == nil)
+                                       local: (!allowAway && app.away) || app.activeURL == nil, query: query, genre: genre, group: group, mine: mine, atmos: atmos)
         let request = target?.scope == scope ? target! : NativeCatalogRequest(scope: scope)
         let ready = loaded == request
         let local = scope.local || (ready && oldServer)
@@ -511,7 +549,7 @@ private struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View 
                 Text(failure).foregroundStyle(app.palette.muted)
                 Button("Reiniciar catálogo") { target = NativeCatalogRequest(scope: scope, retry: request.retry + 1) }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: 14)], spacing: 18) {
                     if local {
                         ForEach(Array(legacy.dropFirst(offset).prefix(60).enumerated()), id: \.offset) { _, row in legacyCard(row).id(legacyID(row)) }
                     } else if let result, ready {
@@ -537,13 +575,19 @@ private struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View 
             if oldServer, loaded?.scope == scope { loaded = request; return }
             result = nil; failure = nil; oldServer = false; loaded = nil
             do {
-                let page: CatalogPage<Remote> = try await api.catalogPage(view, offset: request.offset, snapshot: request.snapshot)
+                if !query.isEmpty { try await Task.sleep(nanoseconds: 250_000_000) }
+                let page: CatalogPage<Remote> = try await api.catalogPage(view, offset: request.offset, snapshot: request.snapshot, id: group, q: query, mine: mine, genre: genre, atmos: atmos)
                 try Task.checkCancellation()
                 result = page; loaded = request
             } catch {
                 guard !Task.isCancelled else { return }
-                if case CatalogPageError.legacy = error { oldServer = true }
-                else { failure = error.localizedDescription }
+                switch error {
+                case CatalogPageError.legacy, ApiError.notFound, ApiError.server(400, _): oldServer = true
+                case ApiError.server(409, _) where request.offset > 0:
+                    target = NativeCatalogRequest(scope: scope, retry: request.retry + 1)
+                    return
+                default: failure = error.localizedDescription
+                }
                 loaded = request
             }
         }
@@ -562,7 +606,7 @@ struct CatalogShowDetail: View {
     var body: some View {
         let app = AppModel.shared
         let api = app.api
-        let scope = NativeCatalogScope(url: api.baseURL, token: api.token, view: info.id, revision: retry, local: app.away || app.activeURL == nil)
+        let scope = NativeCatalogScope(url: api.baseURL, token: api.token, view: info.id, revision: retry, local: (!allowAway && app.away) || app.activeURL == nil, query: query, genre: genre, group: group, mine: mine, atmos: atmos)
         Group {
             if loadedScope == scope, let show { ShowDetailView(show: show) }
             else if loadedScope == scope, let failure {

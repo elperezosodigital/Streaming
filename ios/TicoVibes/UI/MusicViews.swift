@@ -179,21 +179,27 @@ struct AlbumsView: View {
         let v = MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
           ScrollViewReader { proxy in
             ScrollView {
-                if mine && albums.isEmpty { EmptyMyLibrary().padding().frame(maxWidth: .infinity) }
-                else {
-                    VStack(alignment: .leading) {
-                        if mine { SectionButtons(items: albums.flatMap(\.tracks)).padding(.horizontal) }
-                        // Cada álbum completo y en su orden, con los álbumes en desorden.
-                        Button { Task { await playAlbumShuffle(mine: mine) } } label: { Label("Álbumes completos al azar", systemImage: "square.stack") }
-                            .buttonStyle(TicoButtonStyle(palette: AppModel.shared.palette, filled: false))
-                            .padding(.horizontal)
-                        AlbumGrid(albums: albums)
-                    }
-                    .padding(.vertical)
-                }
+                VStack(alignment: .leading) {
+                    if mine && !albums.isEmpty { SectionButtons(items: albums.flatMap(\.tracks)).padding(.horizontal) }
+                    Button { Task { await playAlbumShuffle(mine: mine) } } label: { Label("Álbumes completos al azar", systemImage: "square.stack") }
+                        .buttonStyle(TicoButtonStyle(palette: AppModel.shared.palette, filled: false))
+                        .padding(.horizontal)
+                    NativeCatalogGrid<MusicCatalogRow, Album>(view: "albums", revision: mine ? AppModel.shared.mySongs.hashValue : 0, legacy: albums, legacyID: { $0.id },
+                        mine: mine, atmos: title == "Dolby Atmos", allowAway: true, cardWidth: 150,
+                        remoteCard: { row in MusicCatalogAlbumCard(row: row) },
+                        legacyCard: { album in
+                            NavigationLink(value: album) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ServerImage(url: AppModel.shared.api.artURL(album.cover.id), title: album.title, icon: "music.note").aspectRatio(1, contentMode: .fit)
+                                    Text(album.title).lineLimit(1)
+                                    Text(album.artist).font(.caption).foregroundStyle(AppModel.shared.palette.muted).lineLimit(1)
+                                }
+                            }.buttonStyle(.plain)
+                        })
+                }.padding(.vertical)
             }
             // Índice A–Z al costado, como en Apple Music (solo en las listas de Música).
-            .alphabetIndex(mine ? IndexLetters.targets(albums, name: { $0.title }, id: { $0.id }) : [:], count: mine ? albums.count : 0, proxy: proxy)
+            // El catálogo remoto usa controles de página, no un índice de elementos no descargados.
           }
         }
             .navigationTitle(title)
@@ -205,32 +211,116 @@ struct AlbumsView: View {
 struct ArtistsView: View {
     var body: some View {
         let app = AppModel.shared
-        let pal = app.palette
         let mine = app.myLibrary
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
-          ScrollViewReader { proxy in
-            List {
-                if !mine.music.isEmpty { SectionButtons(items: mine.music).listRowBackground(pal.bg) }
-                ForEach(mine.artists, id: \.self) { name in
-                    NavigationLink(value: ArtistRef(name: name)) {
-                        HStack(spacing: 12) {
-                            let first = mine.albums(by: name).first
-                            ServerImage(url: first.map { app.api.artURL($0.cover.id) }, title: "", icon: "music.mic")
-                                .frame(width: 48, height: 48).clipShape(Circle())
-                            Text(name).foregroundStyle(pal.fg)
-                        }
-                    }
-                    .contextMenu { artistMenu(name) }
-                    .listRowBackground(pal.bg)
-                }
+            ScrollView {
+                VStack(alignment: .leading) {
+                    if !mine.music.isEmpty { SectionButtons(items: mine.music).padding(.horizontal) }
+                    NativeCatalogGrid<MusicCatalogRow, String>(view: "artists", revision: app.mySongs.hashValue, legacy: mine.artists, legacyID: { $0 },
+                        mine: true, allowAway: true, cardWidth: 120,
+                        remoteCard: { row in
+                            NavigationLink(destination: MusicCatalogArtistView(row: row)) {
+                                VStack {
+                                    ServerImage(url: app.api.artURL(row.coverId), title: row.label, icon: "music.mic")
+                                        .aspectRatio(1, contentMode: .fit).clipShape(Circle())
+                                    Text(row.label).lineLimit(1)
+                                }
+                            }.buttonStyle(.plain)
+                        }, legacyCard: { name in
+                            NavigationLink(value: ArtistRef(name: name)) {
+                                VStack {
+                                    ServerImage(url: mine.albums(by: name).first.map { app.api.artURL($0.cover.id) }, title: name, icon: "music.mic")
+                                        .aspectRatio(1, contentMode: .fit).clipShape(Circle())
+                                    Text(name).lineLimit(1)
+                                }
+                            }.buttonStyle(.plain).contextMenu { artistMenu(name) }
+                        })
+                }.padding(.vertical)
             }
-            .listStyle(.plain)
-            .overlay { if mine.artists.isEmpty { EmptyMyLibrary().padding() } }
-            .alphabetIndex(IndexLetters.targets(mine.artists, name: { $0 }, id: { $0 }), count: mine.artists.count, proxy: proxy)
-          }
         }
         .navigationTitle("Artistas")
         .ticoScreen()
+    }
+}
+
+struct MusicCatalogAlbumCard: View {
+    let row: MusicCatalogRow
+    var body: some View {
+        let app = AppModel.shared
+        NavigationLink(destination: MusicCatalogAlbumView(row: row)) {
+            VStack(alignment: .leading, spacing: 4) {
+                ServerImage(url: app.api.artURL(row.coverId), title: row.label, icon: "music.note")
+                    .aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 8))
+                Text(row.label).lineLimit(1)
+                HStack {
+                    if row.atmos == true { AtmosBadge(compact: true) }
+                    Text(row.artist ?? "").font(.caption).foregroundStyle(app.palette.muted).lineLimit(1)
+                }
+            }
+        }.buttonStyle(.plain)
+    }
+}
+
+struct MusicCatalogAlbumView: View {
+    let row: MusicCatalogRow
+    @State private var album: Album?
+    @State private var failure: String?
+    @State private var retry = 0
+    var body: some View {
+        let app = AppModel.shared
+        Group {
+            if let album { AlbumView(album: album) }
+            else if let failure {
+                VStack { Text(failure); Button("Reintentar") { retry += 1 } }
+            } else { ProgressView() }
+        }
+        .navigationTitle(row.label)
+        .task(id: "\(app.api.baseURL)|\(app.api.token)|\(row.id)|\(retry)") {
+            failure = nil; album = nil
+            let api = app.api
+            do {
+                let tracks = try await api.catalogTracks(row.id)
+                try Task.checkCancellation()
+                guard app.api.baseURL == api.baseURL, app.api.token == api.token else { return }
+                guard let first = tracks.first else { throw CatalogPageError.invalid }
+                album = Album(id: first.albumKey, title: row.label, artist: row.artist ?? first.artistName, year: row.year, tracks: tracks)
+            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
+    }
+}
+
+struct MusicCatalogArtistView: View {
+    let row: MusicCatalogRow
+    @State private var failure: String?
+    @State private var busy = false
+    var body: some View {
+        let app = AppModel.shared
+        ScrollView {
+            VStack {
+                HStack {
+                    Button("Reproducir") { play(shuffle: false) }.disabled(busy)
+                    Button("Aleatorio") { play(shuffle: true) }.disabled(busy)
+                }.buttonStyle(TicoButtonStyle(palette: app.palette, filled: false)).padding(.horizontal)
+                if busy { ProgressView() }
+                if let failure { Text(failure) }
+                NativeCatalogGrid<MusicCatalogRow, Album>(view: "albums", revision: 0, legacy: [], legacyID: { $0.id },
+                    group: row.id, allowAway: true, cardWidth: 150,
+                    remoteCard: { MusicCatalogAlbumCard(row: $0) }, legacyCard: { Text($0.title) })
+            }
+        }.navigationTitle(row.label).ticoScreen()
+    }
+    private func play(shuffle: Bool) {
+        let app = AppModel.shared
+        let api = app.api
+        busy = true; failure = nil
+        Task {
+            defer { busy = false }
+            do {
+                let tracks = try await api.catalogTracks(row.id)
+                guard app.api.baseURL == api.baseURL, app.api.token == api.token else { return }
+                AudioPlayer.shared.play(tracks, shuffle: shuffle)
+            } catch { failure = error.localizedDescription }
+        }
     }
 }
 
