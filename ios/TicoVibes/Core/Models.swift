@@ -347,6 +347,37 @@ struct ShowInfo: Codable, Identifiable, Hashable {
     }
 }
 
+/// El endpoint de detalles puede devolver películas o resúmenes de series, nunca
+/// convertir una serie sin campo kind en una película ficticia.
+enum CatalogVideoTitle: Decodable, Identifiable {
+    case movie(MediaItem)
+    case show(ShowInfo)
+
+    private enum Keys: String, CodingKey { case kind, name, episodeCount }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        if c.contains(.episodeCount), c.contains(.name) {
+            self = .show(try ShowInfo(from: decoder))
+        } else if try c.decodeIfPresent(String.self, forKey: .kind) == "video" {
+            let item = try MediaItem(from: decoder)
+            guard !item.isEpisode else {
+                throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Se esperaba un título, no un episodio.")
+            }
+            self = .movie(item)
+        } else {
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Tipo de título inválido.")
+        }
+    }
+
+    var id: String {
+        switch self { case .movie(let row): return row.id; case .show(let row): return row.id }
+    }
+    var key: String {
+        switch self { case .movie: return "m:" + id; case .show: return "s:" + id }
+    }
+}
+
 extension KeyedDecodingContainer {
     func lenient<T: Decodable>(_ key: Key) -> T? { (try? decodeIfPresent(T.self, forKey: key)) ?? nil }
 

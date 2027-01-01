@@ -77,15 +77,11 @@ struct TVTabView: View {
                     IaSearchSection(found: ia, skip: Set(found.map(\.key)))
                 } else {
                     tabs
-                    if all.isEmpty {
+                    if view == .miLista {
+                        VideoFavoritesGrid(library: lib, keys: app.myList)
+                    } else if all.isEmpty {
                         Text(app.away ? "Fuera de casa solo se ven las películas y series que descargó en este aparato." : "Todavía no hay películas ni series.")
                             .foregroundStyle(pal.muted).padding()
-                    } else if view == .miLista {
-                        let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-                        let mine = app.myList.compactMap { byKey[$0] }
-                        if mine.isEmpty {
-                            Text("Toque “Mi lista” en una película o serie para guardarla aquí.").foregroundStyle(pal.muted).padding(.horizontal)
-                        } else { grid(mine) }
                     } else {
                         browse(lib, which: view == .series ? true : view == .peliculas ? false : nil)
                     }
@@ -441,6 +437,100 @@ struct TVTabView: View {
             }
         }
         .padding(.horizontal)
+    }
+}
+
+/// Mi lista resuelve sólo los títulos guardados que no están presentes localmente.
+private struct VideoFavoritesGrid: View {
+    let library: Library
+    let keys: [String]
+    private struct Scope: Equatable {
+        let url: URL
+        let token: String
+        let missing: [String]
+        let offline: Bool
+        let retry: Int
+    }
+    @State private var loaded: Scope?
+    @State private var remote: [String: CatalogVideoTitle] = [:]
+    @State private var failure: String?
+    @State private var retry = 0
+
+    private func uniqueKeys(_ keys: [String]) -> [String] {
+        var seen = Set<String>()
+        return keys.filter { seen.insert($0).inserted }
+    }
+
+    private func local(_ key: String) -> TVTitle? {
+        guard key.count > 2 else { return nil }
+        let id = String(key.dropFirst(2))
+        if key.hasPrefix("m:"), let movie = library.item(id), movie.isVideo, !movie.isEpisode {
+            return TVTitle(movie: movie, show: nil)
+        }
+        if key.hasPrefix("s:"), let show = library.show(id) { return TVTitle(movie: nil, show: show) }
+        return nil
+    }
+
+    var body: some View {
+        let app = AppModel.shared
+        let client = app.api
+        let unique = uniqueKeys(keys)
+        let missing = unique.filter { local($0) == nil && ($0.hasPrefix("m:") || $0.hasPrefix("s:")) && $0.count > 2 }
+        let scope = Scope(url: client.baseURL, token: client.token, missing: missing,
+                          offline: app.away || app.activeURL == nil, retry: retry)
+        let available = unique.filter { local($0) != nil || (loaded == scope && remote[$0] != nil) }
+        VStack(alignment: .leading, spacing: 12) {
+            if available.isEmpty && (missing.isEmpty || scope.offline || loaded == scope) {
+                Text(keys.isEmpty ? "Toque “Mi lista” en una película o serie para guardarla aquí." : "No hay títulos guardados disponibles en esta conexión.").foregroundStyle(app.palette.muted).padding(.horizontal)
+            }
+            if !missing.isEmpty && !scope.offline && loaded != scope {
+                ProgressView("Cargando Mi lista…").padding(.horizontal)
+            }
+            if loaded == scope, let failure {
+                Text(failure).foregroundStyle(app.palette.muted).padding(.horizontal)
+                Button("Reintentar") { retry += 1 }.padding(.horizontal)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
+                ForEach(available, id: \.self) { key in
+                    if let t = local(key) {
+                        TitleLink(title: t) {
+                            PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init),
+                                       url: t.poster(client), width: 105, badges: t.badges)
+                        }.buttonStyle(.plain)
+                    } else if let title = remote[key], loaded == scope {
+                        switch title {
+                        case .movie(let movie):
+                            NavigationLink(value: movie) {
+                                PosterCard(item: movie, title: movie.title, subtitle: movie.year.map(String.init),
+                                           url: client.artURL(movie.id), width: 105, badges: movie.badges ?? [])
+                            }.buttonStyle(.plain)
+                        case .show(let info):
+                            NavigationLink(value: CatalogShowRef(info: info)) {
+                                PosterCard(item: nil, title: info.name, subtitle: info.year.map(String.init),
+                                           url: client.artURL(info.id), width: 105, badges: info.badges ?? [])
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }.padding(.horizontal)
+        }
+        .task(id: scope) {
+            loaded = nil; remote = [:]; failure = nil
+            if scope.offline || missing.isEmpty { loaded = scope; return }
+            do {
+                let rows = try await client.catalogVideoTitles(missing.map { String($0.dropFirst(2)) })
+                try Task.checkCancellation()
+                guard app.api.baseURL == client.baseURL, app.api.token == client.token, !app.away else { return }
+                let allowed = Set(missing)
+                remote = Dictionary(rows.filter { allowed.contains($0.key) }.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+            } catch CatalogPageError.legacy {
+                // Se conserva únicamente la lista local en un servidor anterior.
+            } catch {
+                guard !Task.isCancelled, app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                failure = error.localizedDescription
+            }
+            loaded = scope
+        }
     }
 }
 

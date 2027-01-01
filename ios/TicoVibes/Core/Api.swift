@@ -1331,6 +1331,8 @@ extension Api {
     }
 }
 
+private struct CatalogDetailBatch<Row: Decodable>: Decodable { let rows: [Row] }
+
 struct NativeCatalogHome: Decodable {
     struct Genre: Decodable { let name: String; let count: Int }
     let movies: [MediaItem]
@@ -1362,7 +1364,14 @@ extension Api {
 
     /// Solo resuelve IDs solicitados; conserva la cola completa y su orden.
     func catalogDetails(_ ids: [String]) async throws -> [MediaItem] {
-        struct Response: Decodable { let rows: [MediaItem] }
+        try await catalogDetailRows(ids, as: MediaItem.self)
+    }
+
+    func catalogVideoTitles(_ ids: [String]) async throws -> [CatalogVideoTitle] {
+        try await catalogDetailRows(ids, as: CatalogVideoTitle.self)
+    }
+
+    private func catalogDetailRows<Row: Decodable & Identifiable>(_ ids: [String], as type: Row.Type) async throws -> [Row] where Row.ID == String {
         var unique: [String] = [], seen = Set<String>()
         for id in ids {
             guard !id.isEmpty, id.utf8.count <= 80,
@@ -1371,14 +1380,14 @@ extension Api {
             else { throw CatalogPageError.invalid }
             if seen.insert(id).inserted { unique.append(id) }
         }
-        var found: [String: MediaItem] = [:]
+        var found: [String: Row] = [:]
         for start in stride(from: 0, to: unique.count, by: 60) {
             let batch = Array(unique[start..<min(start + 60, unique.count)])
             let data = try await raw("/api/library?view=details&ids=" + batch.joined(separator: ","))
             try Task.checkCancellation()
-            let rows: [MediaItem]
+            let rows: [Row]
             do {
-                rows = try JSONDecoder().decode(Response.self, from: data).rows
+                rows = try JSONDecoder().decode(CatalogDetailBatch<Row>.self, from: data).rows
             } catch {
                 if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    object["rows"] == nil, object["items"] is [Any] {

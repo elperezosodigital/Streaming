@@ -106,10 +106,11 @@ final class AppModel {
     func rate(_ id: String, _ value: Int) {
         let next = ratings[id] == value ? 0 : value
         if next == 0 { ratings[id] = nil } else { ratings[id] = next }
-        let a = api
+        let a = api, generation = sessionGeneration
         Task { @MainActor in
-            if let r = try? await a.rate(id, next) { ratings = r }
-            if let rows = try? await a.recommendations() { recommendations = rows }
+            if let r = try? await a.rate(id, next), sessionIsCurrent(a, generation) { ratings = r }
+            guard sessionIsCurrent(a, generation) else { return }
+            if let rows = try? await a.recommendations(), sessionIsCurrent(a, generation) { recommendations = rows }
         }
     }
 
@@ -249,8 +250,23 @@ final class AppModel {
         sessionGeneration &+= 1
         loading = false
         lastRefresh = .distantPast
+        if user?.id != r.user.id || token != r.token {
+            // Un login directo también es una frontera de cuenta; nunca mostrar la caché anterior.
+            if user != nil { AudioPlayer.shared.stop() }
+            if let url = SiriCatalog.url { try? FileManager.default.removeItem(at: url) }
+            libraryEtag = nil; libraryTag = nil
+            ud.removeObject(forKey: Self.libraryEtagKey)
+            ud.removeObject(forKey: Self.libraryTagKey)
+            try? FileManager.default.removeItem(at: Self.libraryCache)
+            library = .empty
+            mySongs = []; playlists = []; sharedPlaylists = []; playlistPick = nil
+            progress = [:]; ratings = [:]; recommendations = []
+            maxQuality = nil; videoPrefs = VideoPrefs(); errorMessage = nil
+        }
         token = r.token
         setUser(r.user)
+        loadPersistedProgress()
+        migrateLegacyPendingProgress()
         needsCompletion = r.user.needsEmail == true || r.user.needsPin == true
         Task { await refresh(); await AvisosManager.shared.start() }
     }
@@ -430,13 +446,13 @@ final class AppModel {
     func changeMyMusic(add: [String] = [], remove: [String] = []) async {
         let client = api, generation = sessionGeneration
         if let s = try? await client.changeMyMusic(add: add, remove: remove),
-           playlistSessionIsCurrent(client, generation) { mySongs = s }
+           sessionIsCurrent(client, generation) { mySongs = s }
     }
 
     // MARK: Playlists
 
     /// No aplicar una respuesta tardía de otra cuenta o ruta.
-    private func playlistSessionIsCurrent(_ client: Api, _ generation: Int) -> Bool {
+    private func sessionIsCurrent(_ client: Api, _ generation: Int) -> Bool {
         generation == sessionGeneration && api.baseURL == client.baseURL && api.token == client.token
     }
 
@@ -445,25 +461,25 @@ final class AppModel {
     func createPlaylist(name: String, songs: [String] = []) async -> Playlist? {
         let client = api, generation = sessionGeneration
         guard let p = try? await client.createPlaylist(name: name, songs: songs),
-              playlistSessionIsCurrent(client, generation) else { return nil }
+              sessionIsCurrent(client, generation) else { return nil }
         playlists.removeAll { $0.id == p.id }
         playlists.insert(p, at: 0)
         if !songs.isEmpty, let mine = try? await client.myMusic(),
-           playlistSessionIsCurrent(client, generation) { mySongs = mine }
-        return playlistSessionIsCurrent(client, generation) ? p : nil
+           sessionIsCurrent(client, generation) { mySongs = mine }
+        return sessionIsCurrent(client, generation) ? p : nil
     }
     /// Importa una playlist de otro servicio (enlace) o pegada (texto). Lanza el error del servidor para mostrarlo.
     func importPlaylist(url: String, text: String, name: String, pedir: Bool) async throws -> Api.ImportResult {
         let client = api, generation = sessionGeneration
         let r = try await client.importPlaylist(url: url, text: text, name: name, pedir: pedir)
-        guard playlistSessionIsCurrent(client, generation) else { throw CancellationError() }
-        if let pls = try? await client.allPlaylists(), playlistSessionIsCurrent(client, generation) {
+        guard sessionIsCurrent(client, generation) else { throw CancellationError() }
+        if let pls = try? await client.allPlaylists(), sessionIsCurrent(client, generation) {
             playlists = pls.mine; sharedPlaylists = pls.shared
         }
-        guard playlistSessionIsCurrent(client, generation) else { throw CancellationError() }
+        guard sessionIsCurrent(client, generation) else { throw CancellationError() }
         if r.found > 0, let mine = try? await client.myMusic(),
-           playlistSessionIsCurrent(client, generation) { mySongs = mine }
-        guard playlistSessionIsCurrent(client, generation) else { throw CancellationError() }
+           sessionIsCurrent(client, generation) { mySongs = mine }
+        guard sessionIsCurrent(client, generation) else { throw CancellationError() }
         return r
     }
     func changePlaylist(_ id: String, name: String? = nil, add: [String] = [], remove: [String] = [], order: [String]? = nil,
@@ -472,13 +488,13 @@ final class AppModel {
         // Compartida por otra persona: se cambia en el servidor y se vuelve a leer.
         if !playlists.contains(where: { $0.id == id }), sharedPlaylists.contains(where: { $0.id == id }) {
             _ = try? await client.changePlaylist(id, add: add, remove: remove, order: order)
-            guard playlistSessionIsCurrent(client, generation) else { return }
-            if let pls = try? await client.allPlaylists(), playlistSessionIsCurrent(client, generation) {
+            guard sessionIsCurrent(client, generation) else { return }
+            if let pls = try? await client.allPlaylists(), sessionIsCurrent(client, generation) {
                 playlists = pls.mine; sharedPlaylists = pls.shared
             }
-            guard playlistSessionIsCurrent(client, generation) else { return }
+            guard sessionIsCurrent(client, generation) else { return }
             if !add.isEmpty, let mine = try? await client.myMusic(),
-               playlistSessionIsCurrent(client, generation) { mySongs = mine }
+               sessionIsCurrent(client, generation) { mySongs = mine }
             return
         }
         // Se ve al instante; si el servidor no contesta, se vuelve a lo que tiene él.
@@ -495,13 +511,13 @@ final class AppModel {
             playlists[i] = p
         }
         let result = try? await client.changePlaylist(id, name: name, add: add, remove: remove, order: order, shared: shared)
-        guard playlistSessionIsCurrent(client, generation) else { return }
+        guard sessionIsCurrent(client, generation) else { return }
         if let p = result {
             playlists.removeAll { $0.id == p.id }
             playlists.insert(p, at: 0)
             if !add.isEmpty, let mine = try? await client.myMusic(),
-               playlistSessionIsCurrent(client, generation) { mySongs = mine }
-        } else if let pls = try? await client.allPlaylists(), playlistSessionIsCurrent(client, generation) {
+               sessionIsCurrent(client, generation) { mySongs = mine }
+        } else if let pls = try? await client.allPlaylists(), sessionIsCurrent(client, generation) {
             playlists = pls.mine; sharedPlaylists = pls.shared
         }
     }
