@@ -18,7 +18,9 @@ USER_HEX=$(echo "$LOGIN" | python3 -c "import json,sys;print('<'+json.dumps(json
 # El iOS más viejo instalado que la app admite (pesa menos en una Mac de 7 GB) y el iPhone más nuevo de ese iOS: no todas
 # las Mac de GitHub traen lo mismo. Sin el informador de fallas de macOS, que ocupaba más de un núcleo.
 xcrun simctl list runtimes | grep iOS || true
-for a in com.apple.ReportCrash com.apple.ReportCrash.Root; do launchctl bootout "gui/$(id -u)/$a" 2>/dev/null || true; sudo -n launchctl bootout "system/$a" 2>/dev/null || true; done
+if [ -n "${GITHUB_ACTIONS:-}" ]; then # nunca en la Mac de una persona
+  for a in com.apple.ReportCrash com.apple.ReportCrash.Root; do launchctl bootout "gui/$(id -u)/$a" 2>/dev/null || true; sudo -n launchctl bootout "system/$a" 2>/dev/null || true; done
+fi
 MINIMO=$(plutil -extract MinimumOSVersion raw -o - "$APP_AHORA/Info.plist")
 read -r RUNTIME TYPE < <(xcrun simctl list runtimes -j | python3 -c "
 import json,sys,re
