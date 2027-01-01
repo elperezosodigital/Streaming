@@ -20,9 +20,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cr.ticovibes.app.data.Api
+import cr.ticovibes.app.data.HomeCatalog
+import cr.ticovibes.app.data.catalogHome
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Prefs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Explorar: invita a salir de la rutina. Lo nuevo, lo que escucha la familia, lo más escuchado y
@@ -52,6 +57,24 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
         runCatching { api.explore() }.onSuccess { data = it; failed = false }.onFailure { failed = true }
     }
     LaunchedEffect(api.baseUrl, api.authHeader, "mixes") { runCatching { api.mixes() }.onSuccess { mixes = it } }
+    var remoteHome by remember(api.baseUrl, api.authHeader, library.catalogOnly) { mutableStateOf<HomeCatalog?>(null) }
+    var remoteHomeError by remember(api.baseUrl, api.authHeader, library.catalogOnly) { mutableStateOf(false) }
+    var retryRemote by remember(api.baseUrl, api.authHeader) { mutableIntStateOf(0) }
+    LaunchedEffect(api.baseUrl, api.authHeader, library.catalogOnly, retryRemote) {
+        if (!library.catalogOnly) return@LaunchedEffect
+        remoteHome = null
+        remoteHomeError = false
+        try {
+            val home = api.catalogHome()
+            currentCoroutineContext().ensureActive()
+            remoteHome = home
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            remoteHomeError = true
+        }
+    }
+
     val folderOf = remember(library) { library.music.associate { it.id to it.folder } }
     fun albumsOf(ids: List<String>): List<String> = ids.mapNotNull { folderOf[it] }.distinct().filter { library.albums.containsKey(it) }
     // Sorpréndeme: la mezcla la arma el servidor (no está en su biblioteca, parecida a lo que escucha, varios artistas).
@@ -62,6 +85,25 @@ fun ExploreTab(library: Library, videoLib: Library, api: Api, prefs: Prefs, nav:
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         // En el celular, Música pone arriba su lista (Playlists, Artistas…) y debajo todo lo de Explorar.
         header?.invoke(this)
+        if (library.catalogOnly) item {
+            val albums = remoteHome?.albums.orEmpty()
+            if (albums.isNotEmpty()) {
+                SectionTitle("Lo nuevo en TicoVibes")
+                LazyRow(contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    items(albums.take(20), key = { it.getString("id") }) { row ->
+                        MediaCard(row.getString("title"), row.optString("artist"),
+                            api.absolute("/art/" + row.getString("coverId")), api,
+                            width = 160.dp, icon = Icons.Filled.Album, aspect = 1f) {
+                            nav.openAlbum(row.getString("id"))
+                        }
+                    }
+                }
+            } else if (remoteHomeError) {
+                TvButton("Reintentar álbumes recientes", Icons.Filled.Album, primary = false) { retryRemote++ }
+            } else if (remoteHome == null) {
+                CircularProgressIndicator(Modifier.padding(16.dp), color = CR.Dorado)
+            }
+        }
         item {
             val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
             Row(Modifier.fillMaxWidth().padding(6.dp).tvFocusable(RoundedCornerShape(12.dp), grow = 1.02f) { nav.openResumen() }
