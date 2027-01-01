@@ -493,6 +493,7 @@ private struct NativeCatalogScope: Hashable {
     let group: String?
     let mine: Bool
     let atmos: Bool
+    let limit: Int
 }
 
 private struct NativeCatalogRequest: Hashable {
@@ -514,6 +515,11 @@ struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View {
     let atmos: Bool
     let allowAway: Bool
     let cardWidth: CGFloat
+    let limit: Int
+    let showControls: Bool
+    let singleColumn: Bool
+    let onLegacy: (() -> Void)?
+    let pageCard: ((Remote, [Remote]) -> AnyView)?
     let remoteCard: (Remote) -> AnyView
     let legacyCard: (Local) -> AnyView
     @State private var target: NativeCatalogRequest?
@@ -525,10 +531,14 @@ struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View {
     init<R: View, L: View>(view: String, revision: Int, legacy: [Local], legacyID: @escaping (Local) -> String,
                            query: String = "", genre: String? = nil, group: String? = nil, mine: Bool = false,
                            atmos: Bool = false, allowAway: Bool = false, cardWidth: CGFloat = 105,
+                           limit: Int = 60, showControls: Bool = true, singleColumn: Bool = false, onLegacy: (() -> Void)? = nil,
+                           pageCard: ((Remote, [Remote]) -> AnyView)? = nil,
                            @ViewBuilder remoteCard: @escaping (Remote) -> R, @ViewBuilder legacyCard: @escaping (Local) -> L) {
         self.view = view; self.revision = revision; self.legacy = legacy; self.legacyID = legacyID
         self.query = query; self.genre = genre; self.group = group; self.mine = mine; self.atmos = atmos
         self.allowAway = allowAway; self.cardWidth = cardWidth
+        self.limit = limit; self.showControls = showControls; self.singleColumn = singleColumn
+        self.onLegacy = onLegacy; self.pageCard = pageCard
         self.remoteCard = { AnyView(remoteCard($0)) }; self.legacyCard = { AnyView(legacyCard($0)) }
     }
 
@@ -536,11 +546,11 @@ struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View {
         let app = AppModel.shared
         let api = app.api
         let scope = NativeCatalogScope(url: api.baseURL, token: api.token, view: view, revision: revision,
-                                       local: (!allowAway && app.away) || app.activeURL == nil, query: query, genre: genre, group: group, mine: mine, atmos: atmos)
+                                       local: (!allowAway && app.away) || app.activeURL == nil, query: query, genre: genre, group: group, mine: mine, atmos: atmos, limit: limit)
         let request = target?.scope == scope ? target! : NativeCatalogRequest(scope: scope)
         let ready = loaded == request
         let local = scope.local || (ready && oldServer)
-        let offset = local ? min(request.offset, max(0, (legacy.count - 1) / 60 * 60)) : request.offset
+        let offset = local ? min(request.offset, max(0, (legacy.count - 1) / limit * limit)) : request.offset
         let total = local ? legacy.count : (ready ? result?.page.total ?? 0 : 0)
         VStack(spacing: 12) {
             if !local && !ready {
@@ -549,21 +559,23 @@ struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View {
                 Text(failure).foregroundStyle(app.palette.muted)
                 Button("Reiniciar catálogo") { target = NativeCatalogRequest(scope: scope, retry: request.retry + 1) }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: 14)], spacing: 18) {
+                LazyVGrid(columns: [GridItem(singleColumn ? .flexible() : .adaptive(minimum: cardWidth), spacing: 14)], spacing: 18) {
                     if local {
-                        ForEach(Array(legacy.dropFirst(offset).prefix(60).enumerated()), id: \.offset) { _, row in legacyCard(row).id(legacyID(row)) }
+                        ForEach(Array(legacy.dropFirst(offset).prefix(limit).enumerated()), id: \.offset) { _, row in legacyCard(row).id(legacyID(row)) }
                     } else if let result, ready {
-                        ForEach(result.rows) { remoteCard($0) }
+                        ForEach(result.rows) { row in
+                            if let pageCard { pageCard(row, result.rows) } else { remoteCard(row) }
+                        }
                     }
                 }
-                if total == 0 { Text("No hay títulos.").foregroundStyle(app.palette.muted) }
-                if total > 60 {
+                if total == 0 && showControls { Text("No hay títulos.").foregroundStyle(app.palette.muted) }
+                if showControls && total > limit {
                     HStack {
-                        Button("Anterior") { target = NativeCatalogRequest(scope: scope, offset: max(0, offset - 60), snapshot: local ? nil : result?.page.snapshot) }.disabled(offset == 0)
+                        Button("Anterior") { target = NativeCatalogRequest(scope: scope, offset: max(0, offset - limit), snapshot: local ? nil : result?.page.snapshot) }.disabled(offset == 0)
                         Spacer()
-                        Text("\(offset + 1)–\(min(offset + 60, total)) de \(total)").font(.caption)
+                        Text("\(offset + 1)–\(min(offset + limit, total)) de \(total)").font(.caption)
                         Spacer()
-                        Button("Siguiente") { target = NativeCatalogRequest(scope: scope, offset: offset + 60, snapshot: local ? nil : result?.page.snapshot) }.disabled(offset + 60 >= total)
+                        Button("Siguiente") { target = NativeCatalogRequest(scope: scope, offset: offset + limit, snapshot: local ? nil : result?.page.snapshot) }.disabled(offset + limit >= total)
                     }
                 }
             }
@@ -576,13 +588,15 @@ struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View {
             result = nil; failure = nil; oldServer = false; loaded = nil
             do {
                 if !query.isEmpty { try await Task.sleep(nanoseconds: 250_000_000) }
-                let page: CatalogPage<Remote> = try await api.catalogPage(view, offset: request.offset, snapshot: request.snapshot, id: group, q: query, mine: mine, genre: genre, atmos: atmos)
+                let page: CatalogPage<Remote> = try await api.catalogPage(view, offset: request.offset, snapshot: request.snapshot, id: group, limit: limit, q: query, mine: mine, genre: genre, atmos: atmos)
                 try Task.checkCancellation()
                 result = page; loaded = request
             } catch {
                 guard !Task.isCancelled else { return }
                 switch error {
-                case CatalogPageError.legacy, ApiError.notFound, ApiError.server(400, _): oldServer = true
+                case CatalogPageError.legacy, ApiError.notFound, ApiError.server(400, _):
+                    oldServer = true
+                    onLegacy?()
                 case ApiError.server(409, _) where request.offset > 0:
                     target = NativeCatalogRequest(scope: scope, retry: request.retry + 1)
                     return
@@ -606,7 +620,7 @@ struct CatalogShowDetail: View {
     var body: some View {
         let app = AppModel.shared
         let api = app.api
-        let scope = NativeCatalogScope(url: api.baseURL, token: api.token, view: info.id, revision: retry, local: (!allowAway && app.away) || app.activeURL == nil, query: query, genre: genre, group: group, mine: mine, atmos: atmos)
+        let scope = NativeCatalogScope(url: api.baseURL, token: api.token, view: info.id, revision: retry, local: app.away || app.activeURL == nil, query: "", genre: nil, group: nil, mine: false, atmos: false, limit: 120)
         Group {
             if loadedScope == scope, let show { ShowDetailView(show: show) }
             else if loadedScope == scope, let failure {

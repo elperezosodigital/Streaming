@@ -357,22 +357,24 @@ struct ArtistView: View {
 struct SongsView: View {
     var body: some View {
         let app = AppModel.shared
-        let pal = app.palette
         let songs = app.myLibrary.songs
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
-          ScrollViewReader { proxy in
-            List {
-                if !songs.isEmpty { SectionButtons(items: songs).listRowBackground(pal.bg) }
-                ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
-                    Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
-                        .listRowBackground(pal.bg)
-                        .contextMenu { queueMenu(s) }
-                }
+            ScrollView {
+                VStack {
+                    if !songs.isEmpty { SectionButtons(items: songs).padding(.horizontal) }
+                    NativeCatalogGrid<MediaItem, MediaItem>(view: "music", revision: app.mySongs.hashValue,
+                        legacy: songs, legacyID: { $0.id }, mine: true, allowAway: true, singleColumn: true,
+                        pageCard: { song, page in
+                            AnyView(Button { AudioPlayer.shared.play(page, startAt: page.firstIndex(where: { $0.id == song.id }) ?? 0) } label: {
+                                SongRow(song: song, showArt: true)
+                            }.buttonStyle(.plain).contextMenu { queueMenu(song) })
+                        }, remoteCard: { SongRow(song: $0, showArt: true) }, legacyCard: { song in
+                            Button { AudioPlayer.shared.play(songs, startAt: songs.firstIndex(where: { $0.id == song.id }) ?? 0) } label: {
+                                SongRow(song: song, showArt: true)
+                            }.buttonStyle(.plain).contextMenu { queueMenu(song) }
+                        })
+                }.padding(.vertical)
             }
-            .listStyle(.plain)
-            .overlay { if songs.isEmpty { EmptyMyLibrary().padding() } }
-            .alphabetIndex(IndexLetters.targets(songs, name: { $0.title }, id: { $0.id }), count: songs.count, proxy: proxy)
-          }
         }
         .navigationTitle("Canciones")
         .ticoScreen()
