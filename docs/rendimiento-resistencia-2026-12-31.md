@@ -307,6 +307,8 @@ Estas cifras son de transporte y servidor con datos sintéticos; las de las apps
 - El iPhone ya guardaba la biblioteca en el aparato y respondía 304, así que al reabrir ahora baja unos 14 kB más.
 - El tiempo hasta ver la pantalla no mejoró de forma medible. En Android fue de 4,7 a 4,0 s en una corrida y de 3,8 a 3,8 s en otra. En iPhone las aperturas en frío variaron entre 14 y 60 s con las dos versiones, por lo lenta que es esa Mac virtual, y las siguientes fueron de 11,0 a 9,6 s.
 
+La Mac de GitHub no aguanta 16.500 lecturas de archivo junto al simulador: llegó a una carga de 600 y el servidor quedó detenido 67 s. Por eso en iPhone cada archivo repetido se lee una sola vez; el recorrido de Android sí hace el análisis completo mientras navega.
+
 Son equipos virtuales de GitHub: sirven para comparar las dos versiones, no como tiempos de un teléfono.
 
 ### Fallas que salieron al recorrer y repasar
@@ -315,7 +317,7 @@ Son equipos virtuales de GitHub: sirven para comparar las dos versiones, no como
 - **Android:** el buscador de Música había perdido «Mejores resultados» y abría en Álbumes, así que una canción no aparecía. Quedó igual que en el iPhone.
 - **iPhone, fiesta:** buscar canciones para pedir no encontraba nada con la portada acotada. Ahora busca en el servidor.
 - **Carátulas que trababan las consultas:** mientras el servidor analizaba archivos nuevos, sacar una carátula esperaba detrás de toda la fila. En el iPhone esas esperas ocupaban las conexiones y las búsquedas vencían a los 12 s. Ahora la carátula que alguien espera pasa primero (de más de 8 s a unos 0,1 s con 16.500 archivos en fila) y las consultas del iPhone usan conexiones propias. La fila única ya estaba en `main`; con las consultas por pantalla se volvió visible.
-- **Consultas lentas durante el análisis:** cada archivo analizado botaba la biblioteca ya armada, así que cada letra de una búsqueda la volvía a armar completa. En el recorrido, la búsqueda de música del iPhone vencía a los 12 s. Ahora, mientras corre un trabajo de fondo, lo armado vale hasta 5 s; un cambio pedido por una persona y el final del trabajo lo renuevan enseguida. Con 16.500 títulos en análisis, 33 consultas seguidas pasaron de hasta 2,35 s a menos de 0,04 s en el contenedor.
+- **Consultas lentas durante el análisis:** cada archivo analizado botaba la biblioteca ya armada, así que cada letra de una búsqueda la volvía a armar completa. En el recorrido, la búsqueda de música del iPhone vencía a los 12 s. Pasaba lo mismo durante las horas que dura el análisis de audio de la música. Ahora, mientras corre un trabajo de fondo, lo armado vale hasta 5 s; un cambio pedido por una persona y el final del trabajo lo renuevan enseguida. Con 16.500 títulos en análisis, 33 consultas seguidas pasaron de hasta 2,35 s a menos de 0,04 s en el contenedor.
 - **Reproducir durante el análisis:** empezar un video esperaba detrás de todos los archivos por analizar. Ahora pasa primero, y el análisis usa prioridad baja de procesador.
 - **Guardado de etiquetas:** durante el análisis se reescribía el archivo completo de etiquetas cada segundo y el servidor se detenía mientras tanto. Ahora se guarda aparte, sin detenerlo, cada 1 a 30 s según lo que tarde. Son datos que se vuelven a leer de los archivos; cuentas, avance y listas se guardan igual que antes.
 - **iPhone, mientras carga:** decía «Todavía no hay música» antes de recibir respuesta. Ahora muestra que está cargando.

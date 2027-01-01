@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 OUT="${OUT:-/tmp/recorrido}"; mkdir -p "$OUT/capturas"
 export SERVER=http://127.0.0.1:8099
 BID=$(plutil -extract CFBundleIdentifier raw -o - "$APP_AHORA/Info.plist")
-start() { node servidor.js > "$OUT/servidor.log" 2>&1 & SRV=$!; for _ in $(seq 120); do grep -q "Recorrido listo" "$OUT/servidor.log" && return; sleep 1; done; cat "$OUT/servidor.log"; exit 1; }
+start() { UN_ANALISIS=1 node servidor.js > "$OUT/servidor.log" 2>&1 & SRV=$!; for _ in $(seq 120); do grep -q "Recorrido listo" "$OUT/servidor.log" && return; sleep 1; done; cat "$OUT/servidor.log"; exit 1; }
 trap 'kill $SRV 2>/dev/null || true' EXIT
 start; cat "$OUT/servidor.log"
 LOGIN=$(curl -sf -XPOST $SERVER/api/login -H 'content-type: application/json' -d '{"name":"Recorrido","pin":"246810","device":"Simulador"}')

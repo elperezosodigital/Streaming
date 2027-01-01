@@ -1353,11 +1353,12 @@ const baseMemo = new Memo({ max: 1, ttl: 30000 });
 const exploreMemo = new Memo({ max: 12, ttl: 20000, counter: 'all' });
 const libraryMemo = new Memo({ max: 6, ttl: 30000 });
 const catalogScope = (user, libs, age, publicMode) => JSON.stringify([user.id, !!publicMode, age || null, libs ? [...libs].sort() : null]);
-// Solo si el análisis o los metadatos están corriendo, no por cuántos van: el avance va en la parte liviana.
-// Al terminar cambia la firma y se arma de nuevo enseguida.
-const busy = () => meta.status.running || online.status.running;
-const calm = () => (busy() ? 5000 : 0);
-const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${meta.status.running}|${online.status.running}`;
+// Solo qué trabajos de fondo están corriendo, no por cuántos van: el avance va en la parte liviana. Analizar el
+// audio de una biblioteca grande dura horas y anota varias canciones por segundo. Al terminar cada trabajo cambia
+// la firma y se arma de nuevo enseguida.
+const working = () => [meta.status, online.status, audioAnalysis.status, marcas.status, revision.status, significado.status_, trickplay, embeddedSubs, palabras].map((w) => (w.running ? 1 : 0)).join('');
+const calm = () => (working().includes('1') ? 5000 : 0);
+const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${working()}`;
 const libSig = (libsOk) => `${statusSig()}|${libsOk ? [...libsOk].join(',') : '*'}`;
 function libraryBase() { return baseMemo.get('base', statusSig(), () => library.toJSON(), calm()); }
 // Lo pesado, ya como texto JSON (sin la llave que cierra, para pegarle después lo liviano) y con su huella.
