@@ -96,6 +96,18 @@ object Aparatos {
         }
     }
 
+    /** Descarta reportes, sincronía y estado de la cuenta anterior al cambiar de perfil. */
+    fun stop() {
+        beatJob?.cancel(); beatJob = null
+        syncJob?.cancel(); syncJob = null
+        group = null
+        devices = emptyList()
+        groups = emptyList()
+        error = null
+        lastId = null
+        lastPlaying = false
+    }
+
     // ---------- Reportes y órdenes ----------
 
     private fun stateJson(): JSONObject {
