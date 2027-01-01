@@ -24,7 +24,7 @@ final class Recorrido: XCTestCase {
     }
 
     private func closeAlerts() {
-        for name in ["No permitir", "Don’t Allow", "Ahora no", "Not Now"] where springboard.buttons[name].exists { springboard.buttons[name].tap() }
+        for name in ["No permitir", "Don’t Allow", "Ahora no", "Not Now"] where springboard.buttons[name].firstMatch.exists { springboard.buttons[name].firstMatch.tap() }
         if app.buttons["Ahora no"].exists { app.buttons["Ahora no"].tap() }
     }
 
@@ -85,7 +85,10 @@ final class Recorrido: XCTestCase {
         touch("Películas", exact: true); see("Pelicula")
         app.swipeUp(); app.swipeUp(); shot("peliculas")
         app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast)
-        touch("Series", exact: true); touch("Serie 1"); see("20 episodios"); shot("serie")
+        touch("Series", exact: true); see("Serie")
+        // El afiche de la portada: el nombre escrito encima no abre.
+        let show = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Serie '")).firstMatch
+        XCTAssertTrue(show.waitForExistence(timeout: 20)); show.tap(); see("20 episodios"); shot("serie")
         XCTAssertEqual(app.state, .runningForeground)
     }
 

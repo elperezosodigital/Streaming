@@ -297,15 +297,25 @@ Estas cifras son de transporte y servidor con datos sintéticos; las de las apps
 
 `.github/workflows/recorrido.yml` abre las apps en un simulador de iPhone y un emulador de Android, contra un servidor con 16.500 títulos de prueba. Entra con PIN, abre playlists, artistas, álbumes y canciones, reproduce audio y video, busca y abre una serie. En iPhone también prueba la sesión vencida y la apertura sin servidor. Falla si una app pide la biblioteca completa, si el servidor rechaza una consulta o si responde un 5xx.
 
-MEDIDAS
+| Abrir la app | Por la red, antes | Por la red, ahora | Memoria, antes | Memoria, ahora |
+|---|---:|---:|---:|---:|
+| iPhone, recién instalada | 360 kB | 25 kB | 574 MB | 403 MB |
+| iPhone, siguientes veces | 5,3 kB | 19,6 kB | 517 MB | 408 MB |
+| Android | 361 kB | 21 kB | 111 MB | 57 MB |
+
+- Medianas de `b3ab0d0` contra `main`: 2 o 3 aperturas por caso en iPhone y 4 en Android.
+- El iPhone ya guardaba la biblioteca en el aparato y respondía 304, así que al reabrir ahora baja unos 14 kB más.
+- El tiempo hasta ver la pantalla no mejoró de forma medible. En Android fue de 4,7 a 4,0 s en una corrida y de 3,8 a 3,8 s en otra. En iPhone las aperturas en frío variaron entre 14 y 60 s con las dos versiones, por lo lenta que es esa Mac virtual, y las siguientes fueron de 11,0 a 9,6 s.
 
 Son equipos virtuales de GitHub: sirven para comparar las dos versiones, no como tiempos de un teléfono.
 
-### Fallas de este PR que salieron al recorrer y repasar
+### Fallas que salieron al recorrer y repasar
 
 - **iPhone:** pedía la portada con el token en la dirección. El servidor contestaba 400, la app lo tomaba por un servidor anterior y bajaba la biblioteca completa. Ahora el token va solo en el encabezado y el servidor lo ignora en la dirección.
 - **Android:** el buscador de Música había perdido «Mejores resultados» y abría en Álbumes, así que una canción no aparecía. Quedó igual que en el iPhone.
 - **iPhone, fiesta:** buscar canciones para pedir no encontraba nada con la portada acotada. Ahora busca en el servidor.
+- **Carátulas que trababan las consultas:** mientras el servidor analizaba archivos nuevos, sacar una carátula esperaba detrás de toda la fila. En el iPhone esas esperas ocupaban las conexiones y las búsquedas vencían a los 12 s. Ahora la carátula que alguien espera pasa primero (de más de 8 s a unos 0,1 s con 16.500 archivos en fila) y las consultas del iPhone usan conexiones propias. La fila única ya estaba en `main`; con las consultas por pantalla se volvió visible.
+- **iPhone, mientras carga:** decía «Todavía no hay música» antes de recibir respuesta. Ahora muestra que está cargando.
 - **CarPlay:** sin señal las listas salían vacías aunque hubiera descargas. Ahora muestra lo descargado. Se agregó lo mismo en Android Auto.
 
 ### Complejidad
@@ -321,7 +331,7 @@ La separación reparte la lógica, no la reduce.
 
 ### Comprobaciones locales
 
-- `npm test`: 529 de 529.
+- `npm test`: 530 de 530.
 - `scripts/caos/caos.js`: 38 de 38, sin caídas. `fuzz.js`: 275 rutas y 12.121 pedidos, sin errores 500 ni pedidos sin respuesta.
 - `scripts/caos/comparar-rutas.js`: 329 rutas y 3.822 pedidos contra el servidor anterior a la separación. La única diferencia fue el código aleatorio de las fiestas.
 - Recorrido de unas 40 pantallas web en Chromium sin errores de página.

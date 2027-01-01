@@ -60,6 +60,12 @@ test('FIFO con saturación',async()=>{
  await Promise.all(Array.from({length:20},(_,i)=>run(()=>seq.push(i))));
  assert.deepEqual(seq,Array.from({length:20},(_,i)=>i));
 });
+test('lo urgente pasa antes que la fila larga sin exceder el tope',async()=>{
+ const run=limiter(1);const seq=[];
+ const fila=Array.from({length:5},(_,i)=>run(async()=>{seq.push(i);}));
+ await Promise.all([...fila,run(async()=>{seq.push('caratula');},true)]);
+ assert.deepEqual(seq,[0,'caratula',1,2,3,4]);assert.deepEqual(run.status(),{active:0,pending:0,max:1});
+});
 test('gate rechaza sobrecarga y libera idempotente',()=>{
  const g=gate(2),a=g.enter(),b=g.enter();assert.equal(g.enter(),null);a();a();
  const c=g.enter();assert.ok(c);b();c();assert.deepEqual(g.status(),{active:0,rejected:1,max:2});

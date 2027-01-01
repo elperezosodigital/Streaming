@@ -157,7 +157,7 @@ function extractImage(file, outFile, { seekSeconds = null, width = 480 } = {}) {
   args.push('-i', file, '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=${width}:-2`, '-q:v', '4', outFile);
   return limit(() => new Promise((resolve) => {
     execFile(FFMPEG, args, (err) => resolve(!err));
-  }));
+  }), true); // una app está esperando la carátula: no hace fila detrás del análisis de miles de archivos
 }
 
 // ---------- Calidades ----------

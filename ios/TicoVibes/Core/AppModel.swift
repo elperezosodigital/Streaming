@@ -343,6 +343,8 @@ final class AppModel {
 
     // MARK: Datos
 
+    /// Todavía no llegó la primera respuesta (no es lo mismo que una biblioteca vacía).
+    var isWaiting: Bool { !library.isLoaded && (loading || errorMessage != nil) }
     @ObservationIgnored private var lastRefresh = Date.distantPast
     @ObservationIgnored private var sessionGeneration = 0
     /// Huella (ETag) de la biblioteca que la app tiene cargada; nil = hay que bajarla entera.

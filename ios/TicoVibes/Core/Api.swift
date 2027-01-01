@@ -205,6 +205,14 @@ struct Api {
         let _: Ok? = try? await send("/api/logout", method: "POST", body: [:])
     }
 
+    /// Conexiones propias para las consultas: iOS abre 6 por servidor y, si las carátulas las ocupan todas,
+    /// una búsqueda o una lista esperaba detrás de ellas hasta vencerse. Las imágenes siguen en URLSession.shared.
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.httpMaximumConnectionsPerHost = 8
+        return URLSession(configuration: c)
+    }()
+
     // MARK: Biblioteca
 
     func library() async throws -> (LibraryResponse, Data) {
@@ -221,7 +229,7 @@ struct Api {
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let data: Data, resp: URLResponse
-        do { (data, resp) = try await URLSession.shared.data(for: req) }
+        do { (data, resp) = try await Self.session.data(for: req) }
         catch { throw ApiError.offline(error.localizedDescription) }
         let http = resp as? HTTPURLResponse
         let code = http?.statusCode ?? 0
@@ -252,7 +260,7 @@ struct Api {
         req.setValue("1", forHTTPHeaderField: "X-Tico-Catalog-Delta")
         if let catalogTag, !catalogTag.isEmpty { req.setValue(catalogTag, forHTTPHeaderField: "X-Tico-Catalog-Tag") }
         let data: Data, response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: req) }
+        do { (data, response) = try await Self.session.data(for: req) }
         catch { throw ApiError.offline(error.localizedDescription) }
         let http = response as? HTTPURLResponse
         let code = http?.statusCode ?? 0
@@ -318,7 +326,7 @@ struct Api {
             var req = URLRequest(url: url("/api/library", query), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await Self.session.data(for: req)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if code == 401 { throw ApiError.unauthorized }
             guard code == 200, let next = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw PageError.invalid }
@@ -1259,7 +1267,7 @@ struct Api {
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         let data: Data, resp: URLResponse
-        do { (data, resp) = try await URLSession.shared.data(for: req) }
+        do { (data, resp) = try await Self.session.data(for: req) }
         catch { throw ApiError.offline(error.localizedDescription) }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         switch code {
@@ -1355,7 +1363,7 @@ extension Api {
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let data: Data, response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: req) }
+        do { (data, response) = try await Self.session.data(for: req) }
         catch is CancellationError { throw CancellationError() }
         catch { throw ApiError.offline(error.localizedDescription) }
         let http = response as? HTTPURLResponse

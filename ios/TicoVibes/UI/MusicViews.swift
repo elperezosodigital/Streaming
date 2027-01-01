@@ -36,7 +36,9 @@ struct MusicHomeView: View {
                     ConnectionBanner().padding(.bottom, 8)
                     // «Seguir donde ibas en …» y lo fijado arriba (playlists, álbumes, artistas).
                     if lib.hasMusic { MusicaHomeTop() }
-                    if !lib.hasMusic {
+                    if !lib.hasMusic && app.isWaiting {
+                        if app.loading { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40) }
+                    } else if !lib.hasMusic {
                         Text("Todavía no hay música. Cuando agregues una biblioteca de música en la PC, aparecerá aquí.")
                             .foregroundStyle(pal.muted).padding()
                         requestsLink(pal, lib)
