@@ -1526,6 +1526,27 @@ suspend fun Api.catalogTracks(id: String, mine: Boolean = false): List<MediaItem
     return rows
 }
 
+/** Resuelve únicamente los IDs pedidos, conservando su orden y omitiendo IDs no autorizados. */
+suspend fun Api.catalogDetails(ids: List<String>): List<MediaItem> {
+    val requested = ids.distinct()
+    require(requested.all { it.matches(Regex("[A-Za-z0-9_-]{1,80}")) })
+    val found = mutableMapOf<String, MediaItem>()
+    for (batch in requested.chunked(60)) {
+        val body = getJson("/api/library?view=details&ids=" + batch.joinToString(","))
+        if (!body.has("rows") && body.has("items")) throw LegacyCatalogException()
+        val rows = body.getJSONArray("rows")
+        require(rows.length() <= batch.size) { "Respuesta inválida del catálogo" }
+        val allowed = batch.toSet()
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            val id = row.getString("id")
+            require(id in allowed && id !in found) { "Respuesta inválida del catálogo" }
+            found[id] = MediaItem.fromJson(row)
+        }
+    }
+    return requested.mapNotNull { found[it] }
+}
+
 /** La representación de Inicio es independiente de la caché íntegra legada. */
 data class HomeCatalog(val library: Library, val movies: List<JSONObject>, val shows: List<JSONObject>,
                        val albums: List<JSONObject>, val artists: List<JSONObject>, val genres: List<String>)
