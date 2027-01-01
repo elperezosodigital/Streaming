@@ -355,8 +355,9 @@ object Aparatos {
 
     private fun follow(g: Api.Grupo) {
         val first = group?.id != g.id
+        val sameQueue = group?.id == g.id && group?.current == g.current && group?.queue == g.queue
         group = g
-        pendingGroupQueue?.cancel(); pendingGroupQueue = null
+        if (!sameQueue) { pendingGroupQueue?.cancel(); pendingGroupQueue = null }
         MusicService.connect(app)
         val p = MusicService.player(app)
         p.pauseAtEndOfMediaItems = true // al terminar cada canción se avisa al grupo (no sigue sola)
@@ -376,7 +377,7 @@ object Aparatos {
             }
             val cached = items(g.queue)
             if (cached.size == g.queue.size) loadRows(cached)
-            else {
+            else if (pendingGroupQueue?.isActive != true) {
                 val client = api()
                 val user = Prefs(app).userId
                 pendingGroupQueue = scope.launch {
