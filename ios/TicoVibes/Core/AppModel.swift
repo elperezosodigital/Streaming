@@ -242,6 +242,9 @@ final class AppModel {
     }
 
     func signedIn(_ r: LoginResponse) {
+        sessionGeneration &+= 1
+        loading = false
+        lastRefresh = .distantPast
         token = r.token
         setUser(r.user)
         needsCompletion = r.user.needsEmail == true || r.user.needsPin == true
@@ -275,6 +278,9 @@ final class AppModel {
     }
 
     private func signOutLocally() {
+        sessionGeneration &+= 1
+        loading = false
+        lastRefresh = .distantPast
         if let url = SiriCatalog.url { try? FileManager.default.removeItem(at: url) }
         token = ""
         user = nil
@@ -285,6 +291,11 @@ final class AppModel {
         try? FileManager.default.removeItem(at: Self.libraryCache)
         ud.removeObject(forKey: Self.libraryEtagKey)
         progress = [:]
+        ratings = [:]
+        recommendations = []
+        needsCompletion = false
+        maxQuality = nil
+        playlistPick = nil
         mySongs = []
         playlists = []
         sharedPlaylists = []
@@ -294,6 +305,7 @@ final class AppModel {
     // MARK: Datos
 
     @ObservationIgnored private var lastRefresh = Date.distantPast
+    @ObservationIgnored private var sessionGeneration = 0
     /// Huella (ETag) de la biblioteca que la app tiene cargada; nil = hay que bajarla entera.
     @ObservationIgnored private var libraryEtag: String?
     private static let libraryEtagKey = "libraryEtag"
@@ -311,16 +323,20 @@ final class AppModel {
         guard !loading else { return }
         lastRefresh = Date()
         guard !token.isEmpty else { return }
+        let generation = sessionGeneration
         loading = true
-        defer { loading = false }
+        defer { if generation == sessionGeneration { loading = false } }
         await pickRoute()
+        guard generation == sessionGeneration, !token.isEmpty else { return }
+        let client = api
         do {
             // Si la biblioteca es la misma que ya está cargada (304), no se baja, no se vuelve a armar y la
             // pantalla no se redibuja: antes, cada vuelta a la app la bajaba y la ordenaba completa.
             var fresh: Data?
             var freshEtag: String?
             var freshTag: String?
-            if let update = try await api.libraryUpdate(etag: libraryEtag, catalogTag: libraryTag) {
+            if let update = try await client.libraryUpdate(etag: libraryEtag, catalogTag: libraryTag) {
+                guard generation == sessionGeneration else { return }
                 let me: MeInfo?
                 switch update {
                 case let .full(resp, data, etag, tag):
@@ -354,16 +370,22 @@ final class AppModel {
                     ud.set(try? JSONEncoder().encode(p), forKey: "videoPrefs")
                 }
             }
-            if let mine = try? await api.myMusic() { mySongs = mine }
+            if let mine = try? await client.myMusic(), generation == sessionGeneration { mySongs = mine }
+            guard generation == sessionGeneration else { return }
             if !away {
-                if let r = try? await api.ratings() { ratings = r }
-                if let rows = try? await api.recommendations() { recommendations = rows }
+                if let r = try? await client.ratings(), generation == sessionGeneration { ratings = r }
+                guard generation == sessionGeneration else { return }
+                if let rows = try? await client.recommendations(), generation == sessionGeneration { recommendations = rows }
+                guard generation == sessionGeneration else { return }
             }
-            if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
+            if let pls = try? await client.allPlaylists(), generation == sessionGeneration { playlists = pls.mine; sharedPlaylists = pls.shared }
+            guard generation == sessionGeneration else { return }
             await JamClient.shared.resume()
+            guard generation == sessionGeneration else { return }
             JamClient.shared.watchFriends()
             Aparatos.shared.start() // Mis aparatos: este iPhone se puede controlar desde otro
             await HomePodSiri.saveCatalog() // «Oye Siri, pon … en TicoVibes» en el HomePod
+            guard generation == sessionGeneration else { return }
             if let fresh {
                 if !away { // afuera solo llega la música: la copia del disco sigue siendo la de casa
                     try? fresh.write(to: Self.libraryCache, options: .atomic)
@@ -374,8 +396,9 @@ final class AppModel {
                 libraryTag = freshTag
             }
             TicoShortcuts.updateAppShortcutParameters()
-            await flushPendingProgress()
-            if let p = try? await api.progress() {
+            await flushPendingProgress(using: client, generation: generation)
+            guard generation == sessionGeneration else { return }
+            if let p = try? await client.progress(), generation == sessionGeneration {
                 // Lo visto sin conexión que el servidor aún no tiene se conserva.
                 var merged = p
                 for (id, local) in progress where (local.updatedAt ?? 0) > (p[id]?.updatedAt ?? 0) { merged[id] = local }
@@ -384,10 +407,12 @@ final class AppModel {
             }
             errorMessage = nil
         } catch ApiError.unauthorized {
-            signOutLocally()
+            if generation == sessionGeneration { signOutLocally() }
         } catch ApiError.offline {
+            guard generation == sessionGeneration else { return }
             errorMessage = "Sin conexión con el servidor. Puedes ver y oír lo que descargaste."
         } catch {
+            guard generation == sessionGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -471,10 +496,11 @@ final class AppModel {
             progress[id] = ServerProgress(t: finished ? 0 : seconds, duration: duration, finished: finished, updatedAt: now)
         }
         persistProgress()
-        let a = api, id = item.id
+        let a = api, id = item.id, generation = sessionGeneration
         Task {
-            if !(await a.saveProgress(id: id, seconds: seconds, duration: duration, paused: paused)) {
-                // Sin conexión: se manda cuando vuelva.
+            if !(await a.saveProgress(id: id, seconds: seconds, duration: duration, paused: paused)),
+               generation == sessionGeneration {
+                // Sin conexión: se guarda únicamente bajo el perfil que inició la petición.
                 self.pendingProgress[id] = PendingProgress(t: seconds, duration: duration, updatedAt: now)
             }
         }
@@ -483,19 +509,27 @@ final class AppModel {
     struct PendingProgress: Codable { let t: Double; let duration: Double; let updatedAt: Double }
 
     private var pendingProgress: [String: PendingProgress] {
-        get { (try? JSONDecoder().decode([String: PendingProgress].self, from: ud.data(forKey: "pendingProgress") ?? Data())) ?? [:] }
-        set { ud.set(try? JSONEncoder().encode(newValue), forKey: "pendingProgress") }
+        get {
+            guard let id = user?.id else { return [:] }
+            return (try? JSONDecoder().decode([String: PendingProgress].self,
+                from: ud.data(forKey: "pendingProgress_\(id)") ?? Data())) ?? [:]
+        }
+        set {
+            guard let id = user?.id else { return }
+            ud.set(try? JSONEncoder().encode(newValue), forKey: "pendingProgress_\(id)")
+        }
     }
 
     /// Manda el progreso que se guardó sin conexión.
-    private func flushPendingProgress() async {
+    private func flushPendingProgress(using client: Api, generation: Int) async {
         let pending = pendingProgress
         guard !pending.isEmpty else { return }
-        let a = api
         var left = pending
         for (id, p) in pending {
-            if await a.saveProgress(id: id, seconds: p.t, duration: p.duration, updatedAt: p.updatedAt) { left[id] = nil }
+            guard generation == sessionGeneration else { return }
+            if await client.saveProgress(id: id, seconds: p.t, duration: p.duration, updatedAt: p.updatedAt) { left[id] = nil }
         }
+        guard generation == sessionGeneration else { return }
         pendingProgress = left
     }
 
