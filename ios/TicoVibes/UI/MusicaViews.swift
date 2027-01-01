@@ -1015,7 +1015,7 @@ struct FiestaView: View {
                         Label(mic.on ? "Dejar de cantar" : "Cantar con este celular", systemImage: mic.on ? "stop.fill" : "mic.fill")
                     }
                     .buttonStyle(TicoButtonStyle(palette: pal, filled: !mic.on))
-                    Text("La voz sale por la tele, junto con la música sin voz. Use audífonos para que no haga eco.").font(.caption).foregroundStyle(pal.muted)
+                    SingPanel()
                     if let e = mic.error { Text(e).font(.caption).foregroundStyle(pal.accent) }
                 }
                 .listRowBackground(pal.bg)
@@ -1060,15 +1060,16 @@ struct FiestaView: View {
                     }
                 }
                 .listRowBackground(pal.bg)
-                Section {
+                // Con la misma cuenta de la tele no sale: salir terminaría la fiesta para todos.
+                if s.isHost != true { Section {
                     Button(role: .destructive) {
                         Task { mic.stop(); await app.api.fiestaLeave(s.code); state = nil; loop += 1; await load() }
                     } label: { Text("Salir de la fiesta") }
                 }
-                .listRowBackground(pal.bg)
+                .listRowBackground(pal.bg) }
             } else {
                 Section {
-                    Text("Abra «Fiesta y karaoke» en la página web de TicoVibes en la tele o la compu: sale un código QR. Sus amigos lo escanean y piden canciones sin cuenta; con esta app, el celular sirve de micrófono.")
+                    Text("En el Fire TV abra Música → «Fiesta y karaoke» (o la página web de TicoVibes en la tele o la compu): sale un código QR. Sus amigos lo escanean y piden canciones sin cuenta; con esta app, el celular sirve de micrófono.")
                         .font(.footnote).foregroundStyle(pal.muted)
                     if state?.ended == true { Text("La fiesta terminó. ¡Gracias por venir!").foregroundStyle(pal.fg) }
                     HStack {
@@ -1089,7 +1090,7 @@ struct FiestaView: View {
         .ticoScreen()
         .task { await load() }
         .task(id: loop) { await listen() }
-        .onDisappear { loop += 1 }
+        .onDisappear { loop += 1; FiestaMic.shared.stop() }
     }
 
     private func load() async {
@@ -1111,6 +1112,60 @@ struct FiestaView: View {
             if Task.isCancelled { return }
             state = v
             if v.ended == true { FiestaMic.shared.stop(); return }
+        }
+    }
+}
+
+/// Cómo va la voz: por dónde viaja, cuánto tarda en salir por el parlante y la guía de los audífonos. Igual que en Android.
+private struct SingPanel: View {
+    var body: some View {
+        let mic = FiestaMic.shared
+        let pal = AppModel.shared.palette
+        if !mic.on {
+            note("La voz sale por la tele, junto con la música sin voz. Con audífonos en este celular se canta a tiempo aunque el parlante sea Bluetooth.", pal.muted)
+        } else {
+            switch mic.link {
+            case .connecting: note("Buscando la tele en el Wi-Fi…", pal.muted)
+            case .server:
+                note("La voz va por el servidor y sale con retraso. Para cantar directo: la fiesta abierta en la app del Fire TV, este celular en el mismo Wi-Fi y el permiso de Red local (Ajustes → TicoVibes).", pal.accent)
+            case .direct: direct(mic, pal)
+            }
+        }
+    }
+
+    private func note(_ t: String, _ color: Color) -> some View { Text(t).font(.caption).foregroundStyle(color) }
+
+    @ViewBuilder
+    private func direct(_ mic: FiestaMic, _ pal: TicoPalette) -> some View {
+        let ms = mic.lagMs >= 0 ? "\(mic.lagMs) ms" : "…"
+        Text(mic.measured ? "Directo a la tele · la voz sale por el parlante \(ms) después" : "Directo a la tele · retraso sin medir (más o menos \(ms))")
+            .font(.subheadline.bold()).foregroundStyle(pal.fg)
+        if mic.measuring {
+            note("Midiendo: van a sonar unos tonos. Tenga el celular cerca del parlante, sin hablar.", pal.muted)
+        } else if mic.headphones && mic.guideOn {
+            note("Cante con la música de los audífonos, no con la del parlante: va adelantada para que su voz salga a tiempo.", pal.muted)
+        } else if mic.headphones {
+            note("La guía está apagada: su voz sale por el parlante después de la música.", pal.muted)
+        } else {
+            note("Póngase audífonos en este celular para cantar a tiempo. Sin ellos, su voz sale por el parlante un poco después.", pal.muted)
+        }
+        if mic.measureFailed && !mic.measuring {
+            note("No se pudo medir. Suba el volumen del parlante, acerque el celular y pruebe otra vez.", pal.accent)
+        }
+        if !mic.measuring {
+            Button { mic.measure() } label: { Label(mic.measured ? "Medir otra vez el retraso" : "Medir el retraso del parlante", systemImage: "waveform") }
+                .buttonStyle(TicoButtonStyle(palette: pal, filled: !mic.measured))
+        }
+        if mic.headphones {
+            Toggle("Guía en los audífonos", isOn: Binding(get: { mic.guideOn }, set: { mic.guideOn = $0 })).tint(pal.accent).foregroundStyle(pal.fg)
+            if mic.guideOn {
+                Stepper(value: Binding(get: { mic.fine }, set: { mic.fine = $0 }), in: -300...300, step: 10) {
+                    VStack(alignment: .leading) {
+                        Text("Ajuste fino: \(mic.fine > 0 ? "+" : "")\(mic.fine) ms").foregroundStyle(pal.fg)
+                        note("Si su voz sale tarde, toque +. Si sale antes, toque −.", pal.muted)
+                    }
+                }
+            }
         }
     }
 }

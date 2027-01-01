@@ -161,6 +161,11 @@ struct FiestaState: Codable {
     var reactions: [Reaction]? = nil
     var emojis: [String]? = nil
     var singer: Singer? = nil
+    /// Por dónde recibe la tele la voz directa (sin pasar por el servidor). nil = la tele es la página web.
+    struct Direct: Codable, Hashable { let hosts: [String]; let port: Int }
+    var direct: Direct? = nil
+    /// La llave de la voz directa: la reciben solo quien canta y la tele.
+    var micKey: String? = nil
 }
 struct FiestaList: Codable {
     struct Open: Codable, Hashable { let code: String; let hostName: String }
@@ -264,7 +269,13 @@ extension Api {
     func fiestaRemove(_ code: String, index: Int) async throws -> FiestaState { try await send("/api/fiesta/\(code)/quitar", method: "POST", body: ["index": index]) }
     func fiestaReact(_ code: String, _ emoji: String) async throws { let _: MOk = try await send("/api/fiesta/\(code)/reaccion", method: "POST", body: ["emoji": emoji]) }
     func fiestaLeave(_ code: String) async { let _: MOk? = try? await send("/api/fiesta/\(code)/salir", method: "POST", body: [:]) }
-    func fiestaMic(_ code: String, on: Bool) async throws { let _: FiestaState = try await send("/api/fiesta/\(code)/microfono", method: "POST", body: ["on": on]) }
+    /// Tomar o soltar el micrófono. Con `key` (la que dio al tomarlo) solo avisa que sigue cantando.
+    @discardableResult
+    func fiestaMic(_ code: String, on: Bool, key: String? = nil) async throws -> FiestaState {
+        var body: [String: Any] = ["on": on]
+        if let key { body["key"] = key }
+        return try await send("/api/fiesta/\(code)/microfono", method: "POST", body: body)
+    }
     func fiestaMicChunk(_ code: String, _ pcm: Data) async throws {
         _ = try await raw("/api/fiesta/\(code)/mic", method: "POST", body: pcm, contentType: "application/octet-stream")
     }
@@ -372,81 +383,5 @@ extension Listen {
         guard let item, item.isListen, let chs = chapters[item.id], chs.count > 1 else { return nil }
         if let next = chs.first(where: { $0.start > position + 1 }) { return next.start }
         return duration > 0 ? duration : nil
-    }
-}
-
-// MARK: Micrófono para la fiesta (el celular canta y la tele mezcla)
-
-/// Graba la voz, la baja a 16 kHz mono de 16 bits y la manda al servidor en pedacitos de ~250 ms.
-@MainActor
-@Observable
-final class FiestaMic {
-    static let shared = FiestaMic()
-    private(set) var on = false
-    var error: String?
-    @ObservationIgnored private var engine: AVAudioEngine?
-    @ObservationIgnored private var code: String?
-
-    func start(_ code: String) async {
-        guard !on else { return }
-        let ok = await AVAudioApplication.requestRecordPermission()
-        guard ok else { error = "Dele permiso al micrófono en Ajustes → TicoVibes."; return }
-        do { try await AppModel.shared.api.fiestaMic(code, on: true) } catch { self.error = error.localizedDescription; return }
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
-            try session.setActive(true)
-            let engine = AVAudioEngine()
-            let input = engine.inputNode
-            let inFormat = input.outputFormat(forBus: 0)
-            guard let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true),
-                  let converter = AVAudioConverter(from: inFormat, to: outFormat) else { throw ApiError.server(0, "No se pudo preparar el micrófono") }
-            let api = AppModel.shared.api
-            Self.tap(input, inFormat: inFormat, outFormat: outFormat, converter: converter) { chunk in
-                Task { try? await api.fiestaMicChunk(code, chunk) }
-            }
-            try engine.start()
-            self.engine = engine
-            self.code = code
-            on = true
-        } catch {
-            self.error = "No se pudo usar el micrófono: \(error.localizedDescription)"
-            Task { try? await AppModel.shared.api.fiestaMic(code, on: false) }
-        }
-    }
-
-    /// Fuera del hilo principal: iOS llama esto con cada pedacito grabado.
-    nonisolated private static func tap(_ input: AVAudioInputNode, inFormat: AVAudioFormat, outFormat: AVAudioFormat,
-                                        converter: AVAudioConverter, send: @escaping @Sendable (Data) -> Void) {
-        var pending = Data()
-        input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { buffer, _ in
-            let ratio = 16000 / inFormat.sampleRate
-            let cap = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-            guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else { return }
-            var fed = false
-            _ = converter.convert(to: out, error: nil) { _, status in
-                if fed { status.pointee = .noDataNow; return nil }
-                fed = true
-                status.pointee = .haveData
-                return buffer
-            }
-            guard let ch = out.int16ChannelData, out.frameLength > 0 else { return }
-            pending.append(Data(bytes: ch[0], count: Int(out.frameLength) * 2))
-            if pending.count >= 8000 { // ~250 ms
-                send(pending)
-                pending = Data()
-            }
-        }
-    }
-
-    func stop() {
-        guard on else { return }
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
-        engine = nil
-        on = false
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        if let code { Task { try? await AppModel.shared.api.fiestaMic(code, on: false) } }
-        code = nil
     }
 }

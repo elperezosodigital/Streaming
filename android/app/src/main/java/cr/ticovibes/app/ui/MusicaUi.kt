@@ -882,6 +882,9 @@ fun FiestaScreen(library: Library, api: Api) {
         }
     }
     DisposableEffect(Unit) { onDispose { FiestaMic.stop(ctx) } }
+    // Cantando no se apaga la pantalla (al apagarse, Android le quita el micrófono a la app).
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(FiestaMic.on) { view.keepScreenOn = FiestaMic.on; onDispose { view.keepScreenOn = false } }
     fun join(c: String) = scope.launch {
         runCatching { api.fiestaJoin(c) }.onSuccess { state = it; error = null }.onFailure { error = it.message }
     }
@@ -911,7 +914,7 @@ fun FiestaScreen(library: Library, api: Api) {
                     else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
                 }
             }
-            item { Text("La voz sale por la tele, junto con la música sin voz. Use audífonos para que no haga eco.", style = MaterialTheme.typography.bodySmall, color = CR.Texto2) }
+            item { SingPanel() }
             FiestaMic.error?.let { e -> item { Text(e, style = MaterialTheme.typography.bodySmall, color = CR.Rojo) } }
             item { SectionTitle("Pedir canciones") }
             item {
@@ -956,7 +959,8 @@ fun FiestaScreen(library: Library, api: Api) {
                     }
                 }
             }
-            item {
+            // Con la misma cuenta de la tele no sale: salir terminaría la fiesta para todos.
+            if (!s.isHost) item {
                 TvButton("Salir de la fiesta", Icons.AutoMirrored.Filled.ExitToApp, primary = false, modifier = Modifier.fillMaxWidth()) {
                     FiestaMic.stop(ctx)
                     scope.launch { api.fiestaLeave(s.code); state = null; list = runCatching { api.fiestas() }.getOrNull() }
@@ -964,7 +968,7 @@ fun FiestaScreen(library: Library, api: Api) {
             }
         } else {
             item {
-                Text("Abra «Fiesta y karaoke» en la página web de TicoVibes en la tele o la compu: sale un código QR. Sus amigos lo escanean y piden canciones sin cuenta; con esta app, el celular sirve de micrófono.",
+                Text("En el Fire TV abra Música → «Fiesta y karaoke» (o la página web de TicoVibes en la tele o la compu): sale un código QR. Sus amigos lo escanean y piden canciones sin cuenta; con esta app, el celular sirve de micrófono.",
                     style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
             }
             if (s?.ended == true) item { Text("La fiesta terminó. ¡Gracias por venir!") }
@@ -980,6 +984,48 @@ fun FiestaScreen(library: Library, api: Api) {
                 item(key = "f" + f.code) { TvButton("Entrar a la fiesta de ${f.hostName}", Icons.Filled.Celebration, primary = false, modifier = Modifier.fillMaxWidth()) { join(f.code) } }
             }
             error?.let { e -> item { Text(e, color = CR.Rojo) } }
+        }
+    }
+}
+
+/** Cómo va la voz: por dónde viaja, cuánto tarda en salir por el parlante y la guía de los audífonos. Igual que en el iPhone. */
+@Composable
+private fun SingPanel() {
+    val ctx = LocalContext.current
+    val m = FiestaMic
+    @Composable fun note(t: String, color: androidx.compose.ui.graphics.Color = CR.Texto2) = Text(t, style = MaterialTheme.typography.bodySmall, color = color)
+    if (!m.on) { note("La voz sale por la tele, junto con la música sin voz. Con audífonos en este celular se canta a tiempo aunque el parlante sea Bluetooth."); return }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (m.link) {
+            FiestaMic.Link.Conectando -> note("Buscando la tele en el Wi-Fi…")
+            FiestaMic.Link.Servidor -> note("La voz va por el servidor y sale con retraso. Para cantar directo: la fiesta abierta en la app del Fire TV y este celular en el mismo Wi-Fi.", CR.Rojo)
+            FiestaMic.Link.Directo -> {
+                val ms = if (m.lagMs >= 0) "${m.lagMs} ms" else "…"
+                Text(if (m.measured) "Directo a la tele · la voz sale por el parlante $ms después" else "Directo a la tele · retraso sin medir (más o menos $ms)", fontWeight = FontWeight.Bold)
+                when {
+                    m.measuring -> note("Midiendo: van a sonar unos tonos. Tenga el celular cerca del parlante, sin hablar.")
+                    m.headphones && m.guideOn -> note("Cante con la música de los audífonos, no con la del parlante: va adelantada para que su voz salga a tiempo.")
+                    m.headphones -> note("La guía está apagada: su voz sale por el parlante después de la música.")
+                    else -> note("Póngase audífonos en este celular para cantar a tiempo. Sin ellos, su voz sale por el parlante un poco después.")
+                }
+                if (m.measureFailed && !m.measuring) note("No se pudo medir. Suba el volumen del parlante, acerque el celular y pruebe otra vez.", CR.Rojo)
+                if (!m.measuring) TvButton(if (m.measured) "Medir otra vez el retraso" else "Medir el retraso del parlante", Icons.Filled.GraphicEq, primary = !m.measured,
+                    modifier = Modifier.fillMaxWidth()) { m.measure() }
+                if (m.headphones) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Guía en los audífonos", Modifier.weight(1f))
+                        Switch(m.guideOn, { m.setGuide(ctx, it) })
+                    }
+                    if (m.guideOn) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Ajuste fino: ${if (m.fine > 0) "+" else ""}${m.fine} ms")
+                            note("Si su voz sale tarde, toque +. Si sale antes, toque −.")
+                        }
+                        IconButton({ m.setFine(ctx, m.fine - 10) }) { Icon(Icons.Filled.Remove, "Menos") }
+                        IconButton({ m.setFine(ctx, m.fine + 10) }) { Icon(Icons.Filled.Add, "Más") }
+                    }
+                }
+            }
         }
     }
 }

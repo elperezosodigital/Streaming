@@ -1,11 +1,6 @@
 package cr.ticovibes.app
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -25,8 +20,6 @@ import cr.ticovibes.app.data.SmartPlaylist
 import cr.ticovibes.app.data.changeFolder
 import cr.ticovibes.app.data.cloudQueues
 import cr.ticovibes.app.data.createFolder
-import cr.ticovibes.app.data.fiestaMic
-import cr.ticovibes.app.data.fiestaMicChunk
 import cr.ticovibes.app.data.folders
 import cr.ticovibes.app.data.lyricsPronunciation
 import cr.ticovibes.app.data.lyricsTranslation
@@ -39,7 +32,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -219,71 +211,5 @@ object LyricsExtras {
         } finally {
             busy = false
         }
-    }
-}
-
-/**
- * Micrófono para la fiesta: graba la voz a 16 kHz mono de 16 bits y la manda al servidor en pedacitos de
- * ~250 ms; la tele (la página web) la mezcla con la música sin voz.
- */
-object FiestaMic {
-    var on by mutableStateOf(false)
-        private set
-    var error by mutableStateOf<String?>(null)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var job: Job? = null
-    private var code: String? = null
-
-    fun hasPermission(ctx: Context) = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
-    @android.annotation.SuppressLint("MissingPermission")
-    fun start(ctx: Context, code: String) {
-        if (on) return
-        if (!hasPermission(ctx)) { error = "Dele permiso al micrófono a TicoVibes."; return }
-        val api = Prefs(ctx.applicationContext).api()
-        error = null
-        on = true
-        this.code = code
-        job = scope.launch {
-            try {
-                api.fiestaMic(code, true)
-                val rate = 16000
-                val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 8000) * 2)
-                if (rec.state != AudioRecord.STATE_INITIALIZED) throw Exception("No se pudo abrir el micrófono")
-                rec.startRecording()
-                try {
-                    val buf = ByteArray(8000) // ~250 ms
-                    while (isActive && on) {
-                        var got = 0
-                        while (got < buf.size && isActive && on) {
-                            val n = rec.read(buf, got, buf.size - got)
-                            if (n <= 0) break
-                            got += n
-                        }
-                        if (got > 0) { val chunk = buf.copyOf(got); launch { runCatching { api.fiestaMicChunk(code, chunk) } } }
-                    }
-                } finally {
-                    runCatching { rec.stop() }
-                    rec.release()
-                }
-            } catch (e: Exception) {
-                error = "No se pudo usar el micrófono: ${e.message}"
-                on = false
-                runCatching { api.fiestaMic(code, false) }
-            }
-        }
-    }
-
-    fun stop(ctx: Context) {
-        if (!on) return
-        on = false
-        job?.cancel()
-        job = null
-        val c = code ?: return
-        code = null
-        val api = Prefs(ctx.applicationContext).api()
-        scope.launch { runCatching { api.fiestaMic(c, false) } }
     }
 }
