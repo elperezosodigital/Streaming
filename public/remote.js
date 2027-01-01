@@ -48,28 +48,49 @@
   }
 
   async function playById(id, t, ids) {
-    if (!state.byId.has(id) && typeof load === 'function') await load(); // biblioteca recién escaneada
-    const it = state.byId.get(id);
+    const generation = pollGeneration;
+    const active = () => generation === pollGeneration && !!state.me;
+    let it = state.byId.get(id), queue;
+    if (partialHome || partialMovie) {
+      // Una orden remota es independiente de la pantalla visible: consultar únicamente su cola autorizada.
+      const request = async url => {
+        const response = await fetch(url,{cache:'no-store'});
+        if (!response.ok) throw new Error('Catálogo HTTP ' + response.status);
+        return response.json();
+      };
+      try {
+        const resolved = await TicoCatalogPages.details(request,[id,...(Array.isArray(ids) ? ids : [])],active);
+        if (!active()) return;
+        it = resolved.get(id);
+        if (!it) return;
+        if (it.kind === 'audio') queue = (ids || []).map(x=>resolved.get(x)).filter(x=>x && x.kind === 'audio');
+        else if (it.showId) queue = await TicoCatalogPages.collect(request,{view:'episodes',id:it.showId},active);
+      } catch (_) { return; }
+      if (!active()) return;
+    } else {
+      if (!it && typeof load === 'function') await load({full:true});
+      it = state.byId.get(id);
+    }
     if (!it) return;
     if (t > 5) state.progress[id] = { t, updatedAt: Date.now() };
     // Música que viene de otro aparato: con su fila y desde el segundo donde iba.
     if (it.kind === 'audio' && (ids || t > 0)) {
-      const queue = (ids || []).map((x) => state.byId.get(x)).filter((x) => x && x.kind === 'audio');
+      queue = queue || (ids || []).map((x) => state.byId.get(x)).filter((x) => x && x.kind === 'audio');
       await playItem(it, queue.length ? queue : [it]);
       if (t > 1) { const a = audio; const go = () => { a.currentTime = t; }; if (a.readyState >= 1) go(); else a.addEventListener('loadedmetadata', go, { once: true }); }
       return;
     }
-    const queue = it.showId
+    queue = queue && queue.length ? queue : it.showId
       ? state.items.filter((i) => i.showId === it.showId)
         .sort((a, b) => ((a.season || 0) - (b.season || 0)) || ((a.episode || 0) - (b.episode || 0)))
       : [it];
-    await playItem(it, queue);
+    await playItem(it, queue.length ? queue : [it]);
   }
 
   function onMessage(ev) {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
-    if (msg.action === 'play') playById(msg.id, msg.t || 0, msg.queue);
+    if (msg.action === 'play') playById(msg.id, msg.t || 0, msg.queue).catch(() => {});
     else if (msg.action === 'pause') el().pause();
     else if (msg.action === 'resume') el().play().catch(() => {});
     else if (msg.action === 'stop') closePlayer();

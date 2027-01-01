@@ -100,7 +100,7 @@
       function fetchPage(start, previous) {
         active();
         var url = '/api/library?view=' + encodeURIComponent(params.view) + '&limit=' + params.limit + '&offset=' + start;
-        ['q','library','id','sort'].forEach(function(k) { if (params[k]) url += '&' + k + '=' + encodeURIComponent(params[k]); });
+        ['q','library','id','sort','genre'].forEach(function(k) { if (params[k]) url += '&' + k + '=' + encodeURIComponent(params[k]); });
         if (previous) url += '&snapshot=' + encodeURIComponent(previous.snapshot);
         return Promise.resolve().then(function() { active(); return request(url, signal); }).then(function(body) {
           active();
@@ -132,5 +132,91 @@
       return full();
     }, function(e) { if (e.status !== 404) throw e; return full(); });
   }
-  return {load:load, validate:validate, querySession:querySession, movieBoot:movieBoot, loadForMovie:loadForMovie};
+  function homeBoot(body) {
+    if (!body || !body.context || !body.context.me || typeof body.context.me.id !== 'string' || !body.counts || !Array.isArray(body.genres) || body.genres.length > 12) return null;
+    var groups = ['movies','shows','albums','artists'];
+    for (var g = 0; g < groups.length; g++) {
+      var k = groups[g];
+      if (!Array.isArray(body[k]) || body[k].length > 24 || !integer(body.counts[k]) || body.counts[k] < body[k].length) return null;
+      var ids = new Set();
+      for (var i = 0; i < body[k].length; i++) {
+        var row = body[k][i];
+        if (!row || typeof row.id !== 'string' || !row.id || ids.has(row.id)) return null;
+        ids.add(row.id);
+      }
+    }
+    if (!integer(body.counts.music)) return null;
+    return Object.assign({}, body.context, { items:body.movies, shows:body.shows });
+  }
+  function loadForHome(request, stillCurrent) {
+    function full() { return load(request, 2000).then(function(catalog) { return {catalog:catalog, home:null}; }); }
+    return Promise.resolve().then(function() { return request('/api/library?view=home&boot=1'); }).then(function(response) {
+      var body = response.body;
+      var lib = homeBoot(body);
+      if (lib && stillCurrent()) return {catalog:{body:lib, tag:null, etag:null}, home:body};
+      if (body && Array.isArray(body.items) && Array.isArray(body.shows) && !body.page) return {catalog:response, home:null};
+      if (lib) return full();
+      fail('Inicio de catálogo inválido');
+    }, function(e) { if (e.status !== 400 && e.status !== 404) throw e; return full(); });
+  }
+  // Sólo fichas solicitadas; las versiones canónicas se vinculan a sus IDs pedidos.
+  function details(request, ids, stillCurrent) {
+    var clean = Array.from(new Set(ids.filter(function(id) { return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id); })));
+    var result = new Map();
+    function active() { if (stillCurrent && !stillCurrent()) { var e = new Error('Consulta cancelada'); e.cancelled = true; throw e; } }
+    function batch(offset) {
+      active();
+      if (offset >= clean.length) return result;
+      var keys = clean.slice(offset, offset + 60), wanted = new Set(keys);
+      return Promise.resolve(request('/api/library?view=details&ids=' + encodeURIComponent(keys.join(',')))).then(function(body) {
+        active();
+        if (!body || !Array.isArray(body.rows) || body.rows.length > keys.length) fail('Fichas de catálogo inválidas');
+        var returned = new Set();
+        body.rows.forEach(function(row) {
+          if (!row || typeof row.id !== 'string' || returned.has(row.id)) fail('Ficha inválida');
+          returned.add(row.id);
+          var matched = false;
+          if (wanted.has(row.id)) { result.set(row.id, row); matched = true; }
+          (Array.isArray(row.versions) ? row.versions : []).forEach(function(v) {
+            if (v && wanted.has(v.id)) { result.set(v.id, row); matched = true; }
+          });
+          if (!matched) fail('Ficha no solicitada');
+        });
+        return batch(offset + 60);
+      });
+    }
+    return Promise.resolve().then(function() { return batch(0); });
+  }
+  // Una cola explícita se reúne sólo al abrir su álbum/serie, comprobando continuidad e IDs entre páginas.
+  function collect(request, params, stillCurrent) {
+    var rows = [], seen = new Set(), offset = 0, snapshot = null, total = null;
+    var limit = params.limit || 120;
+    function active() { if (stillCurrent && !stillCurrent()) { var e = new Error('Consulta cancelada'); e.cancelled = true; throw e; } }
+    function next() {
+      active();
+      var url = '/api/library?view=' + encodeURIComponent(params.view) + '&limit=' + limit + '&offset=' + offset;
+      if (params.id) url += '&id=' + encodeURIComponent(params.id);
+      if (snapshot) url += '&snapshot=' + encodeURIComponent(snapshot);
+      return Promise.resolve(request(url)).then(function(body) {
+        active();
+        var p = body && body.page;
+        if (!p || !Array.isArray(body.rows) || p.limit !== limit || p.offset !== offset || !integer(p.total) ||
+            p.total > 2000000 || p.total < offset || (total !== null && p.total !== total) ||
+            typeof p.snapshot !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(p.snapshot) || (snapshot && p.snapshot !== snapshot) ||
+            body.rows.length !== Math.min(limit,p.total-offset) ||
+            p.nextOffset !== (offset + body.rows.length < p.total ? offset + body.rows.length : null)) fail('Cola de catálogo inválida');
+        body.rows.forEach(function(row) {
+          if (!row || typeof row.id !== 'string' || !row.id || seen.has(row.id) || (params.view === 'episodes' && row.showId !== params.id)) fail('Fila de cola inválida');
+          seen.add(row.id); rows.push(row);
+        });
+        total = p.total; snapshot = p.snapshot;
+        if (p.nextOffset === null) return rows;
+        offset = p.nextOffset;
+        return next();
+      });
+    }
+    return Promise.resolve().then(next);
+  }
+  return {load:load, validate:validate, querySession:querySession, movieBoot:movieBoot, loadForMovie:loadForMovie,
+    homeBoot:homeBoot, loadForHome:loadForHome, details:details, collect:collect};
 });

@@ -287,3 +287,66 @@ test('fichas por lote limitadas, en orden pedido y sin indicar IDs no autorizado
   assert.deepEqual(run(e, 'view=details&ids=song,b&library=b').body.rows, []);
   for (const invalid of ['view=details','view=details&ids=', 'view=details&ids=b,b','view=details&ids=../a', 'view=details&ids=b&limit=3', 'view=details&ids=b&boot=1', 'view=movies&ids=b','view=details&ids=' + Array.from({length:61}, (_,i)=>'a'+i).join(',')]) assert.equal(spec(invalid), false, invalid);
 });
+
+test('música sin etiquetas se agrupa por carpeta y biblioteca; lote de pistas incluye sólo el álbum autorizado', () => {
+  const song = (id, folder, libraryId) => ({ id, folder, libraryId, kind: 'audio', title: id });
+  const h = heavyPart({items: [song('a', 'Artista / Disco', 'a'), song('b', 'Artista / Otro', 'a'), song('c', 'Artista / Disco', 'b')], shows: []});
+  const e = createCatalogQuery();
+  const groups = run(e, 'view=albums', 'ana', h).body.rows;
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups.map(g => g.title).sort(), ['Disco','Disco','Otro']);
+  const rows = run(e, 'view=details&ids=a,b,c&library=a', 'ana', h).body.rows;
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].catalogAlbum.coverId, 'a');
+  assert.equal(rows[0].catalogAlbum.artist, 'Artista');
+  assert.equal(rows[0].catalogAlbum.trackCount, 1);
+  assert.notEqual(rows[0].catalogAlbum.id, rows[1].catalogAlbum.id);
+});
+
+test('cliente arranca Inicio sin petición íntegra y sólo identifica un servidor legado conocido', async () => {
+  const { homeBoot, loadForHome } = require('../public/catalog-pages');
+  const e = createCatalogQuery();
+  const body = {...run(e,'view=home').body, context:{me:{id:'ana'},publicMode:false}};
+  const paths = [];
+  const start = await loadForHome(async path => { paths.push(path); return {body}; }, () => true);
+  assert.deepEqual(paths, ['/api/library?view=home&boot=1']);
+  assert.equal(start.catalog.body.items.length, 3);
+  assert.equal(start.catalog.body.shows.length, 1);
+  assert.equal(start.home.counts.music, 1);
+  assert.equal(homeBoot({...body,albums:[{},{}]}), null);
+  assert.equal(homeBoot({...body,movies:[body.movies[0],body.movies[0]]}), null);
+  const legacy = {body:data};
+  const old = await loadForHome(async () => legacy, () => true);
+  assert.equal(old.home, null); assert.equal(old.catalog, legacy);
+  const calls = [];
+  await assert.rejects(loadForHome(async path => { calls.push(path); throw Object.assign(Error('Unauthorized'),{status:401}); },()=>true), e=>e.status===401);
+  assert.equal(calls.length,1);
+  await assert.rejects(loadForHome(async () => ({body:{context:{me:{id:'ana'}}}}),()=>true), /inválido/);
+});
+
+test('cliente resuelve detalles en lotes y reúne únicamente la cola elegida; cancela resultados obsoletos', async () => {
+  const {details, collect} = require('../public/catalog-pages');
+  const items = Array.from({length:125},(_,i)=>({id:'e'+i,kind:'video',category:'show',showId:'s',season:1,episode:i+1,title:'E '+i}));
+  const h = heavyPart({items,shows:[{id:'s',name:'Serie'}]});
+  const engine = createCatalogQuery(), calls = [];
+  const request = async url => {
+    calls.push(url);
+    const r = engine.query(h,'ana',parseQuery(new URL(url,'http://localhost')));
+    if (r.status!==200) throw Object.assign(Error('HTTP'),{status:r.status});
+    return r.body;
+  };
+  const ids = items.map(i=>i.id);
+  const batch = await details(request,[...ids,'missing',ids[0]],()=>true);
+  assert.equal(batch.size,125);
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(u=>new URL(u,'http://localhost').searchParams.get('ids').split(',').length<=60));
+  calls.length=0;
+  const queue = await collect(request,{view:'episodes',id:'s'},()=>true);
+  assert.deepEqual(queue.map(i=>i.id),ids);
+  assert.equal(calls.length,2);
+  assert.match(calls[1],/snapshot=/);
+  let active=true;
+  await assert.rejects(details(async u=>{const result=await request(u);active=false;return result;},['e1'],()=>active),e=>e.cancelled===true);
+  await assert.rejects(details(async()=>({rows:[{id:'other'}]}),['e1'],()=>true),/no solicitada/);
+  await assert.rejects(collect(async u=>{const r=await request(u);r.rows[0]={...r.rows[0],showId:'other'};return r;},{view:'episodes',id:'s'},()=>true),/inválida/);
+});

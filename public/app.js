@@ -367,6 +367,8 @@ async function logout() {
   cancelCatalogView();
   state.me = null;
   partialMovie = null;
+  partialHome = null;
+  state.mixes = null;
   installCatalog({ items: [], shows: [] });
   $('#view').replaceChildren();
   showUserChip();
@@ -374,8 +376,9 @@ async function logout() {
 }
 
 // ---------- Datos ----------
-async function load() {
-  const startingWithoutCatalog = !state.me;
+async function load(options = {}) {
+  const startingWithoutCatalog = !state.me || !!partialHome || !!partialMovie;
+  if (!state.me) state.mixes = null;
   resetPoll();
   const generation = pollGeneration;
   const reset = /^#\/recuperar\/([a-f0-9]{64})$/.exec(location.hash);
@@ -390,30 +393,41 @@ async function load() {
     return { body: await response.json(), tag: response.headers.get('X-Tico-Catalog-Tag'),
       etag: response.headers.get('ETag'), fullEtag: response.headers.get('X-Tico-Full-ETag') };
   };
-  let catalog, partial = null;
+  let catalog, partial = null, home = null;
   try {
     // Un enlace directo a una ficha solo necesita ese título (y su configuración autorizada).
     // Para navegación global/colas o servidores antiguos permanece la ruta íntegra.
     const initial = route();
     const startHash = location.hash;
-    if (startingWithoutCatalog && initial.view === 'peliculas' && /^[a-f0-9]{16}$/.test(initial.arg || '') && TicoCatalogPages.loadForMovie) {
+    if (!options.full && startingWithoutCatalog && initial.view === 'peliculas' && /^[a-f0-9]{16}$/.test(initial.arg || '') && TicoCatalogPages.loadForMovie) {
       const boot = await TicoCatalogPages.loadForMovie(requestPage, initial.arg, () => startHash === location.hash);
       catalog = boot.catalog;
       partial = boot.partial;
+    }
+    if (!options.full && !catalog && startingWithoutCatalog && supportsHomeCatalog(initial) && TicoCatalogPages.loadForHome) {
+      const boot = await TicoCatalogPages.loadForHome(requestPage, () => supportsHomeCatalog(route()));
+      catalog = boot.catalog; home = boot.home;
     }
     if (!catalog) catalog = await TicoCatalogPages.load(requestPage, 2000);
   }
   catch (error) {
     if (generation !== pollGeneration) return;
-    if (error.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
+    if (error.status === 401) { state.me = null; partialHome = null; partialMovie = null; installCatalog({items:[],shows:[]}); showUserChip(); showLogin(); return; }
+    if (startingWithoutCatalog && !options.full) {
+      $('#view').replaceChildren(el('p',{class:'card-sub'},'No se pudo cargar el catálogo.'),
+        el('button',{class:'secondary',onclick:()=>load()},'Reintentar'));
+      return;
+    }
     throw error;
   }
   const lib = catalog.body;
   const progress = await fetch('/api/progress').then((r) => r.json()).catch(() => ({}));
   if (generation !== pollGeneration) return;
   if (partial && (route().view !== 'peliculas' || route().arg !== partial)) return load();
+  if (home && !supportsHomeCatalog(route())) return load();
   partialMovie = partial;
-  pollLib = partial ? null : lib;
+  partialHome = home;
+  pollLib = partial || home ? null : lib;
   pollTag = catalog.tag;
   pollEtag = catalog.etag;
   state.me = lib.me;
@@ -460,7 +474,7 @@ async function load() {
   window.scrollTo(0, y);
   lastSig = jobsSignature(lib) + '|' + (pollTag || '');
   showJobStatus(lib);
-  if (generation === pollGeneration && !partial && jobsRunning(lib)) schedulePoll();
+  if (generation === pollGeneration && !partial && !home && jobsRunning(lib)) schedulePoll();
 }
 
 // ---------- Avance de trabajos en segundo plano (escaneo, etiquetas, datos de internet, versiones livianas) ----------
@@ -517,8 +531,41 @@ let pollLib = null;
 let pollGeneration = 0;
 let catalogView = null;
 let partialMovie = null;
+let partialHome = null;
+let screenEpoch = 0;
+let screenController = null;
 let fullCatalogLoading = null;
-function cancelCatalogView() { if (catalogView) catalogView.cancel(); catalogView = null; }
+function cancelCatalogView() {
+  if (catalogView) catalogView.cancel(); catalogView = null;
+  if (screenController) screenController.abort(); screenController = null;
+}
+function supportsHomeCatalog(r) {
+  return (r.view === 'explorar' && !r.arg) || (r.view === 'biblioteca' && !r.arg) ||
+    (r.view === 'musica' && ['albumremoto', 'artistaremoto'].includes(r.sub) && !!r.arg);
+}
+function screenCatalogContext() {
+  const generation = pollGeneration, epoch = screenEpoch;
+  if (!screenController && typeof AbortController === 'function') screenController = new AbortController();
+  const signal = screenController && screenController.signal;
+  const active = () => generation === pollGeneration && epoch === screenEpoch && !(signal && signal.aborted);
+  const request = async (url) => {
+    if (!active()) throw Object.assign(new Error('Consulta cancelada'), { cancelled: true });
+    const r = await fetch(url, { cache: 'no-store', ...(signal ? { signal } : {}) });
+    if (!r.ok) throw Object.assign(new Error('Catálogo HTTP ' + r.status), { status: r.status });
+    const body = await r.json();
+    if (!active()) throw Object.assign(new Error('Consulta cancelada'), { cancelled: true });
+    return body;
+  };
+  return {active, request};
+}
+function screenCatalogError(box, error, ctx, retry) {
+  if (!ctx.active() || error.cancelled || error.name === 'AbortError') return;
+  if (error.status === 401) {
+    resetPoll(); state.me = null; partialHome = null; partialMovie = null; installCatalog({items:[],shows:[]});
+    showUserChip(); showLogin(); return;
+  }
+  box.append(el('p', {class:'card-sub'}, 'No se pudo consultar el catálogo.'), el('button',{class:'secondary',onclick:retry},'Reintentar'));
+}
 function resetPoll() {
   cancelCatalogView();
   clearTimeout(pollTimer);
@@ -638,12 +685,13 @@ function route() {
 
 function render() {
   cancelCatalogView();
+  screenEpoch++;
   const { view, arg, sub } = route();
   // Nunca ejecutar búsquedas globales/colas sobre un modelo parcial de ficha.
-  if (partialMovie && (view !== 'peliculas' || arg !== partialMovie)) {
+  if ((partialMovie && (view !== 'peliculas' || arg !== partialMovie)) || (partialHome && !supportsHomeCatalog({view,arg,sub}))) {
     if (!fullCatalogLoading) {
       $('#view').replaceChildren(el('p', { role: 'status' }, 'Cargando biblioteca…'));
-      fullCatalogLoading = load().catch(() => {
+      fullCatalogLoading = load({full: !supportsHomeCatalog({view,arg,sub}) && !(view === 'peliculas' && /^[a-f0-9]{16}$/.test(arg || ''))}).catch(() => {
         $('#view').replaceChildren(el('button', { class: 'secondary', onclick: () => render() }, 'Reintentar biblioteca'));
       }).finally(() => { fullCatalogLoading = null; });
     }
@@ -760,9 +808,15 @@ function renderLibraryHome(main) {
   if (typeof iasvFotosLink === 'function') iasvFotosLink(list); // Fotos familiares (ia-servicios.js)
   // Agregado recientemente: álbumes, películas y series nuevas, todo junto.
   const recent = [];
-  for (const al of musicLibrary()) recent.push({ at: al.added, id: al.key, title: al.title, sub: al.artist, cover: al.cover, square: true,
+  if (partialHome) {
+    for (const al of partialHome.albums) recent.push({ ...remoteAlbumItem(al), at: al.mtime || 0 });
+    if (!state.publicMode) {
+      for (const it of partialHome.movies) recent.push({ at: it.mtime || 0, id: it.id, title: it.title, sub: 'Película', open: () => playItem(it, [it]) });
+      for (const sh of partialHome.shows) recent.push({ at: sh.mtime || 0, id: sh.id, title: sh.name, sub: 'Serie', open: () => { location.hash = '#/series/' + sh.id; } });
+    }
+  } else for (const al of musicLibrary()) recent.push({ at: al.added, id: al.key, title: al.title, sub: al.artist, cover: al.cover, square: true,
     open: () => { location.hash = `#/musica/album/${encodeURIComponent(al.key)}`; } });
-  if (!state.publicMode) {
+  if (!state.publicMode && !partialHome) {
     for (const it of state.items) if (it.category === 'movie') recent.push({ at: it.mtime || 0, id: it.id, title: it.title, sub: 'Película', open: () => playItem(it) });
     const shows = new Map();
     for (const i of state.items) if (i.showId) shows.set(i.showId, Math.max(shows.get(i.showId) || 0, i.mtime || 0));
@@ -780,28 +834,48 @@ function renderLibraryHome(main) {
 
 // ---------- Explorar: lo que invita a salir de la rutina ----------
 async function renderExplore(main) {
+  const ctx = screenCatalogContext();
+  const remote = !!partialHome;
   main.append(el('h2', { class: 'page-title' }, 'Explorar'));
   main.append(resumenBanner());
-  const data = await fetch('/api/explore').then((r) => r.json()).catch(() => null);
-  if (route().view !== 'explorar' && route().view !== '') return;
+  let data;
+  try { data = await ctx.request('/api/explore'); }
+  catch(e) { screenCatalogError(main,e,ctx,render); return; }
+  if (!ctx.active() || (route().view !== 'explorar' && route().view !== '')) return;
   if (!data) { main.append(el('p', { class: 'card-sub' }, 'No se pudo cargar Explorar.')); return; }
-  await renderMixesRow(main);
-  if (route().view !== 'explorar' && route().view !== '') return;
-  const albums = musicLibrary();
+  await renderMixesRow(main,ctx);
+  if (!ctx.active() || (route().view !== 'explorar' && route().view !== '')) return;
+  let resolved = null;
+  if (remote) {
+    try {
+      resolved = await TicoCatalogPages.details(ctx.request, [...(data.newest || []), ...(data.topMusic || []),
+        ...(data.topVideo || []), ...(data.surprise || []), ...(data.watching || []).map(x => x.id)], ctx.active);
+    } catch (e) { screenCatalogError(main, e, ctx, render); return; }
+  }
+  const get = id => remote ? resolved.get(id) : state.byId.get(id);
+  const albums = remote ? [] : musicLibrary();
   const albumOf = new Map();
   for (const al of albums) for (const s of al.songs) albumOf.set(s.id, al);
-  const albumsFrom = (ids) => [...new Set(ids.map((id) => albumOf.get(id)).filter(Boolean))];
-  const albumItem = (al) => ({ id: al.key, title: al.title, sub: al.artist, cover: al.cover, square: true,
+  const albumFor = it => remote ? it?.catalogAlbum : (it && albumOf.get(it.id));
+  const albumsFrom = (ids, lookup = get) => {
+    const found = new Map();
+    for (const id of ids) {
+      const al = albumFor(lookup(id));
+      if (al) found.set(remote ? al.id : al.key, al);
+    }
+    return [...found.values()];
+  };
+  const albumItem = (al) => remote ? remoteAlbumItem(al) : ({ id: al.key, title: al.title, sub: al.artist, cover: al.cover, square: true,
     open: () => { location.hash = `#/musica/album/${encodeURIComponent(al.key)}`; } });
   const videoItem = (it) => it.showId
     ? { id: it.showId, title: it.showName || it.title, sub: 'Serie', open: () => { location.hash = `#/series/${it.showId}`; } }
-    : { id: it.id, title: it.title, sub: it.year || 'Película', open: () => playItem(it) };
+    : { id: it.id, title: it.title, sub: it.year || 'Película', open: () => playItem(it, remote ? [it] : undefined) };
   const videos = (ids) => {
     const seen = new Set();
-    return ids.map((id) => state.byId.get(id)).filter((it) => it && it.kind === 'video').map(videoItem).filter((x) => (seen.has(x.id) ? false : seen.add(x.id)));
+    return ids.map(get).filter((it) => it && it.kind === 'video').map(videoItem).filter((x) => (seen.has(x.id) ? false : seen.add(x.id)));
   };
   // Sorpréndeme: una mezcla de canciones de toda la casa que no están en su biblioteca, parecidas a lo que escucha.
-  const surprise = (data.surprise || []).map((id) => state.byId.get(id)).filter((it) => it && it.kind === 'audio' && !state.mySongs.has(it.id));
+  const surprise = (data.surprise || []).map(get).filter((it) => it && it.kind === 'audio' && !state.mySongs.has(it.id));
   if (surprise.length) {
     const artists = [...new Set(surprise.map((s) => s.albumArtist || s.artist || String(s.folder || '').split(' / ')[0]).filter(Boolean))];
     main.append(el('div', { class: 'explore-hero' },
@@ -809,18 +883,35 @@ async function renderExplore(main) {
         el('div', { class: 'card-sub' }, `Canciones que no están en su biblioteca, parecidas a lo que escucha: ${artists.slice(0, 3).join(', ')}${artists.length > 3 ? ' y más' : ''}`)),
       el('button', { class: 'primary', onclick: () => playSurprise(surprise) }, 'Sorpréndeme')));
   }
-  renderRecent(main, data.newest.map((id) => state.byId.get(id)).filter(Boolean).reduce((acc, it) => {
-    const x = it.kind === 'audio' ? (albumOf.get(it.id) && albumItem(albumOf.get(it.id))) : videoItem(it);
+  renderRecent(main, data.newest.map(get).filter(Boolean).reduce((acc, it) => {
+    const al = albumFor(it);
+    const x = it.kind === 'audio' ? (al && albumItem(al)) : videoItem(it);
     if (x && !acc.some((y) => y.id === x.id)) acc.push(x);
     return acc;
   }, []).slice(0, 20), 'Lo nuevo en TicoVibes');
   if (!state.publicMode && typeof renderSeasonRows === 'function') { const sr = el('div'); main.append(sr); renderSeasonRows(sr); } // temporada (video-tv.js)
   renderChartRows(main, data.charts || []); // los Top 100 van justo después de lo nuevo (pedido de Hernan)
-  for (const f of data.family) renderRecent(main, albumsFrom(f.songs).slice(0, 20).map(albumItem), `Lo que escucha ${f.name}`);
+  if (remote) {
+    // Cada fila familiar resuelve sólo sus primeras 20 agrupaciones únicas; no retiene toda la música de amigos.
+    const familyRows = data.family.map(f => { const box = el('div'); main.append(box); return {f,box}; });
+    (async () => {
+      for (const {f,box} of familyRows) {
+        if (!ctx.active()) return;
+        try {
+          const found = new Map();
+          for (let i = 0; i < f.songs.length && found.size < 20; i += 60) {
+            const rows = await TicoCatalogPages.details(ctx.request, f.songs.slice(i,i+60), ctx.active);
+            for (const al of albumsFrom(f.songs.slice(i,i+60), id => rows.get(id))) if (!found.has(al.id)) found.set(al.id, al);
+          }
+          if (ctx.active()) renderRecent(box, [...found.values()].slice(0,20).map(albumItem), `Lo que escucha ${f.name}`);
+        } catch (e) { screenCatalogError(box, e, ctx, render); }
+      }
+    })();
+  } else for (const f of data.family) renderRecent(main, albumsFrom(f.songs).slice(0, 20).map(albumItem), `Lo que escucha ${f.name}`);
   renderRecent(main, albumsFrom(data.topMusic).map(albumItem), 'Lo más escuchado por ti y tus amigos');
   if (!state.publicMode) {
     renderRecent(main, videos(data.topVideo), 'Lo más visto por ti y tus amigos');
-    const w = data.watching.map((x) => ({ x, it: state.byId.get(x.id) })).filter((y) => y.it);
+    const w = data.watching.map((x) => ({ x, it: get(x.id) })).filter((y) => y.it);
     renderRecent(main, w.map(({ x, it }) => ({ ...videoItem(it), sub: `Lo está viendo ${x.name}` })), 'Lo que están viendo los demás');
   }
   if (data.genres.length) {
@@ -897,7 +988,7 @@ function appendPaged(container, values, appendRow, size = 120) {
 }
 // Paginación de la cuadrícula: solo se dibuja y se conserva la página visible.
 // Las filas destacadas y las colas aún usan el catálogo completo (compatibilidad).
-function renderCatalogGrid(main, heading, grid, view, q, fallback, appendRow, empty) {
+function renderCatalogGrid(main, heading, grid, view, q, fallback, appendRow, empty, extra = {}) {
   const generation = pollGeneration;
   const connected = () => generation === pollGeneration && document.contains(grid);
   const nav = el('div', { class: 'row-head' });
@@ -911,7 +1002,7 @@ function renderCatalogGrid(main, heading, grid, view, q, fallback, appendRow, em
     const r = await fetch(url, { cache: 'no-store', ...(signal ? { signal } : {}) });
     if (!r.ok) { const error = new Error('Catálogo HTTP ' + r.status); error.status = r.status; throw error; }
     return r.json();
-  }, { view, q, limit: 60 });
+  }, { view, q, limit: 60, ...extra });
   catalogView = session;
   let current = null;
   async function show(offset) {
@@ -923,7 +1014,7 @@ function renderCatalogGrid(main, heading, grid, view, q, fallback, appendRow, em
       current = result.page;
       grid.replaceChildren();
       result.rows.forEach(appendRow);
-      if (q) heading.textContent = (view === 'movies' ? 'Películas' : 'Series') + ' (' + current.total + ')';
+      if (q) heading.textContent = (view === 'movies' ? 'Películas' : view === 'shows' ? 'Series' : 'Resultados') + ' (' + current.total + ')';
       prev.disabled = current.offset === 0;
       next.disabled = current.nextOffset === null;
       label.textContent = current.total ? (current.offset + 1) + '–' + (current.offset + result.rows.length) + ' de ' + current.total : '';
@@ -1164,7 +1255,7 @@ function renderMusic(main, q, sub, arg) {
   links.push(['podcasts', 'Podcasts', '🎙'], ['audiolibros', 'Audiolibros', '📚']);
   links.push(['filas', 'Filas anteriores', '⏮'], ['fiesta', 'Fiesta y karaoke', '🎤']);
   links.push(['pedidos', state.requestsPending ? `Hacer un pedido (${state.requestsPending})` : 'Hacer un pedido', '📝']);
-  const current = sub === 'album' ? 'albumes' : sub === 'artista' ? 'artistas' : sub === 'playlist' || sub === 'inteligente' ? 'playlists' : sub === 'podcast' ? 'podcasts' : sub === 'audiolibro' ? 'audiolibros' : (sub || 'recientes');
+  const current = ['album','albumremoto'].includes(sub) ? 'albumes' : ['artista','artistaremoto'].includes(sub) ? 'artistas' : sub === 'playlist' || sub === 'inteligente' ? 'playlists' : sub === 'podcast' ? 'podcasts' : sub === 'audiolibro' ? 'audiolibros' : (sub || 'recientes');
   side.append(el('div', { class: 'side-title' }, 'Música'));
   for (const [k, label, icon] of links) {
     const link = el('a', { class: 'side-link' + (current === k ? ' active' : ''), href: `#/musica/${k}` },
@@ -1179,6 +1270,8 @@ function renderMusic(main, q, sub, arg) {
   wrap.append(side, body);
   main.append(wrap);
 
+  if (sub === 'albumremoto') return renderRemoteAlbum(body, arg);
+  if (sub === 'artistaremoto') return renderRemoteArtist(body, arg);
   if (sub === 'pedidos') return renderRequests(body);
   if (sub === 'podcasts') return renderPodcasts(body);
   if (sub === 'podcast') return renderPodcast(body, arg);
@@ -1905,13 +1998,51 @@ function renderMusicSearch(body, albums, q) {
   if (!hitAlbums.length && !hitSongs.length) body.append(el('p', { class: 'card-sub' }, 'Nada coincide con la búsqueda.'));
 }
 
+function remoteAlbumItem(al) {
+  return { id: al.id, title: al.title, sub: al.artist, cover: '/art/' + al.coverId, square: true,
+    open: () => { location.hash = '#/musica/albumremoto/' + encodeURIComponent(al.id); } };
+}
+function remoteAlbumCard(al) {
+  const x = remoteAlbumItem(al);
+  return activate(el('div', {class:'card album-card'}, thumb(x.cover,'♪'), el('div',{class:'card-title'},x.title),el('div',{class:'card-sub'},x.sub)), x.open);
+}
+async function renderRemoteAlbum(body, id) {
+  const ctx = screenCatalogContext();
+  const loading = el('p', {role:'status'}, 'Cargando álbum…'); body.append(loading);
+  try {
+    const d = await ctx.request('/api/library?view=detail&id=' + encodeURIComponent(id));
+    if (!d.row || d.row.id !== id || d.row.kind !== 'album') throw Error('Álbum inválido');
+    const songs = await TicoCatalogPages.collect(ctx.request, {view:'tracks',id}, ctx.active);
+    if (!ctx.active()) return;
+    if (!songs.length || songs.some(s => s.kind !== 'audio')) throw Error('Álbum sin canciones válidas');
+    loading.remove();
+    const al = d.row;
+    renderAlbum(body, {key:albumKeyOf(songs[0]),title:al.title,artist:al.artist,remoteArtistId:al.artistId,year:al.year,
+      cover:'/art/' + al.coverId, songs, duration:songs.reduce((n,s)=>n+(s.duration||0),0), atmos:songs.some(s=>s.atmos)});
+  } catch (e) { loading.remove(); screenCatalogError(body,e,ctx,render); }
+}
+async function renderRemoteArtist(body,id) {
+  const ctx = screenCatalogContext();
+  const loading = el('p',{role:'status'},'Cargando artista…'); body.append(loading);
+  try {
+    const d = await ctx.request('/api/library?view=detail&id=' + encodeURIComponent(id));
+    if (!d.row || d.row.id !== id || d.row.kind !== 'artist') throw Error('Artista inválido');
+    if (!ctx.active()) return;
+    loading.remove();
+    const heading = el('h2',{class:'music-h'},d.row.name), grid = el('div',{class:'grid square'});
+    body.append(heading);
+    renderCatalogGrid(body,heading,grid,'albums','',()=>body.append(el('p',{},'No se pudo consultar el artista.')),
+      al=>grid.append(remoteAlbumCard(al)),()=>body.append(el('p',{},'No hay álbumes.')),{id});
+  } catch(e) { loading.remove(); screenCatalogError(body,e,ctx,render); }
+}
+
 function renderAlbum(body, al) {
   if (!al) { body.append(el('p', {}, 'Álbum no encontrado.')); return; }
   const head = el('div', { class: 'album-hero' },
     el('div', { class: 'album-hero-art' }, thumb(al.cover, '♪')),
     el('div', { class: 'album-hero-info' },
       el('h2', {}, al.title),
-      el('a', { class: 'album-artist', href: `#/musica/artista/${encodeURIComponent(al.artist)}` }, al.artist),
+      el('a', { class: 'album-artist', href: al.remoteArtistId ? `#/musica/artistaremoto/${encodeURIComponent(al.remoteArtistId)}` : `#/musica/artista/${encodeURIComponent(al.artist)}` }, al.artist),
       el('div', { class: 'card-sub' }, [al.year, `${al.songs.length} canciones`, al.duration ? fmtDuration(al.duration) : ''].filter(Boolean).join(' · ')),
       al.atmos ? el('div', {}, atmosBadge()) : null,
       el('div', { class: 'music-actions' },
@@ -1957,7 +2088,7 @@ function refreshAlbumButton(al) {
     state.albumNote = { ids: new Set(r.ids), text: parts.join(', ') + '.' + note };
     if (!r.ids.length) { state.albumNote = null; location.hash = '#/musica/albumes'; await load(); return; }
     // Si cambió el nombre del álbum en las etiquetas, su dirección también cambia.
-    await load();
+    await load({full:true});
     const now = musicLibrary().find((x) => x.songs.some((s) => s.id === r.ids[0]));
     if (now && now.key !== al.key) location.hash = `#/musica/album/${encodeURIComponent(now.key)}`;
   } }, '↻ Actualizar álbum');
@@ -4077,9 +4208,23 @@ async function autoplayMore(now) {
   if (autoplayAsked === cur && !now) return;
   autoplayAsked = cur;
   const exclude = state.queue.slice(-300).map((x) => x.id);
+  const generation = pollGeneration;
+  const active = () => generation === pollGeneration && state.current === cur;
   const r = await fetch(`/api/me/autoplay?seed=${recentPlayed.join(',')}&exclude=${exclude.join(',')}${djOn() ? '&dj=1' : ''}`).then((x) => x.json()).catch(() => null);
-  const songs = ((r && r.songs) || []).map((id) => state.byId.get(id)).filter((x) => x && x.kind === 'audio');
-  if (state.current !== cur) return;
+  if (!active()) return;
+  const ids = (r && r.songs) || [];
+  let resolved = new Map();
+  if (partialHome || partialMovie) {
+    try {
+      resolved = await TicoCatalogPages.details(async url => {
+        const response = await fetch(url, {cache:'no-store'});
+        if (!response.ok) throw new Error('Catálogo HTTP ' + response.status);
+        return response.json();
+      }, ids, active);
+    } catch (_) { /* mantener las canciones ya conocidas */ }
+  }
+  if (!active()) return;
+  const songs = ids.map(id => resolved.get(id) || state.byId.get(id)).filter(x => x && x.kind === 'audio');
   if (!songs.length) { if (now) { audio.pause(); audio.currentTime = 0; } return; }
   for (const s of songs) s.autoplay = true;
   // Sigue desde la que suena: lo anterior queda atrás y el aleatorio no mezcla lo nuevo con lo viejo.
@@ -4375,19 +4520,21 @@ load();
 // Diarias (una por cada gusto), Descubrimiento semanal, En repetición, Favoritas olvidadas y Nuevo para ti.
 async function loadMixes(force) {
   if (!force && state.mixes && Date.now() - state.mixesAt < 10 * 60000) return state.mixes;
+  const generation = pollGeneration;
   const r = await fetch('/api/me/mixes').then((x) => x.json()).catch(() => null);
+  if (generation !== pollGeneration) return [];
   state.mixes = (r && r.mixes) || [];
   state.mixesAt = Date.now();
   return state.mixes;
 }
 function mixCover(mix) {
-  const ids = (mix.cover || []).filter((id) => state.byId.has(id));
+  const ids = (mix.cover || []).filter((id) => partialHome || state.byId.has(id));
   if (ids.length < 4) return thumb(ids[0] ? `/art/${ids[0]}` : null, '♪');
   return el('div', { class: 'thumb playlist-mosaic' }, ...ids.slice(0, 4).map((id) => el('img', { src: `/art/${id}`, alt: '', loading: 'lazy' })));
 }
-async function renderMixesRow(main) {
+async function renderMixesRow(main, ctx = null) {
   const mixes = await loadMixes();
-  if (!mixes.length) return;
+  if (!mixes.length || (ctx && !ctx.active())) return;
   main.append(el('h2', { class: 'row-title' }, 'Para ti'));
   const row = el('div', { class: 'grid square' });
   for (const m of mixes) {

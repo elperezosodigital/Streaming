@@ -178,14 +178,14 @@ async function renderCanalesRow(box) {
 // =====================================================================================
 // 11. Filas de Inicio (orden del admin) y filas de temporada
 // =====================================================================================
-function titleCards(row) {
+function titleCards(row, resolved = null) {
   return row.items.map((x) => {
     if (x.type === 'show') {
-      const sh = state.showById.get(x.id);
+      const sh = resolved ? resolved.get(x.id) : state.showById.get(x.id);
       return sh && { id: sh.id, title: sh.name, sub: 'Serie', open: () => { location.hash = `#/series/${sh.id}`; } };
     }
-    const it = state.byId.get(x.id);
-    return it && { id: it.id, title: it.title, sub: it.year || 'Película', open: () => playItem(it) };
+    const it = resolved ? resolved.get(x.id) : state.byId.get(x.id);
+    return it && { id: it.id, title: it.title, sub: it.year || 'Película', open: () => playItem(it, resolved ? [it] : undefined) };
   }).filter(Boolean);
 }
 async function renderHomeRows(box, movies, fixedRows) {
@@ -208,9 +208,17 @@ async function renderHomeRows(box, movies, fixedRows) {
 }
 // En Explorar: solo las filas de temporada y las que creó el admin.
 async function renderSeasonRows(box) {
+  const ctx = screenCatalogContext();
   const r = await vtGet('/api/inicio');
-  if (!r) return;
-  for (const row of r.rows || []) if (row.kind === 'titulos') renderRecent(box, titleCards(row), row.title);
+  if (!r || !ctx.active()) return;
+  const rows = (r.rows || []).filter(row => row.kind === 'titulos');
+  let resolved = null;
+  if (partialHome) {
+    try { resolved = await TicoCatalogPages.details(ctx.request, rows.flatMap(row=>(row.items||[]).map(x=>x.id)),ctx.active); }
+    catch(e) { screenCatalogError(box,e,ctx,render); return; }
+  }
+  if (!ctx.active()) return;
+  for (const row of rows) renderRecent(box, titleCards(row,resolved), row.title);
 }
 async function renderEscenasRow(box) {
   const r = await vtGet('/api/escenas');

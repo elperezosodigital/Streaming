@@ -64,7 +64,7 @@ function createCatalogQuery({ maxEntries = 12, maxRows = 500000, ttl = 30000, no
   function libraryMatches(row, library) { return !library || row.libraryId === library; }
   function showSummary(s, index, library) {
     const eps = index.forShow(s.id).filter(e => libraryMatches(e, library));
-    return { ...s, episodeCount: eps.length, seasonCount: new Set(eps.map(e => e.season)).size };
+    return { ...s, mtime: eps.reduce((max, ep) => Math.max(max, ep.mtime || 0), 0), episodeCount: eps.length, seasonCount: new Set(eps.map(e => e.season)).size };
   }
   function remove(key) { cachedRows -= cache.get(key).rows.length; cache.delete(key); }
   function results(heavy, spec, key) {
@@ -145,7 +145,10 @@ function createCatalogQuery({ maxEntries = 12, maxRows = 500000, ttl = 30000, no
       const seen = new Set(), rows = [];
       for (const id of spec.ids) {
         const row = detailRow(index, id, spec.library);
-        if (row && !seen.has(row.id)) { seen.add(row.id); rows.push(row); }
+        if (row && !seen.has(row.id)) {
+          seen.add(row.id);
+          rows.push(row.kind === 'audio' ? { ...row, catalogAlbum: groupsOf(index).albumFor(row, spec.library) } : row);
+        }
       }
       return { status: 200, body: { rows } };
     }
