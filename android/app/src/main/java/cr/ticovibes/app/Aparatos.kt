@@ -56,6 +56,7 @@ object Aparatos {
     private var beatJob: Job? = null
     private var syncJob: Job? = null
     private var pendingPlay: Job? = null
+    private var pendingGroupQueue: Job? = null
     private lateinit var app: Context
     /** Diferencia entre el reloj del server y el de este aparato (ms) y cuándo se midió. */
     private var clockOffset = 0.0
@@ -107,6 +108,7 @@ object Aparatos {
         beatJob?.cancel(); beatJob = null
         syncJob?.cancel(); syncJob = null
         pendingPlay = null
+        pendingGroupQueue = null
         group = null
         devices = emptyList()
         groups = emptyList()
@@ -354,19 +356,36 @@ object Aparatos {
     private fun follow(g: Api.Grupo) {
         val first = group?.id != g.id
         group = g
+        pendingGroupQueue?.cancel(); pendingGroupQueue = null
         MusicService.connect(app)
         val p = MusicService.player(app)
         p.pauseAtEndOfMediaItems = true // al terminar cada canción se avisa al grupo (no sigue sola)
         val cur = g.current
         if (cur != null && p.currentMediaItem?.mediaId != cur) {
-            val list = items(g.queue)
-            val idx = list.indexOfFirst { it.id == cur }
-            if (idx >= 0) {
-                ownActionAt = System.currentTimeMillis()
-                MusicService.endlessPool = null
-                p.setMediaItems(list.map { PlayerActivity.musicItem(app, it) }, idx, 0)
-                p.prepare()
-                p.playWhenReady = false
+            val loadRows: (List<MediaItem>) -> Unit = { list ->
+                val idx = list.indexOfFirst { it.id == cur }
+                if (idx >= 0 && group?.id == g.id && group?.current == cur && group?.queue == g.queue &&
+                    p.currentMediaItem?.mediaId != cur) {
+                    ownActionAt = System.currentTimeMillis()
+                    MusicService.endlessPool = null
+                    p.setMediaItems(list.map { PlayerActivity.musicItem(app, it) }, idx, 0)
+                    p.prepare()
+                    p.playWhenReady = false
+                    rememberLocal()
+                }
+            }
+            val cached = items(g.queue)
+            if (cached.size == g.queue.size) loadRows(cached)
+            else {
+                val client = api()
+                val user = Prefs(app).userId
+                pendingGroupQueue = scope.launch {
+                    val job = coroutineContext[Job]
+                    try { resolveAudio(g.queue, client, user)?.let(loadRows) }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (e: Exception) { error = e.message }
+                    finally { if (pendingGroupQueue === job) pendingGroupQueue = null }
+                }
             }
         }
         rememberLocal()
@@ -383,6 +402,7 @@ object Aparatos {
     }
 
     fun leaveGroupLocally() {
+        pendingGroupQueue?.cancel(); pendingGroupQueue = null
         syncJob?.cancel(); syncJob = null
         group = null
         MusicService.instance?.let { it.pauseAtEndOfMediaItems = SleepTimer.endOfSong; it.playbackParameters = PlaybackParameters(1f) }
@@ -407,6 +427,7 @@ object Aparatos {
      * Más de medio segundo de diferencia: salto; menos: un poquito más rápido o más lento hasta alcanzar.
      */
     private fun correct() {
+        if (pendingGroupQueue?.isActive == true) return
         val g = group ?: return
         val p = player() ?: return
         if (System.currentTimeMillis() - ownActionAt > 2500) {
@@ -444,7 +465,7 @@ object Aparatos {
     /** ¿La persona pausó, siguió, cambió de canción o adelantó aquí? Devuelve la orden para el grupo. */
     private fun detectLocal(g: Api.Grupo, p: Player): JSONObject? {
         val cur = p.currentMediaItem?.mediaId ?: return null
-        if (RemoteControl.library?.byId(cur)?.isAudio != true) return null
+        if (RemoteControl.library?.byId(cur)?.isAudio == false) return null
         if (cur != g.current) {
             if (g.queue.getOrNull(g.index + 1) == cur) return JSONObject().put("action", "next")
             if (g.index > 0 && g.queue.getOrNull(g.index - 1) == cur) return JSONObject().put("action", "previous")
