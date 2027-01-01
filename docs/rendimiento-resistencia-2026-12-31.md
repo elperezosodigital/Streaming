@@ -309,7 +309,16 @@ Estas cifras son de transporte y servidor con datos sintéticos; las de las apps
 
 Mientras el simulador recién creado se prepara, la carga de la Mac de GitHub llega a 600 y el servidor, que corre en esa misma Mac, queda detenido hasta 67 s. Por eso el recorrido de iPhone espera a que se calme y lee una sola vez cada archivo repetido. El de Android hace el análisis completo mientras navega.
 
-Son equipos virtuales de GitHub: sirven para comparar las dos versiones, no como tiempos de un teléfono.
+En la MacBook del propietario, con el simulador de iPhone 17 e iOS 27.3 (`d774a19` contra `5d13a71`, medianas de 3), pasaron los siete pasos y ninguna respuesta tardó 1 s:
+
+| Abrir la app | Tiempo, antes | Tiempo, ahora | Memoria, antes | Memoria, ahora | Por la red, antes | Por la red, ahora |
+|---|---:|---:|---:|---:|---:|---:|
+| Recién instalada | 4,2 s | 3,8 s | 610 MB | 405 MB | 370 kB | 30 kB |
+| Siguientes veces | 4,1 s | 3,7 s | 568 MB | 405 MB | 10,7 kB | 29,9 kB |
+
+Con tres mediciones, la diferencia de tiempo es orientativa. Al reabrir se bajan unos 19 kB más que antes.
+
+Las tablas de GitHub son de equipos virtuales: sirven para comparar las dos versiones, no como tiempos de un teléfono.
 
 ### Fallas que salieron al recorrer y repasar
 

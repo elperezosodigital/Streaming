@@ -1,7 +1,7 @@
 // Servidor con biblioteca sintética para recorrer las apps en simuladores y emuladores (GitHub Actions).
 //   node scripts/recorrido/servidor.js [puerto=8099]
 // Levanta el servidor de esta copia y delante un proxy que anota cada pedido. Usuario «Recorrido», PIN 246810.
-//   GET /__registro?borrar=1  devuelve (y borra) lo pedido: [{ms, fin, espera, method, path, status, bytes}] (espera: ms hasta la primera respuesta)
+//   GET /__registro?borrar=1  devuelve (y borra) lo pedido: [{ms, fin, espera, method, path, status, bytes, tipo}] (espera: ms hasta la primera respuesta)
 // Nada de esto toca una instalación real: todo vive en una carpeta temporal.
 'use strict';
 const { spawn } = require('node:child_process');
@@ -50,13 +50,13 @@ for (let s = 0; s < 150; s++) for (let e = 1; e <= 20; e++) put(video, 'S', `Ser
   http.createServer((req, res) => {
     const t = Date.now();
     if (req.url.startsWith('/__registro')) { const out = JSON.stringify(log); if (req.url.includes('borrar=1')) log = []; return res.end(out); }
-    let bytes = 0, status = 0, espera = null;
+    let bytes = 0, status = 0, espera = null, tipo = '';
     const up = http.request({ host: '127.0.0.1', port: inner, method: req.method, path: req.url, headers: req.headers }, (r) => {
-      status = r.statusCode; espera = Date.now() - t; res.writeHead(r.statusCode, r.headers);
+      status = r.statusCode; tipo = r.headers['content-type'] || ''; espera = Date.now() - t; res.writeHead(r.statusCode, r.headers);
       r.on('data', (d) => { bytes += d.length; }); r.pipe(res);
     });
     up.on('error', () => res.destroy());
     // También los que la app abandonó sin respuesta (status 0): son los que se vencen.
-    res.once('close', () => { up.destroy(); log.push({ ms: t, fin: Date.now(), espera: espera ?? Date.now() - t, method: req.method, path: req.url.replace(/token=[^&]*/, 'token=…'), status, bytes }); }); req.pipe(up);
+    res.once('close', () => { up.destroy(); log.push({ ms: t, fin: Date.now(), espera: espera ?? Date.now() - t, method: req.method, path: req.url.replace(/token=[^&]*/, 'token=…'), status, bytes, tipo }); }); req.pipe(up);
   }).listen(port, '0.0.0.0', () => console.log(`Recorrido listo en ${port}: ${lib.items.length} títulos, ${mine.length} canciones propias`));
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -99,7 +99,10 @@ final class Recorrido: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText("Pelicula 1234")
         // Solo está en el servidor: no viene en la portada.
         touch("Pelicula 1234, "); see("Reproducir"); shot("pelicula")
-        touch("Reproducir", exact: true)
+        // El botón ancho de la ficha: el ▶ de la canción, en la barra de abajo, se llama igual.
+        let plays = app.buttons.matching(NSPredicate(format: "label == 'Reproducir'")).allElementsBoundByIndex
+        guard let play = plays.max(by: { $0.frame.width < $1.frame.width }), play.frame.width > 100 else { return XCTFail("No está el botón de la película") }
+        play.tap()
         Thread.sleep(forTimeInterval: 14); shot("video")
         XCTAssertEqual(app.state, .runningForeground)
     }

@@ -21,5 +21,7 @@ check(not full, f'nunca pidió la biblioteca completa ({len(full)}) {[(r["status
 check(not refused, f'ninguna consulta rechazada {[(r["status"], r["path"][:120]) for r in refused[:5]]}')
 check(not bad, f'sin errores 5xx {[(r["status"], r["path"][:80]) for r in bad[:5]]}')
 check(views.get('home', 0) > 0, 'abrió con la portada')
-check(len(stream) > 0, 'pidió audio y video para reproducir')
+sent = [r for r in stream if r['bytes'] > 0 and r['status'] in (200, 206)]
+check(any(r['tipo'].startswith('audio/') for r in sent), 'recibió audio para reproducir la canción')
+check(any(r['tipo'].startswith('video/') or r['path'].startswith('/hls/') for r in sent), f"recibió video para reproducir la película {sorted({r['tipo'] for r in sent})}")
 sys.exit(0 if ok else 1)
