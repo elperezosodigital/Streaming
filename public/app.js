@@ -2181,7 +2181,7 @@ function renderPlaylists(body, q, byId = songById()) {
     el('button', { class: 'secondary', title: 'Escribe qué quieres oír y se arma la lista, con el porqué de cada canción', onclick: openDescribePlaylist }, '✨ Playlist por descripción'))));
   const list = (state.playlists || []).filter((pl) => !q || matches(q, pl.name));
   const shared = (state.sharedPlaylists || []).filter((pl) => !q || matches(q, pl.name));
-  if (!partialHome) renderSmartRow(body, q); // playlists inteligentes (con reglas, se actualizan solas)
+  renderSmartRow(body, q); // playlists inteligentes (con reglas, se actualizan solas)
   if (shared.length) {
     // Playlists que otras personas de la casa compartieron: cualquiera les agrega canciones.
     const g = el('div', { class: 'grid square' });
