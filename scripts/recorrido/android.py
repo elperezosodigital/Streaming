@@ -30,14 +30,14 @@ def nodos():
 
 class Falla(Exception): pass
 def foto(nombre): open(f'{OUT}/{nombre}.png', 'wb').write(adb('exec-out', 'screencap', '-p', raw=True))
-def ver(texto, exacto=False, seg=30, tocar=False, clase=None, ultimo=False):
+def ver(texto, exacto=False, seg=30, tocar=False, clase=None, sin=None, ultimo=False):
     fin, ns = time.time() + seg, []
     while time.time() < fin:
         ns = nodos()
         # Permiso de avisos: no hace falta para el recorrido.
         for n in ns:
             if 'permissioncontroller' in n['pkg'] and re.search(r"don.t allow|no permitir", n['t'], re.I): sh(f"input tap {n['x']} {n['y']}"); break
-        m = [n for n in ns if 'permissioncontroller' not in n['pkg'] and (clase is None or clase in n['c']) and
+        m = [n for n in ns if 'permissioncontroller' not in n['pkg'] and (clase is None or clase in n['c']) and (sin is None or sin not in n['c']) and
              (n['t'] == texto if exacto else texto.lower() in n['t'].lower())]
         if m:
             n = m[-1 if ultimo else 0]
@@ -66,8 +66,8 @@ def musica(): abrir(); tocar('Música', seg=60, ultimo=True); ver('Artistas', Tr
 
 def t_musica():
     musica(); foto('musica')
-    tocar('Playlists'); tocar('Lista de prueba'); ver('Tema 7'); foto('playlist'); atras(); atras()
-    tocar('Artistas'); tocar('Artista 7'); ver('Album 7'); foto('artista'); atras(); atras()
+    tocar('Playlists'); tocar('Lista de prueba'); ver('Tema 7'); foto('playlist'); atras() # vuelve a la lista de Música
+    tocar('Artistas'); tocar('Artista 7'); ver('Album 7'); foto('artista'); atras()
     tocar('Álbumes'); tocar('Album 7'); ver('Tema 7-1'); foto('album'); tocar('Reproducir', False); time.sleep(6); foto('sonando')
     if 'state=PLAYING' not in sh('dumpsys media_session') and 'state=3' not in sh('dumpsys media_session'): raise Falla('No empezó a sonar')
     atras(); atras(); tocar('Canciones'); ver('Tema 7-'); foto('canciones'); vivo()
@@ -75,7 +75,7 @@ def t_tv():
     abrir(); tocar('TV', seg=60); ver('Pelicula'); foto('tv'); tocar('Películas'); ver('Pelicula'); foto('peliculas')
     tocar('Series'); tocar('Serie 1', False); ver('20 episodios'); foto('serie'); vivo()
 def t_pelicula():
-    abrir(); tocar('TV', seg=60); ver('Pelicula'); campo(); escribir('Pelicula 1234'); atras(); tocar('Pelicula 1234', clase='TextView', ultimo=True)
+    abrir(); tocar('TV', seg=60); ver('Pelicula'); campo(); escribir('Pelicula 1234'); atras(); tocar('Pelicula 1234', sin='EditText') # el afiche; el nombre de abajo no abre
     ver('Reproducir', False); foto('pelicula'); tocar('Reproducir', False); time.sleep(12); foto('video'); vivo()
 def t_buscar():
     musica(); campo(); escribir('Tema 1100-3'); atras(); ver('Tema 1100-3', clase='TextView'); foto('buscar'); vivo()

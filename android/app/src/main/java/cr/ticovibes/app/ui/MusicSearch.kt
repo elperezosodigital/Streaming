@@ -115,6 +115,22 @@ fun MusicSearchArea(library: Library, myLib: Library, api: Api, nav: Nav, q: Str
     }
 }
 
+/** Filtros del buscador: rectángulos con esquinas suaves (sin forma de pastilla). */
+@Composable
+internal fun SearchKindRow(kinds: List<SearchKind>, shown: SearchKind, onPick: (SearchKind) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        kinds.forEach { k ->
+            val on = k == shown
+            Box(Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) CR.Rojo else CR.AzulPanel)
+                .tvFocusable(RoundedCornerShape(8.dp), grow = 1.04f) { onPick(k) }
+                .padding(horizontal = 12.dp, vertical = 7.dp)) {
+                Text(k.label, color = if (on) CR.OnAcento else CR.Blanco, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
 @Composable
 fun MusicSearchResults(library: Library, api: Api, nav: Nav, q: String) {
     val pls = MyMusic.playlists + MyMusic.shared
@@ -143,18 +159,7 @@ fun MusicSearchResults(library: Library, api: Api, nav: Nav, q: String) {
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         item {
-            // Filtros: rectángulos con esquinas suaves (sin forma de pastilla).
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                kinds.forEach { k ->
-                    val on = k == shown
-                    Box(Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) CR.Rojo else CR.AzulPanel)
-                        .tvFocusable(RoundedCornerShape(8.dp), grow = 1.04f) { kind = k }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)) {
-                        Text(k.label, color = if (on) CR.OnAcento else CR.Blanco, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
+            SearchKindRow(kinds, shown) { kind = it }
         }
         items(hits, key = { it.key }) { hit -> SearchHitRow(hit, shown == SearchKind.Top, m.songs, library, api, nav) }
     }
