@@ -618,8 +618,11 @@ final class VideoModel {
     /// Terminó el programa: el server dice qué toca ahora en el canal y desde qué segundo.
     private func nextOnChannel(_ c: String) {
         Task {
-            let app = AppModel.shared
-            guard let on = try? await app.api.ownChannelNow(c), let next = app.library.item(on.itemId), !self.closed else { return }
+            let app = AppModel.shared, api = AppModel.shared.api
+            let previousID = self.item.id
+            guard let on = try? await api.ownChannelNow(c),
+                  let next = try? await app.selectedVideo(on.itemId, using: api),
+                  !self.closed, self.item.id == previousID else { return }
             self.cancelNextUp()
             self.item = next
             self.duration = next.seconds

@@ -21,10 +21,10 @@ func hourLabel(_ ms: Double) -> String {
 /// Entra al canal: el server dice qué pasa ahora y desde qué segundo; al terminar sigue solo con lo que toca.
 @MainActor
 func playOwnChannel(_ id: String) async -> String? {
-    let app = AppModel.shared
+    let app = AppModel.shared, api = AppModel.shared.api
     do {
-        let on = try await app.api.ownChannelNow(id)
-        guard let item = app.library.item(on.itemId) else { return "No se encontró lo que pasa en este canal" }
+        let on = try await api.ownChannelNow(id)
+        guard let item = try await app.selectedVideo(on.itemId, using: api) else { return "No se encontró lo que pasa en este canal" }
         AudioPlayer.shared.pause()
         app.watchingStart = on.offset
         app.watchingCanal = id
@@ -642,6 +642,8 @@ struct ClipsFeedView: View {
     @State private var current: String?
     @State private var player = AVPlayer()
     @State private var loopObs: NSObjectProtocol?
+    @State private var openError: String?
+    @State private var opening = false
 
     var body: some View {
         let app = AppModel.shared
@@ -676,8 +678,14 @@ struct ClipsFeedView: View {
             playCurrent()
         }
         .onChange(of: current) { _, _ in playCurrent() }
-        .onAppear { AudioPlayer.shared.pause(); player.play() }
-        .onDisappear { player.pause() }
+        .onAppear { AudioPlayer.shared.pause(); if loopObs == nil { playCurrent() }; player.play() }
+        .onDisappear {
+            player.pause()
+            if let loopObs { NotificationCenter.default.removeObserver(loopObs); self.loopObs = nil }
+        }
+        .alert("No se pudo abrir el video", isPresented: Binding(get: { openError != nil }, set: { if !$0 { openError = nil } })) {
+            Button("Listo", role: .cancel) {}
+        } message: { Text(openError ?? "") }
     }
 
     @ViewBuilder private func clipPage(_ c: Api.Clip) -> some View {
@@ -689,10 +697,22 @@ struct ClipsFeedView: View {
                 Text(c.kind == "escena" ? "ESCENA" : "TRÁILER").font(.caption2.weight(.bold)).tracking(1.5).foregroundStyle(.white.opacity(0.8))
                 Text(c.title).font(.title2.weight(.black)).foregroundStyle(.white).lineLimit(2)
                 if let s = c.sub { Text(s).foregroundStyle(.white.opacity(0.85)).lineLimit(2) }
-                if let item = app.library.item(c.itemId) {
-                    Button { player.pause(); app.watching = item } label: { Label("Ver completa", systemImage: "play.fill") }
-                        .buttonStyle(HeroButtonStyle(primary: true)).frame(width: 180).padding(.top, 6)
-                }
+                Button {
+                    Task {
+                        opening = true
+                        defer { opening = false }
+                        let api = app.api
+                        do {
+                            guard let item = try await app.selectedVideo(c.itemId, using: api) else {
+                                openError = "El video ya no está disponible."; return
+                            }
+                            guard current == c.id else { return }
+                            player.pause(); app.watching = item
+                        } catch is CancellationError {} catch { openError = error.localizedDescription }
+                    }
+                } label: { Label("Ver completa", systemImage: "play.fill") }
+                    .disabled(opening)
+                    .buttonStyle(HeroButtonStyle(primary: true)).frame(width: 180).padding(.top, 6)
             }
             .padding(.horizontal, 18).padding(.bottom, 110)
         }

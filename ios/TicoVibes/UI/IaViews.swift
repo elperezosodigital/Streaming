@@ -89,10 +89,21 @@ struct IaSearchSection: View {
 /// Una frase encontrada: la línea, de qué película o episodio es y el minuto. Toque = ver desde ahí.
 struct FraseRow: View {
     let hit: Api.FraseHit
+    @State private var loading = false
+    @State private var notice: String?
     var body: some View {
         let pal = AppModel.shared.palette
         Button {
-            if let item = AppModel.shared.library.item(hit.id) { playVideo(item, at: hit.t - 3) }
+            Task {
+                loading = true
+                defer { loading = false }
+                let app = AppModel.shared, api = AppModel.shared.api
+                do {
+                    if let item = try await app.selectedVideo(hit.id, using: api) {
+                        playVideo(item, at: hit.t - 3)
+                    } else { notice = "El video ya no está disponible." }
+                } catch is CancellationError {} catch { notice = error.localizedDescription }
+            }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "quote.opening").foregroundStyle(pal.accent).frame(width: 26)
@@ -108,6 +119,10 @@ struct FraseRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(loading)
+        .alert("No se pudo abrir el video", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("Listo", role: .cancel) {}
+        } message: { Text(notice ?? "") }
     }
 }
 
@@ -150,9 +165,15 @@ private func modeText(_ l: Api.SoundList) -> String {
     }
 }
 
-@MainActor private func songsOf(_ l: Api.SoundList) -> [MediaItem] {
-    let lib = AppModel.shared.library
-    return l.songs.compactMap { s in lib.item(s.id).flatMap { $0.isAudio ? $0 : nil } }
+@MainActor private func soundSessionIsCurrent(_ api: Api) -> Bool {
+    let current = AppModel.shared.api
+    return !Task.isCancelled && current.baseURL == api.baseURL && current.token == api.token
+}
+
+@MainActor private func songsOf(_ l: Api.SoundList, api: Api) async throws -> [MediaItem] {
+    let songs = try await api.selectedAudio(l.songs.map(\.id), from: AppModel.shared.library)
+    guard soundSessionIsCurrent(api) else { throw CancellationError() }
+    return songs
 }
 
 /// Una canción de la lista con su porqué.
@@ -185,6 +206,9 @@ struct SoundSheet: View {
     @State private var result: Api.SoundList?
     @State private var error: String?
     @State private var query = ""
+    @State private var candidates: [MediaItem] = []
+    @State private var candidateError: String?
+    @State private var resolved: [MediaItem] = []
 
     private var title: String {
         switch pick.kind {
@@ -201,15 +225,12 @@ struct SoundSheet: View {
             List {
                 if pick.kind == "camino" && target == nil {
                     TextField("¿Hasta qué canción?", text: $query).textInputAutocapitalization(.never).listRowBackground(pal.panel)
-                    let n = query.trimmingCharacters(in: .whitespaces)
-                    let found: [MediaItem] = n.count < 2 ? [] : Array(app.library.music.filter {
-                        $0.id != pick.song.id && ($0.title.localizedStandardContains(n) || $0.songArtist.localizedStandardContains(n))
-                    }.prefix(30))
-                    ForEach(found) { s in SoundRow(title: s.title, artist: s.songArtist, why: nil) { target = s } }
+                    if let candidateError { Text(candidateError).foregroundStyle(pal.muted) }
+                    ForEach(candidates) { s in SoundRow(title: s.title, artist: s.songArtist, why: nil) { target = s } }
                 } else if let error {
                     Text(error).foregroundStyle(pal.muted).listRowBackground(pal.bg)
                 } else if let r = result {
-                    let songs = songsOf(r)
+                    let songs = resolved
                     Text(([modeText(r)] + [r.note].compactMap { $0 }).joined(separator: " ")).font(.caption).foregroundStyle(pal.muted)
                         .listRowBackground(pal.bg)
                     if songs.isEmpty {
@@ -235,19 +256,52 @@ struct SoundSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } } }
         }
         .task(id: target?.id ?? "") { await load() }
+        .task(id: query) { await searchCandidates() }
+    }
+
+    private func searchCandidates() async {
+        candidates = []; candidateError = nil
+        guard pick.kind == "camino", target == nil else { return }
+        let n = query.trimmingCharacters(in: .whitespaces), app = AppModel.shared
+        guard n.count >= 2 else { return }
+        let api = app.api
+        do {
+            try await Task.sleep(for: .milliseconds(250))
+            let rows: [MediaItem]
+            do {
+                let page: CatalogPage<MediaItem> = try await api.catalogPage("music", limit: 31, q: n)
+                rows = page.rows
+            } catch CatalogPageError.legacy {
+                rows = Array(app.library.music.filter { $0.title.localizedStandardContains(n) || $0.songArtist.localizedStandardContains(n) }.prefix(31))
+            } catch ApiError.notFound {
+                rows = Array(app.library.music.filter { $0.title.localizedStandardContains(n) || $0.songArtist.localizedStandardContains(n) }.prefix(31))
+            }
+            guard soundSessionIsCurrent(api), query.trimmingCharacters(in: .whitespaces) == n else { return }
+            candidates = Array(rows.filter { $0.isAudio && $0.id != pick.song.id }.prefix(30))
+        } catch {
+            guard soundSessionIsCurrent(api) else { return }
+            candidateError = error.localizedDescription
+        }
     }
 
     private func load() async {
         if pick.kind == "camino" && target == nil { return }
-        result = nil; error = nil
+        result = nil; error = nil; resolved = []
         let api = AppModel.shared.api
         do {
+            let list: Api.SoundList
             switch pick.kind {
-            case "radio": result = try await api.songRadio(pick.song.id)
-            case "camino": result = try await api.songPath(from: pick.song.id, to: target!.id)
-            default: result = try await api.similarSongs(pick.song.id)
+            case "radio": list = try await api.songRadio(pick.song.id)
+            case "camino":
+                guard let target else { return }
+                list = try await api.songPath(from: pick.song.id, to: target.id)
+            default: list = try await api.similarSongs(pick.song.id)
             }
+            let songs = try await songsOf(list, api: api)
+            guard soundSessionIsCurrent(api) else { return }
+            resolved = songs; result = list
         } catch {
+            guard soundSessionIsCurrent(api) else { return }
             self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
         }
     }
@@ -264,6 +318,7 @@ struct DescribePlaylistSheet: View {
     @State private var result: Api.SoundList?
     @State private var error: String?
     @State private var saved: String?
+    @State private var resolved: [MediaItem] = []
 
     var body: some View {
         let app = AppModel.shared
@@ -271,7 +326,7 @@ struct DescribePlaylistSheet: View {
         NavigationStack {
             List {
                 if let r = result {
-                    let songs = songsOf(r)
+                    let songs = resolved
                     Text(([r.mode == "ia" ? "Armada con IA." : "Armada con las etiquetas, géneros y el sonido de su música."] + [r.note].compactMap { $0 }).joined(separator: " "))
                         .font(.caption).foregroundStyle(pal.muted).listRowBackground(pal.bg)
                     if songs.isEmpty {
@@ -318,7 +373,7 @@ struct DescribePlaylistSheet: View {
                     if result == nil {
                         Button("Armar") { Task { await make() } }.disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || busy)
                     } else {
-                        Button("Otra") { result = nil; saved = nil }
+                        Button("Otra") { result = nil; saved = nil; resolved = [] }
                     }
                 }
             }
@@ -326,10 +381,18 @@ struct DescribePlaylistSheet: View {
     }
 
     private func make() async {
-        busy = true; error = nil
-        do { result = try await AppModel.shared.api.describePlaylist(text.trimmingCharacters(in: .whitespaces), save: false) }
-        catch { self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
-        busy = false
+        busy = true; error = nil; resolved = []
+        defer { busy = false }
+        let api = AppModel.shared.api
+        do {
+            let list = try await api.describePlaylist(text.trimmingCharacters(in: .whitespaces), save: false)
+            let songs = try await songsOf(list, api: api)
+            guard soundSessionIsCurrent(api) else { return }
+            resolved = songs; result = list
+        } catch {
+            guard soundSessionIsCurrent(api) else { return }
+            self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+        }
     }
 }
 

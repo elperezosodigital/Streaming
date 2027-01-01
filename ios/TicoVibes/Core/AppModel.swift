@@ -461,6 +461,16 @@ final class AppModel {
         generation == sessionGeneration && api.baseURL == client.baseURL && api.token == client.token
     }
 
+    /// Recupera una selección de video sin descargar la biblioteca. No abre videos de otra sesión.
+    func selectedVideo(_ id: String, using client: Api) async throws -> MediaItem? {
+        let generation = sessionGeneration
+        guard sessionIsCurrent(client, generation), !Task.isCancelled, !away else { throw CancellationError() }
+        if let item = videoLibrary.item(id), item.isVideo { return item }
+        let item = try await client.catalogDetails([id]).first
+        guard sessionIsCurrent(client, generation), !Task.isCancelled, !away else { throw CancellationError() }
+        return item?.isVideo == true ? item : nil
+    }
+
     /// Lo que se agrega a una playlist también entra a "Mi biblioteca" (el servidor lo hace; aquí se recarga).
     @discardableResult
     func createPlaylist(name: String, songs: [String] = []) async -> Playlist? {
