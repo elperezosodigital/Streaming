@@ -140,6 +140,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         Device.isTv = isTv
+        IconoFireTv.renovar(this) // solo Fire TV, una vez por versión
         Downloads.init(this)
         if (!isTv) Avisos.schedule(this) // avisos al celular: pedidos que llegaron y episodios nuevos
         // La última vez se cayó: mostrar el error para poder mandarlo (una sola vez).
