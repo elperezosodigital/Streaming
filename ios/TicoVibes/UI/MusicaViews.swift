@@ -1048,6 +1048,7 @@ struct FiestaView: View {
     @State private var code = ""
     @State private var error: String?
     @State private var query = ""
+    @State private var hits: [MediaItem] = []
     @State private var message: String?
     @State private var loop = 0
 
@@ -1082,8 +1083,7 @@ struct FiestaView: View {
                 Section("Pedir canciones") {
                     TextField("Buscar una canción", text: $query).autocorrectionDisabled()
                     if query.count >= 2 {
-                        let hits = app.library.music.filter { $0.title.localizedCaseInsensitiveContains(query) || $0.songArtist.localizedCaseInsensitiveContains(query) }.prefix(15)
-                        ForEach(Array(hits)) { it in
+                        ForEach(hits) { it in
                             Button { Task { await add(s.code, it) } } label: {
                                 HStack {
                                     VStack(alignment: .leading) {
@@ -1151,6 +1151,7 @@ struct FiestaView: View {
         .resolves([state?.current].compactMap { $0 } + (state?.queue ?? []))
         .task { await load() }
         .task(id: loop) { await listen() }
+        .task(id: query) { await search() }
         .onDisappear { loop += 1; FiestaMic.shared.stop() }
     }
 
@@ -1160,6 +1161,21 @@ struct FiestaView: View {
     }
     private func join(_ c: String) async {
         do { state = try await AppModel.shared.api.fiestaJoin(c); error = nil; loop += 1 } catch { self.error = error.localizedDescription }
+    }
+    /// Canciones para pedir. Con el Inicio acotado las busca el servidor; con un servidor anterior, aquí. Igual que Android.
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespaces), app = AppModel.shared
+        guard q.count >= 2 else { hits = []; return }
+        guard app.library.isPartial else {
+            hits = Array(app.library.music.filter { $0.title.localizedStandardContains(q) || $0.songArtist.localizedStandardContains(q) }.prefix(15))
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        if Task.isCancelled { return }
+        let api = app.api
+        let page: CatalogPage<MediaItem>? = try? await api.catalogPage("music", limit: 15, q: q)
+        guard !Task.isCancelled, app.token == api.token else { return }
+        hits = (page?.rows ?? []).filter(\.isAudio)
     }
     private func add(_ c: String, _ it: MediaItem) async {
         do { state = try await AppModel.shared.api.fiestaAdd(c, id: it.id); message = "«\(it.title)» va en la fila." } catch { message = error.localizedDescription }
