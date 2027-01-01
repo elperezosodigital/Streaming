@@ -728,7 +728,7 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
             if (sectionQ.isBlank()) {
                 val actionSongs = if (section == "atmos") library.music.filter { it.atmos } else myLib.music
                 if (actionSongs.isNotEmpty()) SectionButtons(actionSongs, nav, canDownload = true)
-                if (section == "albumes") AlbumShuffleButton(api, nav, mine = true, modifier = Modifier.fillMaxWidth().padding(6.dp))
+                if (section == "albumes") AlbumShuffleButton(api, nav, mine = true, modifier = Modifier.fillMaxWidth().padding(6.dp), catalogOnly = true)
             }
             RemoteMusicPage(api, nav, view, sectionQ, mine = section != "atmos", atmos = section == "atmos") { legacyCatalog = true }
         }

@@ -602,13 +602,33 @@ fun OnThisDayScreen(library: Library?, api: Api, nav: Nav) {
 
 /** Cada álbum completo y en su orden, con los álbumes en desorden. */
 @Composable
-fun AlbumShuffleButton(api: Api, nav: Nav, mine: Boolean, modifier: Modifier = Modifier) {
+fun AlbumShuffleButton(api: Api, nav: Nav, mine: Boolean, modifier: Modifier = Modifier, catalogOnly: Boolean = false) {
     val scope = rememberCoroutineScope()
-    TvButton("Álbumes completos al azar", Icons.Filled.LibraryMusic, primary = false, modifier = modifier) {
-        scope.launch {
-            val songs = songsFor(null, runCatching { api.albumShuffle(mine) }.getOrDefault(emptyList()))
-            if (songs.isNotEmpty()) nav.play(songs, 0, false)
+    val context = LocalContext.current
+    var busy by remember(api.baseUrl, api.authHeader, mine) { mutableStateOf(false) }
+    var error by remember(api.baseUrl, api.authHeader, mine) { mutableStateOf(false) }
+    Column(modifier) {
+        TvButton(if (busy) "Preparando álbumes…" else "Álbumes completos al azar",
+            Icons.Filled.LibraryMusic, primary = false, modifier = Modifier.fillMaxWidth()) {
+            if (!busy) scope.launch {
+                busy = true
+                error = false
+                val account = Prefs(context).userId
+                try {
+                    val ids = api.albumShuffle(mine)
+                    val songs = if (catalogOnly)
+                        api.catalogDetails(ids).filter { it.isAudio }
+                    else songsFor(null, ids)
+                    currentCoroutineContext().ensureActive()
+                    if (Prefs(context).userId == account && Prefs(context).api().authHeader == api.authHeader &&
+                        Prefs(context).api().baseUrl == api.baseUrl && songs.isNotEmpty()) nav.play(songs, 0, false)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { error = true }
+                finally { busy = false }
+            }
         }
+        if (error) Text("No se pudieron preparar los álbumes.", color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall)
     }
 }
 
