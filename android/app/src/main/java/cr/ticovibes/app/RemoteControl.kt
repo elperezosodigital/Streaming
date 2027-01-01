@@ -86,7 +86,7 @@ object RemoteControl {
                         val line = r.readLine() ?: break
                         when {
                             line.startsWith("data:") -> data.append(line.removePrefix("data:").trim())
-                            line.isEmpty() && data.isNotEmpty() -> { handle(app, data.toString()); data.clear() }
+                            line.isEmpty() && data.isNotEmpty() -> { handle(app, data.toString(), gen); data.clear() }
                         }
                     }
                 }
@@ -103,9 +103,10 @@ object RemoteControl {
 
     private fun sleep(ms: Long) = try { Thread.sleep(ms) } catch (_: InterruptedException) {}
 
-    private fun handle(app: Context, json: String) {
+    private fun handle(app: Context, json: String, gen: Int) {
         val msg = runCatching { JSONObject(json) }.getOrNull() ?: return
         main.post {
+            if (gen != generation) return@post
             // Primero Mis aparatos y los grupos; lo demás (Siri y Alexa) como siempre.
             if (Aparatos.handle(app, msg)) return@post
             val p = player ?: MusicService.instance
