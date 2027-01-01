@@ -291,11 +291,37 @@ Todavía bajan la biblioteca entera, a propósito: `#/bibliotecas`, `#/estadisti
 - La primera consulta tras cambiar la biblioteca es más cara, porque arma los índices: 488 ms con 130.000 títulos en `catalog-query.js`. Las siguientes toman menos de 0,1 ms.
 - La web ahora pide 9 scripts pequeños más. Juntos, `app.js` y las vistas ocupan 85,7 kB en gzip frente a 81,8 kB de `app.js` en `main`.
 
-Estas cifras son de transporte y servidor con datos sintéticos. No son tiempos de apertura en un teléfono ni del ThinkCentre, y no justifican una mejora general de «100×».
+Estas cifras son de transporte y servidor con datos sintéticos; las de las apps están más abajo. No son tiempos de apertura en un teléfono ni del ThinkCentre, y no justifican una mejora general de «100×».
+
+### Recorrido real de las apps
+
+`.github/workflows/recorrido.yml` abre las apps en un simulador de iPhone y un emulador de Android, contra un servidor con 16.500 títulos de prueba. Entra con PIN, abre playlists, artistas, álbumes y canciones, reproduce audio y video, busca y abre una serie. En iPhone también prueba la sesión vencida y la apertura sin servidor. Falla si una app pide la biblioteca completa, si el servidor rechaza una consulta o si responde un 5xx.
+
+MEDIDAS
+
+Son equipos virtuales de GitHub: sirven para comparar las dos versiones, no como tiempos de un teléfono.
+
+### Fallas de este PR que salieron al recorrer y repasar
+
+- **iPhone:** pedía la portada con el token en la dirección. El servidor contestaba 400, la app lo tomaba por un servidor anterior y bajaba la biblioteca completa. Ahora el token va solo en el encabezado y el servidor lo ignora en la dirección.
+- **Android:** el buscador de Música había perdido «Mejores resultados» y abría en Álbumes, así que una canción no aparecía. Quedó igual que en el iPhone.
+- **iPhone, fiesta:** buscar canciones para pedir no encontraba nada con la portada acotada. Ahora busca en el servidor.
+- **CarPlay:** sin señal las listas salían vacías aunque hubiera descargas. Ahora muestra lo descargado. Se agregó lo mismo en Android Auto.
+
+### Complejidad
+
+Puntos de decisión contados por texto (`if`, `for`, `while`, `case`, `catch`, `&&`, `||`, `?`), justo antes de separar y ahora:
+
+| Parte | Archivo mayor, antes | Archivo mayor, ahora | Total antes | Total ahora |
+|---|---:|---:|---:|---:|
+| Servidor (`server.js` y `rutas-*`) | 3.518 líneas, 2.185 puntos | 1.787 líneas, 840 puntos | 2.402 | 2.412 |
+| Web (`app.js`, `vistas-*`, `catalog-views`) | 5.054 líneas, 2.459 puntos | 1.954 líneas, 1.072 puntos | 2.590 | 2.590 |
+
+La separación reparte la lógica, no la reduce.
 
 ### Comprobaciones locales
 
-- `npm test`: 528 de 528.
+- `npm test`: 529 de 529.
 - `scripts/caos/caos.js`: 38 de 38, sin caídas. `fuzz.js`: 275 rutas y 12.121 pedidos, sin errores 500 ni pedidos sin respuesta.
 - `scripts/caos/comparar-rutas.js`: 329 rutas y 3.822 pedidos contra el servidor anterior a la separación. La única diferencia fue el código aleatorio de las fiestas.
 - Recorrido de unas 40 pantallas web en Chromium sin errores de página.
