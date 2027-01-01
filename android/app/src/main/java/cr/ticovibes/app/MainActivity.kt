@@ -21,6 +21,10 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import cr.ticovibes.app.data.AuthException
 import cr.ticovibes.app.data.Library
+import cr.ticovibes.app.data.catalogHome
+import cr.ticovibes.app.data.LegacyCatalogException
+import cr.ticovibes.app.data.NotFoundException
+import cr.ticovibes.app.data.ApiHttpException
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Login
 import cr.ticovibes.app.data.Prefs
@@ -194,7 +198,7 @@ class MainActivity : ComponentActivity() {
                             }
                             is Screen.Series -> {
                                 val show = library?.series?.get(s.key)
-                                if (show != null) SeriesScreen(show, api, prefs, refreshTick, isTv, nav, library)
+                                if (show != null && (show.episodes.isNotEmpty() || library?.catalogOnly != true)) SeriesScreen(show, api, prefs, refreshTick, isTv, nav, library)
                                 else MissingCatalogDetail(s.key, true, api, prefs, refreshTick, isTv, nav, offline || Route.away)
                             }
                             is Screen.Album -> if (s.folder.startsWith("album_") && s.folder.matches(Regex("album_[A-Za-z0-9_-]+"))) {
@@ -305,7 +309,10 @@ class MainActivity : ComponentActivity() {
                 val api = prefs.api()
                 launch { IaExtras.refresh(api) } // ligada a esta sesión y a este arranque
                 val account = prefs.userId
-                val nextLibrary = api.library()
+                val nextLibrary = try { api.catalogHome().library } catch (e: Exception) {
+                    if (e is LegacyCatalogException || e is NotFoundException ||
+                        (e is ApiHttpException && e.status == 400)) api.library() else throw e
+                }
                 if (prefs.userId != account || prefs.api().authHeader != api.authHeader ||
                     prefs.api().baseUrl != api.baseUrl) return@launch
                 library = nextLibrary
@@ -319,7 +326,7 @@ class MainActivity : ComponentActivity() {
                 if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
                 launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
                 RemoteControl.library = library
-                Widgets.publishFavorites(this@MainActivity, library)
+                if (library?.catalogOnly != true) Widgets.publishFavorites(this@MainActivity, library)
                 RemoteControl.start(this@MainActivity)
                 runCatching { prefs.applyServer(api.progress()) }
                 refreshTick++
