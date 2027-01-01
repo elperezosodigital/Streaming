@@ -1573,5 +1573,5 @@ suspend fun Api.catalogHome(): HomeCatalog {
     }
     val lib = Library.fromJson(JSONObject(context.toString()).put("items", JSONArray(movies))
         .put("shows", JSONArray(shows)).put("seVaPronto", body.getJSONArray("leaving")))
-    return HomeCatalog(lib, movies, shows, albums, artists, genres)
+    return HomeCatalog(lib.copy(catalogOnly = true), movies, shows, albums, artists, genres)
 }
