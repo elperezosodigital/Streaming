@@ -2,7 +2,9 @@
 //   - La tele (la web en la tele o la Fire TV) abre la fiesta: muestra un código QR, la fila de la sala,
 //     la letra y las reacciones, y toca la música (sin voz si el karaoke ya separó la canción).
 //   - Los de la casa (con cuenta) se unen desde la app y agregan canciones, mandan emojis y pueden usar su
-//     celular de micrófono: el celular manda su voz en pedacitos por HTTP y la tele la mezcla con la música.
+//     celular de micrófono. Con la app del Fire TV la voz va directa del celular a la tele por el Wi-Fi de la casa
+//     (UDP, sin pasar por aquí): el servidor solo les da la dirección y una llave. Si no se pueden ver, o si la tele
+//     es la página web, el celular manda su voz en pedacitos por HTTP.
 //   - Los invitados sin cuenta escanean el QR y abren una página sencilla (/fiesta/<código>?k=<llave>): ven la
 //     fila, buscan canciones por nombre y agregan hasta un límite por invitado. No ven el resto de la biblioteca.
 // Se reutiliza Jams (jam.js): la sesión, su fila, quién la abrió, la espera de cambios y que sobreviva a un
@@ -11,6 +13,7 @@
 
 const path = require('path');
 const crypto = require('crypto');
+const net = require('net');
 const { Jams } = require('./jam');
 
 const EMOJIS = ['👏', '❤️', '🔥', '😂', '🎉', '😮', '🙌', '🎤'];
@@ -18,6 +21,8 @@ const MAX_REACTIONS = 30;
 const MAX_CHUNKS = 60;           // ~15 s de voz guardada en memoria (pedacitos de ~250 ms)
 const MAX_CHUNK_BYTES = 64 * 1024;
 const MIC_FORMAT = 'pcm16le;16000;1'; // 16 bits, 16 kHz, mono: lo que mandan las apps
+// La tele solo anuncia direcciones de la red de la casa: el celular nunca manda la voz a otro lado.
+const isLan = (h) => typeof h === 'string' && net.isIPv4(h) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(h);
 const isSong = (v) => typeof v === 'string' && /^[a-f0-9]{16}$/.test(v);
 const clean = (s, n = 40) => String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const err = (m, status = 400) => Object.assign(new Error(m), { status });
@@ -133,6 +138,15 @@ class Fiestas {
   control(user, code, body = {}) {
     const s = this.get(code);
     if (!this.isHost(s, user.id)) throw err('Solo la tele que abrió la fiesta controla la música', 403);
+    if (body.direct !== undefined) {
+      // La app de la tele dice por dónde recibe la voz directa (null = ya no la recibe).
+      const d = body.direct;
+      const hosts = d && Array.isArray(d.hosts) ? d.hosts.filter(isLan).slice(0, 4) : [];
+      const port = d ? Number(d.port) : 0;
+      s.direct = hosts.length && Number.isInteger(port) && port > 1023 && port < 65536 ? { hosts, port } : null;
+      this.jams.bump(s, user);
+      return this.view(s, user.id);
+    }
     if (body.next) {
       s.index = Math.min(s.index + 1, s.queue.length); // queue.length = no hay más: la tele espera
       s.position = 0;
@@ -203,14 +217,24 @@ class Fiestas {
 
   // ---------- Micrófono desde el celular ----------
   // Una persona canta a la vez. La tele (quien abrió) le puede quitar el micrófono.
-  takeMic(user, code, on) {
+  // Con `key` (la que recibió al tomarlo) solo avisa que sigue cantando: no cambia nada para los demás.
+  takeMic(user, code, on, key = null) {
     const s = this.get(code);
     if (!this.isMember(s, user.id)) throw err('No estás en esta fiesta', 403);
+    if (key) {
+      const mine = !!s.singer && s.singer.key === key;
+      if (on) {
+        if (!mine) throw err('Otra persona tomó el micrófono', 409);
+        s.singer.at = this.now();
+        return this.view(s, user.id);
+      }
+      if (!mine) return this.view(s, user.id); // ya canta otra persona: no se le quita
+    }
     if (on) {
       if (s.singer && s.singer.id !== user.id && !this.isHost(s, user.id) && this.now() - (s.singer.at || 0) < 15000) {
         throw err(`${s.singer.name} está cantando. Espera a que suelte el micrófono.`, 409);
       }
-      s.singer = { id: user.id, name: user.name, at: this.now() };
+      s.singer = { id: user.id, name: user.name, at: this.now(), key: token(8) };
     } else if (s.singer && (s.singer.id === user.id || this.isHost(s, user.id))) s.singer = null;
     this.jams.bump(s, user);
     return this.view(s, user.id);
@@ -263,7 +287,9 @@ class Fiestas {
       queue: s.queue, index: s.index, current: s.queue[s.index] || null, position: base.position, playing: s.playing,
       addedBy: Object.fromEntries(Object.entries(s.addedBy || {}).map(([k, v]) => [k, v.name])),
       limit: s.limit, reactions: (s.reactions || []).slice(-10), emojis: EMOJIS,
-      singer: s.singer ? { id: s.singer.id, name: s.singer.name } : null, micFormat: MIC_FORMAT, serverTime: base.serverTime,
+      singer: s.singer ? { id: s.singer.id, name: s.singer.name } : null, direct: s.direct || null,
+      // La llave de la voz directa: solo para quien canta y para la tele.
+      micKey: s.singer && (s.singer.id === userId || s.hostId === userId) ? s.singer.key : undefined, micFormat: MIC_FORMAT, serverTime: base.serverTime,
     };
   }
   // Espera un cambio (como Escuchar juntos) y devuelve la vista para esa persona o invitado.

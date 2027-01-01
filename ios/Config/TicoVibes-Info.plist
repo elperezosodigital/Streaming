@@ -40,9 +40,9 @@
 		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>TicoVibes escucha unos segundos para reconocer una canción con Shazam o el diálogo de una película o serie que quieres pedir.</string>
+	<string>TicoVibes escucha unos segundos para reconocer una canción con Shazam o el diálogo de una película o serie que quieres pedir, y para usar el celular como micrófono en la fiesta y karaoke.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>TicoVibes se conecta a tu servidor en la casa para ver tus películas y oír tu música.</string>
+	<string>TicoVibes se conecta a tu servidor en la casa para ver tus películas y oír tu música, y a tu tele para cantar karaoke con el celular.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

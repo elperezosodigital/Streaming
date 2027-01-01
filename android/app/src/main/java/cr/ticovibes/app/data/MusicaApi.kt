@@ -125,6 +125,10 @@ data class FiestaState(
     val code: String, val version: Int, val ended: Boolean, val hostName: String?, val isHost: Boolean,
     val queue: List<String>, val index: Int, val current: String?, val addedBy: Map<String, String>, val limit: Int?,
     val reactions: List<FiestaReaction>, val emojis: List<String>, val singer: String?,
+    /** Por dónde recibe la tele la voz directa (sin pasar por el servidor). null = la tele es la página web. */
+    val direct: FiestaDirect? = null,
+    /** La llave de la voz directa: la reciben solo quien canta y la tele. */
+    val micKey: String? = null, val joinUrl: String? = null,
 ) {
     companion object {
         fun fromJson(o: JSONObject): FiestaState {
@@ -133,10 +137,12 @@ data class FiestaState(
                 o.optJSONArray("queue").strs(), o.optInt("index"), o.s("current"),
                 by?.keys()?.asSequence()?.associateWith { by.optString(it) }.orEmpty(), if (o.has("limit")) o.optInt("limit") else null,
                 o.optJSONArray("reactions").objs().map { FiestaReaction(it.optInt("n"), it.optString("emoji"), it.s("by")) },
-                o.optJSONArray("emojis").strs(), o.optJSONObject("singer")?.s("name"))
+                o.optJSONArray("emojis").strs(), o.optJSONObject("singer")?.s("name"),
+                o.optJSONObject("direct")?.let { FiestaDirect(it.optJSONArray("hosts").strs(), it.optInt("port")) }, o.s("micKey"), o.s("joinUrl"))
         }
     }
 }
+data class FiestaDirect(val hosts: List<String>, val port: Int)
 data class FiestaOpen(val code: String, val hostName: String)
 data class FiestaList(val mine: FiestaState?, val open: List<FiestaOpen>)
 
@@ -239,5 +245,28 @@ suspend fun Api.fiestaAdd(code: String, id: String): FiestaState = fiesta(reques
 suspend fun Api.fiestaRemove(code: String, index: Int): FiestaState = fiesta(request("/api/fiesta/$code/quitar", "POST", JSONObject().put("index", index)))
 suspend fun Api.fiestaReact(code: String, emoji: String) { request("/api/fiesta/$code/reaccion", "POST", JSONObject().put("emoji", emoji)) }
 suspend fun Api.fiestaLeave(code: String) { runCatching { request("/api/fiesta/$code/salir", "POST", JSONObject()) } }
-suspend fun Api.fiestaMic(code: String, on: Boolean) { request("/api/fiesta/$code/microfono", "POST", JSONObject().put("on", on)) }
+/** Tomar o soltar el micrófono. Con [key] (la que dio al tomarlo) solo avisa que sigue cantando. */
+suspend fun Api.fiestaMic(code: String, on: Boolean, key: String? = null): FiestaState =
+    fiesta(request("/api/fiesta/$code/microfono", "POST", JSONObject().put("on", on).apply { if (key != null) put("key", key) }))
 suspend fun Api.fiestaMicChunk(code: String, pcm: ByteArray) { postBytes("/api/fiesta/$code/mic", pcm) }
+
+// Lo que hace la tele (Fire TV), que es la que abre la fiesta.
+suspend fun Api.fiestaOpen(limit: Int = 3): FiestaState = fiesta(request("/api/fiesta", "POST", JSONObject().put("limit", limit)))
+suspend fun Api.fiestaNext(code: String): FiestaState = fiesta(request("/api/fiesta/$code/control", "POST", JSONObject().put("next", true)))
+suspend fun Api.fiestaDirect(code: String, d: FiestaDirect?): FiestaState = fiesta(request("/api/fiesta/$code/control", "POST",
+    JSONObject().put("direct", if (d == null) JSONObject.NULL else JSONObject().put("hosts", org.json.JSONArray(d.hosts)).put("port", d.port))))
+suspend fun Api.fiestaEnd(code: String) { request("/api/fiesta/$code", "DELETE") }
+fun Api.fiestaQr(code: String): String = withToken("$baseUrl/api/fiesta/$code/qr.png")
+/** La voz que mandó un celular por el servidor (16 kHz): el número del último pedacito y el audio. null = nada nuevo. */
+suspend fun Api.fiestaMicRead(code: String, after: Int): Pair<Int, ByteArray>? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val conn = java.net.URL("$baseUrl/api/fiesta/$code/mic?despues=$after").openConnection() as java.net.HttpURLConnection
+    try {
+        conn.connectTimeout = 5000; conn.readTimeout = 10000
+        authHeader?.let { conn.setRequestProperty("Authorization", it) }
+        when (conn.responseCode) {
+            200 -> (conn.getHeaderField("X-Seq")?.toIntOrNull() ?: after) to conn.inputStream.use { it.readBytes() }
+            204 -> null
+            else -> throw Exception("El servidor respondió ${conn.responseCode}")
+        }
+    } finally { conn.disconnect() }
+}

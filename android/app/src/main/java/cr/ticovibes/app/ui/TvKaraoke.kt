@@ -205,7 +205,7 @@ private fun TvVoiceLevel(id: String) {
 
 /** La letra que se desplaza sola: la línea que suena arriba, iluminada palabra por palabra. */
 @Composable
-private fun Karaoke(l: Api.Lyrics, position: Long) {
+internal fun Karaoke(l: Api.Lyrics, position: Long) {
     val lines = l.synced
     val cur = remember(lines, position / 50) { (lines.indexOfLast { it.t <= position }).coerceAtLeast(0) }
     val state = rememberLazyListState()
@@ -257,7 +257,7 @@ internal fun filledChars(line: Api.LyricLine, nextT: Long?, pos: Long): Int {
 }
 
 @Composable
-private fun RoundControl(icon: ImageVector, label: String, size: Dp, on: Boolean = false, main: Boolean = false,
+internal fun RoundControl(icon: ImageVector, label: String, size: Dp, on: Boolean = false, main: Boolean = false,
                          modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier.size(size).tvFocusable(CircleShape, grow = 1.1f, onClick = onClick)

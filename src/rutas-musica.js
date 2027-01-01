@@ -317,7 +317,7 @@ function createRutasMusica(d) {
           if (m[2] === 'quitar') return sendJSON(res, 200, fiestas.remove(user, code, b.index)), true;
           if (m[2] === 'reaccion') { fiestas.react(s, b.emoji, user.name); return sendJSON(res, 200, { ok: true }), true; }
           if (m[2] === 'control') return sendJSON(res, 200, fiestas.control(user, code, b)), true;
-          if (m[2] === 'microfono') return sendJSON(res, 200, fiestas.takeMic(user, code, !!b.on)), true;
+          if (m[2] === 'microfono') return sendJSON(res, 200, fiestas.takeMic(user, code, !!b.on, typeof b.key === 'string' ? b.key : null)), true;
         }
       } catch (e) { return fail(res, e), true; }
     }

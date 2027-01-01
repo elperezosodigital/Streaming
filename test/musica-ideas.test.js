@@ -324,6 +324,39 @@ test('fiesta: QR con llave, invitados con límite, reacciones, fila y micrófono
   assert.throws(() => f.get(v.code), /terminó/);
 });
 
+test('fiesta: la voz directa a la tele (dirección de la casa, llave solo para quien canta y la tele)', () => {
+  let now = 1e12;
+  const f = new Fiestas({ now: () => now, song: () => null });
+  const tele = { id: 'tttttttttttt', name: 'Tele' };
+  const ana = { id: 'aaaaaaaaaaaa', name: 'Ana' };
+  const beto = { id: 'bbbbbbbbbbbb', name: 'Beto' };
+  const { code } = f.create(tele);
+  f.join(ana, code); f.join(beto, code);
+  assert.throws(() => f.control(ana, code, { direct: { hosts: ['192.168.1.9'], port: 5000 } }), /Solo la tele/);
+  assert.strictEqual(f.control(tele, code, { direct: { hosts: ['8.8.8.8', 'casa.com'], port: 5000 } }).direct, null, 'nada de afuera');
+  assert.strictEqual(f.control(tele, code, { direct: { hosts: ['192.168.1.9'], port: 80 } }).direct, null);
+  f.control(tele, code, { direct: { hosts: ['192.168.1.9', '8.8.8.8'], port: 50123 } });
+  const a = f.takeMic(ana, code, true);
+  assert.deepStrictEqual(a.direct, { hosts: ['192.168.1.9'], port: 50123 });
+  assert.match(a.micKey, /^[a-f0-9]{16}$/);
+  const s = f.get(code);
+  assert.strictEqual(f.view(s, tele.id).micKey, a.micKey, 'la tele la ocupa para reconocer la voz');
+  assert.strictEqual(f.view(s, beto.id).micKey, undefined);
+  // «Sigo cantando» no despierta a los demás y evita que otro le quite el micrófono.
+  const version = s.version;
+  now += 14000; f.takeMic(ana, code, true, a.micKey);
+  assert.strictEqual(s.version, version);
+  now += 14000;
+  assert.throws(() => f.takeMic(beto, code, true), /está cantando/);
+  now += 2000;
+  const b = f.takeMic(beto, code, true);
+  assert.notStrictEqual(b.micKey, a.micKey);
+  assert.throws(() => f.takeMic(ana, code, true, a.micKey), /Otra persona/);
+  f.takeMic(ana, code, false, a.micKey);
+  assert.strictEqual(f.view(s, tele.id).singer.name, 'Beto', 'soltar tarde no le quita el micrófono a otro');
+  assert.strictEqual(f.control(tele, code, { direct: null }).direct, null);
+});
+
 // ---------- Con el servidor de verdad ----------
 let server; let base; let pub; let root; let fake; let deeplCalls = 0;
 before(async () => {

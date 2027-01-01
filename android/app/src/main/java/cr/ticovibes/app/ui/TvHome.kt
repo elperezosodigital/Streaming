@@ -184,7 +184,11 @@ fun TvHome(
     // Protector de pantalla: 5 minutos sin tocar el control aquí adentro salen fondos de películas y series.
     // Cualquier botón lo quita (ese botón no hace nada más). Al volver de un video empieza a contar de nuevo.
     var saver by remember { mutableStateOf(false) }
-    LaunchedEffect(lastKey) { saver = false; kotlinx.coroutines.delay(5 * 60_000L); saver = true }
+    LaunchedEffect(lastKey) {
+        saver = false
+        do kotlinx.coroutines.delay(5 * 60_000L) while (cr.ticovibes.app.FiestaHost.active) // en la fiesta nadie toca el control
+        saver = true
+    }
     @Suppress("DEPRECATION")
     val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(owner) {
@@ -790,14 +794,15 @@ private fun TvMusic(musicLib: @Composable () -> Unit, library: Library?, videoLi
         Row(Modifier.padding(bottom = 4.dp)) {
             // La radio se mudó a «En vivo» en la barra de arriba (junto con la TV).
             // La tele es la pantalla ideal para Adivina la canción en grupo y para controlar los grupos de varios cuartos.
-            listOf("Escuchar ahora", "Mi biblioteca", "Adivina la canción", "Mis aparatos").forEachIndexed { i, l -> UnderlineTab(l, sec == i) { sec = i } }
+            listOf("Escuchar ahora", "Mi biblioteca", "Fiesta y karaoke", "Adivina la canción", "Mis aparatos").forEachIndexed { i, l -> UnderlineTab(l, sec == i) { sec = i } }
         }
         Box(Modifier.fillMaxSize()) {
             when {
                 library == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
                 sec == 1 -> musicLib()
-                sec == 2 -> AdivinaScreen(api)
-                sec == 3 -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Box(Modifier.widthIn(max = 760.dp)) { AparatosPanel() } }
+                sec == 2 -> TvFiestaStart(library, api)
+                sec == 3 -> AdivinaScreen(api)
+                sec == 4 -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Box(Modifier.widthIn(max = 760.dp)) { AparatosPanel() } }
                 else -> ExploreTab(library, videoLib ?: library, api, prefs, nav, cr.ticovibes.app.MyMusic.songs, musicOnly = true)
             }
         }
