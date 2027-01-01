@@ -9,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 class NotFoundException : Exception("No existe")
+class ApiHttpException(val status: Int, message: String) : Exception(message)
 
 data class ServerProgress(val t: Long, val duration: Long, val finished: Boolean, val updatedAt: Long, val hidden: Boolean = false)
 
@@ -427,7 +428,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
                 }
                 else -> {
                     val msg = runCatching { JSONObject(conn.errorStream.bufferedReader().use { it.readText() }).optString("error") }.getOrNull()
-                    throw Exception(msg?.takeIf { it.isNotBlank() } ?: "El servidor respondió $code")
+                    throw ApiHttpException(code, msg?.takeIf { it.isNotBlank() } ?: "El servidor respondió $code")
                 }
             }
         } finally {
@@ -1375,7 +1376,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
                 else -> {
                     // El servidor explica el problema en {"error": "..."} (p. ej. 403 o 429 al entrar).
                     val msg = runCatching { JSONObject(conn.errorStream.bufferedReader().use { it.readText() }).optString("error") }.getOrNull()
-                    throw Exception(msg?.takeIf { it.isNotBlank() } ?: "El servidor respondió $code")
+                    throw ApiHttpException(code, msg?.takeIf { it.isNotBlank() } ?: "El servidor respondió $code")
                 }
             }
         } finally {
@@ -1446,11 +1447,18 @@ class LegacyCatalogException : Exception("Servidor sin consultas de catálogo")
 data class CatalogPage(val rows: List<JSONObject>, val offset: Int, val total: Int, val nextOffset: Int?, val snapshot: String)
 
 suspend fun Api.catalogPage(view: String, offset: Int = 0, snapshot: String? = null,
-                            id: String? = null, limit: Int = 60): CatalogPage {
-    require(view in setOf("movies", "shows", "episodes") && (id == null || id.matches(Regex("[A-Za-z0-9_-]{1,80}"))))
+                            id: String? = null, limit: Int = 60, q: String? = null, sort: String? = null,
+                            genre: String? = null, mine: Boolean = false, atmos: Boolean = false): CatalogPage {
+    require(view in setOf("movies", "shows", "episodes", "albums", "artists", "music", "tracks") && (id == null || id.matches(Regex("[A-Za-z0-9_-]{1,80}"))))
     require(snapshot == null || snapshot.matches(Regex("[A-Za-z0-9_-]{43}")))
+    require(limit in 1..120 && offset in 0..2000000 && (offset == 0 || snapshot != null))
+    fun encoded(value: String) = java.net.URLEncoder.encode(value, "UTF-8")
     val body = getJson("/api/library?view=$view&limit=$limit&offset=$offset" +
-        (snapshot?.let { "&snapshot=$it" } ?: "") + (id?.let { "&id=$it" } ?: ""))
+        (snapshot?.let { "&snapshot=$it" } ?: "") + (id?.let { "&id=$it" } ?: "") +
+        (q?.takeIf { it.isNotBlank() }?.let { "&q=" + encoded(it.take(160)) } ?: "") +
+        (sort?.let { "&sort=" + encoded(it) } ?: "") +
+        (genre?.takeIf { it.isNotBlank() }?.let { "&genre=" + encoded(it.take(80)) } ?: "") +
+        (if (mine) "&mine=1" else "") + (if (atmos) "&atmos=1" else ""))
     if (!body.has("rows") && !body.has("page") && body.optJSONArray("items") != null) throw LegacyCatalogException()
     val p = body.getJSONObject("page")
     val rows = body.getJSONArray("rows").let { a -> List(a.length()) { a.getJSONObject(it) } }
@@ -1458,7 +1466,7 @@ suspend fun Api.catalogPage(view: String, offset: Int = 0, snapshot: String? = n
     val total = p.getInt("total")
     val next = if (p.isNull("nextOffset")) null else p.getInt("nextOffset")
     require(p.has("nextOffset") && p.getInt("offset") == offset && p.getInt("limit") == limit &&
-        total >= offset && tag.matches(Regex("[A-Za-z0-9_-]{43}")) && (snapshot == null || snapshot == tag) &&
+        total in offset..2000000 && tag.matches(Regex("[A-Za-z0-9_-]{43}")) && (snapshot == null || snapshot == tag) &&
         rows.size == minOf(limit, total - offset) &&
         rows.map { it.getString("id").also { value -> require(value.isNotBlank()) } }.toSet().size == rows.size &&
         next == (offset + rows.size).takeIf { it < total }) { "Respuesta inválida del catálogo" }
@@ -1493,4 +1501,56 @@ suspend fun Api.catalogDetail(id: String, series: Boolean): Library {
         require(items.length() > 0) { "No hay episodios disponibles" }
     }
     return Library.fromJson(JSONObject().put("items", items).put("shows", shows))
+}
+
+
+// Una cola se materializa sólo al elegir un grupo o una acción explícita.
+suspend fun Api.catalogTracks(id: String, mine: Boolean = false): List<MediaItem> {
+    val rows = mutableListOf<MediaItem>()
+    val seen = mutableSetOf<String>()
+    var offset = 0
+    var snapshot: String? = null
+    var total: Int? = null
+    while (true) {
+        val p = catalogPage("tracks", offset, snapshot, id, 120, mine = mine)
+        require(total == null || total == p.total)
+        for (row in p.rows) {
+            val item = MediaItem.fromJson(row)
+            require(item.isAudio && seen.add(item.id))
+            rows.add(item)
+        }
+        total = p.total
+        offset = p.nextOffset ?: break
+        snapshot = p.snapshot
+    }
+    return rows
+}
+
+/** La representación de Inicio es independiente de la caché íntegra legada. */
+data class HomeCatalog(val library: Library, val movies: List<JSONObject>, val shows: List<JSONObject>,
+                       val albums: List<JSONObject>, val artists: List<JSONObject>, val genres: List<String>)
+
+suspend fun Api.catalogHome(): HomeCatalog {
+    val body = getJson("/api/library?view=home&boot=1")
+    if (!body.has("context") && body.optJSONArray("items") != null) throw LegacyCatalogException()
+    fun list(key: String): List<JSONObject> {
+        val a = body.getJSONArray(key)
+        require(a.length() <= 24)
+        return List(a.length()) { a.getJSONObject(it) }.also { rows ->
+            require(rows.map { it.getString("id") }.toSet().size == rows.size)
+        }
+    }
+    val movies = list("movies")
+    val shows = list("shows")
+    val albums = list("albums")
+    val artists = list("artists")
+    val context = body.getJSONObject("context")
+    require(!context.has("items"))
+    val genres = body.getJSONArray("genres").let { a ->
+        require(a.length() <= 12)
+        List(a.length()) { a.getJSONObject(it).getString("name") }
+    }
+    val lib = Library.fromJson(JSONObject(context.toString()).put("items", JSONArray(movies))
+        .put("shows", JSONArray(shows)).put("seVaPronto", body.getJSONArray("leaving")))
+    return HomeCatalog(lib, movies, shows, albums, artists, genres)
 }

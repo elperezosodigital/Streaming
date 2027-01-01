@@ -194,8 +194,12 @@ class MainActivity : ComponentActivity() {
                                 if (show != null) SeriesScreen(show, api, prefs, refreshTick, isTv, nav, library)
                                 else MissingCatalogDetail(s.key, true, api, prefs, refreshTick, isTv, nav, offline || Route.away)
                             }
-                            is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
-                            is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
+                            is Screen.Album -> if (s.folder.startsWith("album_") && s.folder.matches(Regex("album_[A-Za-z0-9_-]+"))) {
+                                RemoteAlbumScreen(s.folder, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) }
+                            } else library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
+                            is Screen.Artist -> if (s.name.startsWith("artist_") && s.name.matches(Regex("artist_[A-Za-z0-9_-]+"))) {
+                                RemoteArtistScreen(s.name, api, nav)
+                            } else library?.let { ArtistScreen(s.name, it, api, nav) }
                             is Screen.Playlist -> library?.let { PlaylistScreen(s.id, it, api, nav) { stack.removeAt(stack.lastIndex) } }
                             Screen.Downloads -> DownloadsTab(api, nav) { d -> playDownload(d) }
                             Screen.Resumen -> ResumenScreen(api, library, nav)

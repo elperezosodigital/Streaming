@@ -154,7 +154,7 @@ fun HomeScreen(
             library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
             library == null -> ErrorBox(error ?: "No se pudo cargar la biblioteca", onReload)
             tab == Tab.Tv -> PhoneTvTab(videoLib ?: library, api, prefs, refreshTick, nav, offline)
-            else -> PhoneMusic(library, videoLib ?: library, api, prefs, nav, prefs.isAdmin, mySongs, onMyMusic, section) { section = it }
+            else -> PhoneMusic(library, videoLib ?: library, api, prefs, nav, prefs.isAdmin, mySongs, onMyMusic, section, offline = offline) { section = it }
         }
     }
     val offlineBar: @Composable () -> Unit = {

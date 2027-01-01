@@ -164,3 +164,11 @@ El PR #178 fue fusionado externamente en `71c44c4db1bf616e75e54c561d6c5212a7f1ef
 ### Arranque determinista de servidores de prueba
 
 En el CI de `0b665ab`, las dos integraciones que antes fallaron pasaron; apareció un fallo HTTP distinto en `admin-ideas.test.js:411` al iniciar (`fetch failed`, 519/520). Fuzz y pruebas de resistencia restantes pasaron. La auditoría de las 71 suites encontró 32 pruebas aún esperando cualquier mensaje «listo», que también puede ser un diagnóstico de Demucs anterior al bind de HTTP. Todas usan ahora el helper de arranque que espera la línea exacta del listener y, cuando la prueba usa el puerto público, ambas señales; con timeout y detección de salida del proceso. Se eliminó la espera arbitraria de radio y se preservaron las aserciones originales. 33/33 pruebas seleccionadas y sintaxis de las suites modificadas, pendiente de CI de integración.
+
+### Android: páginas musicales y búsqueda de vídeo
+
+- Se amplió el cliente tipado de consultas con filtros de texto, género, orden, pertenencia personal y Atmos; se verifica que tamaño, cursor, total e IDs coincidan. Se añadió un lector de Inicio separado de la caché íntegra y resolución de pistas de un grupo seleccionado.
+- La búsqueda musical y las secciones de artistas, álbumes, canciones y Atmos muestran una sola página de 60 resultados, con cancelación, reinicio de cursor 409 y respaldo explícito de servidor antiguo. La cuadrícula de álbumes mantiene carátulas; las fichas de grupos usan IDs del servidor y sólo recuperan las pistas del álbum elegido. Se mantienen las acciones de descargar y reproducir aleatoriamente existentes.
+- En el teléfono, la búsqueda de películas y series separa categorías con páginas remotas y conserva la sección de búsqueda semántica. En modo sin conexión conserva la ruta local.
+- El arranque de Android y las rutas especiales aún conservan el catálogo íntegro; el lector de Inicio está listo para integrarse, no se considera suficiente hasta migrar las dependencias restantes. Pendiente CI Android de este cambio.
+- El commit anterior `5e5e994` pasó servidor completo, Android, escritorio, Roku, Samsung/LG y Vega. El workflow iPhone seguía en ejecución al consultar. La corrección de espera de listeners se publicó en `2dc4c1f`, con todos los workflows iniciados. Pruebas locales de contrato/servidor: 33/33.

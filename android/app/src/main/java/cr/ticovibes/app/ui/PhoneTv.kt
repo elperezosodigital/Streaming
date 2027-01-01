@@ -50,6 +50,7 @@ private enum class PhoneTvView(val label: String) { Inicio("Inicio"), Series("Se
 fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, offline: Boolean = false) {
     var view by rememberSaveable { mutableStateOf(PhoneTvView.Inicio) }
     var q by rememberSaveable { mutableStateOf("") }
+    var searchSeries by rememberSaveable { mutableStateOf(false) }
     var myList by remember(prefs.userId) { mutableStateOf(prefs.myList) }
     val toggle: (Title) -> Unit = { t ->
         myList = if (t.key in myList) myList - t.key else listOf(t.key) + myList
@@ -72,10 +73,18 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav,
         if (n.isNotEmpty()) {
             val found = all.filter { it.name.lowercase().contains(n) || (it.show?.episodes?.any { e -> e.title.lowercase().contains(n) } == true) }
                 .sortedBy { it.name.lowercase() }
-            val skip = found.map { it.key }.toSet()
-            val hasIa = ia != null && (ia.titles.any { it.key !in skip } || ia.frases.isNotEmpty())
-            if (found.isEmpty() && !hasIa) Text("Nada coincide con “${q.trim()}”.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
-            else TitleGrid(found, api, nav) { IaSearchSection(ia, api, nav, skip) }
+            Row(Modifier.fillMaxWidth()) {
+                UnderlineTab("Películas", !searchSeries) { searchSeries = false }
+                UnderlineTab("Series", searchSeries) { searchSeries = true }
+            }
+            val matching = remember(found, searchSeries) { found.filter { (it.show != null) == searchSeries } }
+            val catalog = rememberCatalogBrowse(api, searchSeries, matching, refreshTick,
+                offline || cr.ticovibes.app.data.Route.away, q.trim())
+            val skip = catalog.rows.map { it.key }.toSet()
+            TitleGrid(catalog.rows, api, nav) {
+                CatalogBrowseControls(catalog)
+                IaSearchSection(ia, api, nav, skip)
+            }
             return@Column
         }
         Row(Modifier.padding(start = 2.dp, bottom = 4.dp).horizontalScroll(rememberScrollState())) {
@@ -352,8 +361,8 @@ internal class CatalogBrowseState {
 }
 
 @Composable
-internal fun rememberCatalogBrowse(api: Api, series: Boolean?, all: List<Title>, refreshTick: Int, local: Boolean): CatalogBrowseState {
-    val state = remember(api.baseUrl, api.authHeader, series, refreshTick, local) { CatalogBrowseState() }
+internal fun rememberCatalogBrowse(api: Api, series: Boolean?, all: List<Title>, refreshTick: Int, local: Boolean, query: String = "", genre: String? = null): CatalogBrowseState {
+    val state = remember(api.baseUrl, api.authHeader, series, refreshTick, local, query, genre) { CatalogBrowseState() }
     val legacy = remember(all) { all.sortedBy { it.name.lowercase() } }
     LaunchedEffect(state, state.offset, state.retry, local, legacy) {
         if (series == null) return@LaunchedEffect
@@ -366,7 +375,8 @@ internal fun rememberCatalogBrowse(api: Api, series: Boolean?, all: List<Title>,
                 state.offset = minOf(state.offset, maxOf(0, (legacy.size - 1) / 60 * 60))
                 state.rows = legacy.drop(state.offset).take(60)
             } else {
-                val page = api.catalogPage(if (series) "shows" else "movies", state.offset, state.snapshot)
+                if (query.isNotBlank()) kotlinx.coroutines.delay(250)
+                val page = api.catalogPage(if (series) "shows" else "movies", state.offset, state.snapshot, q = query, genre = genre)
                 // El transporte bloqueante puede acabar después de salir de la pantalla.
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 state.rows = page.rows.map { row ->
@@ -386,7 +396,9 @@ internal fun rememberCatalogBrowse(api: Api, series: Boolean?, all: List<Title>,
             state.total = legacy.size
             state.rows = legacy.drop(state.offset).take(60)
         } catch (e: Exception) {
-            state.error = e.message ?: "No se pudo consultar el catálogo."
+            if (e is cr.ticovibes.app.data.ApiHttpException && e.status == 409 && state.offset != 0) {
+                state.offset = 0; state.snapshot = null; state.retry++
+            } else state.error = e.message ?: "No se pudo consultar el catálogo."
         } finally {
             state.busy = false
         }

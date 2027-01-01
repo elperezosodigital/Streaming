@@ -658,8 +658,10 @@ val PHONE_MUSIC = listOf(
 @Composable
 fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibes.app.data.Prefs, nav: Nav, isAdmin: Boolean,
                mySongs: Set<String>, onMyMusic: (add: List<String>, remove: List<String>) -> Unit,
-               section: String?, onSection: (String?) -> Unit) {
+               section: String?, offline: Boolean = false, onSection: (String?) -> Unit) {
     val myLib = remember(library, mySongs) { library.copy(items = library.items.filter { it.isAudio && mySongs.contains(it.id) }) }
+    var legacyCatalog by remember(api.baseUrl, api.authHeader) { mutableStateOf(false) }
+    val useRemote = !legacyCatalog && !offline
     if (section == null) {
         var q by rememberSaveable { mutableStateOf("") }
         Column(Modifier.fillMaxSize()) {
@@ -668,7 +670,8 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                 trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
                 shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).tvTypeOnClick())
             if (q.isNotBlank()) {
-                MusicSearchArea(library, myLib, api, nav, q, startMine = false)
+                if (useRemote) RemoteMusicSearch(api, nav, q, false) { legacyCatalog = true }
+                else MusicSearchArea(library, myLib, api, nav, q, startMine = false)
                 return@Column
             }
             val hasAtmos = remember(library) { library.music.any { it.atmos } }
@@ -702,6 +705,20 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
     var sectionQ by rememberSaveable(section) { mutableStateOf("") }
     val searchable = section == "playlists" || section == "artistas" || section == "albumes" || section == "canciones"
     val searching = searchable && sectionQ.isNotBlank()
+    if (useRemote && section in setOf("artistas", "albumes", "canciones", "atmos")) {
+        Column(Modifier.fillMaxSize()) {
+            OutlinedTextField(sectionQ, { sectionQ = it }, placeholder = { Text("Buscar") },
+                singleLine = true, modifier = Modifier.fillMaxWidth().padding(6.dp).tvTypeOnClick())
+            val view = when (section) { "artistas" -> "artists"; "canciones" -> "music"; else -> "albums" }
+            if (sectionQ.isBlank()) {
+                val actionSongs = if (section == "atmos") library.music.filter { it.atmos } else myLib.music
+                if (actionSongs.isNotEmpty()) SectionButtons(actionSongs, nav, canDownload = true)
+                if (section == "albumes") AlbumShuffleButton(api, nav, mine = true, modifier = Modifier.fillMaxWidth().padding(6.dp))
+            }
+            RemoteMusicPage(api, nav, view, sectionQ, mine = section != "atmos", atmos = section == "atmos") { legacyCatalog = true }
+        }
+        return
+    }
     val src = myLib
     val downloaded = remember(cr.ticovibes.app.Downloads.list.size, prefs.userId) {
         cr.ticovibes.app.Downloads.offlineLibrary(prefs.userId).music.map { d -> library.byId(d.id) ?: d }
