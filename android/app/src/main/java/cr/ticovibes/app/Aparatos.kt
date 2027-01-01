@@ -116,11 +116,15 @@ object Aparatos {
         val cur = p?.currentMediaItem
         val lib = RemoteControl.library
         val item = cur?.let { lib?.byId(it.mediaId) }
-        if (p != null && item != null && item.isAudio) {
-            val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.filter { lib?.byId(it)?.isAudio == true }
-            st.put("id", item.id).put("title", item.title).put("artist", item.artist ?: "")
+        if (p != null && cur != null && item?.isAudio != false) {
+            // MusicService ya posee la fila reproducida; Inicio remoto puede tener solo un resumen.
+            val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+                .filter { lib?.byId(it)?.isAudio != false }
+            st.put("id", cur.mediaId)
+                .put("title", item?.title ?: cur.mediaMetadata.title?.toString().orEmpty())
+                .put("artist", item?.artist ?: cur.mediaMetadata.artist?.toString().orEmpty())
                 .put("position", p.currentPosition / 1000.0).put("duration", (p.duration.takeIf { it > 0 } ?: 0L) / 1000.0)
-                .put("playing", p.isPlaying).put("queue", JSONArray(ids.take(200))).put("index", ids.indexOf(item.id).coerceAtLeast(0))
+                .put("playing", p.isPlaying).put("queue", JSONArray(ids.take(200))).put("index", ids.indexOf(cur.mediaId).coerceAtLeast(0))
         } else st.put("playing", false)
         group?.let { st.put("group", it.id) }
         return st
