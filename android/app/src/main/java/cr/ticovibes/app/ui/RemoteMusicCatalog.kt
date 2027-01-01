@@ -23,17 +23,17 @@ import kotlinx.coroutines.ensureActive
 /** Una sola página de resultados; cambiar búsqueda, identidad o grupo descarta el cursor anterior. */
 @Composable
 internal fun RemoteMusicPage(api: Api, nav: Nav, view: String, query: String = "", group: String? = null,
-                             mine: Boolean = false, atmos: Boolean = false, onLegacy: (() -> Unit)? = null) {
-    var offset by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos) { mutableIntStateOf(0) }
-    var snapshot by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos) { mutableStateOf<String?>(null) }
+                             mine: Boolean = false, atmos: Boolean = false, sort: String? = null, onLegacy: (() -> Unit)? = null) {
+    var offset by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos, sort) { mutableIntStateOf(0) }
+    var snapshot by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos, sort) { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
-    var page by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos) { mutableStateOf<CatalogPage?>(null) }
-    var failure by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos) { mutableStateOf<String?>(null) }
+    var page by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos, sort) { mutableStateOf<CatalogPage?>(null) }
+    var failure by remember(api.baseUrl, api.authHeader, view, query, group, mine, atmos, sort) { mutableStateOf<String?>(null) }
     LaunchedEffect(api.baseUrl, api.authHeader, view, query, group, mine, atmos, offset, retry) {
         page = null; failure = null
         if (query.isNotBlank()) delay(250)
         try {
-            val result = api.catalogPage(view, offset, snapshot, group, q = query, mine = mine, atmos = atmos)
+            val result = api.catalogPage(view, offset, snapshot, group, q = query, sort = sort, mine = mine, atmos = atmos)
             currentCoroutineContext().ensureActive()
             snapshot = result.snapshot
             page = result

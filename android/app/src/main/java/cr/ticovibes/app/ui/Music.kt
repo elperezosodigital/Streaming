@@ -60,7 +60,7 @@ fun AtmosBadge(modifier: Modifier = Modifier) {
 @Composable
 fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, mySongs: Set<String> = emptySet(),
              onMyMusic: (add: List<String>, remove: List<String>) -> Unit = { _, _ -> }) {
-    var view by rememberSaveable { mutableStateOf(if (library.albums.isEmpty()) MusicView.Pedidos else MusicView.Recientes) }
+    var view by rememberSaveable { mutableStateOf(if (!library.catalogOnly && library.albums.isEmpty()) MusicView.Pedidos else MusicView.Recientes) }
     var q by rememberSaveable { mutableStateOf("") }
     // En Artistas, Álbumes y Canciones la barra busca solo dentro de esa sección (como en el iPhone),
     // en "Mi biblioteca" o en todo TicoVibes.
@@ -77,14 +77,29 @@ fun MusicTab(library: Library, api: Api, nav: Nav, isAdmin: Boolean = false, myS
             trailingIcon = { if (text.isNotEmpty()) IconButton({ setText("") }) { Icon(Icons.Filled.Close, "Borrar") } },
             shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).tvTypeOnClick())
         if (q.isNotBlank()) {
-            MusicSearchArea(library, myLib, api, nav, q, startMine = false)
+            if (library.catalogOnly) RemoteMusicSearch(api, nav, q, false) { }
+            else MusicSearchArea(library, myLib, api, nav, q, startMine = false)
             return@Column
         }
         Row(Modifier.padding(start = 4.dp, bottom = 6.dp).horizontalScroll(rememberScrollState())) {
-            val hasAtmos = remember(library) { library.music.any { it.atmos } }
+            val hasAtmos = remember(library) { library.catalogOnly || library.music.any { it.atmos } }
             MusicView.entries.filter { (it != MusicView.Atmos || hasAtmos) && it != MusicView.Descargadas }.forEach { v ->
                 UnderlineTab(v.label, v == view) { if (v != view) sectionQ = ""; view = v }
             }
+        }
+        if (library.catalogOnly && view in setOf(MusicView.Recientes, MusicView.Albumes,
+                MusicView.Artistas, MusicView.Canciones, MusicView.Atmos)) {
+            val remoteView = when (view) {
+                MusicView.Artistas -> "artists"
+                MusicView.Canciones -> "music"
+                else -> "albums"
+            }
+            RemoteMusicPage(api, nav, remoteView,
+                query = if (view in setOf(MusicView.Artistas, MusicView.Albumes, MusicView.Canciones)) sectionQ else "",
+                mine = view in setOf(MusicView.Artistas, MusicView.Albumes, MusicView.Canciones),
+                atmos = view == MusicView.Atmos,
+                sort = if (view == MusicView.Recientes) "recent" else null)
+            return@Column
         }
         val needsMine = view == MusicView.Artistas || view == MusicView.Albumes || view == MusicView.Canciones
         val searching = needsMine && sectionQ.isNotBlank()
