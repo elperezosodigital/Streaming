@@ -80,7 +80,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let api = AppModel.shared.api
         let lists: (mine: [Playlist], shared: [Playlist])
         do { lists = try await api.allPlaylists() }
-        catch { return [] }
+        catch ApiError.offline {
+            // Sin señal: las que ya se conocían, solo si tienen canciones descargadas en el iPhone.
+            let app = AppModel.shared, saved = Set(downloadedSongs.map(\.id))
+            lists = (app.playlists.filter { $0.songs.contains(where: saved.contains) },
+                     app.sharedPlaylists.filter { $0.songs.contains(where: saved.contains) })
+        } catch { return [] }
         guard isCurrent(api) else { return [] }
         let row = { (p: Playlist) -> CPListItem in
             self.selectionFolder(p.name, p.ownerName.map { "De \($0)" }, art: p.songs.first, ids: p.songs, api: api)
@@ -103,9 +108,28 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                     catch ApiError.notFound { songs = await self.legacySongs(ids, api: api) }
                     guard self.isCurrent(api), self.currentList === origin else { return }
                     self.showSongs(title, songs)
+                } catch ApiError.offline {
+                    guard self.isCurrent(api), self.currentList === origin else { return }
+                    let saved = Dictionary(self.downloadedSongs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    let songs = ids.compactMap { saved[$0] }
+                    if songs.isEmpty { self.showFailure(api) } else { self.showSongs(title, songs) }
                 } catch { self.showFailure(api) }
             }
         }
+    }
+
+    // MARK: Sin señal
+
+    /// Las canciones guardadas en el iPhone: suenan aunque el carro no tenga señal.
+    private var downloadedSongs: [MediaItem] { DownloadManager.shared.done.map(\.item).filter(\.isAudio) }
+
+    private func downloadedAlbums(_ api: Api) -> [CPListSection] {
+        guard isCurrent(api) else { return [] }
+        let albums = Dictionary(grouping: downloadedSongs, by: \.albumKey).map { key, tracks in
+            let sorted = tracks.sorted { (($0.disc ?? 1), ($0.track ?? 999), $0.title) < (($1.disc ?? 1), ($1.track ?? 999), $1.title) }
+            return Album(id: key, title: sorted[0].albumName, artist: sorted[0].artistName, year: sorted[0].year, tracks: sorted)
+        }
+        return legacyAlbumPage(albums.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }, offset: 0, api: api)
     }
 
     private func legacySongs(_ ids: [String], api: Api) async -> [MediaItem] {
@@ -129,6 +153,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             return await legacyAlbums(api)
         } catch ApiError.notFound {
             return await legacyAlbums(api)
+        } catch ApiError.offline {
+            return downloadedAlbums(api)
         } catch { return [] }
     }
 

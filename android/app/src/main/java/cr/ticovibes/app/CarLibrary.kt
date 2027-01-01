@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 /**
  * Lo que se ve en Android Auto (la pantalla del carro): Para ti, Playlists, Álbumes, Radio y Lo último.
@@ -86,8 +87,29 @@ class CarLibrary(private val app: Context) : MediaLibrarySession.Callback {
         LibraryResult.ofItemList(all.subList(from, (from + pageSize).coerceAtMost(all.size)), params)
     }
 
-    private suspend fun songsOf(parent: String): List<cr.ticovibes.app.data.MediaItem> {
-        val l = library()
+    /** Sin señal en el carro queda lo descargado en el celular (igual que en CarPlay). Un 401 o un error del servidor no cuenta. */
+    private suspend fun <T> orDownloads(online: suspend (Library) -> T, offline: (Library) -> T): T =
+        try { online(library()) } catch (_: IOException) { offline(downloads()) }
+
+    private fun downloads(): Library {
+        Downloads.init(app) // con la app cerrada, el carro arranca solo este servicio
+        return Downloads.offlineLibrary(Prefs(app).userId)
+    }
+
+    private suspend fun songsOf(parent: String): List<cr.ticovibes.app.data.MediaItem> = orDownloads({ songsOf(parent, it) }) { l ->
+        when {
+            parent.startsWith("mix:") -> mixes.firstOrNull { it.id == parent.removePrefix("mix:") }?.songs.orEmpty().mapNotNull { l.byId(it) }
+            parent.startsWith("pl:") -> MyMusic.find(parent.removePrefix("pl:"))?.songs.orEmpty().mapNotNull { l.byId(it) }
+            parent.startsWith("album:") -> l.albums[parent.removePrefix("album:")].orEmpty()
+            parent == RECENT -> l.music
+            else -> emptyList()
+        }.filter { it.isAudio }
+    }
+
+    private suspend fun songsOf(parent: String, l: Library): List<cr.ticovibes.app.data.MediaItem> {
+        // Carpeta que se abrió sin señal (su id es la ruta del álbum, no el del catálogo por páginas).
+        if (l.catalogOnly && parent.startsWith("album:") && !parent.startsWith("album:album_"))
+            return downloads().albums[parent.removePrefix("album:")].orEmpty()
         return when {
             parent.startsWith("mix:") -> mixes.firstOrNull { it.id == parent.removePrefix("mix:") }?.songs.orEmpty().let { api.songs(l, it) }
             parent.startsWith("pl:") -> {
@@ -120,15 +142,39 @@ class CarLibrary(private val app: Context) : MediaLibrarySession.Callback {
         return emptyList()
     }
 
-    private suspend fun children(parentId: String): List<MediaItem> {
-        val l = library()
+    private fun albumFolders(albums: Collection<Map.Entry<String, List<cr.ticovibes.app.data.MediaItem>>>) =
+        albums.sortedBy { albumTitle(it.key, it.value).lowercase() }
+            .map { (f, t) -> folder("album:$f", albumTitle(f, t), t.first().artistName(), api.posterUrl(t.first()), MediaMetadata.MEDIA_TYPE_ALBUM) }
+
+    private val rootFolders get() = listOf(
+        folder(MIXES, "Para ti", type = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
+        folder(PLAYLISTS, "Playlists", type = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
+        folder(ALBUMS, "Álbumes", type = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
+        folder(RADIO, "Radio", type = MediaMetadata.MEDIA_TYPE_FOLDER_RADIO_STATIONS),
+    )
+
+    private suspend fun children(parentId: String): List<MediaItem> = when (parentId) {
+        ROOT -> rootFolders
+        MIXES, PLAYLISTS, ALBUMS -> orDownloads({ children(parentId, it) }) { l ->
+            when (parentId) {
+                ALBUMS -> albumFolders(l.albums.entries)
+                PLAYLISTS -> (MyMusic.playlists + MyMusic.shared).filter { p -> p.songs.any { l.byId(it) != null } }.map { p ->
+                    folder("pl:" + p.id, p.name, p.ownerName?.let { "De $it" }, type = MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                }
+                else -> emptyList()
+            }
+        }
+        RADIO -> {
+            val mine = runCatching { api.myRadio() }.getOrNull()
+            (mine?.favorites.orEmpty() + mine?.recent.orEmpty()).distinctBy { it.id }
+                .ifEmpty { runCatching { api.radio() }.getOrDefault(emptyList()) }
+                .map { radioMediaItem(api, it) }
+        }
+        else -> songsOf(parentId).map { song(parentId, it) }
+    }
+
+    private suspend fun children(parentId: String, l: Library): List<MediaItem> {
         return when {
-            parentId == ROOT -> listOf(
-                folder(MIXES, "Para ti", type = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
-                folder(PLAYLISTS, "Playlists", type = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
-                folder(ALBUMS, "Álbumes", type = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
-                folder(RADIO, "Radio", type = MediaMetadata.MEDIA_TYPE_FOLDER_RADIO_STATIONS),
-            )
             parentId == MIXES -> {
                 mixes = runCatching { api.mixes() }.getOrDefault(mixes)
                 runCatching { api.resolve(l, mixes.mapNotNull { it.cover.firstOrNull() }) } // sin la carátula la lista igual sirve
@@ -149,17 +195,9 @@ class CarLibrary(private val app: Context) : MediaLibrarySession.Callback {
             parentId == ALBUMS -> {
                 // Primero los de Mi biblioteca; si no tiene, todos.
                 val mine = MyMusic.songs.ifEmpty { runCatching { api.myMusic() }.getOrDefault(emptySet()).also { MyMusic.songs = it } }
-                l.albums.filter { (_, t) -> mine.isEmpty() || t.any { it.id in mine } }.entries
-                    .sortedBy { albumTitle(it.key, it.value).lowercase() }
-                    .map { (f, t) -> folder("album:$f", albumTitle(f, t), t.first().artistName(), api.posterUrl(t.first()), MediaMetadata.MEDIA_TYPE_ALBUM) }
+                albumFolders(l.albums.filter { (_, t) -> mine.isEmpty() || t.any { it.id in mine } }.entries)
             }
-            parentId == RADIO -> {
-                val mine = runCatching { api.myRadio() }.getOrNull()
-                val list = (mine?.favorites.orEmpty() + mine?.recent.orEmpty()).distinctBy { it.id }
-                    .ifEmpty { runCatching { api.radio() }.getOrDefault(emptyList()) }
-                list.map { radioMediaItem(api, it) }
-            }
-            else -> songsOf(parentId).map { song(parentId, it) }
+            else -> emptyList()
         }
     }
 
