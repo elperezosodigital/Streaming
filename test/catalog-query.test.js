@@ -67,7 +67,7 @@ test('rechaza parámetros ambiguos, grandes y malformados, y offsets sin snapsho
   for (const qs of ['view=x','view=items&view=movies','view=items&limit=121','view=items&limit=0',
     'view=items&offset=1','view=items&limit=-1','view=items&limit=1e2','view=items&q=' + 'a'.repeat(161),
     'view=items&snapshot=abc','view=detail','view=episodes&id=../a','view=items&sort=episode',
-    'view=items&foo=bar','view=detail&id=b&q=x','view=items&library=%00']) assert.equal(spec(qs), false, qs);
+    'view=items&foo=bar','view=detail&id=b&q=x','view=items&library=%00','view=movies&boot=1','view=detail&id=b&boot=2']) assert.equal(spec(qs), false, qs);
   assert.equal(spec('limit=2000'), null);
 });
 
@@ -133,4 +133,73 @@ test('cliente identifica servidor antiguo y rechaza totales/imágenes de página
   await assert.rejects(old.go(0), e => e.legacy === true);
   const malformed = querySession(async () => ({ rows: [], page: { snapshot: 'x'.repeat(43), limit: 1, offset: 0, total: 3, nextOffset: 1 } }), { view: 'movies', limit: 1 });
   await assert.rejects(malformed.go(0), /inválida/);
+});
+
+test('arranque directo de película recibe solo la ficha y contexto autorizado; no confunde catálogos', () => {
+  const { movieBoot } = require('../public/catalog-pages');
+  let response;
+  const send = createCatalogResponder({
+    sendJSON: (res, status, body) => { response = { status, body }; },
+    sendBigJSON: (req, res, body) => { response = { status: 200, body }; },
+    sendBigBuffer: () => {}, etagOf: () => '"full"'
+  });
+  const context = { me: { id: 'ana' }, ffmpeg: true };
+  const res = { setHeader() {} };
+  const get = (id, boot, h = heavy) => {
+    send({ url:'/api/library?view=detail&id=' + id + (boot ? '&boot=1' : ''), method:'GET', headers:{} }, res, h, context, 'ana');
+    return response;
+  };
+  const body = get('b', true).body;
+  assert.deepEqual(body.context, context);
+  assert.equal(movieBoot(body, 'b').items.length, 1);
+  assert.equal(movieBoot(body, 'v').items[0].id, 'b');
+  assert.equal(movieBoot(body, 'a'), null);
+  assert.equal(movieBoot(get('b', false).body, 'b'), null);
+  assert.equal(movieBoot(data, 'b'), null);
+  assert.equal(movieBoot({ ...body, context: { ...context, publicMode: true } }, 'b'), null);
+  const denied = get('b', true, heavyPart({ items: [], shows: [] }));
+  assert.equal(denied.status, 404);
+  assert.equal(denied.body.context, undefined);
+});
+
+test('si falla el reinicio 409, reintentar comienza desde cero sin cursor inválido', async () => {
+  const { querySession } = require('../public/catalog-pages');
+  const e = createCatalogQuery();
+  let h = heavy, fail = false;
+  const client = querySession(async url => {
+    const p = parseQuery(new URL(url, 'http://localhost'));
+    assert.ok(p);
+    if (fail && p.offset === 0) throw Error('Sin red');
+    const response = e.query(h, 'ana', p);
+    if (response.status !== 200) throw Object.assign(Error('HTTP'), { status: response.status });
+    return response.body;
+  }, { view: 'movies', limit: 1 });
+  await client.go(0);
+  h = heavyPart({ ...data, items: data.items.slice(1) });
+  fail = true;
+  await assert.rejects(client.go(1), /Sin red/);
+  fail = false;
+  assert.equal((await client.go(1)).page.offset, 0);
+});
+
+test('cliente de ficha directa no pide la biblioteca entera salvo navegación o servidor legado', async () => {
+  const { loadForMovie } = require('../public/catalog-pages');
+  const calls = [];
+  const row = data.items[1];
+  const boot = { body: { row, context: { me: { id: 'ana' } } } };
+  const old = { body: data, etag: 'old' };
+  const remote = async url => { calls.push(url); return url.includes('boot=1') ? boot : old; };
+  const partial = await loadForMovie(remote, 'b', () => true);
+  assert.deepEqual(partial.catalog.body.items, [row]);
+  assert.equal(partial.partial, 'b');
+  assert.equal(calls.length, 1);
+  calls.length = 0;
+  assert.equal((await loadForMovie(remote, 'b', () => false)).partial, null);
+  assert.equal(calls.length, 2);
+  calls.length = 0;
+  const legacy = await loadForMovie(async url => { calls.push(url); return old; }, 'b', () => true);
+  assert.equal(legacy.partial, null);
+  assert.equal(legacy.catalog.etag, 'old');
+  assert.equal(calls.length, 1);
+  await assert.rejects(loadForMovie(async () => { throw Object.assign(Error('Auth'), { status: 401 }); }, 'b', () => true), /Auth/);
 });

@@ -89,6 +89,7 @@
       return p;
     }
     function go(offset) {
+      if (offset > 0 && !page) offset = 0;
       cancel();
       var seq = sequence;
       controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -116,5 +117,20 @@
     }
     return { go:go, cancel:cancel };
   }
-  return {load:load, validate:validate, querySession:querySession};
+  function movieBoot(body, id) {
+    if (!body || !body.context || !body.context.me || body.context.publicMode || !body.row ||
+        body.row.category !== 'movie' || (body.row.id !== id && !(Array.isArray(body.row.versions) && body.row.versions.some(function(v) { return v && v.id === id; })))) return null;
+    return Object.assign({}, body.context, { items: [body.row], shows: [] });
+  }
+  function loadForMovie(request, id, stillCurrent) {
+    function full() { return load(request, 2000).then(function(catalog) { return {catalog:catalog, partial:null}; }); }
+    return Promise.resolve().then(function() { return request('/api/library?view=detail&boot=1&id=' + encodeURIComponent(id)); }).then(function(response) {
+      var body = response.body;
+      var lib = movieBoot(body, id);
+      if (lib && stillCurrent()) return { catalog: {body:lib, tag:null, etag:null}, partial:id };
+      if (body && Array.isArray(body.items) && Array.isArray(body.shows) && !body.page) return {catalog:response, partial:null};
+      return full();
+    }, function(e) { if (e.status !== 404) throw e; return full(); });
+  }
+  return {load:load, validate:validate, querySession:querySession, movieBoot:movieBoot, loadForMovie:loadForMovie};
 });

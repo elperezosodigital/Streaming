@@ -366,6 +366,7 @@ async function logout() {
   closePlayer();
   cancelCatalogView();
   state.me = null;
+  partialMovie = null;
   installCatalog({ items: [], shows: [] });
   $('#view').replaceChildren();
   showUserChip();
@@ -374,6 +375,7 @@ async function logout() {
 
 // ---------- Datos ----------
 async function load() {
+  const startingWithoutCatalog = !state.me;
   resetPoll();
   const generation = pollGeneration;
   const reset = /^#\/recuperar\/([a-f0-9]{64})$/.exec(location.hash);
@@ -388,8 +390,19 @@ async function load() {
     return { body: await response.json(), tag: response.headers.get('X-Tico-Catalog-Tag'),
       etag: response.headers.get('ETag'), fullEtag: response.headers.get('X-Tico-Full-ETag') };
   };
-  let catalog;
-  try { catalog = await TicoCatalogPages.load(requestPage, 2000); }
+  let catalog, partial = null;
+  try {
+    // Un enlace directo a una ficha solo necesita ese título (y su configuración autorizada).
+    // Para navegación global/colas o servidores antiguos permanece la ruta íntegra.
+    const initial = route();
+    const startHash = location.hash;
+    if (startingWithoutCatalog && initial.view === 'peliculas' && /^[a-f0-9]{16}$/.test(initial.arg || '') && TicoCatalogPages.loadForMovie) {
+      const boot = await TicoCatalogPages.loadForMovie(requestPage, initial.arg, () => startHash === location.hash);
+      catalog = boot.catalog;
+      partial = boot.partial;
+    }
+    if (!catalog) catalog = await TicoCatalogPages.load(requestPage, 2000);
+  }
   catch (error) {
     if (generation !== pollGeneration) return;
     if (error.status === 401) { state.me = null; showUserChip(); showLogin(); return; }
@@ -398,7 +411,9 @@ async function load() {
   const lib = catalog.body;
   const progress = await fetch('/api/progress').then((r) => r.json()).catch(() => ({}));
   if (generation !== pollGeneration) return;
-  pollLib = lib;
+  if (partial && (route().view !== 'peliculas' || route().arg !== partial)) return load();
+  partialMovie = partial;
+  pollLib = partial ? null : lib;
   pollTag = catalog.tag;
   pollEtag = catalog.etag;
   state.me = lib.me;
@@ -421,8 +436,8 @@ async function load() {
   // Radio apagada en este servidor (p. ej. el demo para Apple): sin pestaña Radio.
   const [setupInfo, mine, pls] = await Promise.all([
     fetch('/api/setup').then((r) => r.json()).catch(() => ({})),
-    fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] })),
-    fetch('/api/me/playlists').then((r) => r.json()).catch(() => ({})),
+    partial ? Promise.resolve({ songs: [] }) : fetch('/api/me/music').then((r) => r.json()).catch(() => ({ songs: [] })),
+    partial ? Promise.resolve({}) : fetch('/api/me/playlists').then((r) => r.json()).catch(() => ({})),
   ]);
   if (generation !== pollGeneration) return;
   state.noRadio = setupInfo.radio === false;
@@ -441,10 +456,11 @@ async function load() {
   if (!lib.libraryCount && lib.me.isAdmin && route().view !== 'bibliotecas') { location.hash = '#/bibliotecas'; return; }
   const y = window.scrollY;
   await render();
+  if (generation !== pollGeneration) return;
   window.scrollTo(0, y);
   lastSig = jobsSignature(lib) + '|' + (pollTag || '');
   showJobStatus(lib);
-  if (generation === pollGeneration && jobsRunning(lib)) schedulePoll();
+  if (generation === pollGeneration && !partial && jobsRunning(lib)) schedulePoll();
 }
 
 // ---------- Avance de trabajos en segundo plano (escaneo, etiquetas, datos de internet, versiones livianas) ----------
@@ -500,6 +516,8 @@ let pollTag = null;
 let pollLib = null;
 let pollGeneration = 0;
 let catalogView = null;
+let partialMovie = null;
+let fullCatalogLoading = null;
 function cancelCatalogView() { if (catalogView) catalogView.cancel(); catalogView = null; }
 function resetPoll() {
   cancelCatalogView();
@@ -621,6 +639,16 @@ function route() {
 function render() {
   cancelCatalogView();
   const { view, arg, sub } = route();
+  // Nunca ejecutar búsquedas globales/colas sobre un modelo parcial de ficha.
+  if (partialMovie && (view !== 'peliculas' || arg !== partialMovie)) {
+    if (!fullCatalogLoading) {
+      $('#view').replaceChildren(el('p', { role: 'status' }, 'Cargando biblioteca…'));
+      fullCatalogLoading = load().catch(() => {
+        $('#view').replaceChildren(el('button', { class: 'secondary', onclick: () => render() }, 'Reintentar biblioteca'));
+      }).finally(() => { fullCatalogLoading = null; });
+    }
+    return fullCatalogLoading;
+  }
   if (state.publicMode && !PUBLIC_VIEWS.includes(view)) { location.hash = '#/explorar'; return; }
   if (view === 'tv') { location.hash = '#/radio'; return; } // la TV vive ahora dentro de «En vivo»
   if (state.noRadio && state.noTv && view === 'radio') { location.hash = '#/explorar'; return; }

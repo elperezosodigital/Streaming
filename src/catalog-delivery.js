@@ -87,7 +87,7 @@ function createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf, 
     if (query === false) return sendJSON(res, 400, { error: 'Consulta de catálogo inválida' });
     if (query) {
       const result = queries.query(heavy, scope, query);
-      return result.status === 200 ? sendBigJSON(req, res, result.body) : sendJSON(res, result.status, result.body);
+      return result.status === 200 ? sendBigJSON(req, res, query.boot ? { ...result.body, context: light } : result.body) : sendJSON(res, result.status, result.body);
     }
     const page = pageSpec(url);
     res.setHeader('X-Tico-Catalog-Tag', heavy.tag);

@@ -332,6 +332,12 @@ test('consulta de pantalla real: búsqueda, detalle y cursor inválido', async (
   const detail = await fetch(base + '/api/library?view=detail&id=' + data.rows[0].id);
   assert.strictEqual(detail.status, 200);
   assert.strictEqual((await detail.json()).row.id, data.rows[0].id);
+  const boot = await fetch(base + '/api/library?view=detail&boot=1&id=' + data.rows[0].id);
+  assert.strictEqual(boot.status, 200);
+  const bootBody = await boot.json();
+  assert.ok(bootBody.context.me.id);
+  assert.strictEqual(bootBody.row.id, data.rows[0].id);
+  assert.strictEqual(bootBody.items, undefined);
   assert.strictEqual((await fetch(base + '/api/library?view=detail&id=missing')).status, 404);
   assert.strictEqual((await fetch(base + '/api/library?view=music&snapshot=' + data.page.snapshot)).status, 409);
   assert.strictEqual((await fetch(base + '/api/library?view=movies&offset=1')).status, 400);
