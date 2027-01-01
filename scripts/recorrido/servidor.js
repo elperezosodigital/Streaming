@@ -26,7 +26,7 @@ for (let m = 0; m < 1500; m++) put(video, 'P', `Pelicula ${m} (${1990 + m % 35})
 for (let s = 0; s < 150; s++) for (let e = 1; e <= 20; e++) put(video, 'S', `Serie ${s}`, 'Season 01', `Serie ${s} S01E${String(e).padStart(2, '0')}.mp4`);
 
 (async () => {
-  const child = spawn(process.execPath, [path.join(__dirname, '..', '..', 'src', 'server.js')], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, PORT: String(inner), HOST: '127.0.0.1',
+  const child = spawn(process.execPath, ['-r', path.join(__dirname, 'pausas.js'), path.join(__dirname, '..', '..', 'src', 'server.js')], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, PAUSAS: 'servidor', PORT: String(inner), HOST: '127.0.0.1',
     CONFIG: '/nonexistent', PASSWORD: '', DATA_DIR: path.join(root, 'data'), MUSIC_DIRS: root + '/lib/M', MOVIE_DIRS: root + '/lib/P', SHOW_DIRS: root + '/lib/S', VIGILAR: '0', LISTAS_URL: '', RADIO: '0', TV: '0' } });
   const bye = () => { child.kill(); fs.rmSync(root, { recursive: true, force: true }); process.exit(0); };
   process.on('SIGTERM', bye); process.on('SIGINT', bye); child.once('exit', (c) => { console.error('El servidor terminó', c); process.exit(1); });
@@ -45,6 +45,7 @@ for (let s = 0; s < 150; s++) for (let e = 1; e <= 20; e++) put(video, 'S', `Ser
   await call('/api/me/music', { add: mine }, token);
   await call('/api/me/playlists', { name: 'Lista de prueba', songs: mine.slice(0, 15) }, token);
 
+  require('./pausas');
   let log = [];
   http.createServer((req, res) => {
     const t = Date.now();

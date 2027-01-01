@@ -138,3 +138,16 @@ test('las etiquetas se guardan menos seguido cuando guardarlas tarda; los datos 
   try { assert.deepEqual([wait(false, 400), wait(true, 1), wait(true, 400), wait(true, 5000)], [1000, 1000, 20000, 30000]); }
   finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('guardar etiquetas aparte no detiene al servidor ni pisa un guardado más nuevo', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { JsonStore } = require('../src/store');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ticovibes-aparte-')), file = path.join(dir, 'x.json');
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  try {
+    const s = new JsonStore(file); s.derived = true;
+    s.data = { a: 1 }; await s.saveAside(); assert.deepEqual(read(), { a: 1 });
+    s.data = { a: 2 }; const late = s.saveAside(); s.data = { a: 3 }; s.saveNow(); await late;
+    assert.deepEqual(read(), { a: 3 });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

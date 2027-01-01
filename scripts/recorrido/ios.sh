@@ -42,6 +42,7 @@ run sin-servidor test6SinServidor || FALLA=1
 grep -hE "Test Case .*(passed|failed)|error:" "$OUT/recorrido.log" "$OUT/sin-servidor.log" || true
 if [ $FALLA = 1 ]; then grep -h -A90 "^PANTALLA" "$OUT/recorrido.log" "$OUT/sin-servidor.log" | grep -E "label|PANTALLA" | cut -c1-200 | head -250 || true; fi
 python3 revisar.py "$OUT/registro.json" || FALLA=1
+grep "^PAUSA" "$OUT/servidor.log" | head -60 || true
 
 if [ -n "${APP_ANTES:-}" ]; then
   echo "== Arranque"; start
