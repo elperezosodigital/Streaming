@@ -15,12 +15,17 @@ TOKEN=$(echo "$LOGIN" | python3 -c "import json,sys;print(json.load(sys.stdin)['
 USER_HEX=$(echo "$LOGIN" | python3 -c "import json,sys;print('<'+json.dumps(json.load(sys.stdin)['user']).encode().hex()+'>')")
 }
 
-# El iOS más nuevo instalado y el iPhone más nuevo que ese iOS admite: no todas las Mac de GitHub traen lo mismo.
+# El iOS más viejo instalado que la app admite (pesa menos en una Mac de 7 GB) y el iPhone más nuevo de ese iOS: no todas
+# las Mac de GitHub traen lo mismo. Sin el informador de fallas de macOS, que ocupaba más de un núcleo.
+xcrun simctl list runtimes | grep iOS || true
+for a in com.apple.ReportCrash com.apple.ReportCrash.Root; do launchctl bootout "gui/$(id -u)/$a" 2>/dev/null || true; sudo -n launchctl bootout "system/$a" 2>/dev/null || true; done
+MINIMO=$(plutil -extract MinimumOSVersion raw -o - "$APP_AHORA/Info.plist")
 read -r RUNTIME TYPE < <(xcrun simctl list runtimes -j | python3 -c "
 import json,sys,re
 r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform']=='iOS' and x['isAvailable']]
 r.sort(key=lambda x:[int(n) for n in x['version'].split('.')])
-for x in reversed(r):
+for x in r:
+    if [int(n) for n in x['version'].split('.')]<[int(n) for n in '$MINIMO'.split('.')]: continue
     t=[d for d in x.get('supportedDeviceTypes',[]) if re.fullmatch(r'iPhone \\d+',d['name'])]
     if t: print(x['identifier'],max(t,key=lambda d:int(d['name'].split()[1]))['identifier']); break")
 [ -n "${TYPE:-}" ] || { xcrun simctl list runtimes; exit 1; }
