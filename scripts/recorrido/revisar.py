@@ -11,6 +11,8 @@ for r in rows:
 refused = [r for r in rows if r['path'].startswith('/api/library') and r['status'] in (400, 404)]
 stream = [r for r in rows if r['path'].startswith(('/stream/', '/hls/'))]
 print(f'{len(rows)} pedidos; consultas por pantalla: {views}; reproducción: {len(stream)}')
+slow = sorted((r for r in rows if r['espera'] >= 1000), key=lambda r: -r['espera'])
+print('más lentos en responder:', [(r['espera'], r['status'], r['path'][:90]) for r in slow[:15]])
 ok = True
 def check(cond, text):
     global ok

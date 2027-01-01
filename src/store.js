@@ -17,6 +17,10 @@ class JsonStore {
     this.fails = 0; // guardados seguidos que no se pudieron hacer
     // true = sus cambios no alteran lo que se ve de la biblioteca (avance, sesiones…): ver src/memo.js.
     this.quiet = false;
+    // true = se puede volver a sacar de los archivos (etiquetas). Guardarlo cuesta según su tamaño y detiene al
+    // servidor mientras escribe: en un análisis largo se guarda menos seguido cuanto más tarda.
+    this.derived = false;
+    this.lastWrite = 0;
     this.load();
   }
 
@@ -66,7 +70,7 @@ class JsonStore {
     JsonStore.changes++;
     if (!this.quiet) JsonStore.libChanges++;
     if (this.timer) return;
-    this.timer = setTimeout(() => this.saveNow(), 1000);
+    this.timer = setTimeout(() => this.saveNow(), this.derived ? Math.min(30000, Math.max(1000, this.lastWrite * 50)) : 1000);
   }
 
   // Nunca lanza un error: si no se puede escribir (disco lleno, antivirus con el archivo agarrado, disco
@@ -75,7 +79,9 @@ class JsonStore {
     clearTimeout(this.timer);
     this.timer = null;
     try {
+      const started = Date.now();
       this.write();
+      this.lastWrite = Date.now() - started;
       if (this.fails) console.log(`[datos] ${path.basename(this.file)} se volvió a guardar bien.`);
       this.fails = 0;
       return true;

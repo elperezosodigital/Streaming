@@ -3,6 +3,7 @@
 
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
@@ -66,35 +67,38 @@ function chaptersOf(data) {
   return named.length >= 2 ? list.filter((c) => c.title).map((c) => ({ start: Math.round(c.start * 10) / 10, title: c.title })) : [];
 }
 
-async function probe(file) {
+// background: el análisis de la biblioteca. Hace fila y usa prioridad baja; lo que alguien espera (reproducir,
+// ver una ficha) pasa primero aunque ese mismo archivo ya esté en la fila del análisis.
+async function probe(file, { background = false } = {}) {
   let st;
   try { st = await fs.promises.stat(file); } catch { return null; }
   const key = JSON.stringify([file, st.size, st.mtimeMs, st.ctimeMs]);
   const cached = probeCache.get(key);
   if (cached) { probeCache.delete(key); probeCache.set(key, cached); return cached; }
-  if (pendingProbes.has(key)) return pendingProbes.get(key);
-  const job = limit(() => probeRun(file, probeFullOk ? PROBE_FULL : PROBE_BASIC))
+  const waiting = pendingProbes.get(key);
+  if (waiting && (background || !waiting.background)) return waiting.job;
+  const job = limit(() => probeCache.get(key) || probeRun(file, probeFullOk ? PROBE_FULL : PROBE_BASIC, background), !background)
     .then(info => {
       if (info) {
         probeCache.set(key, info);
         while (probeCache.size > MAX_PROBE_CACHE) probeCache.delete(probeCache.keys().next().value);
       }
       return info;
-    }).finally(() => pendingProbes.delete(key));
-  pendingProbes.set(key, job);
+    }).finally(() => { if (pendingProbes.get(key)?.job === job) pendingProbes.delete(key); });
+  pendingProbes.set(key, { job, background });
   return job;
 }
 
-function probeRun(file, entries) {
+function probeRun(file, entries, background = false) {
   return new Promise((resolve) => {
-    execFile(FFPROBE, [
+    const child = execFile(FFPROBE, [
       '-v', 'error',
       '-show_entries', entries,
       '-of', 'json', file,
     ], { maxBuffer: 4 * 1024 * 1024, timeout: 45000 }, (err, stdout, stderr) => {
       if (err && entries === PROBE_FULL && /show_entries|section|No match|Invalid/i.test(String(stderr || ''))) {
         probeFullOk = false;
-        return resolve(probeRun(file, PROBE_BASIC));
+        return resolve(probeRun(file, PROBE_BASIC, background));
       }
       if (err) return resolve(null);
       try {
@@ -147,6 +151,7 @@ function probeRun(file, entries) {
         resolve(null);
       }
     });
+    if (background && child.pid) try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* sigue normal */ }
   });
 }
 

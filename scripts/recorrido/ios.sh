@@ -56,6 +56,7 @@ if [ -n "${APP_ANTES:-}" ]; then
       registro > /dev/null; rm -f "$OUT/medida"
       # Memoria: el proceso del simulador es un proceso de la Mac.
       (while sleep 0.3; do p=$(pgrep -f "/TicoVibes.app/TicoVibes" | head -1) && ps -o rss= -p "$p" || true; done > "$OUT/rss" 2>/dev/null) & M=$!
+      xcrun simctl terminate "$UDID" "$BID" > /dev/null 2>&1 || true # que Xcode no tenga que cerrar la anterior
       run arranque testArranque || { grep -hE "error:|passed|failed|crash" "$OUT/arranque.log" | head; grep -h -A70 "^PANTALLA" "$OUT/arranque.log" | grep -E "label|PANTALLA" | cut -c1-200 | head -60 || true; FALLA=1; }
       kill $M 2>/dev/null || true; wait $M 2>/dev/null || true
       registro > "$OUT/r.json"

@@ -14,6 +14,7 @@ class Meta {
     this.artDir = path.join(dataDir, 'art');
     fs.mkdirSync(this.artDir, { recursive: true });
     this.tags = new JsonStore(path.join(dataDir, 'metadata.json'));
+    this.tags.derived = true; // sale de los archivos: si se pierde lo último, se vuelve a leer
     this.progress = new JsonStore(path.join(dataDir, 'progress.json'));
     this.ffmpeg = false;
     this.noArt = new Set();
@@ -76,7 +77,7 @@ class Meta {
     this.status = { running: true, done: 0, total: pending.length };
     const started = Date.now();
     await Promise.all(pending.map(async (item) => {
-      const info = await probe(item.file);
+      const info = await probe(item.file, { background: true });
       this.status.done++;
       if (!info) return;
       const { duration, hasEmbeddedArt, tags, width, height, hdr, video, audio, audioProfile, channels, atmos, audioTracks, subStreams,

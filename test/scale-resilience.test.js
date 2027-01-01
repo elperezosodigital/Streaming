@@ -114,3 +114,27 @@ test('métricas: 10.000 solicitudes no crecen sin límite ni cuentan dos veces',
  for(let i=0;i<10000;i++){const done=m.start();done(i===0?503:200,i===1);done(200);}
  const s=m.snapshot();assert.equal(s.requests,10000);assert.equal(s.errors5xx,1);assert.equal(s.aborted,1);assert.equal(s.active,0);assert.equal(s.sampleCount,32);assert.ok(s.p95Ms>=s.p50Ms);
 });
+
+test('reproducir no hace fila detrás del análisis de la biblioteca', { skip: process.platform === 'win32' }, () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ticovibes-probe-'));
+  try {
+    const fake = path.join(dir, 'ffprobe'); fs.writeFileSync(fake, '#!/bin/sh\nsleep 0.05\necho \'{"streams":[],"format":{"duration":"1"}}\'\n', { mode: 0o755 });
+    for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(dir, `${i}.mp4`), 'x');
+    const code = `const { probe } = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'transcode.js'))}); const f = (i) => ${JSON.stringify(dir)} + '/' + i + '.mp4';
+      let done = 0; const all = Array.from({ length: 60 }, (_, i) => probe(f(i), { background: true }).then(() => { done++; }));
+      setTimeout(async () => { const info = await probe(f(59)); const before = done; await Promise.all(all); console.log(JSON.stringify({ before, done, duration: info.duration })); }, 30);`;
+    const out = JSON.parse(require('node:child_process').execFileSync(process.execPath, ['-e', code], { env: { ...process.env, FFPROBE_PATH: fake }, encoding: 'utf8' }));
+    assert.equal(out.done, 60); assert.equal(out.duration, 1);
+    assert.ok(out.before < 30, `esperó a ${out.before} del análisis`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('las etiquetas se guardan menos seguido cuando guardarlas tarda; los datos de las personas, igual', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { JsonStore } = require('../src/store');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ticovibes-store-'));
+  const wait = (derived, lastWrite) => { const s = new JsonStore(path.join(dir, 'x.json')); Object.assign(s, { derived, lastWrite }); s.set('a', 1); const ms = s.timer._idleTimeout; clearTimeout(s.timer); return ms; };
+  try { assert.deepEqual([wait(false, 400), wait(true, 1), wait(true, 400), wait(true, 5000)], [1000, 1000, 20000, 30000]); }
+  finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

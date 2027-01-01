@@ -316,6 +316,8 @@ Son equipos virtuales de GitHub: sirven para comparar las dos versiones, no como
 - **iPhone, fiesta:** buscar canciones para pedir no encontraba nada con la portada acotada. Ahora busca en el servidor.
 - **Carátulas que trababan las consultas:** mientras el servidor analizaba archivos nuevos, sacar una carátula esperaba detrás de toda la fila. En el iPhone esas esperas ocupaban las conexiones y las búsquedas vencían a los 12 s. Ahora la carátula que alguien espera pasa primero (de más de 8 s a unos 0,1 s con 16.500 archivos en fila) y las consultas del iPhone usan conexiones propias. La fila única ya estaba en `main`; con las consultas por pantalla se volvió visible.
 - **Consultas lentas durante el análisis:** cada archivo analizado botaba la biblioteca ya armada, así que cada letra de una búsqueda la volvía a armar completa. En el recorrido, la búsqueda de música del iPhone vencía a los 12 s. Ahora, mientras corre un trabajo de fondo, lo armado vale hasta 5 s; un cambio pedido por una persona y el final del trabajo lo renuevan enseguida. Con 16.500 títulos en análisis, 33 consultas seguidas pasaron de hasta 2,35 s a menos de 0,04 s en el contenedor.
+- **Reproducir durante el análisis:** empezar un video esperaba detrás de todos los archivos por analizar. Ahora pasa primero, y el análisis usa prioridad baja de procesador.
+- **Guardado de etiquetas:** durante el análisis se reescribía el archivo completo de etiquetas cada segundo y el servidor se detenía mientras tanto. Ahora se guarda cada 1 a 30 s según lo que tarde. Son datos que se vuelven a leer de los archivos; cuentas, avance y listas se guardan igual que antes.
 - **iPhone, mientras carga:** decía «Todavía no hay música» antes de recibir respuesta. Ahora muestra que está cargando.
 - **CarPlay:** sin señal las listas salían vacías aunque hubiera descargas. Ahora muestra lo descargado. Se agregó lo mismo en Android Auto.
 
@@ -332,7 +334,7 @@ La separación reparte la lógica, no la reduce.
 
 ### Comprobaciones locales
 
-- `npm test`: 530 de 530.
+- `npm test`: 532 de 532.
 - `scripts/caos/caos.js`: 38 de 38, sin caídas. `fuzz.js`: 275 rutas y 12.121 pedidos, sin errores 500 ni pedidos sin respuesta.
 - `scripts/caos/comparar-rutas.js`: 329 rutas y 3.822 pedidos contra el servidor anterior a la separación. La única diferencia fue el código aleatorio de las fiestas.
 - Recorrido de unas 40 pantallas web en Chromium sin errores de página.
