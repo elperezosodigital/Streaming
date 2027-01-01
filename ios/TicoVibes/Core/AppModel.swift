@@ -171,6 +171,8 @@ final class AppModel {
     @discardableResult
     func pickRoute() async -> Bool {
         guard let home = Api.normalize(serverText) else { return false }
+        let generation = sessionGeneration
+        var selectedServer = serverText
         let before = activeURL
         for _ in 0..<2 {
             let awayURL = Api.normalize(awayText)
@@ -185,17 +187,20 @@ final class AppModel {
                 for await (i, p) in g { if let p { r[i] = p } }
                 return r
             }
+            guard generation == sessionGeneration, serverText == selectedServer, !Task.isCancelled else { return false }
             if let i = answers.keys.min(), let info = answers[i] {
                 let nueva = learn(info)
                 activeURL = list[i]
                 away = list[i] == Api.normalize(awayText)
-                if let w = list.firstIndex(of: home), answers[w] == nil { adoptServer(list[i], old: home) }
+                if let w = list.firstIndex(of: home), answers[w] == nil { adoptServer(list[i], old: home); selectedServer = serverText }
                 if !nueva || lanServers.contains(list[i].absoluteString) { break }
             } else if let out = awayURL, let info = await Api.probe(out, timeout: 6) {
+                guard generation == sessionGeneration, serverText == selectedServer, !Task.isCancelled else { return false }
                 let nueva = learn(info)
                 activeURL = out; away = true
                 if !nueva { break }
             } else {
+                guard generation == sessionGeneration, serverText == selectedServer, !Task.isCancelled else { return false }
                 activeURL = nil; away = false // sin conexión: se ve lo descargado
                 break
             }

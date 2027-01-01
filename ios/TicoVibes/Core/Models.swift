@@ -16,6 +16,22 @@ struct MusicCatalogRow: Codable, Identifiable, Hashable {
     var label: String { title ?? name ?? "" }
 }
 
+/// Ventana de una lista local ya seleccionada; los índices siguen siendo los de la cola completa.
+struct CatalogListWindow {
+    let range: Range<Int>
+    let previous: Int?
+    let next: Int?
+
+    init(count: Int, offset: Int, limit: Int) {
+        let total = max(0, count), size = max(1, limit)
+        let start = min(max(0, offset), total)
+        let end = start + min(size, total - start)
+        range = start..<end
+        previous = start > 0 ? max(0, start - size) : nil
+        next = end < total ? end : nil
+    }
+}
+
 /// Un archivo de la biblioteca, tal como lo devuelve GET /api/library.
 struct MediaItem: Codable, Identifiable, Hashable {
     let id: String

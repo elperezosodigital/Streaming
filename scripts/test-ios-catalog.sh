@@ -39,7 +39,15 @@ let malformed = try? decoder.decode(CatalogVideoTitle.self, from: Data(#"{"id":"
 check(malformed == nil, "audio cannot decode as movie")
 let episode = try? decoder.decode(CatalogVideoTitle.self, from: Data(#"{"id":"episode1","kind":"video","showId":"show1"}"#.utf8))
 check(episode == nil, "episode cannot decode as standalone movie")
-print("\(passed)/10 Swift catalog checks passed")
+let first = CatalogListWindow(count: 121, offset: 0, limit: 40)
+check(first.range == 0..<40 && first.previous == nil && first.next == 40, "first CarPlay list page")
+let middle = CatalogListWindow(count: 121, offset: 40, limit: 40)
+check(middle.range == 40..<80 && middle.previous == 0 && middle.next == 80, "middle page uses absolute queue indexes")
+let last = CatalogListWindow(count: 121, offset: 120, limit: 40)
+check(last.range == 120..<121 && last.previous == 80 && last.next == nil, "last page includes the final song")
+let empty = CatalogListWindow(count: 0, offset: Int.max, limit: 40)
+check(empty.range.isEmpty && empty.previous == nil && empty.next == nil, "empty and stale offset safe")
+print("\(passed)/14 Swift catalog checks passed")
 SWIFT
 swiftc -module-cache-path "$TMP/modules" "$ROOT/ios/TicoVibes/Core/Models.swift" "$TMP/main.swift" -o "$TMP/catalog-tests"
 "$TMP/catalog-tests"
