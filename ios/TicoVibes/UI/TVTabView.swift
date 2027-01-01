@@ -43,6 +43,7 @@ struct TVTabView: View {
     enum View2: String, CaseIterable { case inicio = "Inicio", series = "Series", peliculas = "Películas", miLista = "Mi lista" }
     @State private var view: View2 = .inicio
     @State private var genre: String?
+    @State private var catalogRefresh = 0
     @State private var query = ""
     @State private var identifying = false
     @State private var explore: Api.Explore?
@@ -93,7 +94,7 @@ struct TVTabView: View {
             .padding(.vertical)
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar películas y series")
-        .refreshable { await app.refresh() }
+        .refreshable { await app.refresh(); catalogRefresh += 1 }
         .task { explore = try? await app.api.explore() }
         .task {
             if let r = try? await app.api.homeRows() { homeRows = r }
@@ -232,7 +233,21 @@ struct TVTabView: View {
             if which != nil {
                 Text(which == true ? "Todas las series" : "Todas las películas").font(.title2.weight(.bold)).foregroundStyle(pal.fg)
                     .padding(.horizontal).padding(.top, 6)
-                grid(all.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+                if which == true {
+                    NativeCatalogGrid<ShowInfo, Show>(view: "shows", revision: catalogRefresh, legacy: lib.shows, legacyID: { $0.id },
+                        remoteCard: { info in
+                            NavigationLink(value: CatalogShowRef(info: info)) {
+                                PosterCard(item: nil, title: info.name, subtitle: info.year.map(String.init), url: app.api.artURL(info.id), width: 105, badges: info.badges ?? [])
+                            }.buttonStyle(.plain)
+                        }, legacyCard: { show in
+                            NavigationLink(value: show) {
+                                PosterCard(item: nil, title: show.name, subtitle: show.year.map(String.init), url: app.api.artURL(show.id), width: 105, badges: show.badges)
+                            }.buttonStyle(.plain)
+                        })
+                } else {
+                    NativeCatalogGrid<MediaItem, MediaItem>(view: "movies", revision: catalogRefresh, legacy: lib.movies, legacyID: { $0.id },
+                        remoteCard: { movie in movieCatalogCard(movie) }, legacyCard: { movie in movieCatalogCard(movie) })
+                }
             }
             }
         }
@@ -386,6 +401,13 @@ struct TVTabView: View {
         }
     }
 
+    private func movieCatalogCard(_ movie: MediaItem) -> some View {
+        let app = AppModel.shared
+        return NavigationLink(value: movie) {
+            PosterCard(item: movie, title: movie.title, subtitle: movie.year.map(String.init), url: app.api.artURL(movie.id), width: 105, badges: movie.badges ?? [])
+        }.buttonStyle(.plain)
+    }
+
     private func grid(_ list: [TVTitle]) -> some View {
         let app = AppModel.shared
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
@@ -433,6 +455,147 @@ struct ConnectionBanner: View {
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 .background(app.palette.panel, in: RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal)
+        }
+    }
+}
+
+// Una página a la vez: no se acumulan las filas ni se reutiliza un cursor de otra cuenta.
+private struct NativeCatalogScope: Hashable {
+    let url: URL
+    let token: String
+    let view: String
+    let revision: Int
+    let local: Bool
+}
+
+private struct NativeCatalogRequest: Hashable {
+    let scope: NativeCatalogScope
+    var offset = 0
+    var snapshot: String? = nil
+    var retry = 0
+}
+
+private struct NativeCatalogGrid<Remote: Decodable & Identifiable, Local>: View {
+    let view: String
+    let revision: Int
+    let legacy: [Local]
+    let legacyID: (Local) -> String
+    let remoteCard: (Remote) -> AnyView
+    let legacyCard: (Local) -> AnyView
+    @State private var target: NativeCatalogRequest?
+    @State private var loaded: NativeCatalogRequest?
+    @State private var result: CatalogPage<Remote>?
+    @State private var oldServer = false
+    @State private var failure: String?
+
+    init<R: View, L: View>(view: String, revision: Int, legacy: [Local], legacyID: @escaping (Local) -> String,
+                           @ViewBuilder remoteCard: @escaping (Remote) -> R, @ViewBuilder legacyCard: @escaping (Local) -> L) {
+        self.view = view; self.revision = revision; self.legacy = legacy; self.legacyID = legacyID
+        self.remoteCard = { AnyView(remoteCard($0)) }; self.legacyCard = { AnyView(legacyCard($0)) }
+    }
+
+    var body: some View {
+        let app = AppModel.shared
+        let api = app.api
+        let scope = NativeCatalogScope(url: api.baseURL, token: api.token, view: view, revision: revision,
+                                       local: app.away || app.activeURL == nil)
+        let request = target?.scope == scope ? target! : NativeCatalogRequest(scope: scope)
+        let ready = loaded == request
+        let local = scope.local || (ready && oldServer)
+        let offset = local ? min(request.offset, max(0, (legacy.count - 1) / 60 * 60)) : request.offset
+        let total = local ? legacy.count : (ready ? result?.page.total ?? 0 : 0)
+        VStack(spacing: 12) {
+            if !local && !ready {
+                ProgressView()
+            } else if !local, let failure {
+                Text(failure).foregroundStyle(app.palette.muted)
+                Button("Reiniciar catálogo") { target = NativeCatalogRequest(scope: scope, retry: request.retry + 1) }
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 14)], spacing: 18) {
+                    if local {
+                        ForEach(Array(legacy.dropFirst(offset).prefix(60).enumerated()), id: \.offset) { _, row in legacyCard(row).id(legacyID(row)) }
+                    } else if let result, ready {
+                        ForEach(result.rows) { remoteCard($0) }
+                    }
+                }
+                if total == 0 { Text("No hay títulos.").foregroundStyle(app.palette.muted) }
+                if total > 60 {
+                    HStack {
+                        Button("Anterior") { target = NativeCatalogRequest(scope: scope, offset: max(0, offset - 60), snapshot: local ? nil : result?.page.snapshot) }.disabled(offset == 0)
+                        Spacer()
+                        Text("\(offset + 1)–\(min(offset + 60, total)) de \(total)").font(.caption)
+                        Spacer()
+                        Button("Siguiente") { target = NativeCatalogRequest(scope: scope, offset: offset + 60, snapshot: local ? nil : result?.page.snapshot) }.disabled(offset + 60 >= total)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal)
+        .task(id: request) {
+            if scope.local { return }
+            // El servidor antiguo se detecta una sola vez para esta sesión/revisión.
+            if oldServer, loaded?.scope == scope { loaded = request; return }
+            result = nil; failure = nil; oldServer = false; loaded = nil
+            do {
+                let page: CatalogPage<Remote> = try await api.catalogPage(view, offset: request.offset, snapshot: request.snapshot)
+                try Task.checkCancellation()
+                result = page; loaded = request
+            } catch {
+                guard !Task.isCancelled else { return }
+                if case CatalogPageError.legacy = error { oldServer = true }
+                else { failure = error.localizedDescription }
+                loaded = request
+            }
+        }
+    }
+}
+
+struct CatalogShowRef: Hashable { let info: ShowInfo }
+
+/// Abrir una serie pide sólo los episodios de ella, incluyendo los que llegaron después del último refresco.
+struct CatalogShowDetail: View {
+    let info: ShowInfo
+    @State private var show: Show?
+    @State private var loadedScope: NativeCatalogScope?
+    @State private var failure: String?
+    @State private var retry = 0
+    var body: some View {
+        let app = AppModel.shared
+        let api = app.api
+        let scope = NativeCatalogScope(url: api.baseURL, token: api.token, view: info.id, revision: retry, local: app.away || app.activeURL == nil)
+        Group {
+            if loadedScope == scope, let show { ShowDetailView(show: show) }
+            else if loadedScope == scope, let failure {
+                VStack { Text(failure); Button("Reintentar") { retry += 1 } }
+            } else { ProgressView() }
+        }
+        .task(id: scope) {
+            show = nil; failure = nil; loadedScope = nil
+            if scope.local { show = app.videoLibrary.show(info.id); if show == nil { failure = "Serie no disponible sin conexión." }; loadedScope = scope; return }
+            do {
+                var episodes: [MediaItem] = [], ids = Set<String>()
+                var offset = 0, snapshot: String? = nil
+                var total: Int?
+                while true {
+                    let page: CatalogPage<MediaItem> = try await api.catalogPage("episodes", offset: offset, snapshot: snapshot, id: info.id, limit: 120)
+                    try Task.checkCancellation()
+                    guard total == nil || total == page.page.total,
+                          page.rows.allSatisfy({ $0.showId == info.id && ids.insert($0.id).inserted }) else { throw CatalogPageError.invalid }
+                    episodes += page.rows
+                    total = page.page.total
+                    guard let next = page.page.nextOffset else { break }
+                    offset = next; snapshot = page.page.snapshot
+                }
+                guard !episodes.isEmpty else { throw ApiError.notFound }
+                show = Show(id: info.id, name: info.name, year: info.year, plot: info.plot,
+                            genres: info.genres ?? [], rating: info.rating, age: info.age, trailerKey: info.trailerKey,
+                            cast: info.cast ?? [], episodes: episodes, badges: info.badges ?? [], familia: info.familia, extras: info.extras ?? [])
+                loadedScope = scope
+            } catch {
+                guard !Task.isCancelled else { return }
+                failure = error.localizedDescription
+                loadedScope = scope
+            }
         }
     }
 }

@@ -184,8 +184,16 @@ class MainActivity : ComponentActivity() {
                                 mySongs = mySongs,
                                 onMyMusic = { a, r -> changeMyMusic(a, r) },
                             )
-                            is Screen.Movie -> library?.byId(s.id)?.let { MovieScreen(it, api, prefs, refreshTick, isTv, nav, library) }
-                            is Screen.Series -> library?.series?.get(s.key)?.let { SeriesScreen(it, api, prefs, refreshTick, isTv, nav, library) }
+                            is Screen.Movie -> {
+                                val item = library?.byId(s.id)
+                                if (item != null) MovieScreen(item, api, prefs, refreshTick, isTv, nav, library)
+                                else MissingCatalogDetail(s.id, false, api, prefs, refreshTick, isTv, nav, offline || Route.away)
+                            }
+                            is Screen.Series -> {
+                                val show = library?.series?.get(s.key)
+                                if (show != null) SeriesScreen(show, api, prefs, refreshTick, isTv, nav, library)
+                                else MissingCatalogDetail(s.key, true, api, prefs, refreshTick, isTv, nav, offline || Route.away)
+                            }
                             is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
                             is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
                             is Screen.Playlist -> library?.let { PlaylistScreen(s.id, it, api, nav) { stack.removeAt(stack.lastIndex) } }

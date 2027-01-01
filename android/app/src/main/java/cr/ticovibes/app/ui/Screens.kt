@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cr.ticovibes.app.data.Api
+import cr.ticovibes.app.data.catalogDetail
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Prefs
@@ -152,7 +153,7 @@ fun HomeScreen(
             tab == Tab.Clips -> ClipsFeed(api, library, nav)
             library == null && loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = CR.Dorado) }
             library == null -> ErrorBox(error ?: "No se pudo cargar la biblioteca", onReload)
-            tab == Tab.Tv -> PhoneTvTab(videoLib ?: library, api, prefs, refreshTick, nav)
+            tab == Tab.Tv -> PhoneTvTab(videoLib ?: library, api, prefs, refreshTick, nav, offline)
             else -> PhoneMusic(library, videoLib ?: library, api, prefs, nav, prefs.isAdmin, mySongs, onMyMusic, section) { section = it }
         }
     }
@@ -171,7 +172,7 @@ fun HomeScreen(
         // Tele: diseño tipo Netflix, distinto del celular (pedido de Hernan, 2026-12-12). Ver TvHome.kt.
         TvHome(library, videoLib, loading, error, api, prefs, refreshTick, nav, offlineBar, onReload,
             settings = { SettingsTab(library, api, prefs, onReload, onChangeServer, onDeviceName, onTheme, onSwitchUser, onCheckUpdate) },
-            music = { if (library != null) MusicTab(library, api, nav, prefs.isAdmin, mySongs, onMyMusic) })
+            music = { if (library != null) MusicTab(library, api, nav, prefs.isAdmin, mySongs, onMyMusic) }, offline = offline)
         return
     }
 
@@ -744,5 +745,35 @@ fun Backdrop(url: String?, api: Api) {
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.7f))
         Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
             0f to CR.AzulNoche.copy(alpha = 0.55f), 0.55f to CR.AzulNoche.copy(alpha = 0.9f), 0.7f to CR.AzulNoche)))
+    }
+}
+
+/** Sólo para títulos que llegaron después de la última copia completa. Nunca consulta vídeo fuera de casa. */
+@Composable
+fun MissingCatalogDetail(id: String, series: Boolean, api: Api, prefs: Prefs, refreshTick: Int, isTv: Boolean, nav: Nav, local: Boolean) {
+    var result by remember(id, series, api.baseUrl, api.authHeader, local) { mutableStateOf<Library?>(null) }
+    var error by remember(id, series, api.baseUrl, api.authHeader, local) { mutableStateOf<String?>(null) }
+    var retry by remember(id, series, api.baseUrl, api.authHeader, local) { mutableIntStateOf(0) }
+    LaunchedEffect(id, series, api.baseUrl, api.authHeader, local, retry) {
+        result = null; error = null
+        if (local) { error = "Título no disponible sin conexión."; return@LaunchedEffect }
+        try { result = api.catalogDetail(id, series) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { error = e.message ?: "No se pudo abrir el título." }
+    }
+    val lib = result
+    when {
+        error != null -> ErrorBox(error.orEmpty()) { retry++ }
+        lib == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+        series -> {
+            val show = lib.series[id]
+            if (show != null && show.episodes.isNotEmpty()) SeriesScreen(show, api, prefs, refreshTick, isTv, nav, lib)
+            else ErrorBox("Serie no disponible.") { retry++ }
+        }
+        else -> {
+            val item = lib.byId(id)
+            if (item != null) MovieScreen(item, api, prefs, refreshTick, isTv, nav, lib)
+            else ErrorBox("Película no disponible.") { retry++ }
+        }
     }
 }

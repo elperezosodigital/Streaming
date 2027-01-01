@@ -20,6 +20,7 @@ extension View {
     func mediaDestinations() -> some View {
         navigationDestination(for: MediaItem.self) { MovieDetailView(item: $0) }
             .navigationDestination(for: Show.self) { ShowDetailView(show: $0) }
+            .navigationDestination(for: CatalogShowRef.self) { CatalogShowDetail(info: $0.info) }
             .navigationDestination(for: Album.self) { AlbumView(album: $0) }
             .navigationDestination(for: ArtistRef.self) { ArtistView(name: $0.name) }
     }

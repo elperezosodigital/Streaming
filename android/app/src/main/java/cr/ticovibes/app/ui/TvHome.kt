@@ -89,7 +89,7 @@ enum class TvTab(val label: String) { Buscar(""), Inicio("Inicio"), Series("Seri
  * Una película o una serie, para las filas. OJO: no usar `show?.x ?: movie!!.x`: si la serie no trae x
  * (p. ej. sin lema en español) cae en movie!! y la app se cierra (pasó con tagline en android-283).
  */
-class Title(val movie: MediaItem?, val show: Show?) {
+class Title(val movie: MediaItem?, val show: Show?, val catalogEpisodeCount: Int? = null, val catalogSeasonCount: Int? = null) {
     val isShow get() = show != null
     val key get() = if (show != null) "s:" + show.id else "m:" + movie!!.id
     val name get() = if (show != null) show.name else movie!!.title
@@ -108,8 +108,8 @@ class Title(val movie: MediaItem?, val show: Show?) {
     fun poster(api: Api): String? = if (show != null) api.showPosterUrl(show.id) else api.posterUrl(movie!!)
     fun meta(): String {
         val len = if (show != null) {
-            val n = show.episodes.mapNotNull { it.season }.distinct().size.coerceAtLeast(1)
-            if (n > 1) "$n temporadas" else "${show.episodes.size} episodios"
+            val n = catalogSeasonCount ?: show.episodes.mapNotNull { it.season }.distinct().size.coerceAtLeast(1)
+            if (n > 1) "$n temporadas" else "${catalogEpisodeCount ?: show.episodes.size} episodios"
         } else movie!!.durationSec.takeIf { it > 0 }?.let { s -> val m = s / 60; if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min" }
         return listOfNotNull(year?.toString(), ageLabel(age), len, ratings, genres.take(2).joinToString(", ").ifBlank { null }).joinToString("  ·  ")
     }
@@ -146,7 +146,7 @@ internal fun newTag(t: Title): String {
 fun TvHome(
     library: Library?, videoLib: Library?, loading: Boolean, error: String?, api: Api, prefs: Prefs,
     refreshTick: Int, nav: Nav, offlineBar: @Composable () -> Unit, onReload: () -> Unit,
-    settings: @Composable () -> Unit, music: @Composable () -> Unit,
+    settings: @Composable () -> Unit, music: @Composable () -> Unit, offline: Boolean = false,
 ) {
     var tab by rememberSaveable { mutableStateOf(TvTab.Inicio) }
     SideEffect { BottomUi.tvMusicTab = tab == TvTab.Musica || tab == TvTab.EnVivo || tab == TvTab.Buscar }
@@ -217,7 +217,7 @@ fun TvHome(
                 tab == TvTab.MiLista -> MyListGrid(lib, myList, api, prefs, nav, toggleList)
                 tab == TvTab.Buscar -> TvSearch(library, lib, api, prefs, nav, myList, toggleList, tabFocus)
                 else -> Browse(lib, if (tab == TvTab.Series) true else if (tab == TvTab.Peliculas) false else null,
-                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry, tabFocus, barTick, chrome, wake = { lastKey = System.nanoTime() }) { atTop = it }
+                    api, prefs, refreshTick, nav, explore, myList, toggleList, entry, tabFocus, barTick, chrome, wake = { lastKey = System.nanoTime() }, offline = offline) { atTop = it }
             }
         }
         // Barra de arriba (encima de la portada), como en Netflix.
@@ -268,8 +268,9 @@ fun TvHome(
 private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, explore: Api.Explore?,
                    myList: List<String>, toggleList: (Title) -> Unit, entry: TvEntry? = null,
                    tabFocus: FocusRequester? = null, barTick: Int = 0, chrome: () -> Float = { 1f }, wake: () -> Unit = {},
-                   onTop: (Boolean) -> Unit = {}) {
+                   offline: Boolean = false, onTop: (Boolean) -> Unit = {}) {
     val all = remember(lib, which) { titlesOf(lib, which) }
+    val catalog = rememberCatalogBrowse(api, which, all, refreshTick, offline || cr.ticovibes.app.data.Route.away)
     var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
     val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
     if (all.isEmpty()) {
@@ -478,13 +479,14 @@ private fun Browse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refres
                 Text(if (which) "Todas las series de la A a la Z" else "Todas las películas de la A a la Z", fontSize = 22.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 30.dp, top = 22.dp, bottom = 6.dp))
             }
-            val az = all.sortedBy { it.name.lowercase() }
+            val az = catalog.rows
             items(az.chunked(azCols), key = { "az" + it.first().key }) { line ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
                     line.forEach { t -> Box(Modifier.weight(1f)) { NfCard(t, api, nav, grow = false) } }
                     repeat(azCols - line.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
+            item(key = "az-controls") { CatalogBrowseControls(catalog) }
         }
     }
     }

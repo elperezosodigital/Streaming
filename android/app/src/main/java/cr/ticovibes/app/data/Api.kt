@@ -1440,3 +1440,57 @@ class Api(serverUrl: String, private val password: String, private val token: St
         }
     }
 }
+
+/** Páginas de pantalla autorizadas; una respuesta anterior sin protocolo se distingue de un error. */
+class LegacyCatalogException : Exception("Servidor sin consultas de catálogo")
+data class CatalogPage(val rows: List<JSONObject>, val offset: Int, val total: Int, val nextOffset: Int?, val snapshot: String)
+
+suspend fun Api.catalogPage(view: String, offset: Int = 0, snapshot: String? = null,
+                            id: String? = null, limit: Int = 60): CatalogPage {
+    require(view in setOf("movies", "shows", "episodes") && (id == null || id.matches(Regex("[A-Za-z0-9_-]{1,80}"))))
+    require(snapshot == null || snapshot.matches(Regex("[A-Za-z0-9_-]{43}")))
+    val body = getJson("/api/library?view=$view&limit=$limit&offset=$offset" +
+        (snapshot?.let { "&snapshot=$it" } ?: "") + (id?.let { "&id=$it" } ?: ""))
+    if (!body.has("rows") && !body.has("page") && body.optJSONArray("items") != null) throw LegacyCatalogException()
+    val p = body.getJSONObject("page")
+    val rows = body.getJSONArray("rows").let { a -> List(a.length()) { a.getJSONObject(it) } }
+    val tag = p.getString("snapshot")
+    val total = p.getInt("total")
+    val next = if (p.isNull("nextOffset")) null else p.getInt("nextOffset")
+    require(p.has("nextOffset") && p.getInt("offset") == offset && p.getInt("limit") == limit &&
+        total >= offset && tag.matches(Regex("[A-Za-z0-9_-]{43}")) && (snapshot == null || snapshot == tag) &&
+        rows.size == minOf(limit, total - offset) &&
+        rows.map { it.getString("id").also { value -> require(value.isNotBlank()) } }.toSet().size == rows.size &&
+        next == (offset + rows.size).takeIf { it < total }) { "Respuesta inválida del catálogo" }
+    return CatalogPage(rows, offset, total, next, tag)
+}
+
+/** Carga puntual cuando un título nuevo todavía no está en la copia local. */
+suspend fun Api.catalogDetail(id: String, series: Boolean): Library {
+    require(id.matches(Regex("[A-Za-z0-9_-]{1,80}")))
+    val info = getJson("/api/library?view=detail&id=$id").getJSONObject("row")
+    require(info.getString("id") == id)
+    val items = JSONArray()
+    val shows = JSONArray()
+    if (!series) items.put(info)
+    else {
+        shows.put(info)
+        var offset = 0
+        var snapshot: String? = null
+        var total: Int? = null
+        val ids = mutableSetOf<String>()
+        while (true) {
+            val p = catalogPage("episodes", offset, snapshot, id, 120)
+            require(total == null || total == p.total)
+            for (row in p.rows) {
+                require(row.getString("showId") == id && ids.add(row.getString("id")))
+                items.put(row)
+            }
+            total = p.total
+            offset = p.nextOffset ?: break
+            snapshot = p.snapshot
+        }
+        require(items.length() > 0) { "No hay episodios disponibles" }
+    }
+    return Library.fromJson(JSONObject().put("items", items).put("shows", shows))
+}

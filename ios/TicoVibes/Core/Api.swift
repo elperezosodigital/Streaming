@@ -1281,3 +1281,46 @@ struct Api {
 extension Api.JamState {
     var isVideo: Bool { kind == "video" }
 }
+
+// Consulta de pantalla: el cursor está ligado a la sesión, permisos y filtro del servidor.
+struct CatalogPage<Row: Decodable>: Decodable {
+    struct Metadata: Decodable {
+        let snapshot: String
+        let limit: Int
+        let offset: Int
+        let total: Int
+        let nextOffset: Int?
+    }
+    let rows: [Row]
+    let page: Metadata
+}
+
+enum CatalogPageError: LocalizedError {
+    case legacy, invalid
+    var errorDescription: String? { "La respuesta del catálogo no es válida." }
+}
+
+extension Api {
+    func catalogPage<Row: Decodable & Identifiable>(_ view: String, offset: Int = 0,
+                snapshot: String? = nil, id: String? = nil, limit: Int = 60) async throws -> CatalogPage<Row> {
+        var c = URLComponents()
+        c.queryItems = [URLQueryItem(name: "view", value: view), URLQueryItem(name: "limit", value: String(limit)),
+                        URLQueryItem(name: "offset", value: String(offset))]
+        if let snapshot { c.queryItems?.append(URLQueryItem(name: "snapshot", value: snapshot)) }
+        if let id { c.queryItems?.append(URLQueryItem(name: "id", value: id)) }
+        let data = try await raw("/api/library?" + (c.percentEncodedQuery ?? ""))
+        // Servidor anterior: reconoce únicamente el formato completo conocido, nunca un fallo de sesión.
+        if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           o["rows"] == nil, o["page"] == nil, o["items"] is [Any] { throw CatalogPageError.legacy }
+        let result = try JSONDecoder().decode(CatalogPage<Row>.self, from: data)
+        let p = result.page
+        guard p.limit == limit, p.offset == offset, p.total >= offset,
+              p.snapshot.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
+              snapshot == nil || snapshot == p.snapshot,
+              result.rows.count == min(limit, p.total - offset),
+              Set(result.rows.map(\.id)).count == result.rows.count,
+              p.nextOffset == (offset + result.rows.count < p.total ? offset + result.rows.count : nil)
+        else { throw CatalogPageError.invalid }
+        return result
+    }
+}
