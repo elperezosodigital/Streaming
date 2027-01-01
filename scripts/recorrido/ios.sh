@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Recorre la app de iPhone en un simulador y compara su arranque con el de otra copia.
+#   APP_AHORA=…/TicoVibes.app APP_ANTES=…/TicoVibes.app bash scripts/recorrido/ios.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+OUT="${OUT:-/tmp/recorrido}"; mkdir -p "$OUT/capturas"
+export SERVER=http://127.0.0.1:8099
+BID=$(plutil -extract CFBundleIdentifier raw -o - "$APP_AHORA/Info.plist")
+start() { node servidor.js > "$OUT/servidor.log" 2>&1 & SRV=$!; for _ in $(seq 120); do grep -q "Recorrido listo" "$OUT/servidor.log" && return; sleep 1; done; cat "$OUT/servidor.log"; exit 1; }
+trap 'kill $SRV 2>/dev/null || true' EXIT
+start; cat "$OUT/servidor.log"
+LOGIN=$(curl -sf -XPOST $SERVER/api/login -H 'content-type: application/json' -d '{"name":"Recorrido","pin":"246810","device":"Simulador"}')
+TOKEN=$(echo "$LOGIN" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+USER_HEX=$(echo "$LOGIN" | python3 -c "import json,sys;print('<'+json.dumps(json.load(sys.stdin)['user']).encode().hex()+'>')")
+
+RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "import json,sys;r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform']=='iOS' and x['isAvailable']];print(r[-1]['identifier'])")
+TYPE=$(xcrun simctl list devicetypes -j | python3 -c "import json,sys,re;t=[d for d in json.load(sys.stdin)['devicetypes'] if re.fullmatch(r'iPhone \d+',d['name'])];t.sort(key=lambda d:int(d['name'].split()[1]));print(t[-1]['identifier'])")
+UDID=$(xcrun simctl create Recorrido "$TYPE" "$RUNTIME"); echo "Simulador: $TYPE, $RUNTIME"
+xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b > /dev/null
+(cd ios && xcodegen generate -q && xcodebuild build-for-testing -project Recorrido.xcodeproj -scheme Recorrido -destination "id=$UDID" -derivedDataPath "$OUT/dd" > "$OUT/compilar.log" 2>&1) || { tail -40 "$OUT/compilar.log"; exit 1; }
+run() { # run <nombre> <pruebas…>
+  local name=$1; shift
+  TEST_RUNNER_BID=$BID TEST_RUNNER_SERVER=$SERVER TEST_RUNNER_TOKEN=$TOKEN TEST_RUNNER_USER_HEX=$USER_HEX TEST_RUNNER_SHOTS="$OUT/capturas" TEST_RUNNER_MEDIDA="$OUT/medida" \
+    xcodebuild test-without-building -project ios/Recorrido.xcodeproj -scheme Recorrido -destination "id=$UDID" -derivedDataPath "$OUT/dd" \
+    -parallel-testing-enabled NO $(printf -- '-only-testing:Recorrido/Recorrido/%s ' "$@") > "$OUT/$name.log" 2>&1
+}
+registro() { curl -sf "$SERVER/__registro?borrar=1"; }
+
+echo "== Recorrido"
+xcrun simctl install "$UDID" "$APP_AHORA"; registro > /dev/null; FALLA=0
+run recorrido test1Musica test2TV test3VerPelicula test4BuscarMusica test5Entrar test6SesionVencida || FALLA=1
+registro > "$OUT/registro.json"
+kill $SRV; wait $SRV 2>/dev/null || true
+run sin-servidor test7SinServidor || FALLA=1
+grep -hE "Test Case .*(passed|failed)|error:" "$OUT/recorrido.log" "$OUT/sin-servidor.log" || true
+if [ $FALLA = 1 ]; then grep -h -A90 "^PANTALLA" "$OUT/recorrido.log" "$OUT/sin-servidor.log" | cut -c1-200 | head -250 || true; tail -15 "$OUT/recorrido.log"; fi
+python3 revisar.py "$OUT/registro.json" || FALLA=1
+
+if [ -n "${APP_ANTES:-}" ]; then
+  echo "== Arranque"; start
+  LOGIN=$(curl -sf -XPOST $SERVER/api/login -H 'content-type: application/json' -d '{"name":"Recorrido","pin":"246810","device":"Simulador"}')
+  TOKEN=$(echo "$LOGIN" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+  USER_HEX=$(echo "$LOGIN" | python3 -c "import json,sys;print('<'+json.dumps(json.load(sys.stdin)['user']).encode().hex()+'>')")
+  : > "$OUT/medidas.tsv"
+  for i in 1 2 3; do for v in antes ahora; do
+    [ $v = antes ] && APP=$APP_ANTES || APP=$APP_AHORA
+    xcrun simctl uninstall "$UDID" "$BID"; xcrun simctl install "$UDID" "$APP"
+    for c in frio tibio; do
+      registro > /dev/null; rm -f "$OUT/medida"
+      # Memoria: el proceso del simulador es un proceso de la Mac.
+      (while sleep 0.3; do p=$(pgrep -f "/TicoVibes.app/TicoVibes" | head -1) && ps -o rss= -p "$p"; done > "$OUT/rss" 2>/dev/null) & M=$!
+      run arranque testArranque || { tail -20 "$OUT/arranque.log"; FALLA=1; }
+      kill $M; wait $M 2>/dev/null || true
+      registro > "$OUT/r.json"
+      printf '%s\t%s\t%s\t%s\n' "$v" "$c" "$(cat "$OUT/medida" 2>/dev/null)" "$(sort -n "$OUT/rss" | tail -1 | tr -d ' ')" | python3 -c "
+import json,sys
+r=json.load(open('$OUT/r.json')); lib=[x for x in r if x['path'].startswith('/api/library')]
+print(sys.stdin.read().rstrip('\n')+'\t%d\t%d\t%d'%(len(r),sum(x['bytes'] for x in r),sum(x['bytes'] for x in lib)))" | tee -a "$OUT/medidas.tsv"
+    done
+  done; done
+  python3 resumen.py "$OUT/medidas.tsv"
+fi
+xcrun simctl shutdown "$UDID"
+# Los artefactos no siempre se pueden bajar: las capturas van también en el registro, chicas.
+for f in "$OUT"/capturas/*.jpg; do sips -Z 560 -s formatOptions 40 "$f" --out "$f.s.jpg" > /dev/null; echo "CAPTURA $(basename "$f" .jpg) $(base64 -i "$f.s.jpg" | tr -d '\n')"; rm "$f.s.jpg"; done
+exit $FALLA

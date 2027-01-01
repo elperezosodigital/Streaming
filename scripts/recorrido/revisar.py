@@ -1,0 +1,21 @@
+"""Revisa lo que pidió la app durante el recorrido: nada de bajar la biblioteca completa ni errores del servidor."""
+import json, sys
+from urllib.parse import urlsplit, parse_qs
+rows = json.load(open(sys.argv[1]))
+full = [r for r in rows if urlsplit(r['path']).path == '/api/library' and 'view' not in parse_qs(urlsplit(r['path']).query)]
+bad = [r for r in rows if r['status'] >= 500]
+views = {}
+for r in rows:
+    v = parse_qs(urlsplit(r['path']).query).get('view')
+    if v and r['path'].startswith('/api/library'): views[v[0]] = views.get(v[0], 0) + 1
+stream = [r for r in rows if r['path'].startswith(('/stream/', '/hls/'))]
+print(f'{len(rows)} pedidos; consultas por pantalla: {views}; reproducción: {len(stream)}')
+ok = True
+def check(cond, text):
+    global ok
+    print(('OK  ' if cond else 'FALLA  ') + text); ok = ok and cond
+check(not full, f'nunca pidió la biblioteca completa ({len(full)})')
+check(not bad, f'sin errores 5xx {[(r["status"], r["path"][:80]) for r in bad[:5]]}')
+check(views.get('home', 0) > 0, 'abrió con la portada')
+check(len(stream) > 0, 'pidió audio y video para reproducir')
+sys.exit(0 if ok else 1)
