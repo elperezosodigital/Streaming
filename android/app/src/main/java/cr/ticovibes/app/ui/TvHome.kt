@@ -118,7 +118,7 @@ class Title(val movie: MediaItem?, val show: Show?, val catalogEpisodeCount: Int
 
 internal fun titlesOf(lib: Library, which: Boolean?): List<Title> {
     val m = if (which == true) emptyList() else lib.movies.map { Title(it, null) }
-    val s = if (which == false) emptyList() else lib.series.values.map { Title(null, it) }
+    val s = if (which == false) emptyList() else lib.series.values.map { Title(null, it, it.episodeCount, it.seasonCount) }
     return m + s
 }
 
@@ -134,6 +134,7 @@ internal fun playTarget(t: Title, prefs: Prefs): Pair<List<MediaItem>, Int> {
 internal fun newTag(t: Title): String {
     val show = t.show ?: return "NUEVO"
     val eps = show.episodes
+    if (eps.isEmpty()) return "NUEVO"
     val newest = eps.maxOf { it.mtime }
     val fresh = eps.filter { newest - it.mtime < 7L * 86_400_000L }
     if (fresh.size == eps.size) return "NUEVO"
@@ -629,15 +630,19 @@ private fun Hero(onFocus: () -> Unit, t: Title, api: Api, prefs: Prefs, nav: Nav
             t.overview?.let { Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp).widthIn(max = 620.dp)) }
             Spacer(Modifier.height(14.dp))
             Row(Modifier.upTo(genreFocus)) {
-                val (q, i) = playTarget(t, prefs)
-                val ep = q[i]
-                val resume = prefs.position(ep.id) > 0
-                val label = when {
-                    t.isShow -> (if (resume) "Continuar " else "Ver ") + (ep.episodeLabel() ?: "")
-                    resume -> "Seguir viendo"
-                    else -> "Reproducir"
+                if (t.show?.episodes?.isEmpty() == true) {
+                    TvButton("Ver episodios", Icons.Filled.PlayArrow, modifier = Modifier.tvEntry(entry)) { t.open(nav) }
+                } else {
+                    val (q, i) = playTarget(t, prefs)
+                    val ep = q[i]
+                    val resume = prefs.position(ep.id) > 0
+                    val label = when {
+                        t.isShow -> (if (resume) "Continuar " else "Ver ") + (ep.episodeLabel() ?: "")
+                        resume -> "Seguir viendo"
+                        else -> "Reproducir"
+                    }
+                    TvButton(label.trim(), Icons.Filled.PlayArrow, modifier = Modifier.tvEntry(entry)) { nav.play(q, i, true) }
                 }
-                TvButton(label.trim(), Icons.Filled.PlayArrow, modifier = Modifier.tvEntry(entry)) { nav.play(q, i, true) }
                 Spacer(Modifier.width(12.dp))
                 TvButton("Más información", Icons.Filled.Info, primary = false) { t.open(nav) }
                 Spacer(Modifier.width(12.dp))
