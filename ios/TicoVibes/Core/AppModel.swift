@@ -216,6 +216,7 @@ final class AppModel {
             palette = Themes.byId(ud.string(forKey: "theme_\(u.id)") ?? u.theme)
         }
         loadPersistedProgress()
+        migrateLegacyPendingProgress()
         if let data = ud.data(forKey: "videoPrefs"), let p = try? JSONDecoder().decode(VideoPrefs.self, from: data) { videoPrefs = p }
         if !token.isEmpty, user != nil, let data = try? Data(contentsOf: Self.libraryCache),
            let r = try? JSONDecoder().decode(LibraryResponse.self, from: data) {
@@ -518,6 +519,18 @@ final class AppModel {
             guard let id = user?.id else { return }
             ud.set(try? JSONEncoder().encode(newValue), forKey: "pendingProgress_\(id)")
         }
+    }
+
+    /// El formato anterior no guardaba propietario. Solo se migra si cada marca coincide
+    /// exactamente con el progreso persistido del perfil actual; lo ambiguo se conserva sin enviar.
+    private func migrateLegacyPendingProgress() {
+        guard let id = user?.id, let data = ud.data(forKey: "pendingProgress"),
+              let rows = try? JSONDecoder().decode([String: PendingProgress].self, from: data),
+              !rows.isEmpty,
+              rows.allSatisfy({ entry in progress[entry.key]?.updatedAt == entry.value.updatedAt }) else { return }
+        let key = "pendingProgress_\(id)"
+        if ud.data(forKey: key) == nil { ud.set(data, forKey: key) }
+        ud.removeObject(forKey: "pendingProgress")
     }
 
     /// Manda el progreso que se guardó sin conexión.
