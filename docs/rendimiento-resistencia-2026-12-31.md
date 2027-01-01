@@ -195,3 +195,14 @@ En ese mismo workflow, el fuzz, caos (38/38, cero caídas), benchmark y carga s�
 
 - El buscador muestra categorías remotas: Artistas, Álbumes y Canciones, seis por categoría en Mejores resultados, 60 por pantalla al ampliar una categoría. Se conservan las playlists, el selector personal/general, las carátulas y la navegación por estado del host para no perder la consulta cuando se abre una ficha. Canciones personales usa la página remota; reproducir una canción desde la lista usa la cola visible, mientras las acciones globales conservan sus controles.
 - Se corrigió el error real del build `53072956916` que refería variables de filtros de la cuadrícula desde la ficha de serie independiente; se inicializa su ámbito propio con los filtros neutros. Análisis sintáctico Swift pasó. La compilación completa del head debe repetirse.
+
+
+### Continuación del PR #181 tras el traspaso
+
+El head de traspaso `cfea571` completó los siete workflows de pull request (servidor/web, Android, iPhone, escritorio, Roku, Samsung/LG y Vega) en verde; el build iPhone de push también pasó. Esto certifica compilación, pruebas y simulación de ese SHA, no equipos físicos ni los commits posteriores.
+
+- Android: la orden remota de reproducción puede pedir un título puntual si falta en la copia local y materializar los episodios de su serie seleccionada. Antes de lanzar el reproductor comprueba generación, usuario, URL y credencial actuales. El cambio de perfil corta SSE, reportes y sincronía, borra el catálogo de RemoteControl y cancela recargas anteriores; una respuesta tardía no debe publicar la biblioteca de la cuenta anterior. `catalogDetails` resuelve IDs explícitos en lotes de 60 y conserva el orden, omitiendo los no autorizados. El reporte y transferencia de la cola de música usan la fila de Media3 cuando el resumen de Inicio no contiene la canción.
+- Web: abrir Playlists y una playlist desde Inicio parcial consulta `/api/me/playlists` y luego únicamente los IDs de la lista elegida mediante `view=details`, en lotes de 60, manteniendo orden y longitud de la cola. Las respuestas ajenas, duplicadas o malformadas se rechazan; un error de red no provoca descarga íntegra. El análisis sintáctico de `public/app.js` pasó. Las acciones de importación, edición, reproducción y compartir conservan sus rutas.
+- **Pendiente:** `MainActivity.reload()` y `AppModel.refresh()` todavía solicitan el catálogo íntegro en el arranque online. También faltan los flujos de órdenes de `Aparatos.handle/follow` y algunas pantallas especiales que consultan la copia completa. Estos cambios preparan las dependencias pero no constituyen la migración completa. El comportamiento en equipos reales y QSV del Lenovo no se ha medido. La prueba de 72 horas sigue cancelada.
+
+Los checks del último SHA deben verificarse después de cada commit. No fusionar ni desplegar hasta completar y revisar el trabajo.
