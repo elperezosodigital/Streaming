@@ -119,9 +119,9 @@ async function iasvResumen({ id, t, titulo }) {
 }
 
 // Botón en la ficha de la serie (lo pone renderShow en app.js).
-function iasvResumenBoton(show) {
+function iasvResumenBoton(show, eps = episodesOf(show.id)) {
   const box = el('span', { class: 'iasv-slot' });
-  const visto = episodesOf(show.id).some((e) => state.progress[e.id] && (state.progress[e.id].finished || state.progress[e.id].t > 60));
+  const visto = eps.some((e) => state.progress[e.id] && (state.progress[e.id].finished || state.progress[e.id].t > 60));
   if (!visto || state.publicMode) return box;
   iasvFunciones().then((f) => {
     if (f && f.resumen) box.replaceWith(el('button', { title: 'Un repaso de lo que ya viste, sin adelantar nada', onclick: () => iasvResumen({ id: show.id, titulo: show.name }) }, '¿Qué ha pasado?'));
@@ -262,11 +262,12 @@ function iasvAbrirChat() {
   dibujar();
   input.focus();
 }
-function iasvAbrirTitulo(id, clase, dlg) {
+async function iasvAbrirTitulo(id, clase, dlg) {
+  if (clase !== 'serie') await ensureTitles([id]);
   const it = state.byId.get(id);
   if (clase === 'serie' || state.showById.get(id)) { dlg.close(); location.hash = `#/series/${encodeURIComponent(id)}`; return; }
   if (it && it.kind === 'audio') { playItem(it, [it]); return; }
-  if (it) { dlg.close(); playItem(it); }
+  if (it) { dlg.close(); if (partialHome) playRemoteVideo(it); else playItem(it); }
 }
 function iasvFichas(fichas, dlg) {
   if (!fichas.length) return el('span');
@@ -275,8 +276,9 @@ function iasvFichas(fichas, dlg) {
     el('div', {}, el('strong', {}, f.titulo), el('div', { class: 'card-sub' }, [{ pelicula: 'Película', serie: 'Serie', cancion: 'Canción' }[f.tipo], f.sub].filter(Boolean).join(' · ')))),
   () => iasvAbrirTitulo(f.id, f.tipo, dlg))));
 }
-function iasvAccion(a, dlg) {
+async function iasvAccion(a, dlg) {
   if (a.tipo === 'musica') {
+    await ensureTitles(a.ids || []);
     const songs = (a.ids || []).map((id) => state.byId.get(id)).filter((x) => x && x.kind === 'audio');
     if (songs.length) playItem(songs[0], songs);
   } else if (a.tipo === 'abrir') iasvAbrirTitulo(a.id, a.clase, dlg);

@@ -1,5 +1,89 @@
 // Vistas incrementales del catálogo web: conservan sólo la página visible, salvo colas solicitadas.
 'use strict';
+// Con el inicio liviano sólo hay unos pocos títulos en memoria. Lo demás (una playlist, la fila de otro aparato,
+// la sala de Escuchar juntos…) se pide por id y se recuerda aquí, con tope, hasta que cambie el catálogo.
+const TITLE_MEMORY = 3000;
+let titleMemory = { catalog: null, kept: new Map(), missing: new Set() };
+const knownTitle = (id) => state.byId.get(id) || state.versionMain.get(id) || state.showById.get(id);
+function rememberTitle(id, row) {
+  const forget = [];
+  const put = (map, key) => { if (!map.has(key)) { map.set(key, row); forget.push([map, key]); } };
+  if (!row.kind) put(state.showById, row.id);
+  else {
+    put(state.byId, row.id);
+    for (const v of row.versions || []) put(state.versionMain, v.id);
+    if (id !== row.id) put(state.versionMain, id);
+  }
+  if (forget.length) titleMemory.kept.set(row.id, forget);
+}
+// Deja listos esos ids para state.byId/versionMain/showById. false = no se pudo preguntar (red, sesión).
+async function ensureTitles(ids) {
+  if (!partialHome && !partialMovie) return true;
+  if (titleMemory.catalog !== state.catalog) titleMemory = { catalog: state.catalog, kept: new Map(), missing: new Set() };
+  const memory = titleMemory, generation = pollGeneration;
+  const wanted = [...new Set(ids || [])].filter((id) => id && !knownTitle(id) && !memory.missing.has(id));
+  if (!wanted.length) return true;
+  const active = () => generation === pollGeneration && memory.catalog === state.catalog && !!state.me;
+  try {
+    const rows = await TicoCatalogPages.details(async (url) => {
+      const r = await fetch(url, { cache: 'no-store' });
+      if (!r.ok) throw Error('Catálogo HTTP ' + r.status);
+      return r.json();
+    }, wanted, active);
+    if (!active()) return false;
+    for (const id of wanted) { const row = rows.get(id); if (row) rememberTitle(id, row); else memory.missing.add(id); }
+    for (const [key, entries] of memory.kept) {
+      if (memory.kept.size <= TITLE_MEMORY) break;
+      for (const [map, k] of entries) map.delete(k);
+      memory.kept.delete(key);
+    }
+    return true;
+  } catch (_) { return false; }
+}
+// Buscador de canciones de los diálogos: en el servidor si aquí no está toda la música.
+async function findSongs(q, limit) {
+  if (!partialHome && !partialMovie) return state.items.filter((x) => x.kind === 'audio' && matches(q, x.title, x.artist, x.album)).slice(0, limit);
+  const r = await fetch('/api/library?view=music&limit=' + limit + '&q=' + encodeURIComponent(q), { cache: 'no-store' });
+  if (!r.ok) throw Error('Catálogo HTTP ' + r.status);
+  const rows = (await r.json()).rows;
+  if (!Array.isArray(rows)) throw Error('Respuesta inválida del catálogo');
+  return rows.filter((x) => x && x.kind === 'audio');
+}
+// Enlaces viejos por nombre (fijados, resúmenes): #/musica/album/<clave> y #/musica/artista/<nombre>.
+async function renderRemoteByName(body, sub, key) {
+  const ctx = screenCatalogContext(), same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  const loading = el('p', { role: 'status' }, 'Cargando…'); body.append(loading);
+  try {
+    let id = null;
+    if (sub === 'artista') {
+      const rows = await TicoCatalogPages.collect(ctx.request, { view: 'artists', q: key }, ctx.active);
+      id = (rows.find((x) => same(x.name, key)) || {}).id;
+    } else if (key.startsWith('a|')) {
+      const title = key.slice(key.lastIndexOf('|') + 1);
+      const rows = await TicoCatalogPages.collect(ctx.request, { view: 'albums', q: title }, ctx.active);
+      id = (rows.find((x) => same(`a|${x.artist}|${x.title}`, key)) || rows.find((x) => key.startsWith('a||') && same(x.title, title)) || {}).id;
+    } else {
+      const folder = key.slice(2);
+      const rows = await TicoCatalogPages.collect(ctx.request, { view: 'music', q: folder }, ctx.active);
+      const song = rows.find((x) => x.folder === folder);
+      const full = song && (await TicoCatalogPages.details(ctx.request, [song.id], ctx.active)).get(song.id);
+      id = full && full.catalogAlbum && full.catalogAlbum.id;
+    }
+    if (!ctx.active()) return;
+    loading.remove();
+    if (!id) { body.append(el('p', {}, sub === 'artista' ? 'Ese artista ya no está en TicoVibes.' : 'Ese álbum ya no está en TicoVibes.')); return; }
+    return sub === 'artista' ? renderRemoteArtist(body, id) : renderRemoteAlbum(body, id);
+  } catch (e) { loading.remove(); screenCatalogError(body, e, ctx, render); }
+}
+// Álbumes de un género o con Dolby Atmos, por páginas.
+function renderRemoteAlbumGrid(body, title, note, extra) {
+  const ctx = screenCatalogContext();
+  const heading = el('h2', { class: 'music-h' }, title), grid = el('div', { class: 'grid square' });
+  body.append(heading);
+  if (note) body.append(el('p', { class: 'card-sub' }, note));
+  renderCatalogGrid(body, heading, grid, 'albums', '', () => screenCatalogError(body, Error('Servidor anterior'), ctx, render),
+    (al) => grid.append(remoteAlbumCard(al)), () => grid.append(el('p', { class: 'card-sub' }, 'No hay álbumes aquí.')), extra);
+}
 function remoteAlbumItem(al) {
   return { id: al.id, title: al.title, sub: al.artist, cover: '/art/' + al.coverId, square: true,
     open: () => { location.hash = '#/musica/albumremoto/' + encodeURIComponent(al.id); } };

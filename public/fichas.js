@@ -164,6 +164,8 @@ async function renderSaga(main, id) {
     el('div', {}, el('h2', {}, sg.name),
       el('div', { class: 'card-sub' }, sg.missing.length ? `Tienes ${sg.items.length} de ${sg.total} películas` : `Las ${sg.items.length} películas`),
       sg.overview ? el('p', {}, sg.overview) : null)));
+  await ensureTitles(sg.items);
+  if (route().view !== 'sagas') return;
   const movies = sg.items.map((x) => state.byId.get(x)).filter(Boolean);
   const grid = el('div', { class: 'grid' });
   for (const it of movies) {

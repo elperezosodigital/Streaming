@@ -539,10 +539,16 @@ function cancelCatalogView() {
   if (catalogView) catalogView.cancel(); catalogView = null;
   if (screenController) screenController.abort(); screenController = null;
 }
+// Pantallas que no necesitan la biblioteca entera: unas no la usan y otras piden sus títulos por id.
+// Quedan fuera (admin) Bibliotecas y Estadísticas, que sí recorren todos los archivos.
+const LIGHT_VIEWS = new Set(['radio', 'perfil', 'resumen', 'adivina', 'recursos', 'respaldos', 'control', 'envivo-admin', 'trivia', 'clips', 'ia', 'ia-servicios', 'fotos', 'sagas']);
+const LIGHT_MUSIC = new Set(['albumremoto', 'artistaremoto', 'album', 'artista', 'genero', 'atmos', 'mezcla', 'inteligente', 'playlists', 'playlist',
+  'pedidos', 'podcasts', 'podcast', 'audiolibros', 'audiolibro', 'filas', 'fiesta']);
 function supportsHomeCatalog(r) {
+  if (LIGHT_VIEWS.has(r.view) || (r.view === 'explorar' && r.arg)) return true;
+  if (r.view === 'musica' && LIGHT_MUSIC.has(r.sub)) return true;
   return (r.view === 'peliculas' && !r.arg) || r.view === 'series' || (r.view === 'explorar' && !r.arg) || (r.view === 'biblioteca' && !r.arg) ||
-    (r.view === 'musica' && (['albumremoto', 'artistaremoto'].includes(r.sub) && !!r.arg ||
-      ['playlists','playlist'].includes(r.sub) || !r.arg && ['artistas','albumes','canciones','recientes',undefined].includes(r.sub)));
+    (r.view === 'musica' && !r.arg && ['artistas','albumes','canciones','recientes',undefined].includes(r.sub));
 }
 function screenCatalogContext() {
   const generation = pollGeneration, epoch = screenEpoch;
@@ -949,6 +955,8 @@ async function renderChart(main, id) {
   const c = await fetch(`/api/charts/${encodeURIComponent(id)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (route().view !== 'explorar' || route().arg !== id) return;
   if (!c) { main.append(el('p', { class: 'card-sub' }, 'Esa lista no existe todavía.')); return; }
+  await ensureTitles(c.songs.map((s) => s.id));
+  if (route().view !== 'explorar' || route().arg !== id) return;
   const here = c.songs.map((s) => s.id && state.byId.get(s.id)).filter(Boolean);
   const missing = c.songs.filter((s) => !s.id).length;
   const updated = new Date(c.updatedAt).toLocaleDateString('es-CR', { day: 'numeric', month: 'long' });
@@ -1147,7 +1155,7 @@ function renderShow(main, showId, selectedShow = null, selectedEpisodes = null) 
         nextUp ? el('button', { class: 'primary', onclick: () => playItem(nextUp, eps) },
           `${state.progress[nextUp.id] && !state.progress[nextUp.id].finished ? 'Continuar' : 'Ver'} ${epCode(nextUp)}`) : null,
         trailerButton({ ...show, title: show.name }), rateButtons(show.id), reportButton(show.id, show.name),
-        typeof iasvResumenBoton === 'function' ? iasvResumenBoton(show) : null),
+        typeof iasvResumenBoton === 'function' ? iasvResumenBoton(show, eps) : null),
       show.cast && show.cast.length ? el('div', { class: 'card-sub' }, `Con ${show.cast.slice(0, 4).join(', ')}`) : null));
   main.append(head);
 
@@ -1249,6 +1257,7 @@ async function changeMyMusic(body) {
   render();
 }
 
+const ATMOS_NOTE = 'Música en audio espacial. Suena en espacial en el iPhone/iPad/Mac con AirPods o parlantes compatibles, y en la Fire TV con barra de sonido Atmos.';
 function renderMusic(main, q, sub, arg) {
   const all = musicLibrary();
   const mine = myAlbums(all);
@@ -1278,6 +1287,13 @@ function renderMusic(main, q, sub, arg) {
   if (sub === 'artistaremoto') return renderRemoteArtist(body, arg);
   if (partialHome && ['playlists','playlist'].includes(sub)) return renderRemotePlaylists(body,q,sub,arg);
   if (partialHome && !arg && ['artistas','albumes','canciones','recientes',undefined].includes(sub)) return renderRemoteMusicListing(body,q,sub);
+  if (partialHome && ['album', 'artista'].includes(sub)) return renderRemoteByName(body, sub, arg || '');
+  if (partialHome && ['atmos', 'genero', 'mezcla'].includes(sub)) {
+    if (q) return renderRemoteMusicListing(body, q);
+    if (sub === 'mezcla') return renderMix(body, arg);
+    if (sub === 'genero') return renderRemoteAlbumGrid(body, arg, '', { genre: arg });
+    return renderRemoteAlbumGrid(body, 'Dolby Atmos', ATMOS_NOTE, { atmos: 1 });
+  }
   if (sub === 'pedidos') return renderRequests(body);
   if (sub === 'podcasts') return renderPodcasts(body);
   if (sub === 'podcast') return renderPodcast(body, arg);
@@ -1357,7 +1373,7 @@ function renderMusic(main, q, sub, arg) {
   }
   if (sub === 'atmos') {
     body.append(el('h2', { class: 'music-h' }, 'Dolby Atmos'),
-      el('p', { class: 'card-sub' }, 'Música en audio espacial. Suena en espacial en el iPhone/iPad/Mac con AirPods o parlantes compatibles, y en la Fire TV con barra de sonido Atmos.'));
+      el('p', { class: 'card-sub' }, ATMOS_NOTE));
     const grid = el('div', { class: 'grid square' });
     appendPaged(grid, all.filter((a) => a.atmos).sort((a, b) => cmp(a.title, b.title)), (al) => grid.append(albumCard(al)));
     body.append(grid);
@@ -2149,13 +2165,7 @@ async function renderRemotePlaylists(body, q, sub, id) {
     if (sub === 'playlist') {
       const pl = [...state.playlists, ...state.sharedPlaylists].find((x) => x.id === id);
       const ids = [...new Set(pl?.songs || [])];
-      for (let i = 0; i < ids.length; i += 60) {
-        const batch = ids.slice(i, i + 60);
-        const result = await ctx.request('/api/library?view=details&ids=' + batch.map(encodeURIComponent).join(','));
-        if (!Array.isArray(result.rows) || result.rows.length > batch.length ||
-            result.rows.some((row) => !batch.includes(row.id) || byId.has(row.id))) throw new Error('Respuesta inválida del catálogo');
-        for (const row of result.rows) if (row.kind === 'audio') byId.set(row.id, row);
-      }
+      for (const [key, row] of await TicoCatalogPages.details(ctx.request, ids, ctx.active)) if (row.kind === 'audio') byId.set(key, row);
       if (!ctx.active()) return;
       body.replaceChildren();
       renderPlaylist(body, id, byId);
@@ -2404,6 +2414,7 @@ async function renderResumen(main, arg) {
   const year = Number(arg) || new Date().getFullYear();
   main.append(el('p', { class: 'card-sub' }, 'Armando tu resumen…'));
   const r = await fetch(`/api/me/resumen?year=${year}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  if (r) await ensureTitles((r.topSongs || []).map((s) => s.id));
   if (route().view !== 'resumen') return;
   main.replaceChildren();
   if (!r) { main.append(el('p', { class: 'card-sub' }, 'No se pudo cargar tu resumen.')); return; }
@@ -4556,6 +4567,8 @@ async function renderMix(body, id) {
   const mixes = await loadMixes();
   const m = mixes.find((x) => x.id === id);
   if (!m) { body.append(el('p', {}, 'Esta mezcla ya cambió. Vuelva a Explorar para ver las de hoy.')); return; }
+  await ensureTitles(m.songs);
+  if (!body.isConnected) return;
   const songs = m.songs.map((x) => state.byId.get(x)).filter((x) => x && x.kind === 'audio');
   const total = songs.reduce((t, s) => t + (s.duration || 0), 0);
   body.append(el('div', { class: 'album-hero' },
@@ -4647,11 +4660,19 @@ async function jamListen(loop) {
 // Pone este aparato igual que la sesión.
 function jamApply(v) {
   // Sin novedades (la espera larga contestó igual): solo se refresca por dónde va; de corregir se encarga jamCorrect.
-  if (v.kind !== 'video' && jam.view && jam.view.code === v.code && jam.view.version === v.version) { jam.view = v; jam.receivedAt = Date.now(); return; }
+  if (v.kind !== 'video' && jam.view && jam.view.code === v.code && jam.view.version === v.version && jam.view !== v) { jam.view = v; jam.receivedAt = Date.now(); return; }
   jam.version = v.version;
+  if (jam.view !== v) jam.receivedAt = Date.now(); // si es un reintento, la hora en que llegó no cambia
   jam.view = v;
-  jam.receivedAt = Date.now();
   syncJamButton();
+  // Con el inicio liviano, lo de la sesión se pide por id antes de ponerlo.
+  if ((partialHome || partialMovie) && !v.titlesReady) {
+    ensureTitles([v.current, ...(v.queue || [])]).then((ok) => {
+      if (jam.view !== v) return;
+      if (ok) { v.titlesReady = true; jamApply(v); } else setTimeout(() => { if (jam.view === v) jamApply(v); }, 2000);
+    });
+    return;
+  }
   const cur = v.current && (state.byId.get(v.current) || (v.kind === 'video' && state.versionMain.get(v.current)));
   // La biblioteca todavía no llegó (recién abierta la página): se intenta otra vez en un momento.
   if (!cur) { if (v.current && !state.byId.size) setTimeout(() => { if (jam.view === v) jamApply(v); }, 1000); return; }

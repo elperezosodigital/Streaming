@@ -142,7 +142,9 @@ let userTouched = Date.now();
 
 function nextEpisodeOf(it) {
   if (!it || !it.showId) return null;
-  const eps = episodesOf(it.showId);
+  const local = episodesOf(it.showId);
+  // Serie abierta por partes: sus episodios vienen en la fila.
+  const eps = local.length ? local : state.queue.filter((e) => e.showId === it.showId);
   const main = mainOf(it); // si se ve otra versión del episodio (4K, doblado)
   const i = eps.findIndex((e) => e.id === main.id);
   return i >= 0 ? eps[i + 1] || null : null;

@@ -146,7 +146,8 @@ async function playCanal(c) {
   const r = await vtGet(`/api/canales/${c.id}/ahora`);
   $('#status').textContent = '';
   if (!r) { $('#status').textContent = 'Este canal no tiene nada que pasar ahora.'; return; }
-  const it = state.byId.get(r.itemId);
+  await ensureTitles([r.itemId]);
+  const it = state.byId.get(r.itemId) || state.versionMain.get(r.itemId);
   if (!it) { $('#status').textContent = 'Ese título ya no está en la biblioteca.'; return; }
   // Lo que tardó la respuesta también cuenta.
   forcedStart = { id: it.id, t: r.offset + Math.max(0, (Date.now() - r.serverTime) / 1000) };
@@ -242,7 +243,8 @@ async function renderEscenasRow(box) {
   }
   box.append(row);
 }
-function openScene(s) {
+async function openScene(s) {
+  await ensureTitles([s.itemId]);
   if (typeof audio !== 'undefined' && audio && !audio.paused) audio.pause();
   const it = state.byId.get(s.itemId);
   const close = () => { dlg.remove(); document.removeEventListener('keydown', onKey); };
@@ -251,7 +253,7 @@ function openScene(s) {
     el('div', { class: 'trailer-box with-bar' }, el('button', { class: 'trailer-close', title: 'Cerrar', onclick: close }, '✕'),
       el('video', { src: s.url, controls: true, autoplay: true, playsinline: true }),
       el('div', { class: 'cine-actions' }, el('span', { class: 'card-sub' }, [s.title, s.sub, s.note && `«${s.note}»`].filter(Boolean).join(' · ')),
-        it ? el('button', { class: 'primary', onclick: () => { close(); forcedStart = { id: it.id, t: s.start }; playItem(it); } }, '▶ Ver desde aquí') : null)));
+        it ? el('button', { class: 'primary', onclick: () => { close(); if (partialHome) { playRemoteVideo(it, { start: s.start }); return; } forcedStart = { id: it.id, t: s.start }; playItem(it); } }, '▶ Ver desde aquí') : null)));
   document.body.append(dlg);
   document.addEventListener('keydown', onKey);
 }
@@ -472,6 +474,8 @@ async function renderClips(main) {
   const r = await vtGet('/api/clips');
   if (route().view !== 'clips') return;
   const list = (r && r.clips) || [];
+  await ensureTitles(list.map((c) => c.itemId));
+  if (route().view !== 'clips') return;
   if (!list.length) { main.append(el('p', { class: 'card-sub' }, 'Todavía no hay clips: aparecen cuando las películas tienen tráiler propio o cuando un amigo te comparte una escena.')); return; }
   const feed = el('div', { class: 'clips-feed' });
   const obs = new IntersectionObserver((entries) => {
@@ -487,7 +491,7 @@ async function renderClips(main) {
     const sound = el('button', { class: 'clip-sound', onclick: () => { v.muted = !v.muted; sound.textContent = v.muted ? '🔇' : '🔊'; } }, '🔇');
     const card = el('section', { class: 'clip' }, v,
       el('div', { class: 'clip-info' }, el('div', { class: 'clip-kind' }, c.kind === 'escena' ? 'Escena' : 'Tráiler'), el('b', {}, c.title), el('div', { class: 'card-sub' }, c.sub || ''),
-        it ? el('button', { class: 'primary', onclick: () => { v.pause(); playItem(it); } }, it.showId ? '▶ Ver episodio' : '▶ Ver película') : null),
+        it ? el('button', { class: 'primary', onclick: () => { v.pause(); if (partialHome) playRemoteVideo(it); else playItem(it); } }, it.showId ? '▶ Ver episodio' : '▶ Ver película') : null),
       sound);
     feed.append(card);
     obs.observe(card);

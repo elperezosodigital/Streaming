@@ -257,6 +257,8 @@ test('géneros exactos ignorando tildes, filtro y orden por calificación ligado
     { id: 's2', category: 'music', kind: 'audio', title: 'Dos', genres: ['Salsa'] },
     { id: 'p', category: 'movie', kind: 'video', title: 'Peli', genres: ['Salsa'] }] } };
   assert.deepEqual(run(createCatalogQuery(), 'view=music&genre=salsa', 'ana', m).body.rows.map(r => r.id), ['s2']);
+  const albums = run(createCatalogQuery(), 'view=albums&genre=salsa', 'ana', m).body.rows;
+  assert.deepEqual(albums.map(r => r.coverId), ['s2']);
 });
 
 test('inicio acotado con contexto ligero autorizado y colecciones de audio, incluso con catálogo vacío', () => {

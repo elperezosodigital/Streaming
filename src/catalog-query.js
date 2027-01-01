@@ -33,7 +33,7 @@ function parseQuery(url) {
   if ((atmos!==null && (atmos!=='1'||!['albums','music'].includes(view))) || (mine !== null && (mine !== '1' || !['albums','artists','music','tracks'].includes(view))) || !VIEWS.has(view) || !SORTS.has(sort) || (sort === 'episode' && view !== 'episodes') ||
       (sort === 'track' && view !== 'tracks' && view !== 'music') ||
       (sort === 'rating' && !['movies', 'shows'].includes(view)) ||
-      (rawGenre !== null && (!['movies', 'shows', 'music'].includes(view) || !rawGenre.trim() || rawGenre.length > 80)) ||
+      (rawGenre !== null && (!['movies', 'shows', 'music', 'albums'].includes(view) || !rawGenre.trim() || rawGenre.length > 80)) ||
       (view === 'details' ? !ids || ids.length > 60 || ids.some(v => !validId(v)) || new Set(ids).size !== ids.length : ids !== null) ||
       rawQ.length > 160 || (library !== null && !validId(library)) ||
       (['episodes', 'detail', 'tracks'].includes(view) ? !validId(id) : view === 'albums' ? id !== null && !validId(id) : id !== null) ||
@@ -77,13 +77,14 @@ function createCatalogQuery({ maxEntries = 12, maxRows = 500000, ttl = 30000, no
     const index = indexOf(heavy);
     const { view, q, genre, library, id, sort } = spec;
     const grouped = view === 'albums' || view === 'artists';
+    const inGenre = x => Array.isArray(x.genres) && x.genres.some(g => fold(g) === genre);
     const source = view === 'movies' ? index.movies : view === 'music' ? index.music :
       view === 'shows' ? heavy.data.shows : view === 'episodes' ? index.forShow(id) :
-      grouped ? groupsOf(index).list(view, library, id) : view === 'tracks' ? groupsOf(index).tracks(id, library) : heavy.data.items;
+      grouped ? groupsOf(index).list(view, library, id, genre ? inGenre : null) : view === 'tracks' ? groupsOf(index).tracks(id, library) : heavy.data.items;
     const title = x => x.title || x.name || '';
     const recent = x => view === 'shows' ? index.forShow(x.id).reduce((max, ep) => libraryMatches(ep, library) ? Math.max(max, ep.mtime || 0) : max, 0) : x.mtime || 0;
     const rows = source.filter(x => (grouped || libraryMatches(x, library)) && (!spec.atmos || x.atmos === true) &&
-      (!genre || (Array.isArray(x.genres) && x.genres.some(g => fold(g) === genre))) &&
+      (!genre || grouped || inGenre(x)) &&
       (matches(q, [title(x), x.year, x.folder, x.artist, x.albumArtist, x.album, x.showName]) ||
         (view === 'shows' && index.forShow(x.id).some(ep => libraryMatches(ep, library) && matches(q, [ep.title])))));
     // Calcular fechas una sola vez por serie, no en cada comparación.

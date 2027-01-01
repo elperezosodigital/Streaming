@@ -188,7 +188,8 @@ async function iaVideoStarted(it) {
 
 // ---------- Música: parecidas por sonido, radio y camino ----------
 const MODE_TEXT = { sonido: 'por cómo suenan', audiomuse: 'por cómo suenan (AudioMuse-AI)', etiquetas: 'por artista, género y ritmo (todavía sin analizar el sonido)' };
-function playSongs(list, label) {
+async function playSongs(list, label) {
+  await ensureTitles(list.map((s) => s.id));
   const items = list.map((s) => state.byId.get(s.id)).filter(Boolean);
   if (!items.length) { alert('No encontré esas canciones en esta biblioteca.'); return; }
   playItem(items[0], items);
@@ -218,13 +219,16 @@ async function similarSongs(s) {
 }
 // Elegir otra canción escribiendo su nombre.
 function pickSong(title, onPick) {
-  const all = musicLibrary().flatMap((a) => a.songs);
   const input = el('input', { type: 'search', placeholder: 'Nombre de la canción o del artista', autocomplete: 'off' });
   const list = el('div', { class: 'ia-songs' });
   const close = () => dlg.remove();
-  const draw = () => {
-    const q = input.value.trim();
-    const hits = q.length < 2 ? [] : all.filter((x) => matches(q, x.title, x.artist)).slice(0, 30);
+  let turn = 0;
+  const draw = async () => {
+    const q = input.value.trim(), mine = ++turn;
+    if (q.length > 1 && (partialHome || partialMovie)) await new Promise((r) => setTimeout(r, 250));
+    if (mine !== turn) return;
+    const hits = q.length < 2 ? [] : await findSongs(q, 30).catch(() => []);
+    if (mine !== turn) return;
     list.replaceChildren(...hits.map((x) => activate(el('div', { class: 'song' }, el('span', { class: 'song-title' }, el('span', {}, x.title), el('span', { class: 'song-artist' }, x.artist || ''))),
       () => { close(); onPick(x); })));
   };

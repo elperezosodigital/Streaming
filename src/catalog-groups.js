@@ -45,12 +45,13 @@ function createMusicGroups(music) {
   }
   function get(id) { return albums.get(id) || artists.get(id); }
   return {
-    list(view, library, artistId) {
+    // accepts: si se da, sólo grupos con alguna pista visible que lo cumpla (p. ej. un género).
+    list(view, library, artistId, accepts = null) {
       const source = view === 'albums' ? albums : artists;
       const artist = artistId ? artists.get(artistId) : null;
       if (artistId && !artist) return [];
       const groups = artist ? [...artist.albumIds].map(id => albums.get(id)) : source.values();
-      return Array.from(groups, g => summarize(g, library)).filter(Boolean);
+      return Array.from(groups).filter(g => !accepts || inLibrary(g.tracks, library).some(accepts)).map(g => summarize(g, library)).filter(Boolean);
     },
     detail(id, library) { const group = get(id); return group ? summarize(group, library) : null; },
     albumFor(track, library) { const group = albums.get(albumIdOf(track)); return group ? summarize(group, library) : null; },

@@ -110,6 +110,7 @@ async function openAparatos() {
   const body = el('div', {});
   const paint = async () => {
     await apRefresh();
+    await ensureTitles([...xtra.devices.flatMap((d) => (!d.me && d.state && d.state.queue) || []), ...xtra.groups.map((g) => g.current)]);
     const me = apMe();
     const list = el('div', { class: 'ap-list' });
     for (const d of xtra.devices) {
@@ -235,6 +236,8 @@ async function grupoApply(g, left) {
   const mine = g.members.find((m) => m.id === me.id);
   if (mine) xtra.delayMs = mine.delayMs || 0;
   if (Date.now() - xtra.clockAt > 60000) await syncClock();
+  await ensureTitles([g.current, ...(g.queue || [])]);
+  if (xtra.group !== g) return; // llegó otra orden mientras tanto
   const item = g.current && state.byId.get(g.current);
   if (!item) return;
   xtra.applying++;
@@ -403,13 +406,14 @@ async function advStart(box, code) {
     if (!n) { await new Promise((r) => setTimeout(r, 2000)); continue; }
     if (n.ended) { box.replaceChildren(el('p', {}, 'La partida terminó.'), el('a', { class: 'button-link', href: '#/adivina' }, 'Volver')); break; }
     v = n;
+    await ensureTitles([v.song]);
     advPaint(box, v);
   }
   if (adv.audio) { adv.audio.pause(); adv.audio = null; }
 }
 function advPaint(box, v) {
   const host = v.isHost;
-  const send = (act, body) => xjson('POST', `/api/adivina/${v.code}/${act}`, body).then((n) => { if (n.version > v.version) advPaint(box, n); }).catch((e) => xtoast(e.message));
+  const send = (act, body) => xjson('POST', `/api/adivina/${v.code}/${act}`, body).then(async (n) => { await ensureTitles([n.song]); if (n.version > v.version) advPaint(box, n); }).catch((e) => xtoast(e.message));
   const scores = el('ol', { class: 'adv-scores' }, ...v.players.map((p) => el('li', {}, el('strong', {}, p.name), ` ${p.score} pts`,
     p.last ? el('span', { class: p.last.ok ? 'adv-ok' : 'adv-bad' }, p.last.ok ? ` ✓ +${p.last.points}` : ' ✗') : v.phase === 'sonando' && p.answered ? ' · contestó' : '')));
   const head = el('div', { class: 'adv-head' }, el('h2', {}, '🎯 Adivina la canción'),
