@@ -30,7 +30,7 @@ before(async () => {
       MUSIC_DIRS: path.join(root, 'Musica'), RADIO: '0', TV: '0', VIGILAR: '0', LISTAS_URL: '', LRCLIB_URL: 'http://127.0.0.1:9' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  await require('./server-ready').waitReady(server);
 });
 
 after(async () => {

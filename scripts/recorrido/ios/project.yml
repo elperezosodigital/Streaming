@@ -1,0 +1,20 @@
+# Proyecto aparte (lo arma xcodegen en GitHub): recorre la app ya instalada sin tocar TicoVibes.xcodeproj.
+name: Recorrido
+options:
+  bundleIdPrefix: cr.ticovibes.recorrido
+targets:
+  Recorrido:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources: [Recorrido.swift]
+    settings:
+      SWIFT_VERSION: "5.0"
+      GENERATE_INFOPLIST_FILE: YES
+      CODE_SIGN_IDENTITY: "-"
+schemes:
+  Recorrido:
+    build:
+      targets: {Recorrido: [test]}
+    test:
+      targets: [Recorrido]

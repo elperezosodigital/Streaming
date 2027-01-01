@@ -1,5 +1,6 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.startLibrary
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
@@ -21,6 +22,10 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import cr.ticovibes.app.data.AuthException
 import cr.ticovibes.app.data.Library
+import cr.ticovibes.app.data.catalogHome
+import cr.ticovibes.app.data.LegacyCatalogException
+import cr.ticovibes.app.data.NotFoundException
+import cr.ticovibes.app.data.ApiHttpException
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Login
 import cr.ticovibes.app.data.Prefs
@@ -28,6 +33,9 @@ import cr.ticovibes.app.data.Route
 import cr.ticovibes.app.data.ServerKind
 import cr.ticovibes.app.data.UserProfile
 import cr.ticovibes.app.ui.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 sealed interface Screen {
@@ -41,6 +49,7 @@ sealed interface Screen {
     data class Series(val key: String) : Screen
     data class Album(val folder: String) : Screen
     data class Artist(val name: String) : Screen
+    data class Genre(val name: String) : Screen
     data class Playlist(val id: String) : Screen
     data object Downloads : Screen
     data object Resumen : Screen
@@ -53,6 +62,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var prefs: Prefs
     private var library by mutableStateOf<Library?>(null)
     private var loading by mutableStateOf(false)
+    private var reloadJob: Job? = null
     private var error by mutableStateOf<String?>(null)
     private var refreshTick by mutableIntStateOf(0)
     private val stack = mutableStateListOf<Screen>()
@@ -94,6 +104,7 @@ class MainActivity : ComponentActivity() {
         override fun openSeries(key: String) { stack.add(Screen.Series(key)) }
         override fun openAlbum(folder: String) { stack.add(Screen.Album(folder)) }
         override fun openArtist(name: String) { stack.add(Screen.Artist(name)) }
+        override fun openGenre(name: String) { stack.add(Screen.Genre(name)) }
         override fun openPlaylist(id: String) { stack.add(Screen.Playlist(id)) }
         override fun openDownloads() { if (stack.lastOrNull() != Screen.Downloads) stack.add(Screen.Downloads) }
         override fun openResumen() { if (stack.lastOrNull() != Screen.Resumen) stack.add(Screen.Resumen) }
@@ -116,6 +127,8 @@ class MainActivity : ComponentActivity() {
         }
         override fun play(queue: List<MediaItem>, index: Int, resume: Boolean) {
             if (queue.isEmpty()) return
+            // Lo que se abre queda a mano: volumen parejo, Mis aparatos, Ver juntos y el siguiente episodio.
+            library?.memory?.remember(queue.take(1000))
             // Para "Lo más escuchado" en Explorar.
             queue.getOrNull(index)?.takeIf { it.isAudio }?.let { markPlayed(it.id) }
             Widgets.recordSongs(this@MainActivity, queue) // widget «Seguir escuchando» (solo álbumes y playlists)
@@ -190,12 +203,17 @@ class MainActivity : ComponentActivity() {
                                 else MissingCatalogDetail(s.id, false, api, prefs, refreshTick, isTv, nav, offline || Route.away)
                             }
                             is Screen.Series -> {
-                                val show = library?.series?.get(s.key)
-                                if (show != null) SeriesScreen(show, api, prefs, refreshTick, isTv, nav, library)
+                                val show = library?.show(s.key)
+                                if (show != null && (show.episodes.isNotEmpty() || library?.catalogOnly != true)) SeriesScreen(show, api, prefs, refreshTick, isTv, nav, library)
                                 else MissingCatalogDetail(s.key, true, api, prefs, refreshTick, isTv, nav, offline || Route.away)
                             }
-                            is Screen.Album -> library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
-                            is Screen.Artist -> library?.let { ArtistScreen(s.name, it, api, nav) }
+                            is Screen.Album -> if (s.folder.startsWith("album_") && s.folder.matches(Regex("album_[A-Za-z0-9_-]+"))) {
+                                RemoteAlbumScreen(s.folder, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) }
+                            } else library?.albums?.get(s.folder)?.let { AlbumScreen(s.folder, it, api, isTv, nav, mySongs) { a, r -> changeMyMusic(a, r) } }
+                            is Screen.Artist -> if (s.name.startsWith("artist_") && s.name.matches(Regex("artist_[A-Za-z0-9_-]+"))) {
+                                RemoteArtistScreen(s.name, api, nav)
+                            } else library?.let { ArtistScreen(s.name, it, api, nav) }
+                            is Screen.Genre -> library?.let { GenreScreen(s.name, it, api, nav, offline) }
                             is Screen.Playlist -> library?.let { PlaylistScreen(s.id, it, api, nav) { stack.removeAt(stack.lastIndex) } }
                             Screen.Downloads -> DownloadsTab(api, nav) { d -> playDownload(d) }
                             Screen.Resumen -> ResumenScreen(api, library, nav)
@@ -288,29 +306,56 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun reload() {
+        reloadJob?.cancel()
         loading = true; error = null
-        lifecycleScope.launch { IaExtras.refresh(prefs.api()) } // extras con IA listos en el server
-        lifecycleScope.launch {
+        reloadJob = lifecycleScope.launch {
+            val thisJob = coroutineContext[Job]
             try {
                 // ¿En casa o afuera? Fuera de casa se usa la dirección de internet (solo música).
                 prefs.pickRoute()
                 val api = prefs.api()
-                library = api.library()
+                launch { IaExtras.refresh(api) } // ligada a esta sesión y a este arranque
+                val account = prefs.userId
+                val nextLibrary = api.startLibrary()
+                val sameSession = {
+                    prefs.userId == account && prefs.api().authHeader == api.authHeader &&
+                        prefs.api().baseUrl == api.baseUrl
+                }
+                coroutineContext.ensureActive()
+                if (!sameSession()) return@launch
+                library = nextLibrary
                 library?.meVideo?.let { prefs.videoPrefs = cr.ticovibes.app.data.VideoPrefs.fromJson(it) }
-                runCatching { mySongs = api.myMusic(); MyMusic.loaded = true }
+                val mine = try { api.myMusic() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                coroutineContext.ensureActive()
+                if (!sameSession()) return@launch
+                if (mine != null) { mySongs = mine; MyMusic.loaded = true }
                 // Quien entró antes de que se pidiera el correo también ve la ventana para ponerlo.
-                if (prefs.isLoggedIn) runCatching { api.me() }.onSuccess { me -> prefs.maxQuality = me.maxQuality ?: ""; completeFor = me.takeIf { it.needsEmail || it.needsPin } }
-                MyMusic.reload(api)
+                if (prefs.isLoggedIn) {
+                    val me = try { api.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    coroutineContext.ensureActive()
+                    if (!sameSession()) return@launch
+                    if (me != null) {
+                        prefs.maxQuality = me.maxQuality ?: ""
+                        completeFor = me.takeIf { it.needsEmail || it.needsPin }
+                    }
+                }
+                MyMusic.reload(api, sameSession)
+                coroutineContext.ensureActive()
+                if (!sameSession()) return@launch
                 Jam.resume(this@MainActivity)
                 offline = false
                 if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
                 launch(kotlinx.coroutines.Dispatchers.IO) { prefs.flushProgress(api) } // lo visto sin conexión
                 RemoteControl.library = library
                 Widgets.publishFavorites(this@MainActivity, library)
+                Downloads.downloadPendingNext(this@MainActivity)
                 RemoteControl.start(this@MainActivity)
                 runCatching { prefs.applyServer(api.progress()) }
                 refreshTick++
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: AuthException) {
+                RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
                 if (prefs.isLoggedIn || e.needsLogin) {
                     // Sesión vencida o servidor con usuarios: elegir perfil otra vez.
                     prefs.logout(); stack.clear(); stack.add(Screen.Loading); chooseProfile()
@@ -327,7 +372,7 @@ class MainActivity : ComponentActivity() {
                     tab = Tab.Musica
                 }
             } finally {
-                loading = false
+                if (reloadJob === thisJob) loading = false
             }
         }
     }
@@ -385,6 +430,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loggedIn(login: Login) {
+        reloadJob?.cancel()
+        RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
+        CloudQueue.offer = null
+        MusicaStore.pins = emptyList()
+        MusicaStore.folders = emptyList()
+        MusicaStore.smart = emptyList()
+        MusicaStore.smartOptions = null
         prefs.saveLogin(login)
         completeFor = login.user.takeIf { it.needsEmail || it.needsPin }
         Themes.current = Themes.byId(prefs.theme)
@@ -395,6 +447,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun switchUser() {
+        reloadJob?.cancel()
+        RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
+        CloudQueue.offer = null
+        MusicaStore.pins = emptyList()
+        MusicaStore.folders = emptyList()
+        MusicaStore.smart = emptyList()
+        MusicaStore.smartOptions = null
         val api = prefs.api()
         lifecycleScope.launch { api.logout() }
         prefs.logout()
@@ -420,10 +479,19 @@ class MainActivity : ComponentActivity() {
 
     /** Agregar o quitar canciones de la biblioteca de este usuario. */
     private fun changeMyMusic(add: List<String>, remove: List<String>) {
+        val api = prefs.api()
+        val account = prefs.userId
         lifecycleScope.launch {
-            runCatching { prefs.api().changeMyMusic(add, remove) }
-                .onSuccess { mySongs = it; if (add.isNotEmpty()) Toast.makeText(this@MainActivity, "Agregado a su biblioteca", Toast.LENGTH_SHORT).show() }
-                .onFailure { Toast.makeText(this@MainActivity, "No se pudo cambiar su biblioteca", Toast.LENGTH_SHORT).show() }
+            val result = runCatching { api.changeMyMusic(add, remove) }
+            if (prefs.userId != account || prefs.api().authHeader != api.authHeader ||
+                prefs.api().baseUrl != api.baseUrl) return@launch
+            result.onSuccess {
+                mySongs = it
+                if (add.isNotEmpty()) Toast.makeText(this@MainActivity, "Agregado a su biblioteca", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                if (it is CancellationException) throw it
+                Toast.makeText(this@MainActivity, "No se pudo cambiar su biblioteca", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

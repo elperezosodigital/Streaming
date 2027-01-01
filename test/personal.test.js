@@ -43,7 +43,7 @@ before(async () => {
       MOVIE_DIRS: path.join(root, 'Peliculas'), MUSIC_DIRS: path.join(root, 'Musica') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  await require('./server-ready').waitReady(server);
   admin = (await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'Hernan', pin: '123456' }) })).json()).token;
   const h = await (await post(admin, `${base}/api/admin/users`, { name: 'Hijo' })).json();

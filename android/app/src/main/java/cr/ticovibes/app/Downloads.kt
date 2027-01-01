@@ -1,5 +1,6 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.loadShow
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -77,6 +78,7 @@ object Downloads {
     private lateinit var dir: File
     private var app: Context? = null
     private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     /** Cuántas veces seguidas se ha reintentado sin que nada baje: alarga la espera (20 s, 1 min, 3 min, 10 min, 15 min). */
     private var rounds = 0
     private val retryDelays = longArrayOf(20_000, 60_000, 180_000, 600_000, 900_000)
@@ -176,12 +178,46 @@ object Downloads {
         init(context)
         if (!Prefs(context).smartDownloads) return
         val d = get(id)?.takeIf { it.isDone } ?: return
-        val lib = RemoteControl.library ?: return
-        val item = lib.byId(id)?.takeIf { it.isEpisode } ?: return
-        val eps = item.seriesKey?.let { lib.series[it] }?.episodes ?: return
-        val next = eps.getOrNull(eps.indexOfFirst { it.id == id } + 1)
+        val item = runCatching { MediaItem.fromJson(d.item) }.getOrNull()?.takeIf { it.isEpisode } ?: return
+        val series = item.seriesKey ?: return
         delete(id)
-        if (next != null && get(next.id) == null) enqueue(context, next, d.quality)
+        pendingNext(context) { it.put(id, JSONObject().put("show", series).put("q", d.quality).put("user", Prefs(context).userId)) }
+        downloadPendingNext(context)
+    }
+
+    /** Episodios terminados cuyo siguiente falta pedir. Se guarda por si se terminó de ver sin conexión. */
+    private fun pendingNext(context: Context, edit: ((JSONObject) -> Unit)? = null): JSONObject = synchronized(this) {
+        val sp = context.applicationContext.getSharedPreferences("descargas", Context.MODE_PRIVATE)
+        val o = runCatching { JSONObject(sp.getString("pendientes", null) ?: "{}") }.getOrDefault(JSONObject())
+        if (edit != null) { edit(o); sp.edit().putString("pendientes", o.toString()).apply() }
+        o
+    }
+
+    /** Con el arranque liviano la serie puede no estar cargada: se pide y, si no hay red, se intenta en la próxima carga. */
+    fun downloadPendingNext(context: Context) {
+        init(context)
+        val ctx = context.applicationContext
+        val waiting = pendingNext(ctx)
+        if (waiting.length() == 0 || cr.ticovibes.app.data.Route.away) return // fuera de casa no hay series
+        val prefs = Prefs(ctx)
+        val api = prefs.api()
+        val user = prefs.userId
+        scope.launch {
+            for (id in waiting.keys().asSequence().toList()) {
+                val w = waiting.optJSONObject(id) ?: continue
+                if (w.optString("user") != user) continue // es de otra persona de este aparato
+                val show = try { api.loadShow(RemoteControl.library?.takeIf { it.catalogOnly || it.series.containsKey(w.optString("show")) }, w.optString("show")) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: cr.ticovibes.app.data.NotFoundException) { null } // la serie ya no está
+                    catch (_: Exception) { continue }
+                var mine = false
+                pendingNext(ctx) { mine = it.remove(id) != null }
+                if (!mine || show == null || Prefs(ctx).userId != user) continue // otra llamada ya lo hizo
+                val at = show.episodes.indexOfFirst { it.id == id }
+                val next = if (at >= 0) show.episodes.getOrNull(at + 1) else null
+                if (next != null && get(next.id) == null) enqueue(ctx, next, w.optString("q", "original"))
+            }
+        }
     }
 
     fun delete(id: String) {

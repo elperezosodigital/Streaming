@@ -1,4 +1,37 @@
 import Foundation
+import Observation
+
+// Los grupos se decodifican sin materializar sus canciones ni sus carátulas.
+struct MusicCatalogRow: Codable, Identifiable, Hashable {
+    let id: String
+    let kind: String
+    let title: String?
+    let name: String?
+    let artist: String?
+    let artistId: String?
+    let coverId: String
+    let trackCount: Int
+    let albumCount: Int?
+    let year: Int?
+    let atmos: Bool?
+    var label: String { title ?? name ?? "" }
+}
+
+/// Ventana de una lista local ya seleccionada; los índices siguen siendo los de la cola completa.
+struct CatalogListWindow {
+    let range: Range<Int>
+    let previous: Int?
+    let next: Int?
+
+    init(count: Int, offset: Int, limit: Int) {
+        let total = max(0, count), size = max(1, limit)
+        let start = min(max(0, offset), total)
+        let end = start + min(size, total - start)
+        range = start..<end
+        previous = start > 0 ? max(0, start - size) : nil
+        next = end < total ? end : nil
+    }
+}
 
 /// Un archivo de la biblioteca, tal como lo devuelve GET /api/library.
 struct MediaItem: Codable, Identifiable, Hashable {
@@ -69,6 +102,8 @@ struct MediaItem: Codable, Identifiable, Hashable {
     var bpm: Double? = nil
     var camelot: String? = nil
     var fadeAt: Double? = nil
+    /// Resumen autorizado de álbum que acompaña una pista consultada por ID.
+    var catalogAlbum: MusicCatalogRow? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
@@ -76,7 +111,7 @@ struct MediaItem: Codable, Identifiable, Hashable {
              audioCodec, channels, atmos, size, intro, credits, audioTracks, age, trailerKey, trailerExt, cast, director,
              versions, versionLabel, extras, extraType, badges, familia, collectionId, collectionName, chapters,
              gainDb, albumGainDb,
-             bpm, camelot, fadeAt
+             bpm, camelot, fadeAt, catalogAlbum
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -136,6 +171,7 @@ struct MediaItem: Codable, Identifiable, Hashable {
         bpm = c.number(.bpm)
         camelot = c.lenient(.camelot)
         fadeAt = c.number(.fadeAt)
+        catalogAlbum = c.lenient(.catalogAlbum)
     }
 
     /// Nombre del capítulo en ese segundo (si el archivo trae capítulos con nombre).
@@ -307,8 +343,14 @@ struct ShowInfo: Codable, Identifiable, Hashable {
     var familia: Familia? = nil
     /// Extras de la serie (detrás de cámaras, entrevistas…).
     var extras: [MediaItem]? = nil
+    /// Resumen acotado: llegada del episodio más nuevo y cuántos hay, sin traerlos.
+    var mtime: Double? = nil
+    var episodeCount: Int? = nil
+    var seasonCount: Int? = nil
 
-    enum CodingKeys: String, CodingKey { case id, name, year, plot, genres, rating, backdrop, age, trailerKey, cast, badges, familia, extras }
+    enum CodingKeys: String, CodingKey {
+        case id, name, year, plot, genres, rating, backdrop, age, trailerKey, cast, badges, familia, extras, mtime, episodeCount, seasonCount
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -325,7 +367,83 @@ struct ShowInfo: Codable, Identifiable, Hashable {
         badges = c.lenient(.badges)
         familia = c.lenient(.familia)
         extras = c.lenient(.extras)
+        mtime = c.number(.mtime)
+        episodeCount = c.int(.episodeCount)
+        seasonCount = c.int(.seasonCount)
     }
+}
+
+/// El endpoint de detalles puede devolver películas o resúmenes de series, nunca
+/// convertir una serie sin campo kind en una película ficticia.
+enum CatalogVideoTitle: Decodable, Identifiable {
+    case movie(MediaItem)
+    case show(ShowInfo)
+
+    private enum Keys: String, CodingKey { case kind, name, episodeCount }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        if c.contains(.episodeCount), c.contains(.name) {
+            self = .show(try ShowInfo(from: decoder))
+        } else if try c.decodeIfPresent(String.self, forKey: .kind) == "video" {
+            let item = try MediaItem(from: decoder)
+            guard !item.isEpisode else {
+                throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Se esperaba un título, no un episodio.")
+            }
+            self = .movie(item)
+        } else {
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Tipo de título inválido.")
+        }
+    }
+
+    var id: String {
+        switch self { case .movie(let row): return row.id; case .show(let row): return row.id }
+    }
+    var key: String {
+        switch self { case .movie: return "m:" + id; case .show: return "s:" + id }
+    }
+}
+
+/// Fila que puede venir de una consulta por ids.
+protocol CatalogDetail: Decodable, Sendable, Identifiable where ID == String {
+    /// Ids de las otras versiones del mismo título (4K, doblada…): pedir una devuelve la principal.
+    var aliasIds: [String] { get }
+}
+extension CatalogDetail { var aliasIds: [String] { [] } }
+extension MediaItem: CatalogDetail { var aliasIds: [String] { (versions ?? []).map(\.id) } }
+extension MusicCatalogRow: CatalogDetail {}
+extension CatalogVideoTitle: CatalogDetail {
+    var aliasIds: [String] { if case .movie(let m) = self { return m.aliasIds }; return [] }
+}
+/// Cualquier cosa de la biblioteca: canción, película, episodio o serie.
+enum CatalogRecord: CatalogDetail {
+    case item(MediaItem)
+    case show(ShowInfo)
+    private enum Keys: String, CodingKey { case kind, name, episodeCount }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        if c.contains(.episodeCount), c.contains(.name) { self = .show(try ShowInfo(from: decoder)); return }
+        let kind = try c.decode(String.self, forKey: .kind)
+        guard kind == "video" || kind == "audio" else {
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Tipo de título inválido.")
+        }
+        self = .item(try MediaItem(from: decoder))
+    }
+    var id: String { switch self { case .item(let m): return m.id; case .show(let s): return s.id } }
+    var aliasIds: [String] { if case .item(let m) = self { return m.aliasIds }; return [] }
+}
+
+/// Une cada id pedido con su fila. Devuelve nil si el servidor mandó algo que no se pidió o filas repetidas.
+func matchCatalogDetails<Row: CatalogDetail>(_ rows: [Row], requested: [String]) -> [String: Row]? {
+    let wanted = Set(requested)
+    guard rows.count <= requested.count, Set(rows.map(\.id)).count == rows.count else { return nil }
+    var found: [String: Row] = [:]
+    for row in rows {
+        let hits = Set([row.id] + row.aliasIds).intersection(wanted)
+        guard !hits.isEmpty else { return nil }
+        for id in hits { found[id] = row }
+    }
+    return found
 }
 
 extension KeyedDecodingContainer {
@@ -559,9 +677,128 @@ struct Show: Identifiable, Hashable {
     var badges: [String] = []
     var familia: Familia? = nil
     var extras: [MediaItem] = []
+    /// Serie conocida solo por su resumen: los episodios se piden al abrirla.
+    var summary: ShowInfo? = nil
+    var isSummary: Bool { summary != nil && episodes.isEmpty }
+    /// Cuándo llegó lo más nuevo (del resumen si los episodios no están cargados).
+    var newest: Double { isSummary ? summary?.mtime ?? 0 : episodes.reduce(0) { max($0, $1.mtime ?? 0) } }
 
     var seasons: [Int] { Array(Set(episodes.compactMap { $0.season })).sorted() }
     func episodes(in season: Int) -> [MediaItem] { episodes.filter { ($0.season ?? 0) == season } }
+}
+
+extension Show {
+    init(summary i: ShowInfo) {
+        self.init(id: i.id, name: i.name, year: i.year, plot: i.plot, genres: i.genres ?? [], rating: i.rating, age: i.age,
+                  trailerKey: i.trailerKey, cast: i.cast ?? [], episodes: [], badges: i.badges ?? [], familia: i.familia,
+                  extras: i.extras ?? [], summary: i)
+    }
+    init(info i: ShowInfo, episodes: [MediaItem]) {
+        self.init(id: i.id, name: i.name, year: i.year, plot: i.plot, genres: i.genres ?? [], rating: i.rating, age: i.age,
+                  trailerKey: i.trailerKey, cast: i.cast ?? [], episodes: episodes, badges: i.badges ?? [], familia: i.familia,
+                  extras: i.extras ?? [], summary: i)
+    }
+}
+
+/// Inicio acotado del servidor: lo que cabe en pantalla, los totales y el estado de la persona.
+struct NativeCatalogHome: Decodable {
+    struct Genre: Codable, Hashable { let name: String; let count: Int }
+    let movies: [MediaItem]
+    let shows: [ShowInfo]
+    let albums: [MusicCatalogRow]
+    let artists: [MusicCatalogRow]
+    let genres: [Genre]
+    let leaving: [LeavingSoon]
+    let counts: [String: Int]
+    let context: LibraryLightStatus
+
+    /// Límites del contrato: una respuesta más grande o con repetidos no se usa.
+    var isValid: Bool {
+        func unique(_ ids: [String], _ limit: Int) -> Bool { ids.count <= limit && Set(ids).count == ids.count }
+        return unique(movies.map(\.id), 24) && unique(shows.map(\.id), 24) && unique(albums.map(\.id), 24) &&
+            unique(artists.map(\.id), 24) && genres.count <= 12 && leaving.count <= 40 &&
+            movies.allSatisfy { $0.isVideo && !$0.isEpisode }
+    }
+}
+
+/// Totales y grupos de un Inicio acotado. Si `Library.summary` existe, lo que falta NO significa que no haya:
+/// se consulta por páginas o por id.
+struct CatalogSummary {
+    let counts: [String: Int]
+    let genres: [String]
+    let albums: [MusicCatalogRow]
+    let artists: [MusicCatalogRow]
+    func count(_ kind: String) -> Int { counts[kind] ?? 0 }
+}
+
+/// Títulos sueltos que la app ya consultó por id en esta sesión. Tiene tope, es de una sola cuenta y no se guarda en disco.
+@Observable
+final class CatalogMemory {
+    private var rows: [String: MediaItem] = [:]
+    private var mains: [String: String] = [:]
+    private var infos: [String: ShowInfo] = [:]
+    private var shows: [String: Show] = [:]
+    /// Pedidos que el servidor contestó que no existen (o no puede ver): no se preguntan otra vez en cada pantalla.
+    private var absent = Set<String>()
+    /// Lo descargado en el aparato: se resuelve sin red y no cuenta para el tope.
+    private var local: [String: MediaItem] = [:]
+    @ObservationIgnored private var used: [String: Int] = [:]
+    @ObservationIgnored private var clock = 0
+    @ObservationIgnored private let limit: Int
+    @ObservationIgnored private let showLimit: Int
+
+    init(limit: Int = 3000, showLimit: Int = 12) { self.limit = max(1, limit); self.showLimit = max(1, showLimit) }
+
+    var count: Int { rows.count }
+    func item(_ id: String) -> MediaItem? { mains[id].flatMap { rows[$0] } ?? rows[id] ?? local[id] }
+    func show(_ id: String) -> Show? { shows[id] }
+    func info(_ id: String) -> ShowInfo? { infos[id] }
+    /// true si ya se sabe qué hay detrás de ese id (aunque sea «nada»).
+    func isSettled(_ id: String) -> Bool { item(id) != nil || infos[id] != nil || shows[id] != nil || absent.contains(id) }
+
+    func seed(local items: [MediaItem]) { local = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+
+    func remember(_ items: [MediaItem], shows summaries: [ShowInfo] = [], requested: [String] = []) {
+        var next = rows, versions = mains
+        for item in items {
+            clock += 1
+            used[item.id] = clock
+            next[item.id] = item
+            for v in item.versions ?? [] where v.id != item.id { versions[v.id] = item.id }
+        }
+        if next.count > limit {
+            // Se sueltan las más viejas de una vez (un décimo), no una por una.
+            let keep = max(1, limit - limit / 10)
+            let old = next.keys.sorted { (used[$0] ?? 0) < (used[$1] ?? 0) }.prefix(next.count - keep)
+            for id in old { next[id] = nil; used[id] = nil }
+            versions = versions.filter { next[$0.value] != nil }
+        }
+        rows = next
+        mains = versions
+        if !summaries.isEmpty {
+            var merged = infos
+            for s in summaries { merged[s.id] = s }
+            if merged.count > limit { merged = Dictionary(summaries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+            infos = merged
+        }
+        let known = Set(items.map(\.id) + summaries.map(\.id))
+        let gone = requested.filter { !known.contains($0) && item($0) == nil && infos[$0] == nil }
+        if !gone.isEmpty {
+            if absent.count > limit { absent = [] }
+            absent.formUnion(gone)
+        }
+    }
+
+    /// Una serie con todos sus episodios (para el siguiente episodio y las descargas inteligentes).
+    func remember(show: Show) {
+        clock += 1
+        used["s:" + show.id] = clock
+        shows[show.id] = show
+        remember(show.episodes)
+        while shows.count > showLimit, let old = shows.keys.min(by: { (used["s:" + $0] ?? 0) < (used["s:" + $1] ?? 0) }) {
+            shows[old] = nil; used["s:" + old] = nil
+        }
+    }
 }
 
 struct Album: Identifiable, Hashable {
@@ -600,10 +837,29 @@ struct Library {
     private let albumIndex: [String: Album]
     private let artistIndex: [String: [Album]]
     let songs: [MediaItem]
+    /// nil = biblioteca completa (servidor anterior, descargas). Si existe, esto es solo el Inicio acotado.
+    let summary: CatalogSummary?
+    let memory: CatalogMemory?
+    var isPartial: Bool { summary != nil }
+    /// Hay música en el servidor, esté o no cargada aquí.
+    var hasMusic: Bool { summary.map { $0.count("music") > 0 } ?? !music.isEmpty }
+    /// Hay algo que mostrar (para no confundir «todavía no cargó» con «está vacía»).
+    var isLoaded: Bool { isPartial || !items.isEmpty }
 
     static let empty = Library(response: LibraryResponse(scannedAt: nil, items: [], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil, me: nil))
 
-    init(response r: LibraryResponse) {
+    /// Arranque acotado: solo las filas de Inicio. Lo demás se consulta por páginas o por id (`memory`).
+    init(home h: NativeCatalogHome, memory: CatalogMemory) {
+        self.init(response: LibraryResponse(scannedAt: nil, items: h.movies, shows: h.shows, ffmpeg: h.context.ffmpeg,
+                                            requestsPending: h.context.requestsPending, optimized: h.context.optimized,
+                                            me: h.context.me, seVaPronto: h.leaving),
+                  summary: CatalogSummary(counts: h.counts, genres: h.genres.map(\.name), albums: h.albums, artists: h.artists),
+                  memory: memory)
+    }
+
+    init(response r: LibraryResponse, summary: CatalogSummary? = nil, memory: CatalogMemory? = nil) {
+        self.summary = summary
+        self.memory = memory
         source = r
         items = r.items
         ffmpeg = r.ffmpeg ?? false
@@ -617,14 +873,15 @@ struct Library {
         recentMovies = Array(videos.filter { !$0.isEpisode }.sorted { ($0.mtime ?? 0) > ($1.mtime ?? 0) }.prefix(20))
 
         let info = Dictionary((r.shows ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        shows = Dictionary(grouping: videos.filter { $0.isEpisode }, by: { $0.showId! })
-            .map { id, eps in
+        let full = Dictionary(grouping: videos.filter { $0.isEpisode }, by: { $0.showId! })
+        let summarized = summary == nil ? [] : info.values.filter { full[$0.id] == nil }.map { Show(summary: $0) }
+        shows = (summarized + full.map { id, eps in
                 let i = info[id]
                 return Show(id: id, name: i?.name ?? eps[0].showName ?? "Serie", year: i?.year, plot: i?.plot,
                             genres: i?.genres ?? [], rating: i?.rating, age: i?.age, trailerKey: i?.trailerKey, cast: i?.cast ?? [],
                             episodes: eps.sorted { (($0.season ?? 0), ($0.episode ?? 0)) < (($1.season ?? 0), ($1.episode ?? 0)) },
                             badges: i?.badges ?? [], familia: i?.familia, extras: i?.extras ?? [])
-            }
+            })
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
         showIndex = Dictionary(shows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -670,9 +927,9 @@ struct Library {
     }
 
     /// Busca por id; el id de otra versión del título lleva al título principal.
-    func item(_ id: String) -> MediaItem? { byId[id] ?? versionMain[id] }
+    func item(_ id: String) -> MediaItem? { byId[id] ?? versionMain[id] ?? memory?.item(id) }
     /// El título principal de una versión (o el mismo).
-    func main(of it: MediaItem) -> MediaItem { versionMain[it.id] ?? byId[it.id] ?? it }
+    func main(of it: MediaItem) -> MediaItem { versionMain[it.id] ?? byId[it.id] ?? memory?.item(it.id) ?? it }
     /// Ids de todas las versiones de un título (comparten un solo progreso).
     func versionIds(_ id: String) -> [String] {
         let ids = (item(id)?.versions ?? []).map(\.id)
@@ -690,7 +947,14 @@ struct Library {
                                           ffmpeg: source.ffmpeg, requestsPending: source.requestsPending, optimized: source.optimized, me: source.me,
                                           seVaPronto: source.seVaPronto))
     }
-    func show(_ id: String) -> Show? { showIndex[id] }
+    /// Con episodios si ya se cargaron; si no, el resumen (`isSummary`).
+    func show(_ id: String) -> Show? { memory?.show(id) ?? showIndex[id] ?? memory?.info(id).map { Show(summary: $0) } }
+    /// Ids que faltan por consultar. En una biblioteca completa lo que no está, no existe: no se pregunta nada.
+    func unresolved(_ ids: [String]) -> [String] {
+        guard isPartial, let memory else { return [] }
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted && byId[$0] == nil && versionMain[$0] == nil && showIndex[$0] == nil && !memory.isSettled($0) }
+    }
     func album(_ id: String) -> Album? { albumIndex[id] }
     func albums(by artist: String) -> [Album] { artistIndex[artist] ?? [] }
 }

@@ -10,9 +10,13 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import cr.ticovibes.app.data.Api
+import cr.ticovibes.app.data.MediaItem
+import cr.ticovibes.app.data.catalogDetails
 import cr.ticovibes.app.data.Prefs
 import cr.ticovibes.app.ui.Device
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +55,9 @@ object Aparatos {
     private val main = Handler(Looper.getMainLooper())
     private var beatJob: Job? = null
     private var syncJob: Job? = null
+    private var pendingPlay: Job? = null
+    private var pendingGroupQueue: Job? = null
+    private var awaitingGroupQueue = false
     private lateinit var app: Context
     /** Diferencia entre el reloj del server y el de este aparato (ms) y cuándo se midió. */
     private var clockOffset = 0.0
@@ -96,6 +103,22 @@ object Aparatos {
         }
     }
 
+    /** Descarta reportes, sincronía y estado de la cuenta anterior al cambiar de perfil. */
+    fun stop() {
+        scope.coroutineContext.cancelChildren()
+        beatJob?.cancel(); beatJob = null
+        syncJob?.cancel(); syncJob = null
+        pendingPlay = null
+        pendingGroupQueue = null
+        awaitingGroupQueue = false
+        group = null
+        devices = emptyList()
+        groups = emptyList()
+        error = null
+        lastId = null
+        lastPlaying = false
+    }
+
     // ---------- Reportes y órdenes ----------
 
     private fun stateJson(): JSONObject {
@@ -104,11 +127,15 @@ object Aparatos {
         val cur = p?.currentMediaItem
         val lib = RemoteControl.library
         val item = cur?.let { lib?.byId(it.mediaId) }
-        if (p != null && item != null && item.isAudio) {
-            val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.filter { lib?.byId(it)?.isAudio == true }
-            st.put("id", item.id).put("title", item.title).put("artist", item.artist ?: "")
+        if (p != null && cur != null && item?.isAudio != false) {
+            // MusicService ya posee la fila reproducida; Inicio remoto puede tener solo un resumen.
+            val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+                .filter { lib?.byId(it)?.isAudio != false }
+            st.put("id", cur.mediaId)
+                .put("title", item?.title ?: cur.mediaMetadata.title?.toString().orEmpty())
+                .put("artist", item?.artist ?: cur.mediaMetadata.artist?.toString().orEmpty())
                 .put("position", p.currentPosition / 1000.0).put("duration", (p.duration.takeIf { it > 0 } ?: 0L) / 1000.0)
-                .put("playing", p.isPlaying).put("queue", JSONArray(ids.take(200))).put("index", ids.indexOf(item.id).coerceAtLeast(0))
+                .put("playing", p.isPlaying).put("queue", JSONArray(ids.take(200))).put("index", ids.indexOf(cur.mediaId).coerceAtLeast(0))
         } else st.put("playing", false)
         group?.let { st.put("group", it.id) }
         return st
@@ -133,6 +160,15 @@ object Aparatos {
 
     private fun items(ids: List<String>) = ids.mapNotNull { RemoteControl.library?.byId(it) }.filter { it.isAudio }
 
+    private suspend fun resolveAudio(ids: List<String>, client: Api, user: String): List<MediaItem>? {
+        val rows = client.catalogDetails(ids).filter { it.isAudio }.associateBy { it.id }
+        val now = Prefs(app)
+        val current = now.api()
+        if (now.userId != user || current.baseUrl != client.baseUrl || current.authHeader != client.authHeader) return null
+        RemoteControl.library?.memory?.remember(rows.values.toList())
+        return ids.mapNotNull { rows[it] } // repeticiones de una cola explícita conservan su posición
+    }
+
     /**
      * Una orden de otro aparato (o del grupo). Devuelve true si la atendió; si no, la atiende RemoteControl
      * (las de Siri y Alexa). Se llama en el hilo principal.
@@ -147,20 +183,37 @@ object Aparatos {
                 // Las de Siri/Alexa no traen la fila: esas las atiende RemoteControl (pueden ser películas).
                 if (!msg.has("queue") && !msg.optBoolean("transfer")) return false
                 val id = msg.optString("id")
-                val list = items(msg.optJSONArray("queue")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: listOf(id)).ifEmpty { items(listOf(id)) }
-                if (list.isEmpty()) return true
-                if (g != null) leaveGroupLocally()
-                if (msg.has("volume") && !msg.isNull("volume")) SoundPrefs.setVolume(app, msg.optDouble("volume", 1.0).toFloat())
-                val idx = list.indexOfFirst { it.id == id }.coerceAtLeast(0)
-                ownActionAt = System.currentTimeMillis()
-                MusicService.connect(app)
-                val pl = MusicService.player(app)
-                MusicService.endlessPool = null
-                pl.setMediaItems(list.map { PlayerActivity.musicItem(app, it) }, idx, (msg.optDouble("t", 0.0) * 1000).toLong())
-                pl.prepare()
-                pl.play()
+                val ids = msg.optJSONArray("queue")?.let { a -> (0 until a.length()).map { a.optString(it) } }
+                    ?.takeIf { it.isNotEmpty() } ?: listOf(id)
+                val playRows: (List<MediaItem>) -> Unit = { list ->
+                    val idx = list.indexOfFirst { it.id == id }
+                    if (idx >= 0) {
+                        if (group != null) leaveGroupLocally()
+                        if (msg.has("volume") && !msg.isNull("volume")) SoundPrefs.setVolume(app, msg.optDouble("volume", 1.0).toFloat())
+                        ownActionAt = System.currentTimeMillis()
+                        MusicService.connect(app)
+                        val pl = MusicService.player(app)
+                        MusicService.endlessPool = null
+                        pl.setMediaItems(list.map { PlayerActivity.musicItem(app, it) }, idx, (msg.optDouble("t", 0.0) * 1000).toLong())
+                        pl.prepare()
+                        pl.play()
+                    }
+                }
+                pendingPlay?.cancel()
+                val cached = items(ids)
+                if (cached.size == ids.size) playRows(cached)
+                else {
+                    val client = api()
+                    val user = Prefs(app).userId
+                    pendingPlay = scope.launch {
+                        try { resolveAudio(ids, client, user)?.let(playRows) }
+                        catch (cancel: CancellationException) { throw cancel }
+                        catch (e: Exception) { error = e.message }
+                    }
+                }
             }
             "pause", "resume", "next", "previous" -> {
+                if (action == "pause") pendingPlay?.cancel()
                 // En un grupo la orden es para todos; si no, RemoteControl (que también sabe pausar un video).
                 if (g == null) { scope.launch { delay(300); heartbeat() }; return false }
                 groupCommand(g.id, JSONObject().put("action", action))
@@ -177,10 +230,27 @@ object Aparatos {
             }
             "add" -> {
                 val a = msg.optJSONArray("ids") ?: JSONArray()
-                val list = items((0 until a.length()).map { a.optString(it) })
-                if (msg.optBoolean("next")) MusicService.playNext(app, list) else MusicService.addToQueue(app, list)
+                val ids = (0 until a.length()).map { a.optString(it) }
+                val addRows: (List<MediaItem>) -> Unit = { list ->
+                    if (msg.optBoolean("next")) MusicService.playNext(app, list) else MusicService.addToQueue(app, list)
+                }
+                val cached = items(ids)
+                if (cached.size == ids.size && pendingPlay?.isActive != true) addRows(cached)
+                else {
+                    val client = api()
+                    val user = Prefs(app).userId
+                    val before = pendingPlay
+                    scope.launch {
+                        try {
+                            before?.join() // la orden de agregar sigue a la de reproducir
+                            resolveAudio(ids, client, user)?.let(addRows)
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (e: Exception) { error = e.message }
+                    }
+                }
             }
             "stop" -> {
+                pendingPlay?.cancel()
                 // Se pasó la música a otro aparato (o lo pidió Siri/Alexa): RemoteControl cierra lo demás.
                 if (g != null) leaveGroupLocally()
                 if (!msg.optBoolean("transfer")) return false
@@ -188,6 +258,7 @@ object Aparatos {
                 MusicService.pause()
             }
             "grupo" -> {
+                pendingPlay?.cancel()
                 val gj = msg.optJSONObject("group")
                 val ng = gj?.let { api().grupo(it) }
                 if (ng != null && ng.members.any { it.id == myId() }) follow(ng)
@@ -263,9 +334,10 @@ object Aparatos {
 
     private fun localQueueBody(): JSONObject? {
         val p = player() ?: return null
-        val lib = RemoteControl.library ?: return null
-        val cur = p.currentMediaItem?.mediaId?.takeIf { lib.byId(it)?.isAudio == true } ?: return null
-        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.filter { lib.byId(it)?.isAudio == true }
+        val lib = RemoteControl.library
+        val cur = p.currentMediaItem?.mediaId?.takeIf { lib?.byId(it)?.isAudio != false } ?: return null
+        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+            .filter { lib?.byId(it)?.isAudio != false }
         return JSONObject().put("action", "load").put("queue", JSONArray(ids)).put("index", ids.indexOf(cur).coerceAtLeast(0)).put("t", p.currentPosition / 1000.0)
     }
 
@@ -286,20 +358,40 @@ object Aparatos {
 
     private fun follow(g: Api.Grupo) {
         val first = group?.id != g.id
+        val sameQueue = group?.id == g.id && group?.current == g.current && group?.queue == g.queue
         group = g
+        if (!sameQueue) { pendingGroupQueue?.cancel(); pendingGroupQueue = null }
         MusicService.connect(app)
         val p = MusicService.player(app)
         p.pauseAtEndOfMediaItems = true // al terminar cada canción se avisa al grupo (no sigue sola)
         val cur = g.current
-        if (cur != null && p.currentMediaItem?.mediaId != cur) {
-            val list = items(g.queue)
-            val idx = list.indexOfFirst { it.id == cur }
-            if (idx >= 0) {
-                ownActionAt = System.currentTimeMillis()
-                MusicService.endlessPool = null
-                p.setMediaItems(list.map { PlayerActivity.musicItem(app, it) }, idx, 0)
-                p.prepare()
-                p.playWhenReady = false
+        awaitingGroupQueue = cur != null && p.currentMediaItem?.mediaId != cur
+        if (awaitingGroupQueue) {
+            val loadRows: (List<MediaItem>) -> Unit = { list ->
+                val idx = list.indexOfFirst { it.id == cur }
+                if (idx >= 0 && group?.id == g.id && group?.current == cur && group?.queue == g.queue &&
+                    p.currentMediaItem?.mediaId != cur) {
+                    ownActionAt = System.currentTimeMillis()
+                    MusicService.endlessPool = null
+                    p.setMediaItems(list.map { PlayerActivity.musicItem(app, it) }, idx, 0)
+                    p.prepare()
+                    p.playWhenReady = false
+                    awaitingGroupQueue = false
+                    rememberLocal()
+                }
+            }
+            val cached = items(g.queue)
+            if (cached.size == g.queue.size) loadRows(cached)
+            else if (pendingGroupQueue?.isActive != true) {
+                val client = api()
+                val user = Prefs(app).userId
+                pendingGroupQueue = scope.launch {
+                    val job = coroutineContext[Job]
+                    try { resolveAudio(g.queue, client, user)?.let(loadRows) }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (e: Exception) { error = e.message }
+                    finally { if (pendingGroupQueue === job) pendingGroupQueue = null }
+                }
             }
         }
         rememberLocal()
@@ -316,6 +408,8 @@ object Aparatos {
     }
 
     fun leaveGroupLocally() {
+        pendingGroupQueue?.cancel(); pendingGroupQueue = null
+        awaitingGroupQueue = false
         syncJob?.cancel(); syncJob = null
         group = null
         MusicService.instance?.let { it.pauseAtEndOfMediaItems = SleepTimer.endOfSong; it.playbackParameters = PlaybackParameters(1f) }
@@ -340,6 +434,7 @@ object Aparatos {
      * Más de medio segundo de diferencia: salto; menos: un poquito más rápido o más lento hasta alcanzar.
      */
     private fun correct() {
+        if (awaitingGroupQueue || pendingGroupQueue?.isActive == true) return
         val g = group ?: return
         val p = player() ?: return
         if (System.currentTimeMillis() - ownActionAt > 2500) {
@@ -377,7 +472,7 @@ object Aparatos {
     /** ¿La persona pausó, siguió, cambió de canción o adelantó aquí? Devuelve la orden para el grupo. */
     private fun detectLocal(g: Api.Grupo, p: Player): JSONObject? {
         val cur = p.currentMediaItem?.mediaId ?: return null
-        if (RemoteControl.library?.byId(cur)?.isAudio != true) return null
+        if (RemoteControl.library?.byId(cur)?.isAudio == false) return null
         if (cur != g.current) {
             if (g.queue.getOrNull(g.index + 1) == cur) return JSONObject().put("action", "next")
             if (g.index > 0 && g.queue.getOrNull(g.index - 1) == cur) return JSONObject().put("action", "previous")

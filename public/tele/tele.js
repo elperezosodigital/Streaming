@@ -31,7 +31,7 @@
     } catch (e) { return null; }
   }
   var token = store('token') || '';
-  var sessionGeneration = 0;
+  var sessionGeneration = 0, showRequest=0;
 
   function el(tag, attrs) {
     var n = document.createElement(tag);
@@ -125,10 +125,15 @@
   function myList() {
     try { return JSON.parse(store('lista.' + (S.me ? S.me.id : '')) || '[]'); } catch (e) { return []; }
   }
-  function toggleMyList(id) {
+  function toggleMyList(id,item) {
     var l = myList(), i = l.indexOf(id);
     if (i < 0) l.unshift(id); else l.splice(i, 1);
     store('lista.' + S.me.id, JSON.stringify(l));
+    if(S.home){
+      S.favourites=S.favourites.filter(function(x){return (x.kind==='show'?x.show.id:x.item.id)!==id;});
+      if(i<0&&item)S.favourites.unshift(asTitle(item));
+      S.favourites=S.favourites.slice(0,24);
+    }
     return i < 0;
   }
 
@@ -213,8 +218,13 @@
 
   // ---------- Pantallas (con historial para Atrás) ----------
   var stack = []; // { node, focus, onBack, root }
-  var catalogGridSession = null;
-  function cancelCatalogGrid() { if (catalogGridSession) catalogGridSession.cancel(); catalogGridSession = null; }
+  var catalogGridSessions = [];
+  function cancelCatalogGrid(owner) {
+    catalogGridSessions = catalogGridSessions.filter(function(x) {
+      if (!owner || x.owner===owner) {x.session.cancel();return false;}
+      return true;
+    });
+  }
   function current() { return stack[stack.length - 1]; }
   // root = pantalla del menú (Inicio, Series…). Las demás se apilan encima.
   function show(node, opts) {
@@ -236,6 +246,7 @@
     if (cur && cur.onBack && cur.onBack()) return true;
     if (stack.length > 1) {
       stack.pop();
+      cancelCatalogGrid(cur);
       if (cur.node.parentNode) cur.node.parentNode.removeChild(cur.node);
       var prev = current();
       app.insertBefore(prev.node, app.firstChild);
@@ -413,6 +424,7 @@
   function newest(list) { return list.slice().sort(function (a, b) { return (b.addedAt || b.mtime || 0) - (a.addedAt || a.mtime || 0); }); }
   function showsNewest() {
     var last = S.latest;
+    if(S.home)return S.shows.slice();
     return S.shows.filter(function (s) { return last[s.id]; }).sort(function (a, b) { return last[b.id] - last[a.id]; });
   }
   function indexCatalog(items) {
@@ -437,6 +449,7 @@
   }
   // Continuar viendo: una tarjeta por película o por serie (el episodio más reciente).
   function continueList() {
+    if(S.home)return S.resume;
     var seen = {}, out = [];
     Object.keys(S.progress).map(function (id) { return { id: id, p: S.progress[id] }; })
       .filter(function (x) { return x.p && x.p.t > 30 && !x.p.finished && S.byId[x.id] && S.byId[x.id].kind === 'video'; })
@@ -480,7 +493,7 @@
     var parts = [];
     if (it.year) parts.push(String(it.year));
     if (!isShow && it.duration) parts.push(fmtDur(it.duration));
-    if (isShow) { var n = episodesOf(it.id).length; parts.push(n + (n === 1 ? ' episodio' : ' episodios')); }
+    if (isShow) { var n = it.episodeCount == null ? episodesOf(it.id).length : it.episodeCount; parts.push(n + (n === 1 ? ' episodio' : ' episodios')); }
     if (it.height >= 2000) parts.push('4K');
     if (it.hdr) parts.push('HDR');
     if (it.atmos) parts.push('Dolby Atmos');
@@ -503,8 +516,8 @@
       var pool = films.map(function (i) { return { kind: 'movie', item: i }; }).concat(shows.map(function (s) { return { kind: 'show', show: s }; }));
       var withArt = pool.filter(function (x) { return x.kind === 'show' ? x.show.backdrop : x.item.backdrop; });
       var pick = shuffle(withArt.length ? withArt : pool)[0];
-      var lista = myList().map(function (id) { return S.byId[id] ? { kind: 'movie', item: S.byId[id] } : S.showById[id] ? { kind: 'show', show: S.showById[id] } : null; }).filter(Boolean);
-      var top = pool.slice().sort(function (a, b) { return views(b) - views(a); }).filter(function (x) { return views(x) > 0; }).slice(0, 10);
+      var lista = S.home ? S.favourites : myList().map(function (id) { return S.byId[id] ? { kind: 'movie', item: S.byId[id] } : S.showById[id] ? { kind: 'show', show: S.showById[id] } : null; }).filter(Boolean);
+      var top = S.home ? S.top : pool.slice().sort(function (a, b) { return views(b) - views(a); }).filter(function (x) { return views(x) > 0; }).slice(0, 10);
       var kids = [
         pick ? hero(pick.kind === 'show' ? pick.show : pick.item, pick.kind === 'show') : null,
         row('Continuar viendo', continueList().map(continueCard), 'wide'),
@@ -522,30 +535,33 @@
         row('Agregadas hace poco', newest(films).slice(0, 30).map(movieCard)),
       ].concat(genreRows(films, movieCard, 12));
       kids.push(el('div', { class: 'row-wrap' }, el('h2', { class: 'row-title', text: 'Todas (A–Z)' })));
-      kids.push(remoteGrid('movies', films, movieCard, 'title'));
+      if(S.home)kids.push(genreButtons('movies'));
+      kids.push(remoteGrid('movies', films, movieCard, 'title',S.home&&movieGenre?{genre:movieGenre}:{}));
       show(page(kids), { root: true, name: 'peliculas', nav: true });
     },
     series: function () {
-      var shows = S.shows.filter(function (s) { return episodesOf(s.id).length; });
+      var shows = S.shows.filter(function (s) { return S.home ? s.episodeCount!==0 : episodesOf(s.id).length; });
       var kids = [
         el('h1', { class: 'big top-of-page', text: 'Series' }),
         row('Con episodios nuevos', showsNewest().slice(0, 30).map(showCard)),
       ].concat(genreRows(shows, showCard, 12));
       kids.push(el('div', { class: 'row-wrap' }, el('h2', { class: 'row-title', text: 'Todas (A–Z)' })));
+      if(S.home)kids.push(genreButtons('shows'));
       kids.push(remoteGrid('shows', shows, function (sh) {
         // La ficha de serie necesita todos sus episodios; si la biblioteca cambió,
         // actualizar explícitamente en lugar de iniciar una cola incompleta.
-        if (episodesOf(sh.id).length === sh.episodeCount || sh.episodeCount == null) return showCard(sh);
+        if (S.home || episodesOf(sh.id).length === sh.episodeCount || sh.episodeCount == null) return showCard(sh);
         return card({ img: '/art/' + sh.id, cap: sh.name, onclick: function () {
           var screen = current(), sessionToken = token;
           loadAll().then(function () {
             if (screen === current() && sessionToken === token && S.showById[sh.id]) openShow(S.showById[sh.id]);
           }).catch(function () { toast('No se pudo actualizar la serie.'); });
         } });
-      }, 'name'));
+      }, 'name',S.home&&showGenre?{genre:showGenre}:{}));
       show(page(kids), { root: true, name: 'series', nav: true });
     },
     milista: function () {
+      if(S.home){remoteMyList();return;}
       var l = myList().map(function (id) { return S.byId[id] ? movieCard(S.byId[id]) : S.showById[id] ? showCard(S.showById[id]) : null; }).filter(Boolean);
       show(page([el('h1', { class: 'big top-of-page', text: 'Mi lista' }),
         l.length ? gridOf(l) : el('p', { class: 'empty', text: 'Todavía no tienes nada aquí. En una película o serie, elige «+ Mi lista».' })]),
@@ -556,6 +572,26 @@
     buscar: function () { searchScreen(); },
     perfil: function () { profileScreen(); },
   };
+  function asTitle(it) {return it.kind==='video'?{kind:'movie',item:it}:{kind:'show',show:it};}
+  function remoteMyList(){
+    var ids=myList(),offset=0,retry=null,grid=el('div'),label=el('span',{class:'meta'});
+    var prev=fbtn('btn','← Anterior',function(){visit(Math.max(0,offset-60));});
+    var next=fbtn('btn','Siguiente →',function(){visit(retry===null?offset+60:retry);});
+    var owner=show(page([el('h1',{class:'big top-of-page',text:'Mi lista'}),grid,el('div',{class:'row-wrap'},prev,label,next)]),{root:true,name:'milista',nav:true});
+    var gen=sessionGeneration;
+    function active(){return current()===owner&&gen===sessionGeneration;}
+    function visit(start){
+      retry=null;next.textContent='Siguiente →';prev.disabled=next.disabled=true;label.textContent='Cargando…';
+      TicoCatalogPages.details(api,ids.slice(start,start+60),active).then(function(map){
+        if(!active())return;
+        offset=start;grid.innerHTML='';
+        grid.appendChild(gridOf(ids.slice(start,start+60).map(function(id){return map.get(id);}).filter(Boolean).map(asTitle),titleCard));
+        prev.disabled=start===0;next.disabled=start+60>=ids.length;label.textContent=ids.length?(start+1)+'–'+Math.min(start+60,ids.length)+' de '+ids.length:'Mi lista está vacía';
+        focus(grid.querySelector('.f')||(!next.disabled?next:prev));
+      }).catch(function(e){if(active()){label.textContent='No se pudo cargar.';next.disabled=false;retry=start;next.textContent='Reintentar';}});
+    }
+    visit(0);
+  }
   function views(x) {
     if (x.kind === 'show') return episodesOf(x.show.id).filter(function (e) { var p = S.progress[e.id]; return p && (p.t > 0 || p.finished); }).length;
     var p = S.progress[x.item.id];
@@ -589,7 +625,7 @@
   // Como en la web, la cuadrícula remota conserva una página de tarjetas,
   // no miles de nodos. La lista local se usa solo si el servidor es anterior.
   // Sintaxis ES5 para Tizen/webOS antiguos y foco controlado por las flechas.
-  function remoteGrid(view, fallbackRows, makeCard, titleKey) {
+  function remoteGrid(view, fallbackRows, makeCard, titleKey, params) {
     var out = el('div'), grid = el('div'), label = el('span', { class: 'meta', text: 'Cargando…', role: 'status' });
     var nav = el('div', { class: 'row-wrap' });
     var first = fbtn('btn', '← Anterior', function () { if (lastPage) visit(Math.max(0, lastPage.offset - lastPage.limit), true); });
@@ -599,7 +635,7 @@
     first.disabled = next.disabled = true;
     nav.appendChild(first); nav.appendChild(label); nav.appendChild(next);
     out.appendChild(grid); out.appendChild(nav);
-    function active() { return owner && stack.indexOf(owner) >= 0 && startToken === token && startUser === (S.me && S.me.id) && catalogGridSession === session; }
+    function active() { return owner && stack.indexOf(owner) >= 0 && startToken === token && startUser === (S.me && S.me.id) && catalogGridSessions.some(function(x){return x.session===session;}); }
     function local() {
       out.innerHTML = '';
       var rows = fallbackRows.slice().sort(function(a,b) { return norm(a[titleKey]) < norm(b[titleKey]) ? -1 : norm(a[titleKey]) > norm(b[titleKey]) ? 1 : 0; });
@@ -621,7 +657,7 @@
         if (app.contains(grid) && (moveFocus || !app.contains(document.activeElement))) focus(grid.querySelector('.f') || (!next.disabled ? next : !first.disabled ? first : null));
       }).catch(function (e) {
         if (!active() || e.cancelled || e.name === 'AbortError') return;
-        if (e.legacy) { local(); return; }
+        if (e.legacy && !S.home) { local(); return; }
         grid.innerHTML = '';
         retryOffset = offset; next.disabled = false;
         label.textContent = 'No se pudo cargar.';
@@ -634,8 +670,8 @@
       owner = current();
       if (!owner || !owner.node.contains(out) || token !== startToken) return;
       if (!TicoCatalogPages.querySession) { local(); return; }
-      session = TicoCatalogPages.querySession(function (url, signal) { return api(url, {signal:signal}); }, {view:view,limit:56});
-      catalogGridSession = session;
+      session = TicoCatalogPages.querySession(function (url, signal) { return api(url, {signal:signal}); }, Object.assign({view:view,limit:56},params||{}));
+      catalogGridSessions.push({owner:owner,session:session});
       visit(0, false);
     }, 0);
     return out;
@@ -647,7 +683,7 @@
     var started = p && p.t > 30 && !p.finished;
     var inList = myList().indexOf(it.id) >= 0;
     var listBtn = fbtn('btn', inList ? '✓  Mi lista' : '+  Mi lista', function () {
-      var on = toggleMyList(it.id); listBtn.textContent = on ? '✓  Mi lista' : '+  Mi lista';
+      var on = toggleMyList(it.id,it); listBtn.textContent = on ? '✓  Mi lista' : '+  Mi lista';
     });
     var node = el('div', { class: 'screen detail' },
       el('div', { class: 'bg', style: bgUrl(it.backdrop || posterOf(it)) }), el('div', { class: 'shade' }),
@@ -678,11 +714,25 @@
     var i = eps.indexOf(latest.e);
     return eps[i + 1] ? { ep: eps[i + 1], from: 0 } : { ep: eps[0], from: 0 };
   }
+  function fetchShow(sh,callback) {
+    if(!S.home || (S.activeShow===sh.id && S.episodes[sh.id])) {callback(sh);return;}
+    var generation=sessionGeneration, owner=current(),request=++showRequest;
+    var active=function(){return generation===sessionGeneration&&owner===current()&&request===showRequest;};
+    toast('Cargando episodios…',2000);
+    TicoCatalogPages.collect(api,{view:'episodes',id:sh.id},active).then(function(episodes){
+      if(!active())return;
+      if(!episodes.length)throw Error('No hay episodios');
+      S.episodes=Object.create(null);S.episodes[sh.id]=episodes;S.activeShow=sh.id;S.activeShowInfo=sh;
+      callback(sh);
+    }).catch(function(e){if(active()&&!e.cancelled)toast('No se pudo cargar la serie.');});
+  }
   function playShow(sh) {
+    if(S.home && S.activeShow!==sh.id){fetchShow(sh,playShow);return;}
     var n = nextEpisode(sh);
     if (n) playVideo(n.ep, { from: n.from });
   }
   function openShow(sh) {
+    if(S.home && S.activeShow!==sh.id){fetchShow(sh,openShow);return;}
     var eps = episodesOf(sh.id);
     var seasons = [];
     eps.forEach(function (e) { if (seasons.indexOf(e.season || 0) < 0) seasons.push(e.season || 0); });
@@ -690,7 +740,7 @@
     var season = n ? (n.ep.season || 0) : seasons[0];
     var inList = myList().indexOf(sh.id) >= 0;
     var listBtn = fbtn('btn', inList ? '✓  Mi lista' : '+  Mi lista', function () {
-      var on = toggleMyList(sh.id); listBtn.textContent = on ? '✓  Mi lista' : '+  Mi lista';
+      var on = toggleMyList(sh.id,sh); listBtn.textContent = on ? '✓  Mi lista' : '+  Mi lista';
     });
     var playLabel = n && n.from > 30 ? '▶  Continuar T' + n.ep.season + ':E' + n.ep.episode : n && (n.ep.season !== seasons[0] || n.ep.episode > 1) ? '▶  Ver T' + n.ep.season + ':E' + n.ep.episode : '▶  Ver';
     var epsBox = el('div', { class: 'eps' });
@@ -741,7 +791,7 @@
       if (this.it && cur && !cur.root && this.it.kind === 'video') {
         var it = this.it;
         stack.pop(); if (cur.node.parentNode) cur.node.parentNode.removeChild(cur.node);
-        if (it.showId && S.showById[it.showId]) openShow(S.showById[it.showId]); else if (!it.showId) openMovie(it); else focusFirst();
+        if (it.showId && (S.showById[it.showId] || S.activeShowInfo && S.activeShowInfo.id===it.showId)) openShow(S.showById[it.showId] || S.activeShowInfo); else if (!it.showId) openMovie(it); else focusFirst();
       } else if (cur && cur.focus && document.body.contains(cur.focus)) focus(cur.focus);
       else focusFirst();
       this.it = null;
@@ -755,6 +805,12 @@
       this.lastSaved = t;
       var finished = t > d - Math.max(30, d * 0.05);
       S.progress[it.id] = finished ? { t: 0, duration: d, finished: true, updatedAt: Date.now() } : { t: t, duration: d, updatedAt: Date.now() };
+      if(S.home){
+        S.resume=S.resume.filter(function(row){return (row.showId||row.id)!==(it.showId||it.id);});
+        var next=finished?this.nextEp():it;
+        if(next)S.resume.unshift(next);
+        S.resume=S.resume.slice(0,40);
+      }
       api('/api/progress/' + it.id, { method: 'POST', body: { t: t, duration: d }, keepalive: true, noLogin: true }).catch(function () {});
     },
     time: function () { return this.video ? this.offset + (this.video.currentTime || 0) : 0; },
@@ -829,7 +885,7 @@
     nextEp: function () {
       var it = this.it;
       if (!it || !it.showId) return null;
-      var eps = episodesOf(it.showId), i = eps.indexOf(it);
+      var eps = episodesOf(it.showId), i = -1;for(var j=0;j<eps.length;j++)if(eps[j].id===it.id){i=j;break;}
       return eps[i + 1] || null;
     },
     playNext: function () {
@@ -1000,6 +1056,16 @@
   };
 
   function playVideo(it, opts) {
+    if(S.home && it.showId && S.activeShow!==it.showId) {
+      var generation=sessionGeneration,owner=current();
+      var active=function(){return generation===sessionGeneration&&owner===current();};
+      TicoCatalogPages.details(api,[it.showId],active).then(function(map){
+        var sh=map.get(it.showId);
+        if(!sh||!active())return;
+        fetchShow(sh,function(){var ep=episodesOf(sh.id).filter(function(e){return e.id===it.id;})[0];if(ep)playVideo(ep,opts);});
+      }).catch(function(){if(active())toast('No se pudo cargar el episodio.');});
+      return;
+    }
     music.pause();
     if (!player.node) player.build();
     player.open(it, (opts && opts.from) || 0);
@@ -1082,7 +1148,79 @@
   function albumCard(a) {
     return card({ shape: 'sq', img: a.cover, cap: a.name + ' · ' + a.artist, onclick: function () { openAlbum(a); } });
   }
+  var musicSection='albums', movieGenre='',showGenre='';
+  function activeScreenTask() {var owner=current(),gen=sessionGeneration;return function(){return owner===current()&&gen===sessionGeneration;};}
+  function remoteAlbumCard(a){
+    return card({shape:'sq',img:'/art/'+a.coverId,cap:a.title+' · '+a.artist,onclick:function(){
+      var active=activeScreenTask();
+      TicoCatalogPages.collect(api,{view:'tracks',id:a.id},active).then(function(tracks){
+        if(active()&&tracks.length)openAlbum({name:a.title,artist:a.artist,year:a.year,tracks:tracks,cover:'/art/'+a.coverId});
+      }).catch(function(e){if(active()&&!e.cancelled)toast('No se pudo cargar el álbum.');});
+    }});
+  }
+  function remoteArtistCard(a){
+    return card({shape:'sq',img:'/art/'+a.coverId,cap:a.name,onclick:function(){
+      var grid=remoteGrid('albums',[],remoteAlbumCard,'title',{id:a.id});
+      show(page([el('h1',{class:'big top-of-page',text:a.name}),
+        fbtn('btn primary','▶ Reproducir',function(){
+          var active=activeScreenTask();
+          TicoCatalogPages.collect(api,{view:'tracks',id:a.id},active).then(function(tracks){if(active()&&tracks.length)music.play(tracks,0);}).catch(function(){if(active())toast('No se pudo cargar el artista.');});
+        }),grid]));
+    }});
+  }
+  function remoteSongCard(song){
+    return card({shape:'sq',img:'/art/'+song.id,cap:song.title+' · '+(song.artist||''),onclick:function(){music.play([song],0);}});
+  }
+  function remotePlaylistCard(pl){
+    var ids=(pl.songs||pl.items||[]).map(function(x){return x.id||x;});
+    return card({shape:'sq',img:ids.length?'/art/'+ids[0]:null,cap:pl.name+' · '+ids.length+' canciones',onclick:function(){
+      var active=activeScreenTask();
+      TicoCatalogPages.details(api,ids,active).then(function(map){
+        if(!active())return;
+        var tracks=ids.map(function(id){return map.get(id);}).filter(function(row){return row&&row.kind==='audio';});
+        if(tracks.length)openAlbum({name:pl.name,artist:'Playlist',tracks:tracks,cover:'/art/'+tracks[0].id});
+        else toast('No hay canciones disponibles.');
+      }).catch(function(e){if(active()&&!e.cancelled)toast('No se pudo cargar la playlist.');});
+    }});
+  }
+  function remoteMusicScreen(){
+    var kids=[el('h1',{class:'big top-of-page',text:'Música'})];
+    kids.push(fbtn('btn primary','⤮ Aleatorio con toda la música',function(){
+      var active=activeScreenTask();
+      api('/api/library?view=sample').then(function(data){
+        if(active()&&Array.isArray(data.rows)&&data.rows.length<=300&&data.rows.length)music.play(data.rows,0);
+      }).catch(function(){if(active())toast('No se pudo cargar la música.');});
+    }));
+    kids.push(row('Agregados hace poco',S.home.albums.map(remoteAlbumCard),'square'));
+    var playlistSlot=el('div');kids.push(playlistSlot);
+    var choices=el('div',{class:'row-wrap'});
+    [['albums','Álbumes'],['artists','Artistas'],['music','Canciones'],['atmos','Dolby Atmos']].forEach(function(x){
+      choices.appendChild(fbtn('btn'+(musicSection===x[0]?' on':''),x[1],function(){musicSection=x[0];go('musica');}));
+    });
+    kids.push(choices);
+    var view=musicSection==='atmos'?'albums':musicSection,make=view==='artists'?remoteArtistCard:view==='music'?remoteSongCard:remoteAlbumCard;
+    kids.push(remoteGrid(view,[],make,view==='artists'?'name':'title',musicSection==='atmos'?{atmos:1}:{}));
+    show(page(kids),{root:true,name:'musica',nav:true});
+    var active=activeScreenTask();
+    api('/api/me/playlists').then(function(pl){
+      if(!active())return;
+      var playlists=(pl.playlists||[]).concat(pl.shared||[]);
+      var list=row('Tus playlists',playlists.map(remotePlaylistCard),'square');
+      if(list)playlistSlot.appendChild(list);
+    }).catch(function(){if(active())playlistSlot.appendChild(el('p',{class:'meta',text:'No se pudieron consultar las playlists.'}));});
+  }
+  function genreButtons(view){
+    var node=el('div',{class:'row-wrap'}),selected=view==='movies'?movieGenre:showGenre;
+    [''].concat(S.home.genres.map(function(g){return g.name;})).forEach(function(name){
+      node.appendChild(fbtn('btn'+(selected===name?' on':''),name||'Todos los géneros',function(){
+        if(view==='movies')movieGenre=name;else showGenre=name;
+        go(view==='movies'?'peliculas':'series');
+      }));
+    });
+    return node;
+  }
   function musicScreen() {
+    if(S.home){remoteMusicScreen();return;}
     var all = albums();
     var kids = [el('h1', { class: 'big top-of-page', text: 'Música' })];
     if (!all.length) kids.push(el('p', { class: 'empty', text: 'Todavía no hay música en este server.' }));
@@ -1222,8 +1360,20 @@
     var results = el('div');
     var timer = 0;
     function run() {
+      if(!app.contains(input))return;
       var q = norm(input.value.trim());
       results.innerHTML = '';
+      if(S.home){
+        cancelCatalogGrid(current());
+        if(q.length<2)return;
+        var types=hasVideo()?[['movies','Películas',movieCard,'title'],['shows','Series',showCard,'name']]:[];
+        types.push(['albums','Álbumes',remoteAlbumCard,'title'],['artists','Artistas',remoteArtistCard,'name'],['music','Canciones',remoteSongCard,'title']);
+        types.forEach(function(x){
+          results.appendChild(el('h2',{class:'row-title',text:x[1]}));
+          results.appendChild(remoteGrid(x[0],[],x[2],x[3],{q:q,limit:28}));
+        });
+        return;
+      }
       if (q.length < 2) return;
       var has = function (s) { return norm(s).indexOf(q) >= 0; };
       var films = movies().filter(function (i) { return has(i.title); }).slice(0, 30);
@@ -1260,7 +1410,8 @@
   function showLogin(err) {
     sessionGeneration++;
     if (player.node) player.close();
-    music.pause();
+    music.pause();music.queue=[];music.radio=null;music.drawMini();
+    S.home=null;S.me=null;S.items=[];S.shows=[];S.showById={};S.resume=[];S.top=[];S.favourites=[];S.activeShow=null;S.activeShowInfo=null;S.progress={};S.playlists=[];S.radio=[];S.tv=[];musicSection='albums';movieGenre='';showGenre='';indexCatalog([]);
     cancelCatalogGrid();
     stack = [];
     app.innerHTML = '';
@@ -1288,21 +1439,38 @@
   function loadAll() {
     var generation = sessionGeneration, sessionToken = token;
     return Promise.all([
-      TicoCatalogPages.load(function (url) { return api(url).then(function (body) { return { body: body }; }); }, 1000).then(function (r) { return r.body; }),
+      TicoCatalogPages.loadForHome(function(url){return api(url).then(function(body){return {body:body};});},
+        function(){return generation===sessionGeneration&&sessionToken===token;}),
       api('/api/progress').catch(function () { return {}; }),
       api('/api/tv').catch(function () { return { channels: [] }; }),
       api('/api/radio').catch(function () { return { stations: [] }; }),
-      api('/api/me/playlists').catch(function () { return { playlists: [] }; }),
+
     ]).then(function (r) {
       if (generation !== sessionGeneration || sessionToken !== token) { var stale = new Error('Sesión modificada'); stale.status = 401; throw stale; }
-      var lib = r[0];
+      var lib = r[0].catalog.body; S.home = r[0].home; S.activeShow=null; S.activeShowInfo=null; S.resume=[]; S.top=[]; S.favourites=[];
       S.me = lib.me; S.items = lib.items || []; S.shows = lib.shows || [];
       indexCatalog(S.items);
       S.showById = {}; S.shows.forEach(function (s) { S.showById[s.id] = s; });
       S.progress = r[1] || {};
       S.tv = r[2].channels || []; S.radio = r[3].stations || [];
-      S.playlists = (r[4].playlists || []).concat(r[4].shared || []);
+      S.playlists=[];
       document.documentElement.setAttribute('data-theme', (S.me && S.me.theme) || 'volcan');
+      if(S.home){
+        S.hasVideo=S.home.counts.movies>0||S.home.counts.shows>0;
+        var active=function(){return generation===sessionGeneration&&sessionToken===token;};
+        return Promise.all([api('/api/library?view=continue').catch(function(){return {};}),
+          TicoCatalogPages.details(api,myList().slice(0,24),active).catch(function(){return new Map();})]).then(function(result){
+            if(!active())throw Object.assign(Error('Sesión modificada'),{status:401});
+            var res=result[0];
+            S.resume=(res.movies||[]).slice(0,20).concat((res.shows||[]).slice(0,20)).sort(function(a,b){return (b.continueUpdatedAt||0)-(a.continueUpdatedAt||0);});
+            S.top=(res.top||[]).slice(0,10).map(asTitle);
+            S.favourites=myList().slice(0,24).map(function(id){return result[1].get(id);}).filter(Boolean).map(asTitle);
+          });
+      }
+      return api('/api/me/playlists').catch(function(){return {};}).then(function(pl){
+        if(generation!==sessionGeneration||sessionToken!==token)throw Object.assign(Error('Sesión modificada'),{status:401});
+        S.playlists=(pl.playlists||[]).concat(pl.shared||[]);
+      });
     });
   }
   function start() {

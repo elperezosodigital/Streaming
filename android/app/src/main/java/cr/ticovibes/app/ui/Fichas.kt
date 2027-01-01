@@ -1,5 +1,6 @@
 package cr.ticovibes.app.ui
 
+import cr.ticovibes.app.data.resolve
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -61,6 +62,10 @@ fun ratingsText(rating: Double?, familyPct: Int?): String? =
 /** Esconde de la fila (aquí y en el servidor) todo lo de ese título; el minuto se guarda. */
 suspend fun hideFromContinue(item: MediaItem, lib: cr.ticovibes.app.data.Library?, prefs: Prefs, api: Api) {
     val key = item.seriesKey ?: item.id
+    // Para saber qué más es de esa serie hay que conocer todo lo empezado; si no se puede, se quita solo este.
+    try { api.resolve(lib, prefs.continueWatching()) }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (_: Exception) { }
     val ids = prefs.continueWatching().filter { id -> (lib?.byId(id) ?: return@filter id == item.id).let { (it.seriesKey ?: it.id) == key } }
         .ifEmpty { listOf(item.id) }
     prefs.hideFromContinue(ids.flatMap { lib?.versionIds(it) ?: listOf(it) }.distinct() + item.versions.map { it.id })
@@ -148,6 +153,7 @@ fun SagaSection(item: MediaItem, lib: cr.ticovibes.app.data.Library?, api: Api, 
     val cid = item.collectionId ?: return
     LaunchedEffect(cid, api.baseUrl, api.authHeader) { Sagas.load(api) }
     val saga = Sagas.list?.firstOrNull { it.id == cid } ?: return
+    ResolveIds(api, lib, saga.items)
     val owned = saga.items.mapNotNull { lib?.byId(it) }.distinctBy { it.id }
     Text("${saga.name} · tienes ${saga.items.size} de ${saga.total}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))

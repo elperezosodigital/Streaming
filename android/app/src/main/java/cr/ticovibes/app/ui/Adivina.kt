@@ -175,6 +175,7 @@ private fun AdivinaGame(api: Api, code: String, onClose: () -> Unit) {
         }
         if (s.mine != null && !open) Text("Respuesta enviada. Esperando a los demás…", color = CR.Texto2)
         if (open && s.song != null) {
+            ResolveIds(api, RemoteControl.library, remember(s.song) { listOf(s.song) })
             val it = RemoteControl.library?.byId(s.song)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Poster(it?.title ?: "", "${api.baseUrl}/art/${s.song}", api, Modifier.size(64.dp).clip(RoundedCornerShape(6.dp)), Icons.Filled.MusicNote)

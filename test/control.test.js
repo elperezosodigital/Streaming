@@ -133,7 +133,7 @@ before(async () => {
       MOVIE_DIRS: path.join(root, 'Peliculas') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  await require('./server-ready').waitReady(server);
 });
 after(async () => {
   if (server.exitCode === null) { const exited = new Promise((r) => server.once('exit', r)); server.kill(); await exited; }
@@ -143,7 +143,8 @@ after(async () => {
 const call = async (method, p, { token, body, headers = {} } = {}) => {
   const h = { 'Content-Type': 'application/json', ...headers };
   if (token) h.Authorization = `Bearer ${token}`;
-  const r = await fetch(base + p, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(base + p, { method, headers: h, body: body ? JSON.stringify(body) : undefined })
+    .catch(err => { throw new Error(`${method} ${p}: ${err.message}; causa HTTP: ${err.cause?.code || err.cause?.message || 'desconocida'}`, {cause:err}); });
   const text = await r.text();
   let data = text;
   try { data = JSON.parse(text); } catch { /* binario */ }

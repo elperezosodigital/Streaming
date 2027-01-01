@@ -2,6 +2,11 @@
 <component name="LibraryTask" extends="Task">
   <interface>
     <field id="base" type="string" />
+    <field id="mode" type="string" />
+    <field id="request" type="assocarray" />
+    <field id="remote" type="boolean" />
+    <field id="catalogRows" type="node" />
+    <field id="catalogItem" type="node" />
     <field id="token" type="string" />
     <field id="me" type="assocarray" />
     <field id="heroes" type="node" />
@@ -19,5 +24,6 @@
   </interface>
   <script type="text/brightscript" uri="pkg:/components/util.brs" />
   <script type="text/brightscript" uri="pkg:/components/http.brs" />
+  <script type="text/brightscript" uri="RemoteCatalog.brs" />
   <script type="text/brightscript" uri="LibraryTask.brs" />
 </component>

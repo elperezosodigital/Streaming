@@ -20,11 +20,15 @@ class Memo {
 
   stamp() { return `${this.counter === 'all' ? JsonStore.changes : JsonStore.libChanges}:${requests}`; }
 
-  get(key, sig, make) {
+  // calm (ms): mientras un trabajo de fondo anota datos sin parar (analizar archivos, bajar metadatos), cada
+  // anotación botaba lo armado y cada consulta volvía a armar la biblioteca entera. Con calm se acepta lo armado
+  // hace menos de ese tiempo, pero nunca si alguien pidió un cambio (noteChange) o si la firma es otra.
+  get(key, sig, make, calm = 0) {
     const now = Date.now();
-    const stamp = this.stamp();
+    const stamp = this.stamp(), asked = requests;
     const e = this.map.get(key);
-    if (e && e.stamp === stamp && e.sig === sig && now - e.at < this.ttl) {
+    const same = e && e.sig === sig && (e.stamp === stamp ? now - e.at < this.ttl : e.asked === asked && now - e.at < Math.min(calm, this.ttl));
+    if (same) {
       this.hits++;
       this.map.delete(key); this.map.set(key, e); // el más usado queda al final (se borra de último)
       return e.value;
@@ -32,7 +36,7 @@ class Memo {
     this.misses++;
     const value = make();
     this.map.delete(key);
-    this.map.set(key, { stamp, sig, at: now, value });
+    this.map.set(key, { stamp, asked, sig, at: now, value });
     while (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
     return value;
   }

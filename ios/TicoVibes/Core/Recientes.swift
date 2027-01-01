@@ -93,27 +93,27 @@ enum Recientes {
     static func play(_ url: URL) {
         Task {
             // Recién abierta, la app tarda un momento en cargar la biblioteca y las playlists.
-            for _ in 0..<40 where AppModel.shared.phase != .ready || AppModel.shared.library.items.isEmpty {
+            for _ in 0..<40 where AppModel.shared.phase != .ready || !AppModel.shared.library.isLoaded {
                 try? await Task.sleep(for: .milliseconds(250))
             }
-            playNow(url)
+            await playNow(url)
         }
     }
 
-    private static func playNow(_ url: URL) {
+    private static func playNow(_ url: URL) async {
         let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let app = AppModel.shared
         if let r = q.first(where: { $0.name == "r" })?.value, let e = entries.first(where: { $0.tile.id == r }) {
             // Si es una playlist, se arma con lo que tiene hoy (pudo cambiar desde la última vez).
             if r.hasPrefix("p:"), let p = (app.playlists + app.sharedPlaylists).first(where: { "p:" + $0.id == r }) {
-                let songs = app.songs(of: p)
+                let songs = (try? await app.resolvedSongs(p.songs)) ?? []
                 if !songs.isEmpty { AudioPlayer.shared.play(songs); app.showNowPlaying = true; return }
             }
             AudioPlayer.shared.play(e.items)
             app.showNowPlaying = true
         } else if let id = q.first(where: { $0.name == "playlist" })?.value,
                   let p = (app.playlists + app.sharedPlaylists).first(where: { $0.id == id }) {
-            let songs = app.songs(of: p)
+            let songs = (try? await app.resolvedSongs(p.songs)) ?? []
             guard !songs.isEmpty else { return }
             AudioPlayer.shared.play(songs)
             app.showNowPlaying = true

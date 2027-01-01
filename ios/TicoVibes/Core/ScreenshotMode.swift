@@ -28,11 +28,19 @@ enum ScreenshotMode {
         }
     }
 
+    private static func album(_ lib: Library) async -> Album? {
+        if let a = lib.albums.first(where: { $0.title.contains("Peer") }) ?? lib.albums.first { return a }
+        let api = AppModel.shared.api
+        guard let row = lib.summary?.albums.first(where: { $0.label.contains("Peer") }) ?? lib.summary?.albums.first,
+              let tracks = try? await api.catalogTracks(row.id), let first = tracks.first else { return nil }
+        return Album(id: first.albumKey, title: row.label, artist: row.artist ?? first.artistName, year: row.year, tracks: tracks)
+    }
+
     /// Abre la pantalla pedida cuando ya cargó la biblioteca.
     static func route(tab: Binding<Int>, path: Binding<NavigationPath>, tvPath: Binding<NavigationPath>) async {
         guard let screen else { return }
         let app = AppModel.shared
-        for _ in 0..<60 where app.library.items.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
+        for _ in 0..<60 where !app.library.isLoaded { try? await Task.sleep(for: .milliseconds(500)) }
         let lib = app.library
         let vlib = app.videoLibrary
         // TV (3): películas y series. Música (2): la lista, Explorar y los álbumes.
@@ -43,9 +51,9 @@ enum ScreenshotMode {
         case "show":
             if let s = vlib.shows.first { tvPath.wrappedValue.append(s) }
         case "album":
-            if let a = lib.albums.first(where: { $0.title.contains("Peer") }) ?? lib.albums.first { path.wrappedValue.append(a) }
+            if let a = await album(lib) { path.wrappedValue.append(a) }
         case "nowplaying":
-            if let a = lib.albums.first(where: { $0.title.contains("Peer") }) ?? lib.albums.first {
+            if let a = await album(lib) {
                 AudioPlayer.shared.play(a.tracks)
                 try? await Task.sleep(for: .seconds(2))
                 app.showNowPlaying = true

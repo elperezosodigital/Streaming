@@ -114,8 +114,9 @@ fun ResumenScreen(api: Api, library: Library?, nav: Nav) {
             RsCard {
                 Kicker("Tus canciones")
                 Ranking(topSongs.map { s -> val n = s.optInt("plays"); Triple(s.optString("title"), "${s.optString("artist")} · $n ${if (n == 1) "vez" else "veces"}", s.optString("id")) }, api)
-                val songs = topSongs.mapNotNull { library?.byId(it.optString("id")) }
-                if (songs.isNotEmpty()) TvButton("Escuchar tu top", Icons.Filled.PlayArrow) { nav.play(songs, 0, false) }
+                val ids = topSongs.map { it.optString("id") }
+                val withSongs = rememberWithSongs(api, library)
+                if (ids.any { library?.catalogOnly == true || library?.byId(it) != null }) TvButton("Escuchar tu top", Icons.Filled.PlayArrow) { withSongs(ids) { nav.play(it, 0, false) } }
             }
         }
         if (topAlbums.isNotEmpty()) item {

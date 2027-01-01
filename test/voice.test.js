@@ -46,11 +46,7 @@ before(async () => {
       MOVIE_DIRS: path.join(root, 'Peliculas'), SHOW_DIRS: path.join(root, 'Series'), MUSIC_DIRS: path.join(root, 'Musica') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  let out = '';
-  await new Promise((resolve) => server.stdout.on('data', (d) => {
-    out += d;
-    if (out.includes('listo') && out.includes('Puerto público')) resolve();
-  }));
+  const out = await require('./server-ready').waitReady(server,60000,true);
   // Primer arranque: se crea el administrador (con PIN) que usarán los reproductores.
   const r = await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Hernan', pin: '123456' }) });
   assert.strictEqual(r.status, 200);
@@ -177,7 +173,12 @@ test('enlace firmado: la música funciona por internet; el video solo en casa', 
   const ok = await fetch(`${vbase}${u.pathname}${u.search}`, { headers: { Range: 'bytes=0-9' } });
   assert.strictEqual(ok.status, 206);
   assert.strictEqual((await ok.arrayBuffer()).byteLength, 10);
-  const bad = await fetch(`${vbase}${u.pathname}${u.search.replace(/sig=./, 'sig=X')}`);
+  const tampered = new URL(u);
+  const sig = u.searchParams.get('sig');
+  assert.ok(sig);
+  tampered.searchParams.set('sig', (sig[0] === 'X' ? 'Y' : 'X') + sig.slice(1));
+  assert.notStrictEqual(tampered.searchParams.get('sig'), sig);
+  const bad = await fetch(`${vbase}${tampered.pathname}${tampered.search}`);
   assert.strictEqual(bad.status, 403);
   const expired = await fetch(`${vbase}${u.pathname}?exp=1&sig=${u.searchParams.get('sig')}`);
   assert.strictEqual(expired.status, 403);

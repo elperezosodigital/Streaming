@@ -166,7 +166,7 @@ test('servidor: episodio nuevo de la serie que alguien ve llega a su buzón; tam
   server.stderr.on('data', (d) => { log += d; });
   const wait = async (fn, ms = 15000) => { for (let t = 0; t < ms; t += 100) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); } return null; };
   try {
-    await wait(() => log.includes('listo'));
+    await require('./server-ready').waitReady(server);
     const admin = await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json();
     const call = (tok, u, opts = {}) => fetch(`${base}${u}`, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` } });

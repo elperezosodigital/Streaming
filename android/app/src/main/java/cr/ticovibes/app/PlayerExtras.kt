@@ -1,5 +1,6 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.songs
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -466,7 +467,7 @@ class Autoplay(private val app: Context, private val p: ExoPlayer) : Player.List
         val exclude = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.takeLast(300)
         scope.launch {
             val ids = runCatching { withContext(Dispatchers.IO) { Prefs(app).api().autoplay(seeds, exclude, SoundPrefs.dj(app)) } }.getOrNull().orEmpty()
-            val songs = ids.mapNotNull { lib.byId(it) }.filter { it.isAudio }
+            val songs = runCatching { Prefs(app).api().songs(lib, ids) }.getOrNull().orEmpty()
             if (songs.isEmpty() || p.currentMediaItem?.mediaId != cur.mediaId) return@launch
             startId = songs.first().id
             p.addMediaItems(songs.map { PlayerActivity.musicItem(app, it) })

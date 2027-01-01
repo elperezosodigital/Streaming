@@ -1,5 +1,8 @@
 package cr.ticovibes.app
 
+import kotlinx.coroutines.launch
+import cr.ticovibes.app.data.resolve
+import cr.ticovibes.app.data.songs
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -40,7 +43,10 @@ class NowPlayingWidget : AppWidgetProvider() {
 }
 
 class SeguirWidget : AppWidgetProvider() {
-    override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) = Widgets.updateSeguir(ctx)
+    override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
+        Widgets.updateSeguir(ctx)
+        Widgets.publishFavorites(ctx) // recién puesto con la app abierta
+    }
     override fun onAppWidgetOptionsChanged(ctx: Context, mgr: AppWidgetManager, id: Int, options: Bundle) = Widgets.updateSeguir(ctx)
 }
 
@@ -48,6 +54,7 @@ class SeguirWidget : AppWidgetProvider() {
 object Widgets {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
     private const val EXTRA_TOCAR = "tocar"
 
     private fun flags() = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
@@ -181,10 +188,22 @@ object Widgets {
         val lib = library ?: return
         val app = ctx.applicationContext
         val api = runCatching { Prefs(app).api() }.getOrNull() ?: return
+        if (lib.catalogOnly) {
+            // Solo si el widget está puesto: así el arranque no pide canciones que nadie ve.
+            if (ids(app, SeguirWidget::class.java).isEmpty()) return
+            scope.launch {
+                val first = MyMusic.playlists.filter { it.songs.isNotEmpty() }.take(4)
+                runCatching { api.resolve(lib, first.flatMap { it.songs.take(60) }) }
+                    .onSuccess { if (RemoteControl.library === lib) saveFavorites(app, lib, api) }
+            }
+        } else saveFavorites(app, lib, api)
+    }
+
+    private fun saveFavorites(app: Context, lib: Library, api: cr.ticovibes.app.data.Api) {
         val favs = MyMusic.playlists.mapNotNull { p ->
             val songs = lib.songsOf(p)
             if (songs.isEmpty()) null
-            else tile("f:${p.id}", p.name, "${songs.size} canciones", "playlist")
+            else tile("f:${p.id}", p.name, "${if (lib.catalogOnly) p.songs.size else songs.size} canciones", "playlist")
                 .put("kind", "songs").put("items", JSONArray(songs.take(400).map { it.toJson() }))
                 .also { it.put("art", api.posterUrl(songs.first()) ?: "") }
         }.take(4)
@@ -286,10 +305,14 @@ object Widgets {
             // Una playlist se arma con lo que tiene hoy (pudo cambiar desde la última vez).
             val plId = id.removePrefix("p:").removePrefix("f:")
             val now = if (id.startsWith("p:") || id.startsWith("f:"))
-                MyMusic.playlists.plus(MyMusic.shared).firstOrNull { it.id == plId }?.let { p -> RemoteControl.library?.songsOf(p) }
-            else null
-            val songs = now?.takeIf { it.isNotEmpty() } ?: (0 until arr.length()).map { MediaItem.fromJson(arr.getJSONObject(it)) }
-            playSongs(songs)
+                MyMusic.playlists.plus(MyMusic.shared).firstOrNull { it.id == plId } else null
+            val saved = (0 until arr.length()).map { MediaItem.fromJson(arr.getJSONObject(it)) }
+            val lib = RemoteControl.library
+            if (now == null || lib == null) playSongs(saved)
+            else scope.launch {
+                val songs = runCatching { Prefs(ctx).api().songs(lib, now.songs) }.getOrNull().orEmpty()
+                playSongs(songs.ifEmpty { saved })
+            }
         } else {
             val items = (0 until arr.length()).map { LastQueue.fromJson(arr.getJSONObject(it)) }
             val index = t.optInt("index").coerceIn(0, (items.size - 1).coerceAtLeast(0))

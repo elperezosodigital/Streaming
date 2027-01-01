@@ -24,16 +24,60 @@ func minuteLabel(_ t: Double) -> String {
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, r) : String(format: "%d:%02d", m, r)
 }
 
-/// Una película o serie del servidor convertida a lo que muestran las filas de TV.
-@MainActor func tvTitle(_ h: Api.TitleHit, _ lib: Library) -> TVTitle? {
-    if h.type == "show" { return lib.show(h.id).map { TVTitle(movie: nil, show: $0) } }
-    guard let m = lib.item(h.id), m.isVideo, !m.isEpisode else { return nil }
-    return TVTitle(movie: m, show: nil)
+/// Un resultado conserva el tipo de título y permite navegar sin materializar episodios.
+fileprivate enum IaVideoResult: Identifiable {
+    case local(TVTitle)
+    case remote(CatalogVideoTitle)
+
+    var id: String { key }
+    var key: String {
+        switch self { case .local(let title): return title.key; case .remote(let title): return title.key }
+    }
+
+    @MainActor @ViewBuilder var card: some View {
+        let api = AppModel.shared.api
+        switch self {
+        case .local(let title):
+            TitleLink(title: title) {
+                PosterCard(item: title.movie, title: title.name, subtitle: title.year.map(String.init), url: title.poster(api), width: 110)
+            }
+        case .remote(.movie(let movie)):
+            NavigationLink(value: movie) {
+                PosterCard(item: movie, title: movie.title, subtitle: movie.year.map(String.init), url: api.artURL(movie.id), width: 110)
+            }.buttonStyle(.plain)
+        case .remote(.show(let info)):
+            NavigationLink(value: CatalogShowRef(info: info)) {
+                PosterCard(item: nil, title: info.name, subtitle: info.year.map(String.init), url: api.artURL(info.id), width: 110)
+            }.buttonStyle(.plain)
+        }
+    }
+
+    @MainActor static func resolve(_ hits: [Api.TitleHit], api: Api) async -> [IaVideoResult] {
+        let lib = AppModel.shared.videoLibrary
+        var found: [String: IaVideoResult] = [:], missing: [String] = []
+        var keys: [String] = [], seen = Set<String>()
+        for hit in hits {
+            let key = (hit.type == "show" ? "s:" : "m:") + hit.id
+            guard seen.insert(key).inserted else { continue }
+            keys.append(key)
+            if hit.type == "show", let show = lib.show(hit.id) {
+                found[key] = .local(TVTitle(movie: nil, show: show))
+            } else if hit.type != "show", let item = lib.item(hit.id), item.isVideo, !item.isEpisode {
+                found[key] = .local(TVTitle(movie: item, show: nil))
+            } else { missing.append(hit.id) }
+        }
+        if !missing.isEmpty, let titles = try? await api.catalogVideoTitles(missing), soundSessionIsCurrent(api) {
+            let wanted = Set(keys)
+            for title in titles where wanted.contains(title.key) { found[title.key] = .remote(title) }
+        }
+        guard soundSessionIsCurrent(api) else { return [] }
+        return keys.compactMap { found[$0] }
+    }
 }
 
 /// Lo que encuentra la IA para lo escrito en el buscador de películas y series.
 struct IaFound {
-    var titles: [TVTitle]
+    fileprivate var titles: [IaVideoResult]
     var mode: String
     var frases: [Api.FraseHit]
 
@@ -44,12 +88,14 @@ struct IaFound {
         guard q.count >= 3, !app.away else { return nil }
         try? await Task.sleep(for: .milliseconds(450))
         if Task.isCancelled { return nil }
-        let meaning = try? await app.api.significado(q)
-        let frases = (try? await app.api.frases(q)) ?? []
-        if Task.isCancelled { return nil }
-        let lib = app.videoLibrary
-        return IaFound(titles: (meaning?.results ?? []).compactMap { tvTitle($0, lib) }, mode: meaning?.mode ?? "palabras",
-                       frases: Array(frases.prefix(20)))
+        let api = app.api
+        let meaning = try? await api.significado(q)
+        guard soundSessionIsCurrent(api) else { return nil }
+        let frases = (try? await api.frases(q)) ?? []
+        guard soundSessionIsCurrent(api) else { return nil }
+        let titles = await IaVideoResult.resolve(meaning?.results ?? [], api: api)
+        guard soundSessionIsCurrent(api) else { return nil }
+        return IaFound(titles: titles, mode: meaning?.mode ?? "palabras", frases: Array(frases.prefix(20)))
     }
 
     func has(skip: Set<String>) -> Bool { titles.contains { !skip.contains($0.key) } || !frases.isEmpty }
@@ -61,16 +107,13 @@ struct IaSearchSection: View {
     var skip: Set<String> = []
 
     var body: some View {
-        let app = AppModel.shared
         if let f = found {
             let titles = f.titles.filter { !skip.contains($0.key) }
             VStack(alignment: .leading, spacing: 18) {
                 if !titles.isEmpty {
                     Row(title: f.mode == "ia" ? "Por lo que trata (con IA)" : "Por lo que trata") {
                         ForEach(titles) { t in
-                            TitleLink(title: t) {
-                                PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 110)
-                            }
+                            t.card
                         }
                     }
                 }
@@ -89,10 +132,21 @@ struct IaSearchSection: View {
 /// Una frase encontrada: la línea, de qué película o episodio es y el minuto. Toque = ver desde ahí.
 struct FraseRow: View {
     let hit: Api.FraseHit
+    @State private var loading = false
+    @State private var notice: String?
     var body: some View {
         let pal = AppModel.shared.palette
         Button {
-            if let item = AppModel.shared.library.item(hit.id) { playVideo(item, at: hit.t - 3) }
+            Task {
+                loading = true
+                defer { loading = false }
+                let app = AppModel.shared, api = AppModel.shared.api
+                do {
+                    if let item = try await app.selectedVideo(hit.id, using: api) {
+                        playVideo(item, at: hit.t - 3)
+                    } else { notice = "El video ya no está disponible." }
+                } catch is CancellationError {} catch { notice = error.localizedDescription }
+            }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "quote.opening").foregroundStyle(pal.accent).frame(width: 26)
@@ -108,13 +162,17 @@ struct FraseRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(loading)
+        .alert("No se pudo abrir el video", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("Listo", role: .cancel) {}
+        } message: { Text(notice ?? "") }
     }
 }
 
 /// «Más como esto» en el detalle de una película o serie (id de la película o de la serie).
 struct MoreLikeThis: View {
     let id: String
-    @State private var list: [TVTitle] = []
+    @State private var list: [IaVideoResult] = []
     var body: some View {
         let app = AppModel.shared
         // Un VStack (no un Group): así .task corre aunque todavía no haya nada que mostrar.
@@ -124,17 +182,17 @@ struct MoreLikeThis: View {
             } else {
                 Row(title: "Más como esto") {
                     ForEach(list) { t in
-                        TitleLink(title: t) {
-                            PosterCard(item: t.movie, title: t.name, subtitle: t.year.map(String.init), url: t.poster(app.api), width: 110)
-                        }
+                        t.card
                     }
                 }
             }
         }
         .task(id: id) {
-            guard !app.away, let r = try? await app.api.parecidos(id) else { return }
-            let lib = app.videoLibrary
-            list = r.results.compactMap { tvTitle($0, lib) }
+            let api = app.api
+            guard !app.away, let r = try? await api.parecidos(id), soundSessionIsCurrent(api) else { return }
+            let resolved = await IaVideoResult.resolve(r.results, api: api)
+            guard soundSessionIsCurrent(api) else { return }
+            list = resolved
         }
     }
 }
@@ -150,9 +208,15 @@ private func modeText(_ l: Api.SoundList) -> String {
     }
 }
 
-@MainActor private func songsOf(_ l: Api.SoundList) -> [MediaItem] {
-    let lib = AppModel.shared.library
-    return l.songs.compactMap { s in lib.item(s.id).flatMap { $0.isAudio ? $0 : nil } }
+@MainActor private func soundSessionIsCurrent(_ api: Api) -> Bool {
+    let current = AppModel.shared.api
+    return !Task.isCancelled && current.baseURL == api.baseURL && current.token == api.token
+}
+
+@MainActor private func songsOf(_ l: Api.SoundList, api: Api) async throws -> [MediaItem] {
+    let songs = try await api.selectedAudio(l.songs.map(\.id), from: AppModel.shared.library)
+    guard soundSessionIsCurrent(api) else { throw CancellationError() }
+    return songs
 }
 
 /// Una canción de la lista con su porqué.
@@ -185,6 +249,9 @@ struct SoundSheet: View {
     @State private var result: Api.SoundList?
     @State private var error: String?
     @State private var query = ""
+    @State private var candidates: [MediaItem] = []
+    @State private var candidateError: String?
+    @State private var resolved: [MediaItem] = []
 
     private var title: String {
         switch pick.kind {
@@ -201,15 +268,12 @@ struct SoundSheet: View {
             List {
                 if pick.kind == "camino" && target == nil {
                     TextField("¿Hasta qué canción?", text: $query).textInputAutocapitalization(.never).listRowBackground(pal.panel)
-                    let n = query.trimmingCharacters(in: .whitespaces)
-                    let found: [MediaItem] = n.count < 2 ? [] : Array(app.library.music.filter {
-                        $0.id != pick.song.id && ($0.title.localizedStandardContains(n) || $0.songArtist.localizedStandardContains(n))
-                    }.prefix(30))
-                    ForEach(found) { s in SoundRow(title: s.title, artist: s.songArtist, why: nil) { target = s } }
+                    if let candidateError { Text(candidateError).foregroundStyle(pal.muted) }
+                    ForEach(candidates) { s in SoundRow(title: s.title, artist: s.songArtist, why: nil) { target = s } }
                 } else if let error {
                     Text(error).foregroundStyle(pal.muted).listRowBackground(pal.bg)
                 } else if let r = result {
-                    let songs = songsOf(r)
+                    let songs = resolved
                     Text(([modeText(r)] + [r.note].compactMap { $0 }).joined(separator: " ")).font(.caption).foregroundStyle(pal.muted)
                         .listRowBackground(pal.bg)
                     if songs.isEmpty {
@@ -235,19 +299,52 @@ struct SoundSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } } }
         }
         .task(id: target?.id ?? "") { await load() }
+        .task(id: query) { await searchCandidates() }
+    }
+
+    private func searchCandidates() async {
+        candidates = []; candidateError = nil
+        guard pick.kind == "camino", target == nil else { return }
+        let n = query.trimmingCharacters(in: .whitespaces), app = AppModel.shared
+        guard n.count >= 2 else { return }
+        let api = app.api
+        do {
+            try await Task.sleep(for: .milliseconds(250))
+            let rows: [MediaItem]
+            do {
+                let page: CatalogPage<MediaItem> = try await api.catalogPage("music", limit: 31, q: n)
+                rows = page.rows
+            } catch CatalogPageError.legacy {
+                rows = Array(app.library.music.filter { $0.title.localizedStandardContains(n) || $0.songArtist.localizedStandardContains(n) }.prefix(31))
+            } catch ApiError.notFound {
+                rows = Array(app.library.music.filter { $0.title.localizedStandardContains(n) || $0.songArtist.localizedStandardContains(n) }.prefix(31))
+            }
+            guard soundSessionIsCurrent(api), query.trimmingCharacters(in: .whitespaces) == n else { return }
+            candidates = Array(rows.filter { $0.isAudio && $0.id != pick.song.id }.prefix(30))
+        } catch {
+            guard soundSessionIsCurrent(api) else { return }
+            candidateError = error.localizedDescription
+        }
     }
 
     private func load() async {
         if pick.kind == "camino" && target == nil { return }
-        result = nil; error = nil
+        result = nil; error = nil; resolved = []
         let api = AppModel.shared.api
         do {
+            let list: Api.SoundList
             switch pick.kind {
-            case "radio": result = try await api.songRadio(pick.song.id)
-            case "camino": result = try await api.songPath(from: pick.song.id, to: target!.id)
-            default: result = try await api.similarSongs(pick.song.id)
+            case "radio": list = try await api.songRadio(pick.song.id)
+            case "camino":
+                guard let target else { return }
+                list = try await api.songPath(from: pick.song.id, to: target.id)
+            default: list = try await api.similarSongs(pick.song.id)
             }
+            let songs = try await songsOf(list, api: api)
+            guard soundSessionIsCurrent(api) else { return }
+            resolved = songs; result = list
         } catch {
+            guard soundSessionIsCurrent(api) else { return }
             self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
         }
     }
@@ -264,6 +361,7 @@ struct DescribePlaylistSheet: View {
     @State private var result: Api.SoundList?
     @State private var error: String?
     @State private var saved: String?
+    @State private var resolved: [MediaItem] = []
 
     var body: some View {
         let app = AppModel.shared
@@ -271,7 +369,7 @@ struct DescribePlaylistSheet: View {
         NavigationStack {
             List {
                 if let r = result {
-                    let songs = songsOf(r)
+                    let songs = resolved
                     Text(([r.mode == "ia" ? "Armada con IA." : "Armada con las etiquetas, géneros y el sonido de su música."] + [r.note].compactMap { $0 }).joined(separator: " "))
                         .font(.caption).foregroundStyle(pal.muted).listRowBackground(pal.bg)
                     if songs.isEmpty {
@@ -318,7 +416,7 @@ struct DescribePlaylistSheet: View {
                     if result == nil {
                         Button("Armar") { Task { await make() } }.disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || busy)
                     } else {
-                        Button("Otra") { result = nil; saved = nil }
+                        Button("Otra") { result = nil; saved = nil; resolved = [] }
                     }
                 }
             }
@@ -326,10 +424,18 @@ struct DescribePlaylistSheet: View {
     }
 
     private func make() async {
-        busy = true; error = nil
-        do { result = try await AppModel.shared.api.describePlaylist(text.trimmingCharacters(in: .whitespaces), save: false) }
-        catch { self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription }
-        busy = false
+        busy = true; error = nil; resolved = []
+        defer { busy = false }
+        let api = AppModel.shared.api
+        do {
+            let list = try await api.describePlaylist(text.trimmingCharacters(in: .whitespaces), save: false)
+            let songs = try await songsOf(list, api: api)
+            guard soundSessionIsCurrent(api) else { return }
+            resolved = songs; result = list
+        } catch {
+            guard soundSessionIsCurrent(api) else { return }
+            self.error = (error as? ApiError)?.errorDescription ?? error.localizedDescription
+        }
     }
 }
 

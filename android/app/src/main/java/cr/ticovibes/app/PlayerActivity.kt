@@ -1,5 +1,6 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.item
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -826,9 +827,10 @@ class PlayerActivity : ComponentActivity() {
         val api = prefs.api()
         io.execute {
             val on = api.ownChannelNowBlocking(canal)
+            val found = on?.let { runCatching { kotlinx.coroutines.runBlocking { api.item(RemoteControl.library, it.itemId) } }.getOrNull() }
             handler.post {
                 if (isFinishing || isDestroyed) return@post
-                val item = on?.let { RemoteControl.library?.byId(it.itemId) }
+                val item = found
                 if (on == null || item == null) { finish(); return@post }
                 startActivity(PlayerActivity.intent(this, listOf(item), 0, false).putExtra(EXTRA_START_SECONDS, on.offset).putExtra(EXTRA_CANAL, canal))
                 finish()
@@ -1112,7 +1114,7 @@ class PlayerActivity : ComponentActivity() {
                 .setSubtitleConfigurations(subs)
                 .setMediaMetadata(
                     MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
-                        .setExtras(Bundle().apply { putBoolean("atmos", e.atmos) })
+                        .setExtras(Bundle().apply { putBoolean("atmos", e.atmos); putBoolean("audio", e.audio) })
                         .setArtworkUri(Downloads.posterFile(e.id).takeIf { local != null && it.exists() }?.let { Uri.fromFile(it) }
                             ?: Uri.parse(api.withToken("${api.baseUrl}/art/${e.id}"))).build()
                 )

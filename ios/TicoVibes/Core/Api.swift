@@ -205,6 +205,14 @@ struct Api {
         let _: Ok? = try? await send("/api/logout", method: "POST", body: [:])
     }
 
+    /// Conexiones propias para las consultas: iOS abre 6 por servidor y, si las carátulas las ocupan todas,
+    /// una búsqueda o una lista esperaba detrás de ellas hasta vencerse. Las imágenes siguen en URLSession.shared.
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.httpMaximumConnectionsPerHost = 8
+        return URLSession(configuration: c)
+    }()
+
     // MARK: Biblioteca
 
     func library() async throws -> (LibraryResponse, Data) {
@@ -221,7 +229,7 @@ struct Api {
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let data: Data, resp: URLResponse
-        do { (data, resp) = try await URLSession.shared.data(for: req) }
+        do { (data, resp) = try await Self.session.data(for: req) }
         catch { throw ApiError.offline(error.localizedDescription) }
         let http = resp as? HTTPURLResponse
         let code = http?.statusCode ?? 0
@@ -252,7 +260,7 @@ struct Api {
         req.setValue("1", forHTTPHeaderField: "X-Tico-Catalog-Delta")
         if let catalogTag, !catalogTag.isEmpty { req.setValue(catalogTag, forHTTPHeaderField: "X-Tico-Catalog-Tag") }
         let data: Data, response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: req) }
+        do { (data, response) = try await Self.session.data(for: req) }
         catch { throw ApiError.offline(error.localizedDescription) }
         let http = response as? HTTPURLResponse
         let code = http?.statusCode ?? 0
@@ -318,7 +326,7 @@ struct Api {
             var req = URLRequest(url: url("/api/library", query), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await Self.session.data(for: req)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if code == 401 { throw ApiError.unauthorized }
             guard code == 200, let next = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw PageError.invalid }
@@ -1259,7 +1267,7 @@ struct Api {
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         let data: Data, resp: URLResponse
-        do { (data, resp) = try await URLSession.shared.data(for: req) }
+        do { (data, resp) = try await Self.session.data(for: req) }
         catch { throw ApiError.offline(error.localizedDescription) }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         switch code {
@@ -1302,19 +1310,25 @@ enum CatalogPageError: LocalizedError {
 
 extension Api {
     func catalogPage<Row: Decodable & Identifiable>(_ view: String, offset: Int = 0,
-                snapshot: String? = nil, id: String? = nil, limit: Int = 60) async throws -> CatalogPage<Row> {
+                snapshot: String? = nil, id: String? = nil, limit: Int = 60, q: String? = nil, sort: String? = nil, mine: Bool = false, genre: String? = nil, atmos: Bool = false) async throws -> CatalogPage<Row> {
         var c = URLComponents()
         c.queryItems = [URLQueryItem(name: "view", value: view), URLQueryItem(name: "limit", value: String(limit)),
                         URLQueryItem(name: "offset", value: String(offset))]
         if let snapshot { c.queryItems?.append(URLQueryItem(name: "snapshot", value: snapshot)) }
         if let id { c.queryItems?.append(URLQueryItem(name: "id", value: id)) }
+        if let q, !q.isEmpty { c.queryItems?.append(URLQueryItem(name: "q", value: String(q.prefix(160)))) }
+        if let sort { c.queryItems?.append(URLQueryItem(name: "sort", value: sort)) }
+        if mine { c.queryItems?.append(URLQueryItem(name: "mine", value: "1")) }
+        if let genre, !genre.isEmpty { c.queryItems?.append(URLQueryItem(name: "genre", value: String(genre.prefix(80)))) }
+        if atmos { c.queryItems?.append(URLQueryItem(name: "atmos", value: "1")) }
+        guard (1...120).contains(limit), (0...2_000_000).contains(offset), offset == 0 || snapshot != nil else { throw CatalogPageError.invalid }
         let data = try await raw("/api/library?" + (c.percentEncodedQuery ?? ""))
         // Servidor anterior: reconoce únicamente el formato completo conocido, nunca un fallo de sesión.
         if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            o["rows"] == nil, o["page"] == nil, o["items"] is [Any] { throw CatalogPageError.legacy }
         let result = try JSONDecoder().decode(CatalogPage<Row>.self, from: data)
         let p = result.page
-        guard p.limit == limit, p.offset == offset, p.total >= offset,
+        guard p.limit == limit, p.offset == offset, p.total >= offset, p.total <= 2_000_000,
               p.snapshot.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
               snapshot == nil || snapshot == p.snapshot,
               result.rows.count == min(limit, p.total - offset),
@@ -1322,5 +1336,211 @@ extension Api {
               p.nextOffset == (offset + result.rows.count < p.total ? offset + result.rows.count : nil)
         else { throw CatalogPageError.invalid }
         return result
+    }
+}
+
+private struct CatalogDetailBatch<Row: Decodable>: Decodable { let rows: [Row] }
+
+extension Api {
+    enum CatalogStart {
+        /// Servidor actual: Inicio acotado y sus bytes (para la copia del aparato).
+        case home(NativeCatalogHome, Data)
+        /// Servidor anterior, que contesta siempre la biblioteca entera: se aprovecha, no se baja dos veces.
+        case legacy(LibraryUpdate?)
+    }
+
+    /// Arranque: pide el Inicio acotado. Manda también la huella de la copia completa, así un servidor anterior
+    /// (que ignora `view`) contesta 304 si no cambió. Los errores de red, sesión o formato NO bajan la biblioteca.
+    func catalogStart(etag: String?) async throws -> CatalogStart {
+        // Sin el token en la dirección: va en el encabezado, y el servidor rechazaba la consulta con parámetros de más (400),
+        // así que el iPhone terminaba bajando la biblioteca completa.
+        var c = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+        c.path = (c.path == "/" ? "" : c.path) + "/api/library"
+        c.queryItems = [URLQueryItem(name: "view", value: "home"), URLQueryItem(name: "boot", value: "1")]
+        guard let address = c.url else { throw ApiError.badURL }
+        var req = URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let data: Data, response: URLResponse
+        do { (data, response) = try await Self.session.data(for: req) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw ApiError.offline(error.localizedDescription) }
+        let http = response as? HTTPURLResponse
+        switch http?.statusCode ?? 0 {
+        case 304 where etag != nil: return .legacy(nil)
+        case 200..<300:
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], json["context"] == nil, json["items"] is [Any] {
+                return .legacy(.full(try JSONDecoder().decode(LibraryResponse.self, from: data), data, http?.value(forHTTPHeaderField: "ETag"), nil))
+            }
+            let home = try JSONDecoder().decode(NativeCatalogHome.self, from: data)
+            guard home.isValid else { throw CatalogPageError.invalid }
+            return .home(home, data)
+        case 401: throw ApiError.unauthorized
+        case 404: throw ApiError.notFound
+        case let code:
+            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw ApiError.server(code, message)
+        }
+    }
+
+    /// Títulos, episodios, canciones y series por id, mezclados (para las pantallas que reciben ids sueltos).
+    func catalogRecords(_ ids: [String]) async throws -> (items: [MediaItem], shows: [ShowInfo]) {
+        let rows = try await catalogDetailRows(ids, as: CatalogRecord.self)
+        var items: [MediaItem] = [], shows: [ShowInfo] = []
+        for row in rows {
+            switch row {
+            case .item(let m): items.append(m)
+            case .show(let s): shows.append(s)
+            }
+        }
+        return (items, shows)
+    }
+
+    /// Todos los episodios de una serie, por páginas de la misma instantánea.
+    func catalogEpisodes(_ showId: String) async throws -> [MediaItem] {
+        var episodes: [MediaItem] = [], seen = Set<String>(), offset = 0
+        var snapshot: String?, total: Int?
+        while true {
+            let page: CatalogPage<MediaItem> = try await catalogPage("episodes", offset: offset, snapshot: snapshot, id: showId, limit: 120)
+            try Task.checkCancellation()
+            guard total == nil || total == page.page.total,
+                  page.rows.allSatisfy({ $0.showId == showId && seen.insert($0.id).inserted }) else { throw CatalogPageError.invalid }
+            episodes += page.rows
+            total = page.page.total
+            guard let next = page.page.nextOffset else { return episodes }
+            offset = next; snapshot = page.page.snapshot
+        }
+    }
+
+    /// Un artista o álbum por su id del catálogo.
+    func catalogGroup(_ id: String) async throws -> MusicCatalogRow? {
+        try await catalogDetailRows([id], as: MusicCatalogRow.self).first
+    }
+
+    /// Un álbum o artista guardado con la clave anterior (por nombre): busca el que coincide exactamente.
+    func catalogGroup(view: String, named name: String, where matches: (MusicCatalogRow) -> Bool) async throws -> MusicCatalogRow? {
+        let page: CatalogPage<MusicCatalogRow> = try await catalogPage(view, limit: 120, q: name)
+        return page.rows.first(where: matches)
+    }
+
+    func catalogArtist(named name: String) async throws -> MusicCatalogRow? {
+        try await catalogGroup(view: "artists", named: name) { $0.label.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// Álbum por la clave de la app («artista|álbum», atajos de Siri de versiones anteriores).
+    func catalogAlbum(key: String) async throws -> MusicCatalogRow? {
+        let title = key.split(separator: "|", maxSplits: 1).last.map(String.init) ?? key
+        return try await catalogGroup(view: "albums", named: title) { "\($0.artist ?? "")|\($0.label)".caseInsensitiveCompare(key) == .orderedSame }
+    }
+
+    /// Álbum o artista fijado (la clave de los fijados es la de la web: «a|artista|álbum» o «d|carpeta»).
+    func catalogGroup(pin: MusicPin) async throws -> MusicCatalogRow? {
+        if pin.type == "artista" { return try await catalogArtist(named: pin.id) }
+        if pin.id.hasPrefix("a|") {
+            return try await catalogGroup(view: "albums", named: pin.name) {
+                "a|\($0.artist ?? "")|\($0.label)".caseInsensitiveCompare(pin.id) == .orderedSame
+            }
+        }
+        let page: CatalogPage<MusicCatalogRow> = try await catalogPage("albums", q: pin.name)
+        for row in page.rows where row.label.caseInsensitiveCompare(pin.name) == .orderedSame {
+            let first: CatalogPage<MediaItem> = try await catalogPage("tracks", id: row.id, limit: 1)
+            if let song = first.rows.first, "d|\(song.folder ?? "")" == pin.id { return row }
+        }
+        return nil
+    }
+
+    /// Solo resuelve IDs solicitados; conserva la cola completa y su orden.
+    func catalogDetails(_ ids: [String]) async throws -> [MediaItem] {
+        try await catalogDetailRows(ids, as: MediaItem.self)
+    }
+
+    func catalogVideoTitles(_ ids: [String]) async throws -> [CatalogVideoTitle] {
+        try await catalogDetailRows(ids, as: CatalogVideoTitle.self)
+    }
+
+    private func catalogDetailRows<Row: CatalogDetail>(_ ids: [String], as type: Row.Type) async throws -> [Row] {
+        var unique: [String] = [], seen = Set<String>()
+        for id in ids {
+            guard !id.isEmpty, id.utf8.count <= 80,
+                  id.utf8.allSatisfy({ ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) ||
+                                       ($0 >= 97 && $0 <= 122) || $0 == 95 || $0 == 45 })
+            else { throw CatalogPageError.invalid }
+            if seen.insert(id).inserted { unique.append(id) }
+        }
+        let batches = stride(from: 0, to: unique.count, by: 60).map { Array(unique[$0..<min($0 + 60, unique.count)]) }
+        // Hasta 3 lotes a la vez: una fila de 500 canciones no espera nueve idas y vueltas seguidas.
+        let found = try await withThrowingTaskGroup(of: [String: Row].self) { group in
+            var next = 0
+            func add() {
+                guard next < batches.count else { return }
+                let batch = batches[next]
+                next += 1
+                group.addTask { try await self.catalogDetailBatch(batch) }
+            }
+            for _ in 0..<3 { add() }
+            var all: [String: Row] = [:]
+            while let part = try await group.next() {
+                all.merge(part) { a, _ in a }
+                add()
+            }
+            return all
+        }
+        return ids.compactMap { found[$0] }
+    }
+
+    private func catalogDetailBatch<Row: CatalogDetail>(_ batch: [String]) async throws -> [String: Row] {
+        let data = try await raw("/api/library?view=details&ids=" + batch.joined(separator: ","))
+        try Task.checkCancellation()
+        let rows: [Row]
+        do {
+            rows = try JSONDecoder().decode(CatalogDetailBatch<Row>.self, from: data).rows
+        } catch {
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               object["rows"] == nil, object["items"] is [Any] {
+                throw CatalogPageError.legacy
+            }
+            throw error
+        }
+        guard let matched = matchCatalogDetails(rows, requested: batch) else { throw CatalogPageError.invalid }
+        return matched
+    }
+
+    /// Resuelve exclusivamente la selección solicitada; la biblioteca local es opcional.
+    /// El fallback legado no dispara otra descarga del catálogo.
+    func selectedAudio(_ ids: [String], from library: Library) async throws -> [MediaItem] {
+        let local = ids.compactMap { library.item($0) }.filter(\.isAudio)
+        if local.map(\.id) == ids { return local }
+        do {
+            return try await catalogDetails(ids).filter(\.isAudio)
+        } catch CatalogPageError.legacy {
+            return local
+        } catch ApiError.notFound {
+            return local
+        }
+    }
+
+    func catalogTracks(_ id: String, mine: Bool = false) async throws -> [MediaItem] {
+        try await catalogSongs(view: "tracks", id: id, mine: mine, atmos: false)
+    }
+
+    /// Las canciones Dolby Atmos de Mi biblioteca.
+    func catalogAtmosSongs() async throws -> [MediaItem] { try await catalogSongs(view: "music", id: nil, mine: true, atmos: true) }
+
+    private func catalogSongs(view: String, id: String?, mine: Bool, atmos: Bool) async throws -> [MediaItem] {
+        var tracks: [MediaItem] = [], seen = Set<String>(), offset = 0
+        var snapshot: String?, total: Int?
+        while true {
+            let p: CatalogPage<MediaItem> = try await catalogPage(view, offset: offset, snapshot: snapshot, id: id, limit: 120, mine: mine, atmos: atmos)
+            try Task.checkCancellation()
+            guard total == nil || total == p.page.total else { throw CatalogPageError.invalid }
+            for track in p.rows {
+                guard track.isAudio, seen.insert(track.id).inserted else { throw CatalogPageError.invalid }
+                tracks.append(track)
+            }
+            total = p.page.total
+            guard let next = p.page.nextOffset else { return tracks }
+            offset = next; snapshot = p.page.snapshot
+        }
     }
 }

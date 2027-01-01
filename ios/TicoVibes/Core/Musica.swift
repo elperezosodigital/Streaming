@@ -293,6 +293,22 @@ final class CloudQueue {
     var offer: CloudQueueState?
     @ObservationIgnored private var lastPush = Date.distantPast
     @ObservationIgnored private var lastSig = ""
+    @ObservationIgnored private var resumeTask: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
+    var resuming = false
+    var resumeError: String?
+
+    private func current(_ client: Api, _ epoch: Int) -> Bool {
+        let app = AppModel.shared
+        return generation == epoch && app.api.baseURL == client.baseURL && app.api.token == client.token
+    }
+
+    func reset() {
+        generation &+= 1
+        resumeTask?.cancel(); resumeTask = nil
+        resuming = false; resumeError = nil; offer = nil
+        lastPush = .distantPast; lastSig = ""
+    }
 
     let deviceId: String = {
         if let id = UserDefaults.standard.string(forKey: "cloudDeviceId") { return id }
@@ -314,28 +330,63 @@ final class CloudQueue {
         lastPush = Date()
         let body: [String: Any] = ["deviceId": deviceId, "device": deviceLabel, "ids": ids, "index": idx,
                                    "position": p.position, "shuffled": p.shuffled, "playing": p.isPlaying]
-        Task { try? await AppModel.shared.api.saveCloudQueue(body) }
+        let client = AppModel.shared.api, epoch = generation
+        Task {
+            guard current(client, epoch) else { return }
+            try? await client.saveCloudQueue(body)
+        }
+    }
+
+    private var seenKey: String {
+        "cloudQueueSeen_" + (AppModel.shared.user?.id ?? "")
     }
 
     func check() async {
-        guard AudioPlayer.shared.current == nil, let r = try? await AppModel.shared.api.cloudQueues(device: deviceId),
-              r.otroAparato == true, let c = r.cola else { offer = nil; return }
-        offer = UserDefaults.standard.double(forKey: "cloudQueueSeen") == (c.at ?? 0) ? nil : c
+        let client = AppModel.shared.api, epoch = generation
+        guard AudioPlayer.shared.current == nil else { offer = nil; return }
+        let result = try? await client.cloudQueues(device: deviceId)
+        guard !Task.isCancelled, current(client, epoch), AudioPlayer.shared.current == nil else { return }
+        guard let r = result, r.otroAparato == true, let c = r.cola else { offer = nil; return }
+        offer = UserDefaults.standard.double(forKey: seenKey) == (c.at ?? 0) ? nil : c
     }
     func dismiss() {
-        if let at = offer?.at { UserDefaults.standard.set(at, forKey: "cloudQueueSeen") }
+        resumeTask?.cancel(); resumeTask = nil
+        resuming = false; resumeError = nil
+        if let at = offer?.at { UserDefaults.standard.set(at, forKey: seenKey) }
         offer = nil
     }
     func resume(_ c: CloudQueueState) {
-        offer = nil
-        let lib = AppModel.shared.library
-        let songs = c.ids.compactMap { lib.item($0) }.filter(\.isAudio)
-        guard !songs.isEmpty else { return }
-        let want = c.ids.indices.contains(c.index) ? c.ids[c.index] : nil
-        let start = songs.firstIndex { $0.id == want } ?? 0
-        AudioPlayer.shared.play(songs, startAt: start)
-        if songs[start].id == want, let pos = c.position, pos > 3 { AudioPlayer.shared.seek(to: pos) }
-        push(force: true)
+        let app = AppModel.shared, client = app.api, epoch = generation
+        let player = AudioPlayer.shared
+        let previous = player.current?.id
+        let previousQueue = player.queue.map(\.id)
+        let local = c.ids.compactMap { app.library.item($0) }.filter(\.isAudio)
+        resumeTask?.cancel()
+        offer = c; resumeError = nil; resuming = true
+        resumeTask = Task {
+            defer { if !Task.isCancelled && current(client, epoch) { resuming = false } }
+            do {
+                let songs: [MediaItem]
+                if local.map(\.id) == c.ids { songs = local }
+                else {
+                    do { songs = try await client.catalogDetails(c.ids).filter(\.isAudio) }
+                    catch CatalogPageError.legacy { songs = local }
+                    catch ApiError.offline { songs = local }
+                }
+                try Task.checkCancellation()
+                guard current(client, epoch), player.current?.id == previous,
+                      player.queue.map(\.id) == previousQueue else { return }
+                guard !songs.isEmpty else { throw ApiError.notFound }
+                let want = c.ids.indices.contains(c.index) ? c.ids[c.index] : c.ids.first
+                guard let start = songs.firstIndex(where: { $0.id == want }) else { throw ApiError.notFound }
+                offer = nil
+                player.play(songs, startAt: start)
+                if let pos = c.position, pos > 3 { player.seek(to: pos) }
+                push(force: true)
+            } catch {
+                if !Task.isCancelled, current(client, epoch) { resumeError = error.localizedDescription }
+            }
+        }
     }
 }
 
@@ -351,27 +402,57 @@ final class MusicaStore {
     var smartOptions: SmartOptions?
     var error: String?
     private var api: Api { AppModel.shared.api }
+    @ObservationIgnored private var generation = 0
 
-    func loadPins() async { if let p = try? await api.pins() { pins = p } }
-    func loadFolders() async { if let f = try? await api.folders() { folders = f } }
+    func reset() {
+        generation &+= 1
+        pins = []; folders = []; smart = []; smartOptions = nil; error = nil
+    }
+
+    private func current(_ client: Api, _ epoch: Int) -> Bool {
+        !Task.isCancelled && generation == epoch && api.baseURL == client.baseURL && api.token == client.token
+    }
+
+    func loadPins() async {
+        let client = api, epoch = generation
+        if let p = try? await client.pins(), current(client, epoch) { pins = p }
+    }
+    func loadFolders() async {
+        let client = api, epoch = generation
+        if let f = try? await client.folders(), current(client, epoch) { folders = f }
+    }
     func loadSmart() async {
-        if let s = try? await api.smartPlaylists() { smart = s }
-        if smartOptions == nil { smartOptions = try? await api.smartOptions() }
+        let client = api, epoch = generation
+        if let s = try? await client.smartPlaylists(), current(client, epoch) { smart = s }
+        guard current(client, epoch) else { return }
+        if smartOptions == nil, let options = try? await client.smartOptions(), current(client, epoch) { smartOptions = options }
     }
     func isPinned(_ p: MusicPin) -> Bool { pins.contains { $0.key == p.key } }
     func togglePin(_ p: MusicPin) async {
-        do { pins = try await api.togglePin(p) } catch { self.error = error.localizedDescription }
+        let client = api, epoch = generation
+        do {
+            let rows = try await client.togglePin(p)
+            if current(client, epoch) { pins = rows }
+        } catch { if current(client, epoch) { self.error = error.localizedDescription } }
     }
     func folder(of playlistId: String) -> PlaylistFolder? { folders.first { $0.playlists.contains(playlistId) } }
     /// Mueve una playlist a una carpeta (nil = sin carpeta).
     func move(_ playlistId: String, to folder: PlaylistFolder?) async {
+        let client = api, epoch = generation
         do {
-            if let folder { folders = try await api.changeFolder(folder.id, playlists: folder.playlists.filter { $0 != playlistId } + [playlistId]) }
-            else if let cur = self.folder(of: playlistId) { folders = try await api.changeFolder(cur.id, playlists: cur.playlists.filter { $0 != playlistId }) }
-        } catch { self.error = error.localizedDescription }
+            let rows: [PlaylistFolder]
+            if let folder { rows = try await client.changeFolder(folder.id, playlists: folder.playlists.filter { $0 != playlistId } + [playlistId]) }
+            else if let cur = self.folder(of: playlistId) { rows = try await client.changeFolder(cur.id, playlists: cur.playlists.filter { $0 != playlistId }) }
+            else { return }
+            if current(client, epoch) { folders = rows }
+        } catch { if current(client, epoch) { self.error = error.localizedDescription } }
     }
     func createFolder(_ name: String, with playlistId: String? = nil) async {
-        do { folders = try await api.createFolder(name, playlists: playlistId.map { [$0] } ?? []) } catch { self.error = error.localizedDescription }
+        let client = api, epoch = generation
+        do {
+            let rows = try await client.createFolder(name, playlists: playlistId.map { [$0] } ?? [])
+            if current(client, epoch) { folders = rows }
+        } catch { if current(client, epoch) { self.error = error.localizedDescription } }
     }
 }
 

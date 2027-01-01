@@ -54,11 +54,7 @@ before(async () => {
       DATA_DIR: path.join(root, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  let out = '';
-  await new Promise((resolve) => server.stdout.on('data', (d) => {
-    out += d;
-    if (out.includes('listo') && out.includes('Puerto público')) resolve();
-  }));
+  const out = await require('./server-ready').waitReady(server,60000,true);
   admin = (await call(home, 'POST', '/api/setup', { body: { name: 'Hernan', pin: '246810' } })).data.token;
   hijo = (await call(home, 'POST', '/api/admin/users', { token: admin, body: { name: 'Hijo', pin: '1357', email: 'Hijo@Correo.cr' } })).data;
 });

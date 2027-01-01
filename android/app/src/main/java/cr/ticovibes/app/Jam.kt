@@ -1,5 +1,7 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.resolve
+import cr.ticovibes.app.data.unresolved
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.PowerManager
@@ -228,9 +230,24 @@ object Jam {
 
     private inline fun <T> byUs(f: () -> T): T { own = true; try { return f() } finally { own = false } }
 
+    private var fetching: kotlinx.coroutines.Job? = null
+
+    private fun fetch(lib: cr.ticovibes.app.data.Library, ids: List<String>) {
+        if (fetching?.isActive == true) return
+        fetching = scope.launch {
+            val ok = try { api().resolve(lib, ids); true }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { delay(3000); false }
+            if (ok && !pushing && !applied) state?.let { applied = put(it) } // si no, lo intenta la vigilancia
+        }
+    }
+
     /** Pone este aparato igual que la sesión: la misma fila, canción y segundo, sonando o en pausa. */
     private fun put(s: Api.JamState): Boolean = byUs {
         val lib = RemoteControl.library ?: return false
+        // La fila se pone completa: con el arranque liviano primero se piden las canciones que falten.
+        val missing = lib.unresolved(listOfNotNull(s.current) + s.queue)
+        if (missing.isNotEmpty()) { fetch(lib, missing); return false }
         val cur = s.current?.let { lib.byId(it) } ?: return false
         val items = s.queue.mapNotNull { lib.byId(it) }.filter { it.isAudio }.ifEmpty { listOf(cur) }
         val idx = if (items.size == s.queue.size && items.getOrNull(s.index)?.id == cur.id) s.index

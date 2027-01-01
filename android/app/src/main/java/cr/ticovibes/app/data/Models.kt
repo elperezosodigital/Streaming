@@ -74,6 +74,8 @@ data class MediaItem(
     val bpm: Double? = null,
     val camelot: String? = null,
     val fadeAt: Double? = null,
+    /** Id del álbum en las consultas de catálogo (solo viene al pedir la canción por id). */
+    val catalogAlbum: String? = null,
 ) {
     val isVideo get() = kind == "video"
     /** La misma clave de álbum que usa la web (para los fijados, que se comparten entre aparatos). */
@@ -199,6 +201,7 @@ data class MediaItem(
                 bpm = o.optDouble("bpm").takeIf { !it.isNaN() && it > 0 },
                 camelot = o.optStringOrNull("camelot"),
                 fadeAt = o.optDouble("fadeAt").takeIf { !it.isNaN() && it > 0 },
+                catalogAlbum = o.optJSONObject("catalogAlbum")?.optStringOrNull("id"),
             )
         }
     }
@@ -228,7 +231,36 @@ data class Show(
     val familyVotes: Int = 0,
     /** Extras de la serie (detrás de cámaras, entrevistas…). */
     val extras: List<MediaItem> = emptyList(),
-)
+    val episodeCount: Int? = null,
+    val seasonCount: Int? = null,
+    /** Cuándo llegó lo último (en el resumen lo manda el servidor). */
+    val mtime: Long = 0,
+) {
+    companion object {
+        /** Datos de la serie (o su resumen) más los episodios que se tengan. */
+        fun fromJson(id: String, info: JSONObject?, episodes: List<MediaItem> = emptyList()) = Show(
+            id = id,
+            name = info?.optStringOrNull("name") ?: episodes.firstOrNull()?.series ?: "Serie",
+            year = info?.optIntOrNull("year"),
+            plot = info?.optStringOrNull("plot"),
+            episodes = episodes.sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }, { it.title })),
+            genres = info?.genres() ?: emptyList(),
+            rating = info?.optDouble("rating")?.takeIf { !it.isNaN() && it > 0 },
+            backdrop = info?.optStringOrNull("backdrop"),
+            age = info?.optIntOrNull("age"),
+            trailerKey = info?.optStringOrNull("trailerKey"),
+            tagline = info?.optStringOrNull("tagline"),
+            cast = info?.strings("cast") ?: emptyList(),
+            badges = info?.strings("badges") ?: emptyList(),
+            familyPct = info?.optJSONObject("familia")?.optIntOrNull("pct"),
+            familyVotes = info?.optJSONObject("familia")?.optInt("n") ?: 0,
+            extras = info?.optJSONArray("extras")?.let { a -> (0 until a.length()).map { i -> MediaItem.fromJson(a.getJSONObject(i)) } } ?: emptyList(),
+            episodeCount = info?.optIntOrNull("episodeCount"),
+            seasonCount = info?.optIntOrNull("seasonCount"),
+            mtime = info?.optDouble("mtime", 0.0)?.toLong() ?: 0L,
+        )
+    }
+}
 
 /** Un título de la fila «Se va pronto». kind: "movie" o "show". hasta: fecha de salida (milisegundos). */
 data class LeavingSoon(val id: String, val kind: String, val hasta: Long) {
@@ -248,7 +280,17 @@ data class Library(
     val meVideo: JSONObject? = null,
     /** Fila «Se va pronto» (lo marcado por el administrador; el servidor ya filtró lo que esta persona ve). */
     val leaving: List<LeavingSoon> = emptyList(),
+    /** Solo el Inicio acotado: lo demás se pide por id y queda en [memory]. */
+    val catalogOnly: Boolean = false,
+    val memory: CatalogMemory? = null,
+    /** Géneros de películas y series, del más al menos usado (con el arranque liviano los cuenta el servidor). */
+    val catalogGenres: List<String> = emptyList(),
+    /** Cuántas películas, series y canciones hay en total; null = contarlas aquí. */
+    val catalogCounts: Triple<Int, Int, Int>? = null,
 ) {
+    /** Para las pantallas que recuerdan algo calculado con [byId]: cambia cuando llega lo que faltaba. */
+    val revision: Int get() = memory?.revision ?: 0
+
     val videos by lazy { items.filter { it.isVideo } }
     val movies by lazy { videos.filter { !it.isEpisode } }
     val episodes by lazy { videos.filter { it.isEpisode } }
@@ -257,28 +299,9 @@ data class Library(
 
     /** Series por id, ordenadas por nombre, con episodios en orden de temporada y capítulo. */
     val series: Map<String, Show> by lazy {
-        episodes.groupBy { it.seriesKey!! }
-            .map { (key, eps) ->
-                val info = showInfo[key]
-                key to Show(
-                    id = key,
-                    name = info?.optStringOrNull("name") ?: eps.first().series!!,
-                    year = info?.optIntOrNull("year"),
-                    plot = info?.optStringOrNull("plot"),
-                    episodes = eps.sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }, { it.title })),
-                    genres = info?.genres() ?: emptyList(),
-                    rating = info?.optDouble("rating")?.takeIf { !it.isNaN() && it > 0 },
-                    backdrop = info?.optStringOrNull("backdrop"),
-                    age = info?.optIntOrNull("age"),
-                    trailerKey = info?.optStringOrNull("trailerKey"),
-                    tagline = info?.optStringOrNull("tagline"),
-                    cast = info?.strings("cast") ?: emptyList(),
-                    badges = info?.strings("badges") ?: emptyList(),
-                    familyPct = info?.optJSONObject("familia")?.optIntOrNull("pct"),
-                    familyVotes = info?.optJSONObject("familia")?.optInt("n") ?: 0,
-                    extras = info?.optJSONArray("extras")?.let { a -> (0 until a.length()).map { i -> MediaItem.fromJson(a.getJSONObject(i)) } } ?: emptyList(),
-                )
-            }
+        val grouped = episodes.groupBy { it.seriesKey!! }
+        (grouped.keys + showInfo.keys).distinct()
+            .map { key -> key to Show.fromJson(key, showInfo[key], grouped[key].orEmpty()) }
             .sortedBy { it.second.name.lowercase() }
             .toMap(LinkedHashMap())
     }
@@ -296,7 +319,14 @@ data class Library(
     }
 
     /** Busca por id; el id de otra versión del título lleva al título principal. */
-    fun byId(id: String) = itemIndex[id] ?: versionMain[id]
+    fun byId(id: String): MediaItem? = itemIndex[id] ?: versionMain[id] ?: memory?.item(id)
+
+    /** La serie con episodios si se tiene; si no, su resumen. */
+    fun show(id: String?): Show? {
+        if (id == null) return null
+        val here = series[id]
+        return if (here != null && here.episodes.isNotEmpty()) here else memory?.show(id) ?: here
+    }
 
     /** Ids de todas las versiones de un título (comparten un solo progreso). */
     fun versionIds(id: String): List<String> = byId(id)?.versions?.map { it.id }?.ifEmpty { null } ?: listOf(id)

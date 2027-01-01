@@ -16,10 +16,7 @@ private func dayText(_ iso: String) -> String {
     guard let c = dayOf(iso), let d = c.day, let m = c.month else { return iso }
     return "\(d) de \(meses[m - 1])"
 }
-@MainActor private func songsFor(_ ids: [String]) -> [MediaItem] {
-    let lib = AppModel.shared.library
-    return ids.compactMap { lib.item($0) }.filter(\.isAudio)
-}
+@MainActor private func playSongs(_ ids: [String]) { AppModel.shared.withSongs(ids) { AudioPlayer.shared.play($0) } }
 
 /// Un renglón de menú como los de Música (ícono, texto y flecha).
 struct MusicaLinkRow: View {
@@ -54,10 +51,15 @@ struct MusicaHomeTop: View {
                     HStack(spacing: 10) {
                         Button { cloud.resume(c) } label: { Label("Seguir aquí", systemImage: "play.fill") }
                             .buttonStyle(TicoButtonStyle(palette: pal, filled: true))
+                            .disabled(cloud.resuming)
                         Button { cloud.dismiss() } label: { Text("Ahora no") }
                             .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     }
+                    if let error = cloud.resumeError {
+                        Text(error).font(.caption).foregroundStyle(pal.muted)
+                    }
                 }
+                .overlay(alignment: .topTrailing) { if cloud.resuming { ProgressView().padding(4) } }
                 .padding(14)
                 .background(pal.panel, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal)
@@ -89,7 +91,7 @@ struct PinCard: View {
         let album = pin.type == "album" ? app.library.albums.first { $0.cover.webAlbumKey == pin.id } : nil
         NavigationLink {
             switch pin.type {
-            case "album": if let album { AlbumView(album: album) } else { Text("Ese álbum ya no está.").foregroundStyle(pal.muted).ticoScreen() }
+            case "album": if let album { AlbumView(album: album) } else if app.library.isPartial { CatalogGroupLookup(pin: pin) } else { Text("Ese álbum ya no está.").foregroundStyle(pal.muted).ticoScreen() }
             case "artista": ArtistView(name: pin.id)
             case "playlist": PlaylistView(id: pin.id)
             default: SmartPlaylistView(id: pin.id)
@@ -116,6 +118,39 @@ struct PinCard: View {
             .frame(width: 130)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Un álbum o artista del que solo se sabe el nombre (fijado, o «Ir al artista»): busca su grupo y lo abre.
+struct CatalogGroupLookup: View {
+    let pin: MusicPin
+    @State private var row: MusicCatalogRow?
+    @State private var failure: String?
+    @State private var retry = 0
+    var body: some View {
+        let app = AppModel.shared
+        ZStack {
+            if let row {
+                if row.kind == "artist" { MusicCatalogArtistView(row: row) } else { MusicCatalogAlbumView(row: row) }
+            } else if let failure {
+                VStack(spacing: 12) {
+                    Text(failure).foregroundStyle(app.palette.muted)
+                    Button("Reintentar") { retry += 1 }.buttonStyle(TicoButtonStyle(palette: app.palette, filled: false))
+                }.padding()
+            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+        }
+        .navigationTitle(pin.name)
+        .ticoScreen()
+        .task(id: "\(app.api.baseURL)|\(app.api.token)|\(pin.key)|\(retry)") {
+            row = nil; failure = nil
+            let api = app.api
+            do {
+                let found = try await api.catalogGroup(pin: pin)
+                guard !Task.isCancelled, app.api.baseURL == api.baseURL, app.api.token == api.token else { return }
+                if let found { row = found }
+                else { failure = pin.type == "artista" ? "Ese artista ya no está." : "Ese álbum ya no está." }
+            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
     }
 }
 
@@ -173,9 +208,14 @@ struct QueuesView: View {
         let pal = app.palette
         let cur = c.ids.indices.contains(c.index) ? c.ids[c.index] : c.ids.first
         return Button {
+            let client = app.api
             Task {
-                if let i, let back = try? await app.api.restoreCloudQueue(i, device: CloudQueue.shared.deviceId) { CloudQueue.shared.resume(back) }
-                else if i == nil { CloudQueue.shared.resume(c) }
+                if let i, let back = try? await client.restoreCloudQueue(i, device: CloudQueue.shared.deviceId) {
+                    guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                    CloudQueue.shared.resume(back)
+                } else if i == nil, app.api.baseURL == client.baseURL, app.api.token == client.token {
+                    CloudQueue.shared.resume(c)
+                }
             }
         } label: {
             HStack(spacing: 12) {
@@ -478,7 +518,7 @@ struct PeriodView: View {
                         Text("No hubo música en este tiempo.").foregroundStyle(pal.muted)
                     } else {
                         Text("Lo que más sonó").font(.title3.bold()).foregroundStyle(pal.fg)
-                        Button { AudioPlayer.shared.play(songsFor(r.topSongs.map(\.id))) } label: { Label("Escuchar el top", systemImage: "play.fill") }
+                        Button { playSongs(r.topSongs.map(\.id)) } label: { Label("Escuchar el top", systemImage: "play.fill") }
                             .buttonStyle(TicoButtonStyle(palette: pal, filled: true))
                         TopSongRows(songs: r.topSongs)
                         if !r.topArtists.isEmpty {
@@ -525,7 +565,7 @@ struct TopSongRows: View {
         let pal = AppModel.shared.palette
         VStack(spacing: 0) {
             ForEach(Array(songs.enumerated()), id: \.offset) { i, s in
-                Button { AudioPlayer.shared.play(songsFor(songs.dropFirst(i).map(\.id))) } label: {
+                Button { playSongs(songs.dropFirst(i).map(\.id)) } label: {
                     HStack(spacing: 10) {
                         ServerImage(url: AppModel.shared.api.artURL(s.id), title: s.title, icon: "music.note").frame(width: 40, height: 40)
                             .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -559,7 +599,7 @@ struct OnThisDayView: View {
                         Text("Hace \(plural(y.ago, "año", "años")) (\(String(y.year)))").font(.title3.bold()).foregroundStyle(pal.fg)
                         Text("Escuchó \(plural(y.minutes, "minuto", "minutos")) ese día.").font(.footnote).foregroundStyle(pal.muted)
                         if !y.songs.isEmpty {
-                            Button { AudioPlayer.shared.play(songsFor(y.songs.map(\.id))) } label: { Label("Escuchar lo de ese día", systemImage: "play.fill") }
+                            Button { playSongs(y.songs.map(\.id)) } label: { Label("Escuchar lo de ese día", systemImage: "play.fill") }
                                 .buttonStyle(TicoButtonStyle(palette: pal, filled: true))
                             TopSongRows(songs: y.songs)
                         }
@@ -567,7 +607,7 @@ struct OnThisDayView: View {
                     if !r.albums.isEmpty {
                         Text("🎂 Álbumes que cumplen años hoy").font(.title3.bold()).foregroundStyle(pal.fg)
                         ForEach(r.albums, id: \.album) { a in
-                            Button { AudioPlayer.shared.play(songsFor(a.songs)) } label: {
+                            Button { playSongs(a.songs) } label: {
                                 HStack(spacing: 12) {
                                     ServerImage(url: app.api.artURL(a.cover), title: a.album, icon: "music.note").frame(width: 56, height: 56)
                                         .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -601,8 +641,7 @@ struct OnThisDayView: View {
 @MainActor
 func playAlbumShuffle(mine: Bool) async {
     guard let ids = try? await AppModel.shared.api.albumShuffle(mine: mine) else { return }
-    let songs = songsFor(ids)
-    if !songs.isEmpty { AudioPlayer.shared.play(songs) }
+    playSongs(ids)
 }
 
 // MARK: Playlists inteligentes
@@ -650,6 +689,9 @@ struct SmartPlaylistView: View {
     let id: String
     @State private var data: Api.SmartDetail?
     @State private var failed = false
+    @State private var resolved: [MediaItem] = []
+    @State private var loadedScope: String?
+    @State private var retry = 0
     @State private var editing = false
     @State private var askDelete = false
     @Environment(\.dismiss) private var dismiss
@@ -657,9 +699,12 @@ struct SmartPlaylistView: View {
         let app = AppModel.shared
         let pal = app.palette
         let store = MusicaStore.shared
+        let client = app.api
+        let scope = "\(client.baseURL)|\(client.token)|\(id)|\(retry)"
+        let current = loadedScope == scope ? data : nil
         List {
-            if let d = data {
-                let songs = songsFor(d.songs)
+            if let d = current {
+                let songs = resolved
                 VStack(alignment: .leading, spacing: 8) {
                     Text(d.playlist.name).font(.title2.bold()).foregroundStyle(pal.fg)
                     if let o = store.smartOptions {
@@ -676,24 +721,27 @@ struct SmartPlaylistView: View {
                 }
                 .listRowBackground(pal.bg)
                 if songs.isEmpty { Text("Ninguna canción cumple las reglas por ahora.").foregroundStyle(pal.muted).listRowBackground(pal.bg) }
-                ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+                ForEach(Array(songs.enumerated()), id: \.offset) { i, s in
                     Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
                         .listRowBackground(pal.bg)
                         .contextMenu { queueMenu(s) }
                 }
-            } else if failed {
-                Text("Esa playlist ya no existe.").foregroundStyle(pal.muted).listRowBackground(pal.bg)
+            } else if loadedScope == scope && failed {
+                Text("No se pudo cargar la playlist.").foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                Button("Reintentar") { retry += 1 }.listRowBackground(pal.bg)
+            } else {
+                ProgressView("Cargando canciones…").listRowBackground(pal.bg)
             }
         }
         .listStyle(.plain)
         .toolbar {
-            if let d = data {
+            if let d = current {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button { editing = true } label: { Label("Cambiar reglas", systemImage: "slider.horizontal.3") }
                         Button(role: .destructive) { askDelete = true } label: { Label("Borrar", systemImage: "trash") }
                     } label: { Image(systemName: "ellipsis.circle") }
-                    .sheet(isPresented: $editing) { SmartEditorView(original: d.playlist) { _ in Task { await load() } } }
+                    .sheet(isPresented: $editing) { SmartEditorView(original: d.playlist) { _ in Task { await load(using: client, scope: scope) } } }
                 }
             }
         }
@@ -705,10 +753,22 @@ struct SmartPlaylistView: View {
         .hidesMiniPlayerAtBottom()
         .navigationBarTitleDisplayMode(.inline)
         .ticoScreen()
-        .task { await load(); if store.smartOptions == nil { await store.loadSmart() } }
+        .task(id: scope) { await load(using: client, scope: scope); if store.smartOptions == nil { await store.loadSmart() } }
     }
-    private func load() async {
-        do { data = try await AppModel.shared.api.smartPlaylist(id); failed = false } catch { failed = true }
+    private func load(using client: Api, scope: String) async {
+        let app = AppModel.shared
+        loadedScope = nil; data = nil; resolved = []; failed = false
+        do {
+            let detail = try await client.smartPlaylist(id)
+            let rows = try await client.selectedAudio(detail.songs, from: app.library)
+            try Task.checkCancellation()
+            guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+            data = detail; resolved = rows
+        } catch {
+            guard !Task.isCancelled, app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+            failed = true
+        }
+        loadedScope = scope
     }
 }
 
@@ -988,6 +1048,7 @@ struct FiestaView: View {
     @State private var code = ""
     @State private var error: String?
     @State private var query = ""
+    @State private var hits: [MediaItem] = []
     @State private var message: String?
     @State private var loop = 0
 
@@ -1022,8 +1083,7 @@ struct FiestaView: View {
                 Section("Pedir canciones") {
                     TextField("Buscar una canción", text: $query).autocorrectionDisabled()
                     if query.count >= 2 {
-                        let hits = app.library.music.filter { $0.title.localizedCaseInsensitiveContains(query) || $0.songArtist.localizedCaseInsensitiveContains(query) }.prefix(15)
-                        ForEach(Array(hits)) { it in
+                        ForEach(hits) { it in
                             Button { Task { await add(s.code, it) } } label: {
                                 HStack {
                                     VStack(alignment: .leading) {
@@ -1088,8 +1148,10 @@ struct FiestaView: View {
         .scrollContentBackground(.hidden)
         .navigationTitle("Fiesta y karaoke")
         .ticoScreen()
+        .resolves([state?.current].compactMap { $0 } + (state?.queue ?? []))
         .task { await load() }
         .task(id: loop) { await listen() }
+        .task(id: query) { await search() }
         .onDisappear { loop += 1; FiestaMic.shared.stop() }
     }
 
@@ -1099,6 +1161,21 @@ struct FiestaView: View {
     }
     private func join(_ c: String) async {
         do { state = try await AppModel.shared.api.fiestaJoin(c); error = nil; loop += 1 } catch { self.error = error.localizedDescription }
+    }
+    /// Canciones para pedir. Con el Inicio acotado las busca el servidor; con un servidor anterior, aquí. Igual que Android.
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespaces), app = AppModel.shared
+        guard q.count >= 2 else { hits = []; return }
+        guard app.library.isPartial else {
+            hits = Array(app.library.music.filter { $0.title.localizedStandardContains(q) || $0.songArtist.localizedStandardContains(q) }.prefix(15))
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        if Task.isCancelled { return }
+        let api = app.api
+        let page: CatalogPage<MediaItem>? = try? await api.catalogPage("music", limit: 15, q: q)
+        guard !Task.isCancelled, app.token == api.token else { return }
+        hits = (page?.rows ?? []).filter(\.isAudio)
     }
     private func add(_ c: String, _ it: MediaItem) async {
         do { state = try await AppModel.shared.api.fiestaAdd(c, id: it.id); message = "«\(it.title)» va en la fila." } catch { message = error.localizedDescription }

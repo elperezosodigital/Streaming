@@ -39,12 +39,15 @@ struct PlaylistCover: View {
     private func coverIds(_ app: AppModel) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
-        for s in app.songs(of: playlist) where !seen.contains(s.albumKey) {
-            seen.insert(s.albumKey)
-            out.append(s.id)
+        // No materializar toda la playlist solo para pintar cuatro carátulas.
+        for id in playlist.songs {
+            guard let song = app.library.item(id), song.isAudio,
+                  seen.insert(song.albumKey).inserted else { continue }
+            out.append(song.id)
             if out.count == 4 { break }
         }
-        return out
+        // En Inicio acotado los IDs siguen siendo válidos para la ruta de arte autorizada.
+        return out.isEmpty ? Array(playlist.songs.prefix(1)) : out
     }
 }
 
@@ -53,6 +56,28 @@ struct PlaylistsView: View {
     @State private var askName = false
     @State private var newName = ""
     @State private var open: PlaylistRef?
+    private struct AllSelection: Equatable {
+        let url: URL
+        let token: String
+        let ids: [String]
+    }
+    private struct PrepareTask: Equatable {
+        let selection: AllSelection
+        let attempt: Int
+    }
+    @State private var prepare: AllSelection?
+    @State private var prepared: AllSelection?
+    @State private var preparedSongs: [MediaItem] = []
+    @State private var prepareError: String?
+    @State private var prepareAttempt = 0
+
+    private func uniqueLocalSongs(_ ids: [String], app: AppModel) -> [MediaItem] {
+        var seen = Set<String>()
+        return ids.compactMap { id in
+            guard seen.insert(id).inserted, let row = app.library.item(id), row.isAudio else { return nil }
+            return row
+        }
+    }
 
     var body: some View {
         let app = AppModel.shared
@@ -60,13 +85,40 @@ struct PlaylistsView: View {
         // Las que están en una carpeta se ven dentro de la carpeta.
         let inFolders = Set(MusicaStore.shared.folders.flatMap(\.playlists))
         let list = app.playlists.filter { !inFolders.contains($0.id) }
+        let client = app.api
+        let ids = app.playlists.flatMap(\.songs)
+        let selection = AllSelection(url: client.baseURL, token: client.token, ids: ids)
         // El buscador es el mismo de Música (MusicSearch.swift): con algo escrito muestra sus resultados.
         MusicSearchHost(prompt: "Artistas, álbumes o canciones") {
         List {
             Group {
                 // Aleatorio y Descargar todo con las canciones de todas sus playlists.
-                let all = app.playlists.flatMap { app.songs(of: $0) }.reduce(into: [MediaItem]()) { r, s in if !r.contains(where: { $0.id == s.id }) { r.append(s) } }
-                if !all.isEmpty { SectionButtons(items: all).listRowBackground(pal.bg) }
+                let all = uniqueLocalSongs(ids, app: app)
+                // Las acciones globales siguen disponibles, pero solo una acción explícita
+                // resuelve el conjunto seleccionado; abrir la lista no descarga todas las canciones.
+                if !all.isEmpty && all.count == Set(ids).count {
+                    SectionButtons(items: all).listRowBackground(pal.bg)
+                } else if prepared == selection, !preparedSongs.isEmpty {
+                    SectionButtons(items: preparedSongs).listRowBackground(pal.bg)
+                    if preparedSongs.count < Set(ids).count {
+                        Text("Algunas canciones ya no están disponibles.").font(.caption).foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                    }
+                } else if !ids.isEmpty {
+                    if prepare == selection && prepared != selection && prepareError == nil {
+                        ProgressView("Preparando canciones…").listRowBackground(pal.bg)
+                    } else {
+                        Button("Preparar aleatorio y descargas de mis playlists") {
+                            prepared = nil; preparedSongs = []; prepareError = nil
+                            prepare = nil
+                            // El contador permite repetir la petición aun con la misma selección.
+                            prepare = selection
+                            prepareAttempt += 1
+                        }.listRowBackground(pal.bg)
+                        if let prepareError, prepare == selection {
+                            Text(prepareError).font(.caption).foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                        }
+                    }
+                }
                 Button { newName = ""; askName = true } label: {
                     HStack(spacing: 14) {
                         ZStack {
@@ -107,7 +159,7 @@ struct PlaylistsView: View {
                                 if p.shared == true { Image(systemName: "person.2.fill").font(.caption).foregroundStyle(pal.accent) }
                                 Text(p.name).foregroundStyle(pal.fg).lineLimit(1)
                             }
-                            Text(songCount(app.songs(of: p).count)).font(.caption).foregroundStyle(pal.muted)
+                            Text(songCount(p.songs.count)).font(.caption).foregroundStyle(pal.muted)
                         }
                     }
                 }
@@ -128,7 +180,7 @@ struct PlaylistsView: View {
                                 PlaylistCover(playlist: p).frame(width: 60, height: 60)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(p.name).foregroundStyle(pal.fg).lineLimit(1)
-                                    Text("De \(p.ownerName ?? "otra persona") · \(songCount(app.songs(of: p).count))").font(.caption).foregroundStyle(pal.muted)
+                                    Text("De \(p.ownerName ?? "otra persona") · \(songCount(p.songs.count))").font(.caption).foregroundStyle(pal.muted)
                                 }
                             }
                         }
@@ -164,6 +216,29 @@ struct PlaylistsView: View {
         }
         .sheet(isPresented: $importing) { ImportPlaylistSheet { open = PlaylistRef(id: $0) } }
         .navigationDestination(item: $open) { PlaylistView(id: $0.id) }
+        .task(id: selection) {
+            // Al cambiar cuenta, ruta o membresía se descarta cualquier preparación previa.
+            if prepare != selection { prepare = nil; prepared = nil; preparedSongs = []; prepareError = nil }
+        }
+        .task(id: PrepareTask(selection: selection, attempt: prepareAttempt)) {
+            guard let selected = prepare, selected == selection else { return }
+            do {
+                var seen = Set<String>()
+                let unique = selected.ids.filter { seen.insert($0).inserted }
+                let rows = try await client.catalogDetails(unique).filter(\.isAudio)
+                try Task.checkCancellation()
+                guard app.api.baseURL == selected.url, app.api.token == selected.token,
+                      app.playlists.flatMap(\.songs) == selected.ids, prepare == selected else { return }
+                preparedSongs = rows
+                prepared = selected
+                if rows.isEmpty { prepareError = "No hay canciones disponibles." }
+            } catch {
+                guard !Task.isCancelled, app.api.baseURL == selected.url, app.api.token == selected.token,
+                      app.playlists.flatMap(\.songs) == selected.ids, prepare == selected else { return }
+                prepareError = error.localizedDescription
+                prepared = selected
+            }
+        }
         .navigationTitle("Playlists")
         .ticoScreen()
     }
@@ -174,6 +249,16 @@ struct PlaylistView: View {
     @State private var askName = false
     @State private var newName = ""
     @State private var askDelete = false
+    private struct Selection: Equatable {
+        let url: URL
+        let token: String
+        let ids: [String]
+        let retry: Int
+    }
+    @State private var resolvedFor: Selection?
+    @State private var remoteSongs: [MediaItem] = []
+    @State private var failure: String?
+    @State private var retry = 0
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -181,7 +266,13 @@ struct PlaylistView: View {
         let pal = app.palette
         if let p = app.playlists.first(where: { $0.id == id }) ?? app.sharedPlaylists.first(where: { $0.id == id }) {
             let own = app.playlists.contains { $0.id == id }
-            let songs = app.songs(of: p)
+            let client = app.api
+            let selection = Selection(url: client.baseURL, token: client.token, ids: p.songs, retry: retry)
+            let local = app.songs(of: p).filter(\.isAudio)
+            let completeLocal = local.map(\.id) == p.songs
+            let resolved = resolvedFor == selection
+            let songs = completeLocal ? local : (resolved ? remoteSongs : [])
+            let completeOrder = songs.map(\.id) == p.songs
             let total = songs.reduce(0.0) { $0 + ($1.duration ?? 0) }
             List {
                 VStack(spacing: 6) {
@@ -203,6 +294,13 @@ struct PlaylistView: View {
                               systemImage: "hourglass")
                             .font(.caption).foregroundStyle(pal.muted).multilineTextAlignment(.center)
                     }
+                    if resolved && !completeOrder && !songs.isEmpty {
+                        Text("Algunas canciones no están disponibles.").font(.caption).foregroundStyle(pal.muted)
+                    }
+                    if resolved, let failure, !songs.isEmpty {
+                        Text(failure).font(.caption).foregroundStyle(pal.muted)
+                        Button("Reintentar") { retry += 1 }
+                    }
                     if !songs.isEmpty {
                         HStack(spacing: 14) {
                             Button { AudioPlayer.shared.play(songs) } label: { Label("Reproducir", systemImage: "play.fill") }
@@ -212,6 +310,15 @@ struct PlaylistView: View {
                             DownloadAllButton(items: songs)
                         }
                         .padding(.top, 12)
+                    } else if !p.songs.isEmpty && !completeLocal {
+                        if resolved, let failure {
+                            Text(failure).font(.subheadline).foregroundStyle(pal.muted)
+                            Button("Reintentar") { retry += 1 }
+                        } else if !resolved {
+                            ProgressView("Cargando canciones…")
+                        } else {
+                            Text("No hay canciones disponibles en esta playlist.").foregroundStyle(pal.muted)
+                        }
                     } else {
                         Text("Esta playlist está vacía. Mantenga presionada una canción y elija “Agregar a una playlist…”, o use el botón de cada álbum.")
                             .font(.subheadline).foregroundStyle(pal.muted).multilineTextAlignment(.center).padding(.top, 12)
@@ -221,7 +328,7 @@ struct PlaylistView: View {
                 .listRowBackground(pal.bg)
                 .listRowSeparator(.hidden)
 
-                ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+                ForEach(Array(songs.enumerated()), id: \.offset) { i, s in
                     Button { AudioPlayer.shared.play(songs, startAt: i) } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             SongRow(song: s, showArt: true)
@@ -244,12 +351,37 @@ struct PlaylistView: View {
                     Task { await app.changePlaylist(p.id, remove: ids) }
                 }
                 .onMove { from, to in
+                    // Una respuesta incompleta (p. ej. permisos revocados) no debe borrar IDs.
+                    guard completeOrder else { return }
                     var order = songs.map(\.id)
                     order.move(fromOffsets: from, toOffset: to)
                     Task { await app.changePlaylist(p.id, order: order) }
                 }
             }
             .listStyle(.plain)
+            .task(id: selection) {
+                resolvedFor = nil; remoteSongs = []; failure = nil
+                guard !completeLocal else { return }
+                do {
+                    let rows = try await client.catalogDetails(p.songs).filter(\.isAudio)
+                    try Task.checkCancellation()
+                    guard app.api.baseURL == client.baseURL, app.api.token == client.token,
+                          (app.playlists + app.sharedPlaylists).first(where: { $0.id == id })?.songs == p.songs else { return }
+                    remoteSongs = rows
+                    resolvedFor = selection
+                } catch {
+                    guard !Task.isCancelled, app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                    // Un fallo de red no provoca una descarga completa del catálogo.
+                    // Los datos locales se conservan solo en el caso explícito de un servidor antiguo o desconexión.
+                    switch error {
+                    case CatalogPageError.legacy, ApiError.notFound, ApiError.server(400, _), ApiError.offline(_):
+                        remoteSongs = local
+                    default: remoteSongs = []
+                    }
+                    failure = error.localizedDescription
+                    resolvedFor = selection
+                }
+            }
             .toolbar {
                 if own { ToolbarItem(placement: .primaryAction) {
                     Menu {
@@ -266,7 +398,7 @@ struct PlaylistView: View {
                         Button(role: .destructive) { askDelete = true } label: { Label("Borrar playlist", systemImage: "trash") }
                     } label: { Image(systemName: "ellipsis.circle") }
                 } }
-                if songs.count > 1 { ToolbarItem(placement: .primaryAction) { EditButton() } }
+                if songs.count > 1 && completeOrder { ToolbarItem(placement: .primaryAction) { EditButton() } }
             }
             .alert("Cambiar nombre", isPresented: $askName) {
                 TextField("Nombre", text: $newName)

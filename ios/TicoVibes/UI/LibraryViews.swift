@@ -320,18 +320,45 @@ struct ExploreSections: View {
     var musicOnly = false
     @State private var data: Api.Explore?
     @State private var failed = false
+    @State private var resolved: [String: MediaItem] = [:]
+    @State private var loadedScope: String?
+    @State private var detailError: String?
+    @State private var retry = 0
+
+    private struct ExploreAlbum: Identifiable {
+        let id: String
+        let local: Album?
+        let remote: MusicCatalogRow?
+    }
 
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         let lib = app.library
         let vlib = app.videoLibrary
-        let albumOf: [String: Album] = Dictionary(lib.albums.flatMap { a in a.tracks.map { ($0.id, a) } }, uniquingKeysWith: { a, _ in a })
-        let albums: ([String]) -> [Album] = { ids in
-            var seen = Set<String>()
-            return ids.compactMap { albumOf[$0] }.filter { seen.insert($0.id).inserted }
+        let client = app.api
+        let scope = "\(client.baseURL)|\(client.token)|\(musicOnly)|\(retry)"
+        let current = loadedScope == scope ? data : nil
+        let item: (String) -> MediaItem? = { id in
+            (loadedScope == scope ? resolved[id] : nil) ?? lib.item(id) ?? vlib.item(id)
         }
-        let surprise: [MediaItem] = (data?.surprise ?? []).compactMap { lib.item($0) }.filter { $0.isAudio && !app.mySongs.contains($0.id) }
+        let videoItem: (String) -> MediaItem? = { id in
+            if app.away || app.activeURL == nil { return vlib.item(id) }
+            return item(id)
+        }
+        let albums: ([String]) -> [ExploreAlbum] = { ids in
+            var seen = Set<String>()
+            return ids.compactMap { id in
+                guard let song = item(id), song.isAudio else { return nil }
+                if let group = song.catalogAlbum {
+                    guard seen.insert(song.webAlbumKey).inserted else { return nil }
+                    return ExploreAlbum(id: group.id, local: nil, remote: group)
+                }
+                guard let album = lib.album(song.albumKey), seen.insert(song.webAlbumKey).inserted else { return nil }
+                return ExploreAlbum(id: album.id, local: album, remote: nil)
+            }
+        }
+        let surprise: [MediaItem] = (current?.surprise ?? []).compactMap(item).filter { $0.isAudio && !app.mySongs.contains($0.id) }
             VStack(alignment: .leading, spacing: 24) {
                 NavigationLink { ResumenView() } label: {
                     HStack(spacing: 12) {
@@ -367,10 +394,14 @@ struct ExploreSections: View {
                     .padding(.horizontal)
                 }
                 MixesRow()
-                if let d = data {
-                    let newest = d.newest.compactMap { lib.item($0) ?? vlib.item($0) }
+                if let d = current {
+                    if let detailError {
+                        Text(detailError).font(.caption).foregroundStyle(pal.muted).padding(.horizontal)
+                        Button("Reintentar") { retry += 1 }.padding(.horizontal)
+                    }
+                    let newest = d.newest.compactMap(item)
                     let newAlbums = albums(newest.filter { $0.isAudio }.map(\.id))
-                    let newVideos = musicOnly ? [] : uniqueVideos(newest.filter { $0.isVideo })
+                    let newVideos = musicOnly ? [] : uniqueVideos(d.newest.compactMap(videoItem).filter { $0.isVideo })
                     if !newAlbums.isEmpty || !newVideos.isEmpty {
                         Row(title: "Lo nuevo en TicoVibes") {
                             ForEach(newAlbums.prefix(20)) { albumCard($0) }
@@ -385,9 +416,9 @@ struct ExploreSections: View {
                     }
                     let top = albums(d.topMusic)
                     if !top.isEmpty { Row(title: "Lo más escuchado por ti y tus amigos") { ForEach(top) { albumCard($0) } } }
-                    let topV = musicOnly ? [] : uniqueVideos(d.topVideo.compactMap { vlib.item($0) })
+                    let topV = musicOnly ? [] : uniqueVideos(d.topVideo.compactMap(videoItem))
                     if !topV.isEmpty { Row(title: "Lo más visto por ti y tus amigos") { ForEach(topV) { videoCard($0, sub: nil) } } }
-                    let watching: [(Api.Explore.Watching, MediaItem)] = musicOnly ? [] : d.watching.compactMap { w in vlib.item(w.id).map { (w, $0) } }
+                    let watching: [(Api.Explore.Watching, MediaItem)] = musicOnly ? [] : d.watching.compactMap { w in videoItem(w.id).map { (w, $0) } }
                     if !watching.isEmpty {
                         Row(title: "Lo que están viendo los demás") {
                             ForEach(watching, id: \.0) { w, v in videoCard(v, sub: "Lo está viendo \(w.name)") }
@@ -398,24 +429,55 @@ struct ExploreSections: View {
                             ForEach(d.genres, id: \.self) { g in
                                 if let a = lib.albums.first(where: { $0.tracks.contains { ($0.genres ?? []).contains(g) } }) {
                                     NavigationLink(value: a) { genreTile(g) }
+                                } else if lib.isPartial {
+                                    NavigationLink { GenreSongsView(genre: g) } label: { genreTile(g) }
                                 } else {
                                     genreTile(g)
                                 }
                             }
                         }
                     }
-                } else if failed {
+                } else if loadedScope == scope && failed {
                     Text("No se pudo cargar Explorar.").foregroundStyle(pal.muted).padding()
+                    Button("Reintentar") { retry += 1 }.padding(.horizontal)
                 } else {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 }
             }
             .padding(.bottom)
-            .task { await load() }
+            .task(id: scope) { await load(using: client, scope: scope) }
     }
 
-    private func load() async {
-        do { data = try await AppModel.shared.api.explore(); failed = false } catch { failed = data == nil }
+    private func load(using client: Api, scope: String) async {
+        let app = AppModel.shared
+        loadedScope = nil; data = nil; resolved = [:]; failed = false; detailError = nil
+        do {
+            let d = try await client.explore()
+            try Task.checkCancellation()
+            guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+            var wanted = d.newest + d.topMusic + d.family.flatMap(\.songs) + (d.surprise ?? [])
+            if !musicOnly && !app.away { wanted += d.topVideo + d.watching.map(\.id) }
+            var seen = Set<String>()
+            let missing = wanted.filter { seen.insert($0).inserted && app.library.item($0) == nil }
+            if !missing.isEmpty {
+                do {
+                    let rows = try await client.catalogDetails(missing)
+                    try Task.checkCancellation()
+                    guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                    resolved = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                } catch CatalogPageError.legacy {
+                    // Servidor anterior: usar únicamente la copia local disponible.
+                } catch {
+                    guard !Task.isCancelled, app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                    detailError = error.localizedDescription
+                }
+            }
+            data = d
+        } catch {
+            guard !Task.isCancelled, app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+            failed = true
+        }
+        loadedScope = scope
     }
 
     private func uniqueVideos(_ list: [MediaItem]) -> [MediaItem] {
@@ -423,10 +485,17 @@ struct ExploreSections: View {
         return list.filter { seen.insert($0.showId ?? $0.id).inserted }
     }
 
-    private func albumCard(_ a: Album) -> some View {
+    @ViewBuilder
+    private func albumCard(_ entry: ExploreAlbum) -> some View {
         let app = AppModel.shared
-        return NavigationLink(value: a) {
-            PosterCard(item: nil, title: a.title, subtitle: a.artist, url: app.api.artURL(a.cover.id), width: 140, aspect: 1)
+        if let group = entry.remote {
+            NavigationLink(destination: MusicCatalogAlbumView(row: group)) {
+                PosterCard(item: nil, title: group.label, subtitle: group.artist, url: app.api.artURL(group.coverId), width: 140, aspect: 1)
+            }
+        } else if let a = entry.local {
+            NavigationLink(value: a) {
+                PosterCard(item: nil, title: a.title, subtitle: a.artist, url: app.api.artURL(a.cover.id), width: 140, aspect: 1)
+            }
         }
     }
 
@@ -447,5 +516,24 @@ struct ExploreSections: View {
             .padding(10)
             .background(LinearGradient(colors: [pal.accent, pal.panel], startPoint: .topLeading, endPoint: .bottomTrailing),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+/// Canciones de un género, por páginas.
+struct GenreSongsView: View {
+    let genre: String
+    var body: some View {
+        ScrollView {
+            NativeCatalogGrid<MediaItem, MediaItem>(view: "music", revision: 0, legacy: [], legacyID: { $0.id }, genre: genre,
+                allowAway: true, singleColumn: true,
+                pageCard: { song, page in
+                    AnyView(Button { AudioPlayer.shared.play(page, startAt: page.firstIndex(where: { $0.id == song.id }) ?? 0) } label: {
+                        SongRow(song: song, showArt: true)
+                    }.buttonStyle(.plain).contextMenu { queueMenu(song) })
+                }, remoteCard: { SongRow(song: $0, showArt: true) }, legacyCard: { SongRow(song: $0, showArt: true) })
+                .padding(.vertical)
+        }
+        .navigationTitle(genre)
+        .ticoScreen()
     }
 }

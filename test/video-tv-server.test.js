@@ -83,7 +83,7 @@ before(async () => {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   server.stdout.on('data', (d) => { log += d; });
-  for (let i = 0; i < 200 && !log.includes('listo'); i++) await wait(50);
+  await require('./server-ready').waitReady(server);
   tokens.admin = (await call(null, 'POST', '/api/setup', { name: 'Admin', pin: '123456' })).data.token;
   for (const [name, extra] of [['Ana', { email: 'ana@ejemplo.cr' }], ['Beto', { email: 'beto@ejemplo.cr' }], ['Peque', { kids: 7 }]]) {
     const r = await call('admin', 'POST', '/api/admin/users', { name, pin: '1234', ...extra });

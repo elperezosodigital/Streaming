@@ -55,11 +55,7 @@ before(async () => {
       MUSIC_DIRS: path.join(root, 'Musica') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  let out = '';
-  await new Promise((resolve) => server.stdout.on('data', (d) => {
-    out += d;
-    if (out.includes('listo') && out.includes('Puerto público')) resolve();
-  }));
+  const out = await require('./server-ready').waitReady(server,60000,true);
   adminToken = (await raw(PORT, 'POST', '/api/setup', { body: { name: 'Hernan', pin: '246810' } })).json.token;
   const auth = { Authorization: `Bearer ${adminToken}` };
   sinPin = (await raw(PORT, 'POST', '/api/admin/users', { headers: auth, body: { name: 'Abuela' } })).json;

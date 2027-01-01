@@ -2,6 +2,7 @@
 'use strict';
 
 const http = require('http');
+const { markBodyQueued, mayAbortResponse } = require('./stream-completion');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -9,15 +10,14 @@ const os = require('os');
 const { Library, TYPE_LABELS, idFor } = require('./library');
 const { planRelocation, buildIdMap, migrateData } = require('./relocate');
 const { JsonStore } = require('./store');
-const { workStatus, hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo, streamLiveMp3 } = require('./transcode');
+const { hasFfmpeg, probe, streamTranscoded, detectCapabilities, caps, QUALITIES, makeStereo, streamLiveMp3 } = require('./transcode');
 const { Meta } = require('./meta');
 const { createVoice } = require('./voice');
-const { alexaModel } = require('./alexa-modelo');
 const { createAlexaEndpoint } = require('./alexa-endpoint');
 const { createHandler: createAlexaSkill } = require('../alexa/lambda/index.js');
 const { Optimizer } = require('./optimize');
 const { Online } = require('./online');
-const { Users, THEMES } = require('./users');
+const { Users } = require('./users');
 const { Requests } = require('./requests');
 const { markArrived } = require('./llegados');
 const { SanarBiblioteca } = require('./sanar-biblioteca');
@@ -28,21 +28,19 @@ const { Listas } = require('./listas');
 const { Charts } = require('./charts');
 const { Importer } = require('./importar');
 const { Escuchar } = require('./escuchar');
-const { Downloads, DOWNLOAD_QUALITIES } = require('./downloads');
-const { Control, isRemote, capQuality, REPORT_KINDS } = require('./control');
+const { Downloads } = require('./downloads');
+const { Control, isRemote, capQuality } = require('./control');
 const { Boletin } = require('./boletin');
 const { Invitaciones } = require('./invitaciones');
-const { findDuplicates } = require('./duplicados');
 const { Casa } = require('./casa');
 const { Limpieza } = require('./limpieza');
 const { Revision } = require('./revision');
 const permisos = require('./permisos');
-const { DosPasos, hostOf } = require('./dospasos');
+const { DosPasos } = require('./dospasos');
 const { Hls, playlist } = require('./hls');
-const { Personal, explore } = require('./personal');
-const mixes = require('./mixes');
+const { Personal } = require('./personal');
 const { Jams } = require('./jam');
-const { Escuchas, summary } = require('./resumen');
+const { Escuchas } = require('./resumen');
 const { Radio } = require('./radio');
 const { Tv } = require('./tv');
 const { Mail } = require('./mail');
@@ -50,13 +48,12 @@ const { Amigos } = require('./amigos');
 const { Avisos } = require('./avisos');
 const { AudioAnalysis } = require('./audio');
 const { AcoustId } = require('./acoustid');
-const { musicStats, DiskHistory, spaceReport } = require('./musicstats');
+const { DiskHistory, spaceReport } = require('./musicstats');
 const { AndroidApp } = require('./androidapp');
 const { Lyrics } = require('./lyrics');
 const { Karaoke } = require('./karaoke');
 const { Marcas } = require('./marcas');
 const { Trickplay } = require('./trickplay');
-const { recommend } = require('./recomendar');
 const ninos = require('./ninos');
 const { EmbeddedSubs } = require('./subtitulos');
 const { Fondo } = require('./fondo');
@@ -66,7 +63,6 @@ const { Frases } = require('./frases');
 const { Significado } = require('./significado');
 const { SubGen } = require('./subgen');
 const { Sincronizar } = require('./sincronizar');
-const { previously } = require('./antes');
 const { Reparto } = require('./reparto');
 const { Sonido } = require('./sonido');
 const { Describir } = require('./describir');
@@ -76,13 +72,12 @@ const { SaludDiscos } = require('./discos');
 const { Vigilante } = require('./vigilar');
 const { TvCodes } = require('./codigo-tele');
 const { Guia } = require('./guia');
-const { Canales, choices: canalChoices, progTitle } = require('./canales');
+const { Canales } = require('./canales');
 const { Filas } = require('./filas');
-const { Escenas, clipsFeed } = require('./escenas');
-const { cinemaTrailers } = require('./cine');
+const { Escenas } = require('./escenas');
 const { Trivia } = require('./trivia');
 const { Grabador } = require('./grabar');
-const { Trakt, letterboxdCsv } = require('./trakt');
+const { Trakt } = require('./trakt');
 const { Musica } = require('./musica');
 const { Traducciones } = require('./traducir');
 const { Fiestas } = require('./fiesta');
@@ -91,7 +86,6 @@ const { Aparatos } = require('./aparatos');
 const { Adivina } = require('./adivina');
 const { Scrobble } = require('./scrobble');
 const { Palabras } = require('./palabras');
-const dj = require('./dj');
 const { crearIa } = require('./ia-rutas');
 const zlib = require('zlib');
 const { Memo, noteChange } = require('./memo');
@@ -100,6 +94,7 @@ const { readBody } = require('./http-body');
 const { heavyPart, createCatalogResponder } = require('./catalog-delivery');
 const { createStatic } = require('./estaticos');
 const { HttpMetrics } = require('./http-metrics');
+const { SIGUE } = require('./rutas-comun');
 const httpMetrics = new HttpMetrics();
 
 // ---------- Configuración ----------
@@ -601,259 +596,6 @@ function lanUrls() {
 }
 
 // Rutas que funcionan sin haber entrado.
-async function handlePublic(req, res, url, publicMode = false) {
-  const p = url.pathname;
-  if (p === '/api/setup' && req.method === 'GET') {
-    // Las apps guardan estas direcciones y se cambian solas: casa -> Tailscale (todo) -> internet (solo música).
-    const info = { needsSetup: users.needsSetup };
-    // Ya no hay "¿Quién está viendo?" (ni en casa): cada quien entra con su correo y su PIN,
-    // así nadie ve qué otros usuarios existen. loginEmail: las apps nuevas piden "Correo" en vez de "Usuario".
-    info.loginForm = true;
-    info.loginEmail = true;
-    if (!config.radio) info.radio = false;
-    if (!config.tv) info.tv = false;
-    if (config.publicUrl) info.publicUrl = config.publicUrl;
-    if (config.privateUrl) info.privateUrl = config.privateUrl;
-    const lan = lanUrls();
-    if (lan.length) info.lanUrls = lan;
-    return sendJSON(res, 200, info), true;
-  }
-  if (p === '/api/setup' && req.method === 'POST') {
-    if (!users.needsSetup) return sendJSON(res, 409, { error: 'Ya hay usuarios creados' }), true;
-    const body = await readBody(req);
-    try {
-      const admin = users.create({ name: body.name, password: body.pin || body.password, admin: true, theme: body.theme });
-      meta.migrateProgress(admin.id);
-      return loginResponse(res, req, admin, users.login(admin.id, body.pin || body.password, body.device)), true;
-    } catch (err) {
-      return sendJSON(res, err.status || 500, { error: err.message }), true;
-    }
-  }
-  // La lista de usuarios ya no se le muestra a nadie (el administrador usa /api/admin/users).
-  if (p === '/api/users' && req.method === 'GET') {
-    return sendJSON(res, 404, { error: 'Entra con tu correo y tu PIN', loginForm: true }), true;
-  }
-  // La foto de perfil: la propia, la de los amigos, o cualquiera si es el administrador. Siempre con sesión.
-  const av = /^\/api\/users\/([a-f0-9]{12})\/avatar$/.exec(p);
-  if (av && req.method === 'GET') {
-    const viewer = users.fromToken(tokenOf(req, url));
-    if (!viewer || !(viewer.id === av[1] || viewer.admin || amigos.areFriends(viewer.id, av[1]))) {
-      return sendJSON(res, 404, { error: 'Sin foto' }), true;
-    }
-    const found = users.avatarFile(av[1]);
-    if (!found) return sendJSON(res, 404, { error: 'Sin foto' }), true;
-    const data = fs.readFileSync(found.file);
-    res.writeHead(200, { 'Content-Type': found.mime, 'Content-Length': data.length, 'Cache-Control': 'private, max-age=604800' });
-    return res.end(data), true;
-  }
-  if (p === '/api/login' && req.method === 'POST') {
-    const who = clientKey(req, publicMode);
-    if (isLocked(who)) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
-    const body = await readBody(req);
-    // Se entra con el correo (o el nombre de usuario, mientras la persona no tenga correo puesto).
-    // userId queda solo para apps viejas que todavía muestran la lista de perfiles.
-    const user = body.userId ? users.get(body.userId) : users.findByLogin(body.email ?? body.name);
-    if (user && isLocked(profileKey(user.id))) {
-      return sendJSON(res, 429, { error: 'Este perfil tuvo demasiados intentos. Espera unos minutos.' }), true;
-    }
-    // Desde internet (Cloudflare) solo entran perfiles con PIN: sin esto, cualquiera que abra la dirección
-    // podría entrar al perfil de un familiar y hasta ponerle un PIN propio (auditoría n.º 1, hallazgo 1).
-    if (user && publicMode && !user.hash) {
-      return sendJSON(res, 403, { error: 'Este perfil necesita contraseña para entrar desde fuera de casa. Póntela desde la casa o por Tailscale.', needsPin: true }), true;
-    }
-    const pin = body.pin ?? body.password ?? '';
-    // Verificación en dos pasos: solo desde fuera de casa (internet o Tailscale) y solo si la persona la encendió.
-    // Si el PIN está bien pero falta el código, se pide (needsCode) sin contar como intento fallido.
-    if (user && users.checkPin(user, pin) && dosPasos.required(user, isRemote(req, publicMode))) {
-      const code = String(body.code ?? body.codigo ?? '').trim();
-      if (!code) return sendJSON(res, 401, { error: 'Escribe el código de 6 números de tu app autenticadora', needsCode: true }), true;
-      const ok = dosPasos.verify(user, code);
-      if (!ok) {
-        noteLoginFail(who);
-        noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
-        control.note('código incorrecto', { userId: user.id, who: user.name, ip: who, detail: publicMode ? 'por internet' : 'por Tailscale' });
-        await new Promise((r) => setTimeout(r, 400));
-        return sendJSON(res, 401, { error: 'Ese código no es correcto. Escribe el que sale ahora en tu app.', needsCode: true }), true;
-      }
-      if (ok === 'respaldo') control.note('código de respaldo usado', { userId: user.id, who: user.name, ip: who });
-    }
-    const token = user && users.login(user.id, pin, body.device || deviceName(req));
-    if (!token) {
-      noteLoginFail(who);
-      if (user) noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
-      control.note(isLocked(who) || (user && isLocked(profileKey(user.id))) ? 'bloqueo' : 'entrada fallida',
-        { userId: user ? user.id : null, who: user ? user.name : String(body.email ?? body.name ?? '').slice(0, 60), ip: who, detail: publicMode ? 'por internet' : '' });
-      await new Promise((r) => setTimeout(r, 400)); // frena intentos repetidos
-      // Desde internet no se dice si el usuario existe: el mismo mensaje para nombre o contraseña.
-      // Nunca se dice si el correo existe: el mismo mensaje para correo o PIN.
-      return sendJSON(res, 401, { error: 'Correo o PIN incorrectos' }), true;
-    }
-    loginFails.delete(who);
-    loginFails.delete(profileKey(user.id));
-    control.note('entrada', { userId: user.id, who: user.name, ip: who, detail: String(body.device || deviceName(req)).slice(0, 60) });
-    return loginResponse(res, req, user, token), true;
-  }
-  // ----- Recuperar la contraseña por correo (Resend) -----
-  if (p === '/api/password/forgot' && req.method === 'POST') {
-    if (!mail.configured) {
-      return sendJSON(res, 503, { error: 'Este servidor todavía no puede mandar correos. Pídele al administrador que te cambie la contraseña.' }), true;
-    }
-    const who = clientKey(req, publicMode);
-    if (!noteForgot(`ip:${who}`, 5, 3600000)) return sendJSON(res, 429, { error: 'Demasiados pedidos. Espera un rato.' }), true;
-    const body = await readBody(req);
-    const user = users.findForReset(body.user ?? body.name ?? body.email);
-    // Siempre la misma respuesta: así no se puede averiguar qué usuarios o correos existen.
-    const answer = { ok: true, message: 'Si el usuario existe y tiene un correo puesto, te mandamos un link. Revisa tu correo (y la carpeta de spam).' };
-    if (user && user.email && noteForgot(`u:${user.id}`, 1, 2 * 60000)) {
-      const link = `${resetBase()}/#/recuperar/${users.createReset(user.id)}`;
-      mail.send({
-        to: user.email,
-        subject: 'Recupera tu contraseña de TicoVibes',
-        text: `Hola, ${user.name}:\n\nPara poner una contraseña nueva en TicoVibes, abre este link:\n${link}\n\n` +
-          'El link sirve una sola vez y vence en 30 minutos. Si no lo pediste, ignora este correo: tu contraseña no cambia.\n\nTicoVibes',
-        html: `<p>Hola, ${escapeHtml(user.name)}:</p><p>Para poner una contraseña nueva en TicoVibes, toca este botón:</p>` +
-          `<p><a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;background:#ce1126;color:#fff;text-decoration:none;border-radius:6px">Poner contraseña nueva</a></p>` +
-          `<p>O copia este link: ${escapeHtml(link)}</p><p>El link sirve una sola vez y vence en 30 minutos. Si no lo pediste, ignora este correo: tu contraseña no cambia.</p>`,
-      }).catch((err) => console.error('[correo]', err.message));
-    }
-    return sendJSON(res, 200, answer), true;
-  }
-  if (p === '/api/password/reset') {
-    const who = clientKey(req, publicMode);
-    if (isLocked(who)) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
-    const body = req.method === 'POST' ? await readBody(req) : {};
-    const token = req.method === 'POST' ? body.token : url.searchParams.get('token');
-    const user = users.resetUser(token);
-    if (!user) {
-      noteLoginFail(who);
-      return sendJSON(res, 400, { error: 'El link venció o ya se usó. Pide otro.' }), true;
-    }
-    if (req.method === 'GET') return sendJSON(res, 200, { name: user.name, isAdmin: !!user.admin }), true;
-    try {
-      users.useReset(token, body.pin ?? body.password ?? '');
-      loginFails.delete(profileKey(user.id));
-      return sendJSON(res, 200, { ok: true, name: user.name }), true;
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }), true; }
-  }
-  // ----- Invitación por enlace: la página de bienvenida pregunta y crea la cuenta -----
-  if (p === '/api/invitacion' && (req.method === 'GET' || req.method === 'POST')) {
-    const who = clientKey(req, publicMode);
-    if (isLocked(who)) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
-    const body = req.method === 'POST' ? await readBody(req) : {};
-    const token = req.method === 'POST' ? body.token : url.searchParams.get('token');
-    const inv = invitaciones.find(token);
-    if (!inv) {
-      noteLoginFail(who);
-      return sendJSON(res, 404, { error: 'Esta invitación venció o ya se usó. Pídele otra a quien te invitó.' }), true;
-    }
-    if (req.method === 'GET') return sendJSON(res, 200, { kids: inv.kids || 0, theme: inv.theme || '', expires: inv.expires, note: inv.note || '' }), true;
-    try {
-      const pinv = String(body.pin ?? '');
-      if (!/^\d+$/.test(pinv)) return sendJSON(res, 400, { error: 'El PIN es solo de números' }), true;
-      if (!inv.kids && !String(body.email || '').trim()) return sendJSON(res, 400, { error: 'Escribe tu correo: con él entras a TicoVibes' }), true;
-      const created = users.create({ name: body.name, password: pinv, theme: inv.theme || body.theme, email: body.email, kids: inv.kids || 0 });
-      invitaciones.use(token, created);
-      control.note('invitación usada', { userId: created.id, who: created.name, ip: who });
-      for (const a of users.list().filter((u) => u.admin)) {
-        avisos.notify(a.id, { kind: 'admin', title: 'TicoVibes', body: `${created.name} entró con tu invitación` }, { force: true });
-      }
-      return loginResponse(res, req, created, users.startSession(created.id, body.device || deviceName(req))), true;
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }), true; }
-  }
-  // Datos para la guía de bienvenida: dónde bajar la app y las direcciones para entrar (sin datos de nadie).
-  if (p === '/api/bienvenida' && req.method === 'GET') {
-    return sendJSON(res, 200, { lanUrls: lanUrls(), privateUrl: config.privateUrl || null, publicUrl: config.publicUrl || null,
-      android: !!androidApp() }), true;
-  }
-  // ----- Entrar con una llave de acceso (passkey) -----
-  if (p === '/api/llaves/opciones' && req.method === 'POST') {
-    if (isLocked(clientKey(req, publicMode))) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
-    return sendJSON(res, 200, dosPasos.loginOptions(hostOf(req))), true;
-  }
-  if (p === '/api/llaves/entrar' && req.method === 'POST') {
-    const who = clientKey(req, publicMode);
-    if (isLocked(who)) return sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }), true;
-    const body = await readBody(req);
-    try {
-      const user = dosPasos.login(body);
-      if (isLocked(profileKey(user.id))) return sendJSON(res, 429, { error: 'Este perfil tuvo demasiados intentos. Espera unos minutos.' }), true;
-      loginFails.delete(who);
-      control.note('entrada con llave', { userId: user.id, who: user.name, ip: who, detail: String(body.device || deviceName(req)).slice(0, 60) });
-      return loginResponse(res, req, user, users.startSession(user.id, body.device || deviceName(req))), true;
-    } catch (err) {
-      noteLoginFail(who);
-      return sendJSON(res, err.status || 401, { error: err.message }), true;
-    }
-  }
-  if (p === '/api/logout' && req.method === 'POST') {
-    const token = tokenOf(req, url);
-    if (token) users.logout(token);
-    res.setHeader('Set-Cookie', sessionCookie(null, req));
-    return sendJSON(res, 200, { ok: true }), true;
-  }
-  // Estado para la actualización nocturna: solo desde la misma PC.
-  if (p === '/api/status' && req.method === 'GET') {
-    if (!isLoopback(req)) return sendJSON(res, 403, { error: 'Solo desde el servidor' }), true;
-    return sendJSON(res, 200, { watching: activity.open, idleSeconds: Math.round((Date.now() - activity.last) / 1000) }), true;
-  }
-  // Actualización sin cortar a nadie: actualizar.ps1 avisa aquí antes de reiniciar. Los reproductores preguntan
-  // /api/ping cada pocos segundos mientras ven algo; si hay aviso, pausan y esperan a que el servidor vuelva.
-  if (p === '/api/maintenance' && req.method === 'POST') {
-    if (!isLoopback(req)) return sendJSON(res, 403, { error: 'Solo desde el servidor' }), true;
-    const body = await readBody(req).catch(() => ({}));
-    const secs = Math.max(0, Math.min(900, Number(body.seconds ?? 180) || 0));
-    maintenance.until = secs ? Date.now() + secs * 1000 : 0;
-    if (secs) console.log(`[actualización] ${new Date().toLocaleString('es-CR')} aviso de pausa a los reproductores (${activity.open} abiertas)`);
-    return sendJSON(res, 200, { ok: true, maintenance: secs > 0, watching: activity.open }), true;
-  }
-  if (p === '/api/ping' && (req.method === 'GET' || req.method === 'HEAD')) {
-    res.setHeader('Cache-Control', 'no-store');
-    return sendJSON(res, 200, { ok: true, boot: BOOT_ID, maintenance: maintenance.until > Date.now() }), true;
-  }
-  // App de Android/Fire TV: la versión más nueva publicada en data/apps/android/ (el servidor la baja de GitHub cada minuto).
-  if (p === '/api/app/android' && req.method === 'GET') {
-    const info = androidApp();
-    return info ? sendJSON(res, 200, info) : sendJSON(res, 404, { error: 'No hay versión publicada' }), true;
-  }
-  // ----- «Entrar en una tele» con un código: la tele lo pide y pregunta si ya lo aprobaron -----
-  // Solo en la casa o por Tailscale (desde internet no hay video, así que tampoco teles).
-  if (p === '/api/tele/codigo' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const r = tvCodes.create({ device: body.device || deviceName(req), ip: clientKey(req, publicMode) });
-    return sendJSON(res, r.error ? 429 : 200, r), true;
-  }
-  if (p === '/api/tele/codigo/estado' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const r = tvCodes.status(body.secret);
-    if (r.status !== 'aprobado') return sendJSON(res, 200, r), true;
-    const user = users.get(r.userId);
-    if (!user) return sendJSON(res, 200, { status: 'vencido' }), true;
-    control.note('entrada', { userId: user.id, who: user.name, ip: clientKey(req, publicMode), detail: 'con código en una tele' });
-    res.setHeader('Set-Cookie', sessionCookie(r.token, req));
-    return sendJSON(res, 200, { status: 'aprobado', token: r.token, user: users.private(user) }), true;
-  }
-  // Página de descarga de las apps y atajo corto para escribir en el control del Fire TV (app Downloader).
-  if ((p === '/apps' || p === '/apps/') && req.method === 'GET') return serveStatic('/apps.html', res), true;
-  // /tv (lo que se escribe en Downloader) va directo a la versión más nueva publicada en GitHub, así nunca
-  // entrega una copia vieja si la del servidor no se pudo actualizar o si algo en el camino la guardó.
-  if (p === '/tv' && (req.method === 'GET' || req.method === 'HEAD')) {
-    res.writeHead(302, { Location: LATEST_APK, 'Cache-Control': 'no-store' });
-    return res.end(), true;
-  }
-  if (p === '/app/android.apk' && (req.method === 'GET' || req.method === 'HEAD')) {
-    const info = androidApp();
-    if (!info) return sendJSON(res, 404, { error: 'No hay versión publicada' }), true;
-    res.setHeader('Content-Disposition', 'attachment; filename="TicoVibes.apk"');
-    return streamFile({ file: path.join(ANDROID_DIR, 'TicoVibes.apk'), size: info.size, mime: 'application/vnd.android.package-archive' }, req, res), true;
-  }
-  // La página y sus archivos (html, css, js, íconos) son públicos; los datos no.
-  if (p === '/tele' && req.method === 'GET') { res.writeHead(302, { Location: '/tele/' + url.search }); res.end(); return true; }
-  if ((req.method === 'GET' || req.method === 'HEAD') && !p.startsWith('/api/') && !p.startsWith('/stream/') && !p.startsWith('/art/') && !p.startsWith('/hls/') && !p.startsWith('/download/') && !p.startsWith('/radio/') && !p.startsWith('/tv/') && !p.startsWith('/karaoke/') && !p.startsWith('/trickplay/') && !p.startsWith('/trailer/') && !p.startsWith('/escena/') && !p.startsWith('/foto/') && !p.startsWith('/locutor/')) {
-    serveStatic(p, res);
-    return true;
-  }
-  return false;
-}
 
 const LATEST_APK = 'https://github.com/elperezosodigital/Streaming/releases/latest/download/TicoVibes.apk';
 const ANDROID_DIR = path.join(config.dataDir, 'apps', 'android');
@@ -1110,10 +852,16 @@ const BIG_FILE = 32 * 1024 * 1024;
 // reproducción), se corta la conexión: si no, el reproductor se queda esperando bytes que nunca van a llegar.
 function pipeFile(file, res, opts, expected = null) {
   const stream = fs.createReadStream(file, opts);
+  let bodyBytes = 0;
+  stream.on('data', (chunk) => {
+    // This listener and pipe's write run synchronously in the same data event.
+    bodyBytes += chunk.length;
+    if (expected !== null && bodyBytes === expected) markBodyQueued(res);
+  });
   stream.on('error', (e) => {
     console.error(`No se pudo leer ${file}: ${e.message}`);
     if (!res.headersSent) sendJSON(res, 404, { error: 'El archivo ya no está en el disco' });
-    else res.destroy();
+    else if (mayAbortResponse(res)) res.destroy();
   });
   stream.on('end', () => {
     if (expected !== null && stream.bytesRead < expected) {
@@ -1149,7 +897,7 @@ function sendRange(item, req, res) {
   if (!range) {
     res.writeHead(200, { ...headers, 'Content-Length': size });
     if (req.method === 'HEAD' || size === 0) return res.end();
-    const stream = pipeFile(item.file, res, big, size);
+    const stream = pipeFile(item.file, res, { ...big, end: size - 1 }, size);
     res.once('close', () => stream.destroy());
     return;
   }
@@ -1269,7 +1017,7 @@ function musicRoutes() {
 // el control remoto): no cambian lo que se ve de la biblioteca, así que no botan las respuestas guardadas.
 const TELEMETRY = /^\/api\/(?:progress\/|ping$|remote\/|jam\/|juntos\/|fiesta\/|maintenance$)/;
 async function handle(req, res, { publicMode = false } = {}) {
-  let url;
+  let url, m;
   try { url = new URL(req.url, 'http://localhost'); } catch { return sendJSON(res, 400, { error: 'Dirección mal escrita' }); }
   const p = url.pathname;
   if (!req.res) req.res = res; // readBody contesta solo si el cuerpo viene mal (demasiado grande o a medias)
@@ -1302,10 +1050,10 @@ async function handle(req, res, { publicMode = false } = {}) {
     const heavy = libraryMemo.get(`pub|${user.id}`, libSig(libsOk), () => {
       const all = libraryBase();
       return heavyPart({ scannedAt: all.scannedAt, items: all.items.filter((i) => i.kind === 'audio' && permisos.canSeeItem(i, libsOk)), shows: [] });
-    });
+    }, calm());
     return sendLibrary(req, res, heavy, {
       ffmpeg: ffmpegAvailable, publicMode: true, onlineStatus: online.status, tagStatus: meta.status,
-      libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } }, catalogScope(user, libsOk, null, true));
+      libraryCount: library.libraries.length, me: { ...users.public(user), isAdmin: false, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin } }, catalogScope(user, libsOk, null, true), () => personal.songs(user.id));
   }
   if (publicMode && p === '/api/progress' && req.method === 'GET') {
     const mine = meta.progressFor(user.id);
@@ -1371,455 +1119,9 @@ async function handle(req, res, { publicMode = false } = {}) {
   // ----- Inteligencia artificial (src/ia-rutas.js) -----
   if (await iaServ.rutas(req, res, url, user, { publicMode, kidAge })) return;
 
-  // ----- Mi usuario -----
-  const meInfo = () => ({ ...users.private(user), calidadMaxima: control.capFor(user.id, remote) || null, boletin: !boletin.isOff(user.id) });
-  if (p === '/api/me' && req.method === 'GET') return sendJSON(res, 200, meInfo());
-  // Mensaje del administrador (por ejemplo al detener una reproducción): se entrega una vez.
-  if (p === '/api/me/mensaje' && req.method === 'GET') return sendJSON(res, 200, control.takeMessage(user.id) || {});
-  if (p === '/api/me/boletin' && req.method === 'PUT') {
-    const body = await readBody(req).catch(() => ({}));
-    boletin.setOff(user.id, body.on === false);
-    return sendJSON(res, 200, { boletin: !boletin.isOff(user.id) });
-  }
-  // Mis aparatos: dónde tengo la sesión abierta, y cerrarla a distancia.
-  // Aprobar desde el celular el código que muestra una tele: la tele queda con la sesión de esta persona.
-  if (p === '/api/tele/aprobar' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const r = tvCodes.approve(body.code, user, (id, device) => users.startSession(id, device));
-    if (r.error) return sendJSON(res, 404, { error: r.error });
-    control.note('tele aprobada', { userId: user.id, who: user.name, ip: clientKey(req, publicMode), detail: r.device });
-    return sendJSON(res, 200, r);
-  }
-  if (p === '/api/me/sesiones' && req.method === 'GET') return sendJSON(res, 200, { sessions: users.sessionsOf(user.id, tokenOf(req, url)) });
-  let sx = /^\/api\/me\/sesiones\/([a-f0-9]{16})$/.exec(p);
-  if (sx && req.method === 'DELETE') {
-    const gone = users.revokeSession(sx[1], user.id);
-    if (gone) control.note('sesión cerrada', { userId: user.id, who: user.name, detail: gone.device || '' });
-    return sendJSON(res, gone ? 200 : 404, gone ? { ok: true } : { error: 'Esa sesión ya no existe' });
-  }
-  // ----- Seguridad de mi cuenta: verificación en dos pasos y llaves de acceso -----
-  if (p === '/api/me/seguridad' && req.method === 'GET') return sendJSON(res, 200, { ...dosPasos.info(user), hasPin: !!user.hash, host: hostOf(req) });
-  const needPin = async (body) => {
-    if (isLocked(profileKey(user.id))) { sendJSON(res, 429, { error: 'Demasiados intentos. Espera unos minutos.' }); return false; }
-    if (user.hash && !users.checkPin(user, String(body.pin ?? ''))) {
-      noteLoginFail(profileKey(user.id), PROFILE_MAX_FAILS);
-      sendJSON(res, 403, { error: 'El PIN no es correcto' });
-      return false;
-    }
-    return true;
-  };
-  if (p.startsWith('/api/me/dospasos/') && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const action = p.slice('/api/me/dospasos/'.length);
-    try {
-      if (action === 'empezar') { if (!(await needPin(body))) return; return sendJSON(res, 200, dosPasos.begin(user)); }
-      if (action === 'activar') {
-        const codes = dosPasos.activate(user, body.code);
-        control.note('dos pasos encendidos', { userId: user.id, who: user.name });
-        return sendJSON(res, 200, { ok: true, codes });
-      }
-      if (action === 'apagar') {
-        if (!(await needPin(body))) return;
-        dosPasos.disable(user);
-        control.note('dos pasos apagados', { userId: user.id, who: user.name });
-        return sendJSON(res, 200, dosPasos.info(users.get(user.id)));
-      }
-      if (action === 'respaldo') {
-        if (!(await needPin(body))) return;
-        if (!dosPasos.enabled(user)) return sendJSON(res, 400, { error: 'Primero enciende la verificación en dos pasos' });
-        return sendJSON(res, 200, { codes: dosPasos.newBackup(user) });
-      }
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-    return sendJSON(res, 404, { error: 'No encontrado' });
-  }
-  if (p === '/api/me/llaves/opciones' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    if (!(await needPin(body))) return;
-    return sendJSON(res, 200, dosPasos.registerOptions(users.get(user.id), hostOf(req)));
-  }
-  if (p === '/api/me/llaves' && req.method === 'POST') {
-    try {
-      const key = dosPasos.register(user, await readBody(req));
-      control.note('llave de acceso nueva', { userId: user.id, who: user.name, detail: key.name });
-      return sendJSON(res, 201, dosPasos.info(users.get(user.id)));
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  sx = /^\/api\/me\/llaves\/([\w-]{1,400})$/.exec(p);
-  if (sx && req.method === 'DELETE') {
-    if (!dosPasos.removeKey(user, sx[1])) return sendJSON(res, 404, { error: 'Esa llave ya no está' });
-    control.note('llave de acceso borrada', { userId: user.id, who: user.name });
-    return sendJSON(res, 200, dosPasos.info(users.get(user.id)));
-  }
-  // Reportar un problema con un título (subtítulos, audio, información…): le llega al administrador.
-  if (p === '/api/reportes' && req.method === 'GET') return sendJSON(res, 200, { reports: control.reportList({ userId: user.id }), kinds: REPORT_KINDS });
-  if (p === '/api/reportes' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const it = library.items.get(String(body.itemId || '')) || library.shows.get(String(body.itemId || ''));
-    if (!it) return sendJSON(res, 404, { error: 'Ese título ya no está en la biblioteca' });
-    try {
-      const title = it.file ? itemLabel(it) : (it.name || it.title || '');
-      const r = control.addReport({ user, item: it, kind: String(body.kind || ''), note: body.note, title });
-      for (const a of users.list().filter((u) => u.admin && u.id !== user.id)) {
-        avisos.notify(a.id, { kind: 'reporte', title: 'Reporte de un problema', body: `${user.name}: ${REPORT_KINDS[r.kind]} en ${title}` }, { force: true });
-      }
-      return sendJSON(res, 201, r);
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  // ----- Panel del administrador -----
-  if (p === '/api/admin/ahora' && req.method === 'GET') {
-    const name = (id) => (users.get(id) || {}).name || 'Alguien';
-    return sendJSON(res, 200, { now: control.active().map((s) => ({ ...s, user: name(s.userId), limits: control.limitsOf(s.userId) })),
-      converting: activity.transcoding + hls.jobs.size, encoder: caps.encoderLabel || '' });
-  }
-  if (p === '/api/admin/ahora/detener' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const s = control.stop(String(body.key || ''), body.message);
-    if (!s) return sendJSON(res, 404, { error: 'Esa reproducción ya terminó' });
-    const text = String(body.message || '').trim().slice(0, 200);
-    avisos.notify(s.userId, { kind: 'admin', title: 'TicoVibes', body: text || `El administrador detuvo «${s.title}».` }, { force: true });
-    control.note('reproducción detenida', { userId: user.id, who: user.name, detail: `${(users.get(s.userId) || {}).name || ''}: ${s.title}` });
-    return sendJSON(res, 200, { ok: true });
-  }
-  if (p === '/api/admin/historial' && req.method === 'GET') {
-    const rep = control.historyReport();
-    const name = (id) => (users.get(id) || {}).name || 'Usuario borrado';
-    return sendJSON(res, 200, { ...rep, recent: rep.recent.map((h) => ({ ...h, user: name(h.u) })), users: rep.users.map((u) => ({ ...u, user: name(u.userId) })) });
-  }
-  if (p === '/api/admin/bitacora' && req.method === 'GET') return sendJSON(res, 200, { log: control.logList() });
-  if (p === '/api/admin/limites' && req.method === 'GET') {
-    return sendJSON(res, 200, { users: users.list().map((u) => ({ id: u.id, name: u.name, ...control.limitsOf(u.id) })) });
-  }
-  sx = /^\/api\/admin\/limites\/([a-f0-9]{12})$/.exec(p);
-  if (sx && req.method === 'PUT') {
-    const target = users.get(sx[1]);
-    if (!target) return sendJSON(res, 404, { error: 'No existe ese usuario' });
-    try {
-      const l = control.setLimits(target.id, await readBody(req));
-      control.note('límites', { userId: user.id, who: user.name, detail: `${target.name}: ${l.videos || 'sin límite de'} videos, fuera de casa ${l.remoteQ ? `${l.remoteQ}p` : 'sin tope'}` });
-      return sendJSON(res, 200, l);
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (p === '/api/admin/sesiones' && req.method === 'GET') {
-    return sendJSON(res, 200, { users: users.list().map((u) => ({ id: u.id, name: u.name, sessions: users.sessionsOf(u.id, tokenOf(req, url)) })) });
-  }
-  sx = /^\/api\/admin\/sesiones\/([a-f0-9]{16})$/.exec(p);
-  if (sx && req.method === 'DELETE') {
-    const gone = users.revokeSession(sx[1]);
-    if (gone) control.note('sesión cerrada', { userId: user.id, who: user.name, detail: `${(users.get(gone.userId) || {}).name || ''}: ${gone.device || ''}` });
-    return sendJSON(res, gone ? 200 : 404, gone ? { ok: true } : { error: 'Esa sesión ya no existe' });
-  }
-  if (p === '/api/admin/reportes' && req.method === 'GET') {
-    const name = (id) => (users.get(id) || {}).name || 'Usuario borrado';
-    return sendJSON(res, 200, { reports: control.reportList().map((r) => ({ ...r, user: name(r.userId) })), kinds: REPORT_KINDS });
-  }
-  sx = /^\/api\/admin\/reportes\/([a-f0-9]{12})$/.exec(p);
-  if (sx && req.method === 'PUT') {
-    try {
-      const body = await readBody(req);
-      const r = control.setReport(sx[1], body);
-      if (!r) return sendJSON(res, 404, { error: 'Ese reporte ya no existe' });
-      if (body.status === 'resuelto' && r.userId !== user.id) {
-        avisos.notify(r.userId, { kind: 'reporte', title: 'Problema resuelto', body: `${r.title}: ${r.answer || 'ya quedó arreglado. ¡Gracias por avisar!'}` }, { force: true });
-      }
-      return sendJSON(res, 200, r);
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (sx && req.method === 'DELETE') return sendJSON(res, control.removeReport(sx[1]) ? 200 : 404, { ok: true });
-  if (p === '/api/admin/boletin' && req.method === 'GET') {
-    return sendJSON(res, 200, { ...boletin.status(users.list()), preview: boletin.news(library) });
-  }
-  if (p === '/api/admin/boletin' && req.method === 'PUT') {
-    boletin.saveSettings(await readBody(req).catch(() => ({})));
-    return sendJSON(res, 200, boletin.status(users.list()));
-  }
-  if (p === '/api/admin/boletin/prueba' && req.method === 'POST') {
-    if (!user.email) return sendJSON(res, 400, { error: 'Primero pon tu correo en tu perfil' });
-    try { return sendJSON(res, 200, { ...(await boletin.send({ library, users: users.list(), url: resetBase(), only: user, force: true })), to: user.email }); }
-    catch (err) { return sendJSON(res, err.status || 502, { error: err.message }); }
-  }
-  // ----- Invitaciones por enlace -----
-  if (p === '/api/admin/invitaciones' && req.method === 'GET') {
-    return sendJSON(res, 200, { invitaciones: invitaciones.list().map((i) => invitaciones.public(i)).reverse(), mailReady: mail.configured, themes: THEMES });
-  }
-  if (p === '/api/admin/invitaciones' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    try {
-      const inv = invitaciones.create({ days: body.days, uses: body.uses, kids: body.kids, theme: body.theme, note: body.note, by: user.name,
-        kidAges: ninos.KID_AGES, themes: THEMES });
-      const link = `${resetBase()}/#/invitacion/${inv.token}`;
-      let sent = null;
-      const to = String(body.email || '').trim().toLowerCase();
-      if (to) {
-        if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to)) sent = { error: 'Ese correo no parece válido; copia el enlace y mándalo tú.' };
-        else if (!mail.configured) sent = { error: 'Falta configurar el correo (Resend). Copia el enlace y mándalo tú.' };
-        else {
-          try {
-            await mail.send({ to, subject: `${user.name} te invita a TicoVibes`,
-              text: `¡Hola!\n\n${user.name} te invitó a TicoVibes, el cine y la música de la familia.\n\nPara hacer tu cuenta abre este enlace:\n${link}\n\n` +
-                `El enlace vence el ${new Date(inv.expires).toLocaleDateString('es-CR')}.\n\nTicoVibes`,
-              html: `<p>¡Hola!</p><p>${escapeHtml(user.name)} te invitó a TicoVibes, el cine y la música de la familia.</p>` +
-                `<p><a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;background:#ce1126;color:#fff;text-decoration:none;border-radius:6px">Hacer mi cuenta</a></p>` +
-                `<p>O copia este enlace: ${escapeHtml(link)}</p><p>El enlace vence el ${new Date(inv.expires).toLocaleDateString('es-CR')}.</p>` });
-            invitaciones.markSent(inv.id, to);
-            sent = { ok: true, to };
-          } catch (err) { sent = { error: `No se pudo mandar el correo: ${err.message}` }; }
-        }
-      }
-      control.note('invitación creada', { userId: user.id, who: user.name, detail: `${inv.note || 'sin nota'} · vence ${new Date(inv.expires).toLocaleDateString('es-CR')}` });
-      return sendJSON(res, 201, { ...inv, link, sent });
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  sx = /^\/api\/admin\/invitaciones\/([a-f0-9]{12})(\/anular)?$/.exec(p);
-  if (sx && sx[2] && req.method === 'POST') return sendJSON(res, invitaciones.revoke(sx[1]) ? 200 : 404, { ok: true });
-  if (sx && !sx[2] && req.method === 'DELETE') return sendJSON(res, invitaciones.remove(sx[1]) ? 200 : 404, { ok: true });
-
-  // ----- Duplicados (solo informa; nunca borra) -----
-  if (p === '/api/admin/duplicados' && req.method === 'GET') {
-    return sendJSON(res, 200, findDuplicates(library, { fingerprintOf: (it) => {
-      const r = audioAnalysis.result(it);
-      return r && r.acoustid && r.acoustid.recordingId && ['ok', 'envivo', 'otra'].includes(r.acoustid.status) ? r.acoustid.recordingId : null;
-    } }));
-  }
-
-  // ----- Señales para la casa inteligente -----
-  if (p === '/api/admin/casa' && req.method === 'GET') {
-    return sendJSON(res, 200, { hooks: casa.publicHooks(), users: users.list().map((u) => ({ id: u.id, name: u.name })) });
-  }
-  if (p === '/api/admin/casa' && req.method === 'POST') {
-    try {
-      const h = casa.add(await readBody(req));
-      control.note('señal para la casa', { userId: user.id, who: user.name, detail: `nueva: ${h.name}` });
-      return sendJSON(res, 201, h);
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  sx = /^\/api\/admin\/casa\/([a-f0-9]{12})(\/prueba)?$/.exec(p);
-  if (sx && sx[2] && req.method === 'POST') {
-    const r = await casa.test(sx[1], user);
-    return r ? sendJSON(res, 200, r) : sendJSON(res, 404, { error: 'Esa señal ya no existe' });
-  }
-  if (sx && !sx[2] && req.method === 'PUT') {
-    try {
-      const h = casa.update(sx[1], await readBody(req));
-      return h ? sendJSON(res, 200, h) : sendJSON(res, 404, { error: 'Esa señal ya no existe' });
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (sx && !sx[2] && req.method === 'DELETE') return sendJSON(res, casa.remove(sx[1]) ? 200 : 404, { ok: true });
-
-  // ----- Sugerencias de limpieza y «Se va pronto» (nunca borra) -----
-  if (p === '/api/admin/limpieza' && req.method === 'GET') return sendJSON(res, 200, limpieza.report(library, limpiezaCtx()));
-  if (p === '/api/admin/limpieza' && req.method === 'PUT') {
-    try { limpieza.saveRules(await readBody(req)); return sendJSON(res, 200, limpieza.report(library, limpiezaCtx())); }
-    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (p === '/api/admin/limpieza/marcar' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const n = limpieza.mark(Array.isArray(body.ids) ? body.ids.slice(0, 500) : [], library, limpiezaCtx(), user.name);
-    if (n) control.note('se va pronto', { userId: user.id, who: user.name, detail: `${n} título(s) marcados` });
-    return sendJSON(res, 200, { ...limpieza.report(library, limpiezaCtx()), count: n });
-  }
-  if (p === '/api/admin/limpieza/quitar' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const id = String(body.id || '');
-    const t = library.items.get(id) || library.shows.get(id);
-    limpieza.unmark(id, { keep: !!body.keep, title: t ? (t.name || t.title || '') : '' });
-    return sendJSON(res, 200, limpieza.report(library, limpiezaCtx()));
-  }
-  sx = /^\/api\/admin\/limpieza\/guardadas\/([a-f0-9]{12,16})$/.exec(p);
-  if (sx && req.method === 'DELETE') { limpieza.unkeep(sx[1]); return sendJSON(res, 200, limpieza.report(library, limpiezaCtx())); }
-
-  // ----- Revisión nocturna de archivos dañados -----
-  if (p === '/api/admin/revision' && req.method === 'GET') return sendJSON(res, 200, revision.report(library));
-  if (p === '/api/admin/revision' && req.method === 'PUT') {
-    try { revision.saveSettings(await readBody(req)); return sendJSON(res, 200, revision.report(library)); }
-    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (p === '/api/admin/revision/ahora' && req.method === 'POST') {
-    if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
-    if (!revision.status.running) revision.run(library, { force: true }).catch((err) => console.error('[revisión]', err.message));
-    return sendJSON(res, 202, revision.report(library));
-  }
-  sx = /^\/api\/admin\/revision\/([a-f0-9]{16})\/otra-vez$/.exec(p);
-  if (sx && req.method === 'POST') { revision.forget(sx[1]); return sendJSON(res, 200, revision.report(library)); }
-
-  // ----- Permisos por biblioteca -----
-  if (p === '/api/admin/permisos' && req.method === 'GET') {
-    return sendJSON(res, 200, { libraries: libStore.get('list').map((l) => ({ id: l.id, name: l.name, type: l.type, typeLabel: TYPE_LABELS[l.type] || l.type })),
-      users: users.list().map((u) => ({ id: u.id, name: u.name, isAdmin: !!u.admin, kids: u.kids || 0, libs: Array.isArray(u.libs) ? u.libs : null })) });
-  }
-  sx = /^\/api\/admin\/permisos\/([a-f0-9]{12})$/.exec(p);
-  if (sx && req.method === 'PUT') {
-    const target = users.get(sx[1]);
-    if (!target) return sendJSON(res, 404, { error: 'No existe ese usuario' });
-    if (target.admin) return sendJSON(res, 400, { error: 'El administrador siempre ve todas las bibliotecas' });
-    try {
-      const body = await readBody(req);
-      const libs = permisos.cleanLibs(body.libs, libStore.get('list'));
-      const u = users.update(target.id, { libs });
-      const names = libs ? libStore.get('list').filter((l) => libs.includes(l.id)).map((l) => l.name).join(', ') || 'ninguna' : 'todas';
-      control.note('permisos', { userId: user.id, who: user.name, detail: `${target.name}: ${names}` });
-      return sendJSON(res, 200, { id: u.id, libs: Array.isArray(u.libs) ? u.libs : null });
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  // Quitarle a alguien la verificación en dos pasos y sus llaves (por ejemplo, si perdió el celular).
-  sx = /^\/api\/admin\/users\/([a-f0-9]{12})\/seguridad$/.exec(p);
-  if (sx && req.method === 'DELETE') {
-    const target = users.get(sx[1]);
-    if (!target) return sendJSON(res, 404, { error: 'No existe ese usuario' });
-    dosPasos.disable(target);
-    dosPasos.save(users.get(target.id), { passkeys: undefined });
-    control.note('dos pasos quitados', { userId: user.id, who: user.name, detail: target.name });
-    return sendJSON(res, 200, users.private(users.get(target.id)));
-  }
-  if (p === '/api/me/alexa') {
-    if (req.method === 'POST') return sendJSON(res, 200, { code: newAlexaCode(user.id), expiresIn: 600, linked: alexaLinksOf(user.id).length });
-    if (req.method === 'DELETE') { for (const k of alexaLinksOf(user.id)) alexaLinks.delete(k); return sendJSON(res, 200, { linked: 0 }); }
-    if (req.method === 'GET') return sendJSON(res, 200, { linked: alexaLinksOf(user.id).length, enabled: !!config.voiceToken });
-  }
-  // Completar la cuenta (la ventana que sale al entrar): poner el correo que falta y, si no tiene, un PIN.
-  // Solo sirve mientras falte algo: para cambiar un correo o un PIN que ya existen se usa PUT /api/me.
-  if (p === '/api/me/completar' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const info = users.private(user);
-    if (!info.needsEmail && !info.needsPin) return sendJSON(res, 200, info);
-    const changes = {};
-    if (info.needsEmail) {
-      const v = users.validateEmail(body.email, user.id);
-      if (v.error || !v.email) return sendJSON(res, 400, { error: v.error || 'Escribe tu correo electrónico' });
-      changes.email = v.email;
-    }
-    if (info.needsPin) {
-      // Por internet no se entra sin PIN, así que esto solo pasa en casa o por Tailscale.
-      if (publicMode) return sendJSON(res, 403, { error: 'Para ponerle PIN a tu perfil, entra desde la casa o por Tailscale' });
-      const pin = String(body.pin ?? '');
-      if (!/^\d+$/.test(pin)) return sendJSON(res, 400, { error: 'Escribe un PIN (solo números)' });
-      changes.password = pin;
-      changes.keepToken = tokenOf(req, url);
-    }
-    try { return sendJSON(res, 200, users.private(users.update(user.id, changes))); }
-    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (p === '/api/me' && req.method === 'PUT') {
-    const body = await readBody(req);
-    const changes = {};
-    if (body.theme != null) changes.theme = body.theme;
-    if (body.video && typeof body.video === 'object') changes.video = body.video;
-    // El correo sirve para recuperar la contraseña: cambiarlo pide lo mismo que cambiar el PIN.
-    const emailChanged = body.email !== undefined &&
-      (users.validateEmail(body.email, user.id).email ?? String(body.email)) !== (user.email || '');
-    if (emailChanged) {
-      if (publicMode && !user.hash) {
-        return sendJSON(res, 403, { error: 'Para poner tu correo, entra desde la casa o por Tailscale' });
-      }
-      if (user.hash && body.pin === undefined && body.password === undefined &&
-          !users.checkCredentials(user.name, body.currentPin ?? body.currentPassword ?? '')) {
-        return sendJSON(res, 403, { error: 'Para cambiar el correo escribe tu contraseña actual' });
-      }
-      changes.email = body.email;
-    }
-    if (body.pin !== undefined || body.password !== undefined) {
-      // Un perfil sin PIN no puede ponerse uno desde internet: así nadie de afuera deja a su dueño sin entrar.
-      if (publicMode && !user.hash) {
-        return sendJSON(res, 403, { error: 'Para ponerle PIN a tu perfil, entra desde la casa o por Tailscale' });
-      }
-      // Cambiar el propio PIN pide el actual (si tiene).
-      if (user.hash && !users.checkCredentials(user.name, body.currentPin ?? body.currentPassword ?? '')) {
-        return sendJSON(res, 403, { error: 'El PIN actual no es correcto' });
-      }
-      changes.password = body.pin ?? body.password;
-      changes.keepToken = tokenOf(req, url);
-    }
-    try { return sendJSON(res, 200, users.private(users.update(user.id, changes))); }
-    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-
-  // ----- Amigos -----
-  // Cada quien solo ve lo de sus amigos. Se agrega por correo; la otra persona acepta o rechaza.
-  if (p === '/api/me/friends' && req.method === 'GET') return sendJSON(res, 200, friendsOf(user));
-  if (p === '/api/me/friends' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    const v = users.validateEmail(body.email, user.id);
-    const email = String(body.email || '').trim().toLowerCase();
-    if (!email || (v.error && !users.findByEmail(email))) return sendJSON(res, 400, { error: v.error || 'Escribe el correo de tu amigo' });
-    if (email === user.email) return sendJSON(res, 400, { error: 'Ese es tu propio correo' });
-    if (!noteForgot(`amigo:${user.id}`, 20, 3600000)) return sendJSON(res, 429, { error: 'Demasiadas solicitudes. Espera un rato.' });
-    const other = users.findByEmail(email);
-    let result = 'enviada';
-    // Si el correo no es de nadie se responde igual: así no se puede averiguar quién usa TicoVibes.
-    if (other && other.id !== user.id) {
-      try { result = amigos.request(user.id, other.id, email); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-      if (result === 'enviada' && mail.configured) {
-        mail.send({
-          to: other.email,
-          subject: `${user.name} quiere ser tu amigo en TicoVibes`,
-          text: `Hola, ${other.name}:\n\n${user.name} te mandó una solicitud de amistad en TicoVibes. Si la aceptas, cada uno podrá ver ` +
-            'las playlists compartidas, lo que escucha y lo que ve el otro.\n\nPara responder, abre TicoVibes y ve a Perfil → Amigos.\n\nTicoVibes',
-        }).catch((err) => console.error('[correo]', err.message));
-      }
-    }
-    return sendJSON(res, 200, { ...friendsOf(user), result: result === 'amigos' ? 'amigos' : 'enviada',
-      message: result === 'amigos' ? 'Ya son amigos.' : 'Si ese correo es de alguien en TicoVibes, le llegó tu solicitud.' });
-  }
-  let fm = /^\/api\/me\/friends\/requests\/([a-f0-9]{12})(\/accept)?$/.exec(p);
-  if (fm && req.method === 'POST' && fm[2]) {
-    try { amigos.accept(user.id, fm[1]); return sendJSON(res, 200, friendsOf(user)); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (fm && req.method === 'DELETE' && !fm[2]) {
-    try { amigos.dropRequest(user.id, fm[1]); return sendJSON(res, 200, friendsOf(user)); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  fm = /^\/api\/me\/friends\/([a-f0-9]{12})$/.exec(p);
-  if (fm && req.method === 'DELETE') {
-    try { amigos.unfriend(user.id, fm[1]); return sendJSON(res, 200, friendsOf(user)); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-
-  // ----- Administración de usuarios -----
-  if (p === '/api/admin/voz' && req.method === 'GET') return sendJSON(res, 200, voiceLog.slice(-100).reverse());
-  if (p === '/api/admin/alexa-modelo' && req.method === 'GET') {
-    const idioma = /^es-(US|MX|ES)$/.test(url.searchParams.get('idioma') || '') ? url.searchParams.get('idioma') : 'es-US';
-    let model;
-    try { model = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'alexa', 'modelos', `${idioma}.json`), 'utf8')); } catch {
-      return sendJSON(res, 404, { error: 'No encontré alexa/modelos en la instalación' });
-    }
-    const out = alexaModel(model, library.items.values());
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="tico-vibes-${idioma}.json"` });
-    return res.end(JSON.stringify(out, null, 2));
-  }
-  if (p === '/api/admin/users' && req.method === 'GET') return sendJSON(res, 200, users.list().map((u) => users.private(u)));
-  if (p === '/api/admin/users' && req.method === 'POST') {
-    const body = await readBody(req);
-    try {
-      const created = users.create({ name: body.name, password: body.pin || body.password, admin: !!body.isAdmin, theme: body.theme, email: body.email, kids: body.kids });
-      control.note('usuario creado', { userId: user.id, who: user.name, detail: created.name });
-      return sendJSON(res, 201, users.private(created));
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  // ----- Foto de perfil: la propia, o la de cualquiera si eres administrador -----
-  const pa = p === '/api/me/avatar' ? user.id : (/^\/api\/admin\/users\/([a-f0-9]{12})\/avatar$/.exec(p) || [])[1];
-  if (pa && (req.method === 'PUT' || req.method === 'POST')) {
-    try { return sendJSON(res, 200, users.public(users.setAvatar(pa, await readRaw(req, 5 * 1024 * 1024)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (pa && req.method === 'DELETE') {
-    try { return sendJSON(res, 200, users.public(users.removeAvatar(pa))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  let mu = /^\/api\/admin\/users\/([a-f0-9]{12})$/.exec(p);
-  if (mu && req.method === 'PUT') {
-    const body = await readBody(req);
-    const changes = {};
-    if (body.name != null) changes.name = body.name;
-    if (body.theme != null) changes.theme = body.theme;
-    if (body.isAdmin != null) changes.admin = body.isAdmin;
-    if (body.pin !== undefined) changes.password = body.pin;
-    if (body.email !== undefined) changes.email = body.email;
-    if (body.kids !== undefined) changes.kids = body.kids;
-    try { return sendJSON(res, 200, users.private(users.update(mu[1], changes))); }
-    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (mu && req.method === 'DELETE') {
-    if (mu[1] === user.id) return sendJSON(res, 400, { error: 'No puedes borrar tu propio usuario' });
-    try { users.remove(mu[1]); meta.progress.delete(`u:${mu[1]}`); escuchas.forget(mu[1]); musica.forget(mu[1]); casa.forgetUser(mu[1]); requests.removeUser(mu[1]); avisos.forgetUser(mu[1]); amigos.forgetUser(mu[1]); control.forgetUser(mu[1]); boletin.setOff(mu[1], false);
-      control.note('usuario borrado', { userId: user.id, who: user.name, detail: mu[1] }); return sendJSON(res, 200, { ok: true }); }
-    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-
+  if (await rutasCuenta(req, res, url, { p, user, remote, publicMode }) !== SIGUE) return;
+  if (await rutasAdmin(req, res, url, { p, user }) !== SIGUE) return;
+  if (await rutasUsuarios(req, res, url, { p, user, publicMode }) !== SIGUE) return;
   // Reproductores (web, Fire TV, Android) escuchan aquí las órdenes de Siri y Alexa.
   // Con ?aparato=<id> también recibe las órdenes de «Mis aparatos» (otro celular, la compu) y de los grupos.
   // Sin ?device (sin nombre para Siri) el aparato no aparece en la lista de Siri y Alexa.
@@ -1857,222 +1159,13 @@ async function handle(req, res, { publicMode = false } = {}) {
       // «Se va pronto»: lo que el administrador marcó en la limpieza, solo lo que esta persona puede ver.
       const visible = new Set([...seen.items.map((i) => i.id), ...seen.shows.map((x) => x.id)]);
       return heavyPart({ scannedAt: all.scannedAt, items: seen.items, shows: seen.shows, seVaPronto: limpieza.leaving((id) => visible.has(id)) });
-    });
+    }, calm());
     return sendLibrary(req, res, heavy, { ffmpeg: ffmpegAvailable, encoder: caps.encoderLabel,
       optimized: optimizer.all(), onlineStatus: online.status, scanStatus: library.status,
       tagStatus: meta.status, libraryCount: library.libraries.length, me: { ...users.public(user), calidadMaxima: control.capFor(user.id, remote) || null, video: users.private(user).video, needsEmail: users.private(user).needsEmail, needsPin: users.private(user).needsPin },
-      requestsPending: user.admin ? requests.pendingCount() : undefined }, catalogScope(user, libsOk, kidAge, false));
+      requestsPending: user.admin ? requests.pendingCount() : undefined }, catalogScope(user, libsOk, kidAge, false), () => personal.songs(user.id), () => progressView(user.id));
   }
-  if (p === '/api/rescan' && req.method === 'POST') {
-    return runScan(null, url, res);
-  }
-  // Actualizar un solo álbum (solo admin): vuelve a leer su carpeta, sus etiquetas y su portada,
-  // y busca otra vez sus datos en internet, sin escanear toda la biblioteca.
-  if (p === '/api/admin/music/refresh' && req.method === 'POST') {
-    const body = await readBody(req);
-    const ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === 'string').slice(0, 2000) : [];
-    const old = ids.map((id) => library.items.get(id)).filter((it) => it && it.kind === 'audio');
-    if (!old.length) return sendJSON(res, 404, { error: 'No encontré ese álbum. Vuelve a escanear la biblioteca.' });
-    meta.forget(old);
-    const r = await library.refreshMusicFolders(old.map((it) => it.id));
-    if (!r) return sendJSON(res, 404, { error: 'No encontré ese álbum. Vuelve a escanear la biblioteca.' });
-    await meta.enrichItems(r.items).catch((err) => console.error('[etiquetas]', err));
-    audioAnalysis.forget(old.map((it) => it.id));
-    audioAnalysis.start(library);
-    meta.forget(r.items, { tags: false }); // carátula guardada con el nombre de álbum nuevo, si cambió
-    const net = await online.refreshAlbums(library, r.items, old).catch((err) => ({ cover: null, error: err.message }));
-    console.log(`[biblioteca] Álbum actualizado: ${r.items.length} canciones (${r.added} nuevas, ${r.gone} quitadas)`);
-    return sendJSON(res, 200, { ok: true, ids: r.items.map((it) => it.id), songs: r.items.length, added: r.added,
-      removed: r.gone, cover: net.cover, onlineError: net.error });
-  }
-
-  // ----- Análisis del audio y estadísticas de la música (solo admin) -----
-  if (p === '/api/admin/audio' && req.method === 'GET') {
-    return sendJSON(res, 200, { ffmpeg: ffmpegAvailable, status: audioAnalysis.publicStatus(), report: audioAnalysis.report(library),
-      acoustid: acoustid.publicSettings() });
-  }
-  if (p === '/api/admin/audio/pause' && req.method === 'POST') {
-    const body = await readBody(req);
-    audioAnalysis.setPaused(!!body.paused);
-    return sendJSON(res, 200, audioAnalysis.publicStatus());
-  }
-  if (p === '/api/admin/audio/reanalyze' && req.method === 'POST') {
-    const body = await readBody(req);
-    const ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === 'string').slice(0, 5000) : null;
-    if (!ids && !body.all) return sendJSON(res, 400, { error: 'Di qué canciones volver a analizar' });
-    audioAnalysis.forget(ids);
-    audioAnalysis.start(library);
-    return sendJSON(res, 200, audioAnalysis.publicStatus());
-  }
-  if (p === '/api/admin/audio/acoustid' && req.method === 'PUT') {
-    acoustid.saveSettings(await readBody(req));
-    audioAnalysis.status.acoustidError = null;
-    await acoustid.detect();
-    audioAnalysis.start(library);
-    return sendJSON(res, 200, acoustid.publicSettings());
-  }
-  const ma = /^\/api\/admin\/audio\/([a-f0-9]{16})$/.exec(p);
-  if (ma && req.method === 'GET') {
-    const it = library.items.get(ma[1]);
-    if (!it || it.kind !== 'audio') return sendJSON(res, 404, { error: 'No existe esa canción' });
-    return sendJSON(res, 200, audioAnalysis.result(it) || { pending: true });
-  }
-  if (p === '/api/admin/music/stats' && req.method === 'GET') {
-    return sendJSON(res, 200, { ...musicStats(library, audioAnalysis), space: await spaceReport(library, diskHistory) });
-  }
-  // Top 100: estado, ajustes y "revisar ahora".
-  // Registro de fallas que manda cada app (Fire TV, celular): se guarda el último por aparato y usuario.
-  if (p === '/api/applog' && req.method === 'POST') {
-    const body = await readBody(req);
-    const device = String(body.device || 'aparato').replace(/[^\w .-]/g, '').slice(0, 40) || 'aparato';
-    const text = String(body.text || '').slice(-200_000);
-    const dir = path.join(config.dataDir, 'applogs');
-    fs.mkdirSync(dir, { recursive: true });
-    const file = `${device}-${String(user.id || user.name || 'x').replace(/[^\w-]/g, '').slice(0, 30)}.txt`;
-    fs.writeFileSync(path.join(dir, file), `${user.name || ''} · ${device} · ${body.version || ''}\n${text}`);
-    return sendJSON(res, 200, { ok: true });
-  }
-  if (p === '/api/admin/applogs' && req.method === 'GET') {
-    const dir = path.join(config.dataDir, 'applogs');
-    const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.txt')) : [];
-    const logs = files.map((f) => { const full = path.join(dir, f); return { name: f.replace(/\.txt$/, ''), at: fs.statSync(full).mtimeMs, text: fs.readFileSync(full, 'utf8') }; })
-      .sort((a, b) => b.at - a.at);
-    return sendJSON(res, 200, { logs });
-  }
-  if (p === '/api/admin/charts' && req.method === 'GET') return sendJSON(res, 200, charts.status());
-  if (p === '/api/admin/charts' && req.method === 'PUT') return sendJSON(res, 200, charts.saveSettings(await readBody(req)));
-  if (p === '/api/admin/charts/refresh' && req.method === 'POST') {
-    charts.refresh().catch((e) => console.error('[top100]', e.message));
-    return sendJSON(res, 202, { ...charts.status(), running: true });
-  }
-  // Estadísticas de TicoVibes Listas (cuánto de cada lista ya está, qué red trae más canciones), si está en este server.
-  if (p === '/api/admin/listas/stats' && req.method === 'GET') {
-    if (!listas.activo) return sendJSON(res, 404, { error: 'TicoVibes Listas está apagado en config.json' });
-    try {
-      const r = await fetch(`${config.listasUrl.replace(/\/+$/, '')}/api/estadisticas`, { signal: AbortSignal.timeout(15000) });
-      if (!r.ok) return sendJSON(res, 502, { error: r.status === 404 ? 'TicoVibes Listas necesita actualizarse para dar estadísticas' : `TicoVibes Listas respondió ${r.status}` });
-      return sendJSON(res, 200, await r.json());
-    } catch { return sendJSON(res, 502, { error: 'TicoVibes Listas no responde' }); }
-  }
-
-  // ----- Bibliotecas (pantalla de administración) -----
-  if (p === '/api/libraries' && req.method === 'GET') {
-    return sendJSON(res, 200, { libraries: library.summary().map((l) => (l.type === 'audiobooks' ? { ...l, count: escuchar.bookList().filter((b) => escuchar.books.get(b.id).libraryId === l.id).length } : l)), status: library.status, tagStatus: meta.status, relocation,
-      vigilar: vigilante.publicStatus(),
-      metadata: { ...online.publicSettings(), status: online.status }, mail: mail.publicSettings(), types: TYPE_LABELS });
-  }
-  if (p === '/api/libraries' && req.method === 'POST') {
-    const body = await readBody(req);
-    const err = validateLibrary(body);
-    if (err) return sendJSON(res, 400, { error: err });
-    const lib = { id: crypto.randomBytes(6).toString('hex'), name: body.name.trim(), type: body.type, paths: cleanPaths(body.paths) };
-    saveLibraries([...libStore.get('list'), lib]);
-    library.scan(lib.id).catch((e) => console.error(e)); // se escanea sola al crearla
-    return sendJSON(res, 201, lib);
-  }
-  if (p === '/api/libraries/relocate' && req.method === 'POST') {
-    const out = startRelocation(await readBody(req));
-    if (out.error) return sendJSON(res, out.status, { error: out.error });
-    return sendJSON(res, 202, { started: true, folders: out.folders, alreadyChanged: out.alreadyChanged });
-  }
-  let m = /^\/api\/libraries\/([a-f0-9]{12})(\/scan)?$/.exec(p);
-  if (m) {
-    const list = libStore.get('list');
-    const lib = list.find((l) => l.id === m[1]);
-    if (!lib) return sendJSON(res, 404, { error: 'No existe esa biblioteca' });
-    if (m[2] && req.method === 'POST') return runScan(lib.id, url, res);
-    if (req.method === 'PUT') {
-      const body = await readBody(req);
-      const err = validateLibrary(body);
-      if (err) return sendJSON(res, 400, { error: err });
-      const updated = { ...lib, name: body.name.trim(), type: body.type, paths: cleanPaths(body.paths) };
-      saveLibraries(list.map((l) => (l.id === lib.id ? updated : l)));
-      library.scan(lib.id).catch((e) => console.error(e));
-      return sendJSON(res, 200, updated);
-    }
-    if (req.method === 'DELETE') {
-      saveLibraries(list.filter((l) => l.id !== lib.id));
-      return sendJSON(res, 200, { ok: true });
-    }
-  }
-
-  // ----- Metadatos de internet (TMDB y MusicBrainz) -----
-  // Correo (Resend) para recuperar contraseñas: solo el administrador.
-  // ----- Avisos al celular -----
-  if (p === '/api/admin/apns' && req.method === 'GET') return sendJSON(res, 200, avisos.apnsSettings());
-  if (p === '/api/admin/apns' && req.method === 'PUT') {
-    try { return sendJSON(res, 200, avisos.saveApns(await readBody(req))); }
-    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (p === '/api/admin/mail' && req.method === 'PUT') {
-    try { return sendJSON(res, 200, mail.saveSettings(await readBody(req))); }
-    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (p === '/api/admin/mail/test' && req.method === 'POST') {
-    if (!user.email) return sendJSON(res, 400, { error: 'Primero pon tu correo en tu perfil' });
-    try {
-      await mail.send({ to: user.email, subject: 'Prueba de TicoVibes', text: '¡Pura vida! Si te llegó este correo, TicoVibes ya puede mandar links para recuperar la contraseña.' });
-      return sendJSON(res, 200, { ok: true, to: user.email });
-    } catch (err) { return sendJSON(res, 502, { error: err.message }); }
-  }
-  if (p === '/api/metadata' && req.method === 'GET') {
-    return sendJSON(res, 200, { ...online.publicSettings(), status: online.status });
-  }
-  if (p === '/api/metadata' && req.method === 'PUT') {
-    const body = await readBody(req);
-    online.saveSettings(body);
-    // Clave de DeepL nueva: se prueba al guardar para que la página diga si funciona.
-    const deeplTest = typeof body.deeplKey === 'string' && body.deeplKey.trim() ? await online.testDeepl() : undefined;
-    return sendJSON(res, 200, { ...online.publicSettings(), deeplTest });
-  }
-  if (p === '/api/metadata/deepl-test' && req.method === 'POST') return sendJSON(res, 200, await online.testDeepl());
-  if (p === '/api/metadata/refresh' && req.method === 'POST') {
-    const body = await readBody(req);
-    if (online.status.running) return sendJSON(res, 409, { error: 'Ya se están descargando metadatos' });
-    online.fetchAll(library, { libraryId: body.libraryId || null, force: !!body.force })
-      .catch((err) => console.error('[internet]', err));
-    return sendJSON(res, 202, { started: true });
-  }
-
-  // ----- Versiones livianas preparadas por adelantado -----
-  if (p === '/api/optimize' && req.method === 'POST') {
-    if (!ffmpegAvailable) return sendJSON(res, 415, { error: 'Necesita ffmpeg instalado en el servidor' });
-    const body = await readBody(req);
-    // Acepta ids de películas, episodios o series completas (opcionalmente una temporada).
-    const ids = [];
-    for (const id of body.ids || []) {
-      if (library.shows.has(id)) {
-        for (const ep of library.items.values()) {
-          if (ep.showId === id && (body.season == null || ep.season === Number(body.season))) ids.push(ep.id);
-        }
-      } else if (library.items.has(id) && library.items.get(id).kind === 'video') {
-        ids.push(id);
-      }
-    }
-    return sendJSON(res, 200, { added: optimizer.add(ids) });
-  }
-  m = /^\/api\/optimize\/([a-f0-9]{16})$/.exec(p);
-  if (m && req.method === 'DELETE') {
-    const ids = library.shows.has(m[1])
-      ? [...library.items.values()].filter((i) => i.showId === m[1]).map((i) => i.id) : [m[1]];
-    ids.forEach((id) => optimizer.remove(id));
-    return sendJSON(res, 200, { ok: true });
-  }
-
-  // Explorador de carpetas del servidor, para elegir dónde están las películas.
-  if (p === '/api/fs' && req.method === 'GET') {
-    return sendJSON(res, 200, await listDirs(url.searchParams.get('path')));
-  }
-
-  m = /^\/api\/info\/([a-f0-9]{16})$/.exec(p);
-  if (m) {
-    const item = library.items.get(m[1]);
-    if (!item) return sendJSON(res, 404, { error: 'No existe' });
-    if (item.duration) return sendJSON(res, 200, { duration: item.duration });
-    const info = ffmpegAvailable ? await probe(item.file) : null;
-    return sendJSON(res, 200, { duration: info ? info.duration : null });
-  }
-
+  if (await rutasBibliotecas(req, res, url, { p, user }) !== SIGUE) return;
   // Carátula, póster o miniatura. Para una serie, ?season=N da el póster de la temporada.
   m = /^\/art\/([a-f0-9]{16})$/.exec(p);
   if (m) {
@@ -2144,690 +1237,13 @@ async function handle(req, res, { publicMode = false } = {}) {
     return res.end(vtt);
   }
 
-  // ----- Inteligencia artificial (docs/inteligencia-artificial.md) -----
-  const showOf = (id) => library.shows.get(id);
-  const canSee = (it) => !kidAge || ninos.allowedItem(it, showOf, kidAge);
-  // Ajustar los subtítulos automáticamente: pedir (POST), ver cómo va (GET) o deshacer (DELETE).
-  m = /^\/api\/subs\/([a-f0-9]{16})\/(\d+)\/ajustar$/.exec(p);
-  if (m) {
-    const item = library.items.get(m[1]);
-    if (!item || item.kind !== 'video' || !(item.subFiles || [])[Number(m[2])]) return sendJSON(res, 404, { error: 'Ese video no tiene esos subtítulos' });
-    if (req.method === 'POST') {
-      if (!ffmpegAvailable) return sendJSON(res, 409, { error: 'Falta ffmpeg en el server para escuchar el audio' });
-      try { return sendJSON(res, 200, sincronizar.request(item, Number(m[2]))[0]); } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-    }
-    if (req.method === 'DELETE') { sincronizar.reset(item, Number(m[2])); return sendJSON(res, 200, { state: 'nada' }); }
-    return sendJSON(res, 200, sincronizar.info(item, Number(m[2])));
-  }
-  // Buscar por frase de diálogo: película o episodio, la línea y el minuto.
-  if (p === '/api/frases' && req.method === 'GET') {
-    const q = String(url.searchParams.get('q') || '').slice(0, 200);
-    return sendJSON(res, 200, { results: frases.search(q, { allowed: canSee }), status: frases.status() });
-  }
-  // Buscar por significado («la del robot que se enamora»).
-  if (p === '/api/significado' && req.method === 'GET') {
-    const q = String(url.searchParams.get('q') || '').slice(0, 300);
-    const r = await significado.search(q, { allowed: (t) => !kidAge || ninos.allowedTitle(t.ref, kidAge) });
-    return sendJSON(res, 200, { ...r, ia: ia.embedReady });
-  }
-  // «Más como esto» de una película o una serie (o de la serie de un episodio).
-  m = /^\/api\/parecidos\/([a-f0-9]{12,16})$/.exec(p);
-  if (m && req.method === 'GET') {
-    const ep = library.items.get(m[1]);
-    const id = ep && ep.showId ? ep.showId : m[1];
-    const t = library.shows.get(id) || library.items.get(id);
-    if (!t || (kidAge && !ninos.allowedTitle(t, kidAge))) return sendJSON(res, 404, { error: 'No existe' });
-    const r = significado.similar(id, { allowed: (x) => !kidAge || ninos.allowedTitle(x.ref, kidAge) });
-    return r ? sendJSON(res, 200, r) : sendJSON(res, 404, { error: 'No existe' });
-  }
-  // «Lo que pasó antes»: sinopsis de los episodios anteriores.
-  m = /^\/api\/antes\/([a-f0-9]{16})$/.exec(p);
-  if (m && req.method === 'GET') {
-    const item = library.items.get(m[1]);
-    if (!item || !item.showId || !canSee(item)) return sendJSON(res, 404, { error: 'No es un episodio' });
-    return sendJSON(res, 200, previously(library, item));
-  }
-  // Reparto al pausar, con foto.
-  m = /^\/api\/reparto\/foto\/(p[a-f0-9]{16})$/.exec(p);
-  if (m && req.method === 'GET') {
-    const file = reparto.photoFile(m[1]);
-    if (!file) return sendJSON(res, 404, { error: 'Sin foto' });
-    return serveFile(file, req, res, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=2592000' });
-  }
-  m = /^\/api\/reparto\/([a-f0-9]{16})$/.exec(p);
-  if (m && req.method === 'GET') {
-    const item = library.items.get(m[1]);
-    if (!item || item.kind !== 'video' || !canSee(item)) return sendJSON(res, 404, { error: 'No existe' });
-    const r = await reparto.of(item, item.showId ? showOf(item.showId) : null);
-    return sendJSON(res, 200, { cast: r.cast.map((c) => ({ ...c, photo: c.photo ? `/api/reparto/foto/${c.photo}` : null })), source: r.source });
-  }
-  // Canciones parecidas por sonido, radio de una canción y camino entre dos.
-  m = /^\/api\/sonido\/(parecidas|radio)\/([a-f0-9]{16})$/.exec(p);
-  if (m && req.method === 'GET') {
-    sonido.ensure(library);
-    const size = Math.min(100, Math.max(5, Number(url.searchParams.get('size')) || (m[1] === 'radio' ? 50 : 25)));
-    const r = m[1] === 'radio' ? await sonido.radio(m[2], { size, allowed: canSee }) : await sonido.similar(m[2], { size, allowed: canSee });
-    return r ? sendJSON(res, 200, r) : sendJSON(res, 404, { error: 'No es una canción' });
-  }
-  if (p === '/api/sonido/camino' && req.method === 'GET') {
-    sonido.ensure(library);
-    const r = await sonido.path(String(url.searchParams.get('de') || ''), String(url.searchParams.get('a') || ''),
-      { steps: Number(url.searchParams.get('n')) || 12, allowed: canSee });
-    return r ? sendJSON(res, 200, r) : sendJSON(res, 404, { error: 'Elige dos canciones' });
-  }
-  // Playlist por descripción, con una razón por canción. save: true la guarda en sus playlists.
-  if (p === '/api/me/playlist-ia' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    try {
-      const songs = [...library.items.values()].filter((i) => i.kind === 'audio' && canSee(i));
-      const r = await describir.make(body.text, songs, { size: body.size });
-      if (body.save) {
-        const pl = personal.createPlaylist(user.id, { name: r.name, songs: r.songs.map((x) => x.id) }, crypto.randomBytes(6).toString('hex'));
-        r.playlistId = pl.id;
-      }
-      return sendJSON(res, 200, r);
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  // Qué hay de IA (para que las apps muestren o escondan botones).
-  if (p === '/api/ia' && req.method === 'GET') {
-    return sendJSON(res, 200, { frases: frases.status().indexed > 0, significado: significado.useIa ? 'ia' : 'palabras', chat: ia.chatReady,
-      ajustar: ffmpegAvailable, sonido: sonido.vecs.size > 0 || !!ia.audiomuseUrl });
-  }
-  // ----- Administrador: ⚙ Inteligencia artificial -----
-  if (p === '/api/admin/ia' && req.method === 'GET') {
-    await dialogo.ensure().catch(() => {});
-    return sendJSON(res, 200, { settings: ia.publicSettings(), subgen: subgen.status(), frases: frases.status(), significado: significado.status(),
-      sonido: sonido.status(library), ffmpeg: ffmpegAvailable, ajustes: Object.keys(sincronizar.store.all()).filter((k) => !k.startsWith('voz:')).length });
-  }
-  if (p === '/api/admin/ia' && req.method === 'PUT') {
-    const body = await readBody(req).catch(() => ({}));
-    try {
-      const settings = ia.saveSettings(body);
-      if (body.subgen) subgen.saveSettings(body.subgen);
-      significado.loadVecs(); significado.start(library);
-      control.note('ajustes', { userId: user.id, who: user.name, detail: 'Inteligencia artificial' });
-      return sendJSON(res, 200, { settings, subgen: subgen.status() });
-    } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  if (p === '/api/admin/ia/probar' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    return sendJSON(res, 200, await ia.test(body.which === 'chat' ? 'chat' : 'embed'));
-  }
-  m = /^\/api\/admin\/subs-ia\/([a-f0-9]{16})$/.exec(p);
-  if (m && (req.method === 'POST' || req.method === 'DELETE')) {
-    const item = library.items.get(m[1]);
-    if (!item || item.kind !== 'video') return sendJSON(res, 404, { error: 'No existe' });
-    if (req.method === 'DELETE') { subgen.remove(item); frases.start(library); return sendJSON(res, 200, { ok: true }); }
-    try { return sendJSON(res, 200, subgen.request(item)); } catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
-  // Desde un reporte de subtítulos: ajustar todas las pistas de ese video.
-  m = /^\/api\/admin\/reportes\/([a-f0-9]{12})\/ajustar$/.exec(p);
-  if (m && req.method === 'POST') {
-    const r = control.reportList().find((x) => x.id === m[1]);
-    const item = r && library.items.get(r.itemId);
-    if (!item || item.kind !== 'video') return sendJSON(res, 404, { error: 'Ese reporte no es de un video que exista' });
-    if (!ffmpegAvailable) return sendJSON(res, 409, { error: 'Falta ffmpeg en el server para escuchar el audio' });
-    try { return sendJSON(res, 200, { tracks: sincronizar.request(item, 'all'), labels: (item.subtitles || []).map((x) => x.label) }); }
-    catch (err) { return sendJSON(res, err.status || 500, { error: err.message }); }
-  }
+  if (await rutasInteligencia(req, res, url, { p, kidAge, user }) !== SIGUE) return;
   // Minuto donde quedaste, guardado en el servidor para seguir en otro dispositivo.
-  // ----- Descargas para ver sin conexión -----
-  // Las películas pesan mucho: solo se descargan en la casa o por Tailscale, no por Cloudflare.
-  if ((p.startsWith('/api/download/') || p.startsWith('/download/')) && req.headers['cf-connecting-ip']) {
-    return sendJSON(res, 403, { error: 'Las películas solo se descargan en la casa o por Tailscale' });
-  }
-  m = /^\/(?:api\/)?download\/([a-f0-9]{16})(\/status)?$/.exec(p);
-  if (m) {
-    const item = library.items.get(m[1]);
-    if (!item) return sendJSON(res, 404, { error: 'No existe' });
-    if (item.kind !== 'video') return sendJSON(res, 400, { error: 'La música se descarga desde /stream' });
-    const q = url.searchParams.get('q') || 'original';
-    if (!DOWNLOAD_QUALITIES.includes(q)) return sendJSON(res, 400, { error: 'Calidad no válida' });
-    const isApi = p.startsWith('/api/');
-    if (isApi && m[2] && req.method === 'GET') return sendJSON(res, 200, downloads.status(item, q));
-    if (isApi && !m[2] && req.method === 'POST') {
-      const ready = downloads.readyFile(item, q);
-      if (!ready && !ffmpegAvailable) return sendJSON(res, 415, { error: 'Esto necesita ffmpeg instalado en el servidor' });
-      return sendJSON(res, 200, downloads.request(item, q, user && user.id));
-    }
-    if (isApi && !m[2] && req.method === 'DELETE') return sendJSON(res, 200, downloads.cancel(item, q, user && user.id));
-    if (!isApi && !m[2] && (req.method === 'GET' || req.method === 'HEAD')) {
-      const ready = downloads.readyFile(item, q);
-      if (!ready) return sendJSON(res, 409, { error: 'Todavía se está preparando', ...downloads.status(item, q) });
-      downloads.touch(item, q);
-      const name = `${item.showId ? `${item.showName} S${String(item.season).padStart(2, '0')}E${String(item.episode ?? 0).padStart(2, '0')} ` : ''}${item.title}${item.year && !item.showId ? ` (${item.year})` : ''}${q === 'original' ? '' : ` ${q}p`}.mp4`
-        .replace(/[\\/:*?"<>|]/g, '');
-      res.setHeader('Content-Disposition', `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`);
-      return streamFile({ file: ready.file, size: ready.size, mime: 'video/mp4' }, req, res);
-    }
-    return sendJSON(res, 405, { error: 'Método no permitido' });
-  }
-
-  // ----- Identificar (buscar en internet para pedir) -----
-  if (p === '/api/identify' && req.method === 'GET') {
-    try {
-      const type = url.searchParams.get('type');
-      const results = await identify.search(type, url.searchParams.get('q'), { withLibrary: !publicMode });
-      const related = type === 'cancion' ? await identify.related(results, { withLibrary: !publicMode }).catch(() => []) : [];
-      return sendJSON(res, 200, { results, related });
-    } catch (e) { return sendJSON(res, e.status || 502, { error: e.status ? e.message : `No se pudo buscar en internet (${e.message})` }); }
-  }
-
-  // ----- Identificar por audio -----
-  if (p === '/api/identify/capabilities' && req.method === 'GET') {
-    return sendJSON(res, 200, { dialogue: (await dialogo.ensure()).ready, shazamAndroid: shazam.publicSettings().configured });
-  }
-  if (p === '/api/identify/shazam-token' && req.method === 'GET') {
-    try { return sendJSON(res, 200, shazam.token()); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
-  }
-  if (p === '/api/identify/audio' && req.method === 'POST') {
-    // Unos segundos de audio (m4a, aac, wav, webm…), como mucho 4 MB.
-    const tmp = path.join(os.tmpdir(), `tv-audio-${crypto.randomBytes(6).toString('hex')}`);
-    try {
-      const size = await saveUpload(req, tmp, 4 * 1024 * 1024);
-      if (size < 2000) return sendJSON(res, 400, { error: 'La grabación salió vacía' });
-      const out = await dialogo.identifyFile(tmp, url.searchParams.get('type') || 'video', { withLibrary: !publicMode });
-      return sendJSON(res, 200, out);
-    } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
-    finally { fs.rm(tmp, { force: true }, () => {}); }
-  }
-  if (p === '/api/admin/identify' && req.method === 'GET') {
-    return sendJSON(res, 200, { dialogue: await dialogo.detect(), shazam: shazam.publicSettings() });
-  }
-  if (p === '/api/admin/identify/shazam' && req.method === 'PUT') {
-    try { return sendJSON(res, 200, shazam.saveSettings(await readBody(req))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-
-  // ----- Avisos al celular (cada quien los suyos) -----
-  if (p === '/api/me/avisos' && req.method === 'GET') {
-    const since = Number(url.searchParams.get('since')) || 0;
-    return sendJSON(res, 200, { avisos: avisos.inbox(user.id, since), now: Date.now(), prefs: avisos.prefs(user.id), iphone: avisos.apnsConfigured });
-  }
-  if (p === '/api/me/avisos' && req.method === 'PUT') return sendJSON(res, 200, { prefs: avisos.setPrefs(user.id, await readBody(req).catch(() => ({}))) });
-  if (p === '/api/me/avisos/device' && req.method === 'POST') {
-    try { return sendJSON(res, 200, avisos.register(user.id, await readBody(req))); }
-    catch (err) { return sendJSON(res, err.status || 400, { error: err.message }); }
-  }
-  if (p === '/api/me/avisos/device' && req.method === 'DELETE') {
-    const body = await readBody(req).catch(() => ({}));
-    if (body.token && avisos.ownerOf(String(body.token)) === user.id) avisos.unregister(String(body.token));
-    return sendJSON(res, 200, { ok: true });
-  }
-  if (p === '/api/me/avisos/prueba' && req.method === 'POST') {
-    const a = avisos.notify(user.id, { kind: 'prueba', title: 'TicoVibes', body: '¡Pura vida! Así se ven los avisos en este aparato.' }, { force: true });
-    return sendJSON(res, 200, { ok: true, aviso: a, iphone: avisos.apnsConfigured });
-  }
-
-  // ----- Pedidos -----
-  if (p === '/api/requests' && req.method === 'GET') return sendJSON(res, 200, requests.visibleTo(user));
-  if (p === '/api/requests' && req.method === 'POST') {
-    try { const r = requests.create(user, await readBody(req)); listas.sincronizar(); return sendJSON(res, 201, r); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  m = /^\/api\/requests\/([a-f0-9]{12})$/.exec(p);
-  if (m && req.method === 'PUT') {
-    try {
-      const body = await readBody(req);
-      let r = null;
-      if (body.artist !== undefined || body.title !== undefined || body.year !== undefined) {
-        const { before, after } = requests.edit(user, m[1], body);
-        r = after;
-        // Nombre nuevo en la lista de Listas: se quita el viejo y se agrega el corregido.
-        if (before.listed && (before.title !== after.title || before.artist !== after.artist)) {
-          listas.quitar(before);
-          requests.markListed(after.id, false);
-          listas.sincronizar();
-        }
-      }
-      const wasAdded = (requests.list().find((x) => x.id === m[1]) || {}).status === 'agregado';
-      if (body.status !== undefined || body.adminNote !== undefined) r = requests.update(user, m[1], body);
-      // El administrador lo marcó como agregado a mano: aviso a quien lo pidió (si no fue él mismo).
-      if (r && r.status === 'agregado' && !wasAdded && r.userId !== user.id) avisos.requestsArrived([r]);
-      if (!r) throw new Error('Nada que cambiar');
-      // Con el nombre corregido puede que ya coincida con algo de la biblioteca.
-      if (r.status === 'pendiente') arrived(library);
-      return sendJSON(res, 200, requests.list().find((x) => x.id === r.id));
-    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (m && req.method === 'DELETE') {
-    try { requests.remove(user, m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-
-  // ----- Lo de cada usuario: su música, sus emisoras, lo que escucha y Explorar -----
-  if (p === '/api/me/music' && req.method === 'GET') return sendJSON(res, 200, { songs: personal.songs(user.id) });
-  if (p === '/api/me/music' && req.method === 'POST') {
-    const body = await readBody(req);
-    return sendJSON(res, 200, { songs: personal.changeSongs(user.id, { add: body.add || [], remove: body.remove || [] }) });
-  }
-  // Playlists de cada usuario. Lo que se agrega a una playlist también entra a su biblioteca (como Apple Music).
-  const audioIds = (list) => [].concat(list || []).filter((id) => { const it = library.items.get(id); return it && it.kind === 'audio'; });
-  // Las suyas y las que otras personas de la casa compartieron (cualquiera les agrega canciones).
-  // Nombres solo de la persona y sus amigos: en una playlist de un amigo, quien no es su amigo sale como «otra persona».
-  const myCircle = circleOf(user.id);
-  const nameOf = (id) => { const u = users.get(id); return u && myCircle.has(u.id) ? u.name : (u ? 'otra persona' : ''); };
-  const names = (pl) => (pl.addedBy ? { ...pl, addedByName: Object.fromEntries(Object.entries(pl.addedBy).map(([k, v]) => [k, nameOf(v)])) } : pl);
-  const withOwner = (pl) => names({ ...pl, ownerName: nameOf(pl.owner) });
-  if (p === '/api/me/playlists' && req.method === 'GET') {
-    const circle = circleOf(user.id);
-    return sendJSON(res, 200, { playlists: personal.playlists(user.id).map(names),
-      shared: personal.sharedPlaylists(user.id).filter((pl) => circle.has(pl.owner)).map(withOwner) });
-  }
-  if (p === '/api/me/playlists' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    try {
-      const songs = audioIds(body.songs);
-      const pl = personal.createPlaylist(user.id, { name: body.name, songs, shared: !!body.shared }, crypto.randomBytes(6).toString('hex'));
-      if (songs.length) personal.changeSongs(user.id, { add: songs });
-      return sendJSON(res, 200, pl);
-    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  // ---------- Podcasts y audiolibros ----------
-  if (p === '/api/audiolibros' && req.method === 'GET') {
-    return sendJSON(res, 200, { books: escuchar.bookList().filter((b) => !libsOk || libsOk.has((escuchar.books.get(b.id) || {}).libraryId)) });
-  }
-  m = /^\/api\/audiolibros\/([a-f0-9]{12})\/portada$/.exec(p);
-  if (m && req.method === 'GET') {
-    const f = escuchar.bookCover(m[1]);
-    return f ? serveFile(f, req, res, { 'Cache-Control': 'max-age=86400' }) : sendJSON(res, 404, { error: 'Sin portada' });
-  }
-  m = /^\/audiolibro\/([a-f0-9]{12})\/(\d{1,4})$/.exec(p);
-  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
-    const t = escuchar.bookTrack(m[1], m[2]);
-    return t ? streamFile(t, req, res) : sendJSON(res, 404, { error: 'No existe ese capítulo' });
-  }
-  if (p === '/api/podcasts/buscar' && req.method === 'GET') {
-    try { return sendJSON(res, 200, { results: await escuchar.search(url.searchParams.get('q')) }); } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
-  }
-  m = /^\/api\/podcasts\/([a-f0-9]{12})$/.exec(p);
-  if (m && req.method === 'GET') {
-    const f = await escuchar.refresh(m[1]);
-    return f ? sendJSON(res, 200, escuchar.publicFeed(f)) : sendJSON(res, 404, { error: 'No existe ese podcast' });
-  }
-  m = /^\/podcast\/([a-f0-9]{12})\/([a-f0-9]{12})$/.exec(p);
-  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
-    // Ya bajado en el server (descarga automática del último episodio): sale del disco, sin esperar al sitio del podcast.
-    const local = escuchar.localEpisode(m[1], m[2]);
-    return local ? streamFile(local, req, res) : escuchar.proxy(m[1], m[2], req, res);
-  }
-  if (p === '/api/me/podcasts' && req.method === 'GET') return sendJSON(res, 200, { podcasts: await escuchar.mine(user.id) });
-  if (p === '/api/me/podcasts' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    try {
-      const f = await escuchar.subscribe(user.id, body.feedUrl);
-      escuchar.autoDownload().catch(() => {}); // el episodio más nuevo queda bajado en el server
-      return sendJSON(res, 200, f);
-    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  m = /^\/api\/me\/podcasts\/([a-f0-9]{12})$/.exec(p);
-  if (m && req.method === 'DELETE') { escuchar.unsubscribe(user.id, m[1]); return sendJSON(res, 200, { ok: true }); }
-  if (p === '/api/me/escuchar' && req.method === 'GET') return sendJSON(res, 200, escuchar.progress(user.id));
-  if (p === '/api/me/escuchar' && (req.method === 'PUT' || req.method === 'POST')) return sendJSON(res, 200, escuchar.saveProgress(user.id, await readBody(req).catch(() => ({}))));
-
-  // Importar una playlist de otro servicio: { url } o { text }, { name }, { pedir }.
-  if (p === '/api/me/playlists/import/services' && req.method === 'GET') {
-    return sendJSON(res, 200, { services: require('./importar').SERVICES.map((x) => ({ id: x.id, name: x.name })) });
-  }
-  if (p === '/api/me/playlists/import' && req.method === 'POST') {
-    // Hasta 2 MB: un CSV exportado de una playlist larga pasa de los 100 KB normales.
-    let body = {};
-    try { body = JSON.parse((await readRaw(req, 2 * 1024 * 1024)).toString('utf8') || '{}'); } catch (e) {
-      return sendJSON(res, e.status || 400, { error: e.status === 413 ? 'La lista es muy larga (máximo 2 MB)' : 'No pude leer la lista' });
-    }
-    try { return sendJSON(res, 200, await importer.run(user, body)); } catch (e) {
-      if (!e.status) console.error('[importar]', e);
-      return sendJSON(res, e.status && e.status < 600 ? e.status : 502, { error: e.status ? e.message : 'No pude leer ese enlace. Revisa que la playlist sea pública o pega la lista de canciones.' });
-    }
-  }
-  m = /^\/api\/me\/playlists\/([a-f0-9]{12})$/.exec(p);
-  const sharedOther = m && !personal.playlists(user.id).some((x) => x.id === m[1]) ? personal.findPlaylist(m[1]) : null;
-  // Una playlist compartida solo la ven (y le agregan) los amigos de quien la creó.
-  if (sharedOther && sharedOther.pl.shared && sharedOther.ownerId !== user.id && amigos.areFriends(user.id, sharedOther.ownerId)) {
-    if (req.method === 'GET') return sendJSON(res, 200, withOwner({ ...sharedOther.pl, owner: sharedOther.ownerId }));
-    if (req.method === 'PUT' || req.method === 'POST') {
-      const body = await readBody(req).catch(() => ({}));
-      try {
-        const add = audioIds(body.add);
-        return sendJSON(res, 200, withOwner(personal.changeShared(user.id, m[1], { add, remove: body.remove || [], songs: body.songs })));
-      } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-    }
-    if (req.method === 'DELETE') return sendJSON(res, 403, { error: 'Solo quien la creó puede borrarla' });
-  }
-  if (m && req.method === 'GET') {
-    try { return sendJSON(res, 200, personal.playlist(user.id, m[1])); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (m && (req.method === 'PUT' || req.method === 'POST')) {
-    const body = await readBody(req).catch(() => ({}));
-    try {
-      const add = audioIds(body.add);
-      const pl = personal.changePlaylist(user.id, m[1], { name: body.name, add, remove: body.remove || [], songs: body.songs,
-        shared: body.shared === undefined ? undefined : !!body.shared });
-      if (add.length) personal.changeSongs(user.id, { add });
-      return sendJSON(res, 200, pl);
-    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (m && req.method === 'DELETE') {
-    try { personal.deletePlaylist(user.id, m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (p === '/api/me/radio' && req.method === 'GET') {
-    const r = personal.radio(user.id);
-    return sendJSON(res, 200, { favorites: radio.pick(r.favorites), recent: radio.pick(r.recent) });
-  }
-  if ((p === '/api/me/radio/favorite' || p === '/api/me/radio/played') && req.method === 'POST') {
-    const body = await readBody(req);
-    if (!radio.get(String(body.id || ''))) return sendJSON(res, 404, { error: 'No existe esa emisora' });
-    const r = p.endsWith('/favorite') ? personal.favorite(user.id, body.id, body.on !== false) : personal.listened(user.id, body.id);
-    if (!p.endsWith('/favorite')) escuchas.station(user.id, body.id);
-    return sendJSON(res, 200, { favorites: radio.pick(r.favorites), recent: radio.pick(r.recent) });
-  }
-  // Letra de una canción (.lrc junto al archivo o LRCLIB), para el karaoke del reproductor.
-  m = /^\/api\/lyrics\/([a-f0-9]{16})$/.exec(p);
-  if (m && req.method === 'GET') {
-    const item = library.items.get(m[1]);
-    if (!item || item.kind !== 'audio') return sendJSON(res, 404, { error: 'No existe' });
-    const l = palabras.enhance(item, await lyrics.get(item).catch(() => null));
-    // canTranslate: si hay un traductor configurado (para mostrar el botón «Traducir»).
-    const canTranslate = online.lyricsTranslator !== 'off';
-    return sendJSON(res, 200, l ? { found: true, ...l, canTranslate } : { found: false, synced: [], plain: null, canTranslate });
-  }
-  // Karaoke: GET dice si la canción ya tiene la voz separada (o cuánto falta); POST pide separarla ya.
-  m = /^\/api\/karaoke\/([a-f0-9]{16})$/.exec(p);
-  if (m && (req.method === 'GET' || req.method === 'POST')) {
-    const item = library.items.get(m[1]);
-    if (!item || item.kind !== 'audio') return sendJSON(res, 404, { error: 'No existe' });
-    if (req.method === 'POST' && !karaoke.available) return sendJSON(res, 503, { error: 'El karaoke no está instalado en el server', available: false, state: 'none' });
-    return sendJSON(res, 200, req.method === 'POST' ? karaoke.request(item) : karaoke.status(item));
-  }
-  m = /^\/karaoke\/([a-f0-9]{16})\/(instrumental|voz)\.m4a$/.exec(p);
-  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
-    const item = library.items.get(m[1]);
-    if (!item || item.kind !== 'audio' || karaoke.status(item).state !== 'ready') return sendJSON(res, 404, { error: 'Esta canción todavía no tiene karaoke' });
-    const file = karaoke.file(item.id, m[2]);
-    let size;
-    try { size = fs.statSync(file).size; } catch { return sendJSON(res, 404, { error: 'No encontrado' }); }
-    return streamFile({ file, size, mime: 'audio/mp4' }, req, res);
-  }
-  // Administrador: cuántas canciones tienen karaoke y cuánto ocupan.
-  if (p === '/api/admin/karaoke' && req.method === 'GET') return sendJSON(res, 200, karaoke.summary(library));
-  // Recursos: procesador, memoria, discos y lo que TicoVibes hace de fondo; con un botón para pausar lo de fondo.
-  if (p === '/api/admin/recursos' && req.method === 'GET') {
-    const k = karaoke.summary(library);
-    if (!saludDiscos.last && !saludDiscos.checking) revisarDiscos();
-    return sendJSON(res, 200, {
-      cpu: { ...cpu.read(), threads: os.cpus().length, model: (os.cpus()[0] || {}).model || '' },
-      memory: recursos.memory(), disks: recursos.disks(library, config.dataDir), uptime: Math.round(process.uptime()),
-      fondo: fondo.status(), salud: saludDiscos.status(), transcodeLimits: workStatus(), http: httpMetrics.snapshot(),
-      now: {
-        watching: Date.now() - activity.videoLast < 90000, streams: activity.open,
-        converting: hls.jobs.size + activity.transcoding, encoder: caps.encoderLabel || null,
-      },
-      jobs: [
-        { key: 'audio', name: 'Análisis de la música', pending: Math.max(0, audioAnalysis.status.total - audioAnalysis.status.done), current: audioAnalysis.status.current },
-        { key: 'marcas', name: 'Intro y créditos de las series', pending: Math.max(0, marcas.status.total - marcas.status.done), current: marcas.status.running ? 'revisando' : null },
-        { key: 'miniaturas', name: 'Miniaturas al adelantar', ...trickplay.status() },
-        { key: 'subtitulos', name: 'Subtítulos internos', ...embeddedSubs.status() },
-        { key: 'subtitulos-ia', name: 'Subtítulos generados por IA (de noche)', pending: subgen.lib ? subgen.pendingList().length : 0,
-          current: subgen.current ? `${subgen.current.title} (${subgen.current.done}/${subgen.current.total})` : null },
-        { key: 'significado', name: 'Búsqueda por significado (IA)', pending: Math.max(0, significado.status_.total - significado.status_.done), current: significado.status_.running ? 'calculando' : null },
-        { key: 'karaoke', name: 'Karaoke (pedido con el micrófono)', pending: k.queue, current: k.current ? k.current.title : null, urgent: true },
-        { key: 'livianas', name: 'Versiones livianas', pending: Object.values(optimizer.all()).filter((j) => j.status === 'queued').length, current: optimizer.current ? (library.items.get(optimizer.current.id) || {}).title || null : null, urgent: true },
-        { key: 'descargas', name: 'Descargas para ver sin internet', pending: Object.values(downloads.jobs.all()).filter((j) => j.status === 'queued').length, current: downloads.current ? 'preparando' : null, urgent: true },
-        ...iaServ.jobs().map((j) => ({ key: j.key, name: `${j.name} (IA, de noche)`, pending: j.pending, current: j.current })),
-      ],
-    });
-  }
-  // Revisar los discos ahora (espacio y salud), sin esperar la revisión de cada hora.
-  if (p === '/api/admin/discos/revisar' && req.method === 'POST') {
-    await saludDiscos.check(recursos.disks(library, config.dataDir));
-    return sendJSON(res, 200, saludDiscos.status());
-  }
-  if (p === '/api/admin/recursos' && req.method === 'POST') {
-    const body = await readBody(req);
-    if (typeof body.paused === 'boolean') {
-      fondo.setPaused(body.paused);
-      console.log(`[recursos] Trabajos de fondo ${body.paused ? 'en pausa' : 'reanudados'}`);
-    }
-    return sendJSON(res, 200, { ok: true, fondo: fondo.status() });
-  }
-  // Respaldos: estado, ajustes, «Respaldar ahora» y bajar uno.
-  if (p === '/api/admin/respaldos' && req.method === 'GET') return sendJSON(res, 200, respaldo.status());
-  if (p === '/api/admin/respaldos' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    try { respaldo.setSettings(body); } catch (err) { return sendJSON(res, 400, { error: err.message }); }
-    return sendJSON(res, 200, respaldo.status());
-  }
-  if (p === '/api/admin/respaldos/ahora' && req.method === 'POST') {
-    const last = await respaldo.run('a mano');
-    return sendJSON(res, last.ok ? 200 : 500, { ...respaldo.status(), error: last.ok ? undefined : last.error });
-  }
-  m = /^\/api\/admin\/respaldos\/(TicoVibes-respaldo-\d{4}-\d{2}-\d{2}\.zip)$/.exec(p);
-  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
-    const file = path.join(respaldo.settings().folder, m[1]);
-    let st;
-    try { st = fs.statSync(file); } catch { return sendJSON(res, 404, { error: 'Ese respaldo ya no está' }); }
-    res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': st.size, 'Content-Disposition': `attachment; filename="${m[1]}"` });
-    if (req.method === 'HEAD') return res.end();
-    return fs.createReadStream(file).pipe(res);
-  }
-  m = /^\/api\/played\/([a-f0-9]{16})$/.exec(p);
-  if (m && req.method === 'POST') {
-    if (!library.items.has(m[1])) return sendJSON(res, 404, { error: 'No existe' });
-    const body = await readBody(req).catch(() => ({}));
-    const item = library.items.get(m[1]);
-    escuchas.seed(user.id, personal.of(user.id).plays, library.items); // lo de antes, una sola vez y antes de sumar esta
-    personal.played(user.id, m[1]);
-    if (item.kind === 'audio') escuchas.song(user.id, item, { seconds: body && body.seconds });
-    if (item.kind === 'audio') scrobble.started(user.id, item); // Last.fm / ListenBrainz, si la persona los conectó
-    return sendJSON(res, 200, { ok: true });
-  }
-  // Tu año en TicoVibes: el resumen de lo que escuchó (y vio, si está en casa) en un año.
-  if (p === '/api/me/resumen' && req.method === 'GET') {
-    escuchas.seed(user.id, personal.of(user.id).plays, library.items);
-    const years = escuchas.years(user.id);
-    const now = new Date().getFullYear();
-    if (!years.includes(now)) years.unshift(now);
-    const year = Number(url.searchParams.get('year')) || now;
-    if (year < 2000 || year > now) return sendJSON(res, 400, { error: 'Año no válido' });
-    const out = summary({ escuchas, userId: user.id, year, items: library.items, radio, circle: circleOf(user.id),
-      progress: publicMode ? null : meta.progressFor(user.id) });
-    return sendJSON(res, 200, { ...out, years });
-  }
-  // ----- Escuchar juntos (Jam) -----
-  if (p === '/api/jam' && req.method === 'GET') {
-    const mine = jams.of(user.id);
-    // Solo se ven las sesiones abiertas por amigos.
-    return sendJSON(res, 200, { mine: mine ? jams.view(mine) : null,
-      open: jams.list().filter((j) => (!mine || j.code !== mine.code) && amigos.areFriends(user.id, j.hostId)) });
-  }
-  if (p === '/api/jam' && req.method === 'POST') {
-    const body = await readBody(req).catch(() => ({}));
-    return sendJSON(res, 200, jams.start(user, body));
-  }
-  m = /^\/api\/jam\/(\d{4})(?:\/(join|leave|state|add|note))?$/.exec(p);
-  if (m) {
-    // Una sesión ajena solo la ve o la une un amigo de quien la abrió (el código solo no basta).
-    const js = jams.sessions.get(m[1]);
-    if (js && js.hostId !== user.id && !js.members.some((x) => x.userId === user.id) && !amigos.areFriends(user.id, js.hostId)) {
-      return sendJSON(res, m[2] === 'join' ? 403 : 404, m[2] === 'join'
-        ? { error: 'Solo los amigos de quien abrió la sesión pueden unirse. Pídele que te agregue en Perfil → Amigos.' }
-        : { code: m[1], ended: true });
-    }
-    try {
-      if (!m[2] && req.method === 'GET') {
-        const v = url.searchParams.get('v');
-        const s = jams.sessions.get(m[1]);
-        if (!s) return sendJSON(res, 200, { code: m[1], ended: true });
-        if (v == null) return sendJSON(res, 200, jams.view(s));
-        let closed = false;
-        req.on('close', () => { closed = true; });
-        const out = await jams.wait(m[1], v);
-        if (!closed) sendJSON(res, 200, out);
-        return;
-      }
-      if (req.method === 'POST') {
-        const body = await readBody(req).catch(() => ({}));
-        if (m[2] === 'join') return sendJSON(res, 200, jams.join(user, m[1]));
-        if (m[2] === 'leave') return sendJSON(res, 200, jams.leave(user, m[1], { all: body.all === true }));
-        if (m[2] === 'add') return sendJSON(res, 200, jams.add(user, m[1], body.ids || body.id));
-        if (m[2] === 'state') return sendJSON(res, 200, jams.update(user, m[1], body));
-        if (m[2] === 'note') return sendJSON(res, 200, jams.note(user, m[1], body.text));
-      }
-    } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  // ----- Me gusta / No me gusta y recomendaciones de películas y series (como Netflix) -----
-  if (p === '/api/me/ratings' && req.method === 'GET') return sendJSON(res, 200, personal.ratings(user.id));
-  const rm = /^\/api\/me\/ratings\/([a-f0-9]{16})$/.exec(p);
-  if (rm && (req.method === 'PUT' || req.method === 'DELETE')) {
-    const it = library.items.get(rm[1]);
-    // Películas, series y canciones (las canciones: para «me gusta» y las playlists inteligentes).
-    const title = library.shows.get(rm[1]) || (it && ((it.kind === 'video' && it.category === 'movie') || it.kind === 'audio') ? it : null);
-    if (!title) return sendJSON(res, 404, { error: 'Solo se califican películas, series y canciones' });
-    const body = req.method === 'PUT' ? await readBody(req) : {};
-    try { return sendJSON(res, 200, personal.rate(user.id, rm[1], req.method === 'PUT' ? body.value : 0)); }
-    catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (p === '/api/me/recommendations' && req.method === 'GET') {
-    let { items, shows } = permisos.filterLibrary({ items: [...library.items.values()].filter(Library.isMain), shows: [...library.shows.values()] }, libsOk);
-    if (kidAge) ({ items, shows } = ninos.filterLibrary({ items, shows }, kidAge));
-    return sendJSON(res, 200, { rows: recommend({ items, shows, progress: progressView(user.id), ratings: personal.ratings(user.id) }) });
-  }
-  // Tráiler propio de una película (archivo «-trailer» junto a ella o en su carpeta «trailers»).
-  const tm = /^\/trailer\/([a-f0-9]{16})$/.exec(p);
-  if (tm && (req.method === 'GET' || req.method === 'HEAD')) {
-    const it = library.items.get(tm[1]);
-    if (!it || !it.trailerFile) return sendJSON(res, 404, { error: 'Sin tráiler' });
-    let st;
-    try { st = fs.statSync(it.trailerFile); } catch { return sendJSON(res, 404, { error: 'Sin tráiler' }); }
-    const mime = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska' }[it.trailerExt] || 'application/octet-stream';
-    return streamFile({ file: it.trailerFile, size: st.size, mime }, req, res);
-  }
-  // Mezclas «Para ti» (diarias, Descubrimiento semanal, En repetición, Favoritas olvidadas, Nuevo para ti).
-  if (p === '/api/me/mixes' && req.method === 'GET') {
-    const snoozed = musica.snoozed(user.id); // «Posponer»: no sale en mezclas ni en el autoplay por 30 días
-    const audio = [...library.items.values()].filter((i) => i.kind === 'audio' && !snoozed.has(i.id) && permisos.canSeeItem(i, libsOk));
-    const circle = circleOf(user.id);
-    return sendJSON(res, 200, { mixes: mixes.forYou({ userId: user.id, audio, mine: personal.of(user.id),
-      all: personal.everyone().filter((u) => circle.has(u.userId)) }) });
-  }
-  // Autoplay: canciones parecidas a las últimas que sonaron, para seguir cuando se acaba la fila.
-  if (p === '/api/me/autoplay' && req.method === 'GET') {
-    const ids = (k, n) => String(url.searchParams.get(k) || '').split(',').filter((x) => /^[a-f0-9]{16}$/.test(x)).slice(0, n);
-    const snoozed = musica.snoozed(user.id);
-    const audio = [...library.items.values()].filter((i) => i.kind === 'audio' && !snoozed.has(i.id) && permisos.canSeeItem(i, libsOk));
-    const size = Math.min(50, Math.max(1, Number(url.searchParams.get('size')) || 25));
-    let songs = mixes.autoplay({ seeds: ids('seed', 5), exclude: ids('exclude', 300), audio, mine: personal.of(user.id), size });
-    // Modo DJ: en orden de tono y tempo compatibles, con el cruce de cada paso (segundos y dónde empieza).
-    if (url.searchParams.get('dj') === '1') {
-      const from = library.items.get(ids('seed', 1)[0]);
-      const items = dj.djOrder(from, songs.map((id) => library.items.get(id)).filter(Boolean));
-      songs = items.map((i) => i.id);
-      const mix = [from, ...items].slice(0, -1).map((a, i) => ({ from: a ? a.id : null, to: items[i].id, ...dj.transition(a, items[i]) }));
-      return sendJSON(res, 200, { songs, mix });
-    }
-    return sendJSON(res, 200, { songs });
-  }
-  if (p === '/api/explore' && req.method === 'GET') {
-    // Recorre y ordena toda la biblioteca: se guarda por persona un momento (20 s) mientras nada cambie.
-    const out = exploreMemo.get(`${user.id}|${kidAge || ''}|${publicMode ? 1 : 0}`, libSig(libsOk), () => {
-      let items = [...library.items.values()].filter((i) => Library.isMain(i) && permisos.canSeeItem(i, libsOk));
-      if (publicMode) items = items.filter((i) => i.kind === 'audio');
-      if (kidAge) items = items.filter((i) => ninos.allowedItem(i, (id) => library.get(id), kidAge));
-      // Explorar solo mezcla lo de la persona y sus amigos (lo más escuchado, lo que ven, sus bibliotecas).
-      const circle = circleOf(user.id);
-      const list = users.list().filter((u) => circle.has(u.id)).map((u) => ({ id: u.id, name: u.name }));
-      const r = explore({ userId: user.id, items, personal, progressOf: (id) => meta.progressFor(id), userList: list,
-        only: circle });
-      if (publicMode) { r.topVideo = []; r.watching = []; }
-      r.charts = charts.summary();
-      return r;
-    });
-    return sendJSON(res, 200, out);
-  }
-  // Top 100 de Apple Music y Spotify: la lista completa, con qué canciones ya están en la biblioteca.
-  m = /^\/api\/charts\/([\w-]{1,40})$/.exec(p);
-  if (m && req.method === 'GET') {
-    const l = charts.list(m[1]);
-    return l ? sendJSON(res, 200, l) : sendJSON(res, 404, { error: 'No existe esa lista' });
-  }
-
-  // ----- Radio en vivo -----
-  if (p === '/api/radio/countries' && req.method === 'GET') return sendJSON(res, 200, { countries: radio.countries() });
-  if (p === '/api/radio/featured' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.featured() });
-  if (p === '/api/radio/find' && req.method === 'GET') return sendJSON(res, 200, { stations: await radio.find(url.searchParams.get('q') || '') });
-  m = /^\/api\/radio\/country\/([A-Za-z]{2})$/.exec(p);
-  if (m && req.method === 'GET') {
-    try { return sendJSON(res, 200, { stations: await radio.byCountry(m[1]) }); } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
-  }
-  // ---------- TV en vivo ----------
-  if (p === '/api/tv' && req.method === 'GET') {
-    // Con guía: cada canal trae lo que pasa ahora y lo que sigue. Sin guía, la lista queda como siempre.
-    return sendJSON(res, 200, { channels: tv.publicList().map((c) => ({ ...c, ...(guia.nowNext(c.id) || {}) })), guide: guia.programs.size > 0 });
-  }
-  if (await videoBRoutes(req, res, url, p, user, kidAge, publicMode)) return;
-  if (p === '/api/tv/admin' && req.method === 'GET') return sendJSON(res, 200, { channels: tv.adminList() });
-  if (p === '/api/tv/catalog' && req.method === 'GET') return sendJSON(res, 200, { channels: tv.catalog() });
-  if (p === '/api/tv' && req.method === 'POST') {
-    try { return sendJSON(res, 201, tv.admin(tv.add(await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (p === '/api/tv/order' && req.method === 'PUT') {
-    tv.reorder((await readBody(req)).ids);
-    return sendJSON(res, 200, { channels: tv.adminList() });
-  }
-  m = /^\/api\/tv\/([a-f0-9]{12})(?:\/(logo|live))?$/.exec(p);
-  if (m && m[2] === 'logo' && req.method === 'GET') {
-    const file = await tv.logo(m[1]);
-    if (!file) return sendJSON(res, 404, { error: 'Sin logo' });
-    return serveFile(file, req, res, { 'Content-Type': tv.logoType(file), 'Cache-Control': 'max-age=86400' });
-  }
-  if (m && m[2] === 'live' && req.method === 'GET') {
-    try { return sendJSON(res, 200, await tv.live(m[1])); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
-  }
-  if (m && !m[2] && req.method === 'PUT') {
-    try { return sendJSON(res, 200, tv.admin(tv.update(m[1], await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (m && !m[2] && req.method === 'DELETE') {
-    try { tv.remove(m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  m = /^\/tv\/([a-f0-9]{12})$/.exec(p);
-  if (m && (req.method === 'GET' || req.method === 'HEAD')) {
-    if (!ffmpegAvailable) return sendJSON(res, 503, { error: 'Hace falta ffmpeg para ver la TV en la web' });
-    return tv.stream(m[1], req, res);
-  }
-  if (p === '/api/radio' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.publicList() });
-  if (p === '/api/radio' && req.method === 'POST') {
-    try { return sendJSON(res, 201, radio.public(radio.add(await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (p === '/api/radio/order' && req.method === 'PUT') {
-    radio.reorder((await readBody(req)).ids);
-    return sendJSON(res, 200, { stations: radio.publicList() });
-  }
-  if (p === '/api/radio/catalog' && req.method === 'GET') return sendJSON(res, 200, { stations: radio.catalog() });
-  if (p === '/api/radio/search' && req.method === 'GET') {
-    try {
-      return sendJSON(res, 200, { results: await radio.search({ q: url.searchParams.get('q') || '', country: url.searchParams.get('country') || '' }) });
-    } catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
-  }
-  m = /^\/api\/radio\/([a-f0-9]{12})(?:\/(logo|now|video))?$/.exec(p);
-  // /logo, /now y /video solo se leen (antes un PUT a /now llegaba a "cambiar emisora" sin ser administrador).
-  if (m && m[2] && req.method !== 'GET' && req.method !== 'HEAD') return sendJSON(res, 405, { error: 'Método no permitido' });
-  if (m && m[2] === 'logo') {
-    const file = await radio.logo(m[1]);
-    if (!file) return sendJSON(res, 404, { error: 'Sin logo' });
-    return serveFile(file, req, res, { 'Content-Type': radio.logoType(file), 'Cache-Control': 'max-age=86400' });
-  }
-  if (m && m[2] === 'now') {
-    try { return sendJSON(res, 200, await radio.nowPlaying(m[1])); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
-  }
-  if (m && m[2] === 'video') {
-    try { return sendJSON(res, 200, await radio.video(m[1])); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
-  }
-  if (m && req.method === 'PUT') {
-    try { return sendJSON(res, 200, radio.public(radio.update(m[1], await readBody(req)))); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  if (m && req.method === 'DELETE') {
-    try { radio.remove(m[1]); return sendJSON(res, 200, { ok: true }); } catch (e) { return sendJSON(res, e.status || 400, { error: e.message }); }
-  }
-  m = /^\/radio\/([a-f0-9]{12})$/.exec(p);
-  if (m) return radio.stream(m[1], req, res);
-
+  if (await rutasPedidos(req, res, url, { p, user, publicMode }) !== SIGUE) return;
+  if (await rutasPersonal(req, res, url, { p, user, libsOk }) !== SIGUE) return;
+  if (await rutasRecursos(req, res, url, { p, user }) !== SIGUE) return;
+  if (await rutasDescubrir(req, res, url, { p, user, publicMode, libsOk, kidAge }) !== SIGUE) return;
+  if (await rutasEnVivo(req, res, url, { p, user, kidAge, publicMode }) !== SIGUE) return;
   if (p === '/api/progress' && req.method === 'GET') return sendJSON(res, 200, progressView(user.id));
   m = /^\/api\/progress\/([a-f0-9]{16})$/.exec(p);
   if (m && req.method === 'POST') {
@@ -2937,9 +1353,14 @@ const baseMemo = new Memo({ max: 1, ttl: 30000 });
 const exploreMemo = new Memo({ max: 12, ttl: 20000, counter: 'all' });
 const libraryMemo = new Memo({ max: 6, ttl: 30000 });
 const catalogScope = (user, libs, age, publicMode) => JSON.stringify([user.id, !!publicMode, age || null, libs ? [...libs].sort() : null]);
-const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${JSON.stringify(meta.status)}|${JSON.stringify(online.status)}`;
+// Solo qué trabajos de fondo están corriendo, no por cuántos van: el avance va en la parte liviana. Analizar el
+// audio de una biblioteca grande dura horas y anota varias canciones por segundo. Al terminar cada trabajo cambia
+// la firma y se arma de nuevo enseguida.
+const working = () => [meta.status, online.status, audioAnalysis.status, marcas.status, revision.status, significado.status_, trickplay, embeddedSubs, palabras].map((w) => (w.running ? 1 : 0)).join('');
+const calm = () => (working().includes('1') ? 5000 : 0);
+const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${working()}`;
 const libSig = (libsOk) => `${statusSig()}|${libsOk ? [...libsOk].join(',') : '*'}`;
-function libraryBase() { return baseMemo.get('base', statusSig(), () => library.toJSON()); }
+function libraryBase() { return baseMemo.get('base', statusSig(), () => library.toJSON(), calm()); }
 // Lo pesado, ya como texto JSON (sin la llave que cierra, para pegarle después lo liviano) y con su huella.
 const sendLibrary = createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf });
 
@@ -2986,202 +1407,6 @@ grabador.onDone = () => {
   library.scan(lib.id).catch((e) => console.error('[grabar]', e.message));
 };
 
-async function videoBRoutes(req, res, url, p, user, kidAge, publicMode) {
-  const method = req.method;
-  const showOf = (id) => library.shows.get(id);
-  const canSee = (it) => !!it && (!kidAge || ninos.allowedItem(it, showOf, kidAge));
-  const mine = () => {
-    const all = { items: [...library.items.values()], shows: [...library.shows.values()] };
-    return kidAge ? ninos.filterLibrary(all, kidAge) : all;
-  };
-  let m;
-
-  // ----- Guía de programación (XMLTV) -----
-  if (p === '/api/tv/guia' && method === 'GET') {
-    return wantsJson(res, 200, { channels: guia.nowAll(tv.list().map((c) => c.id)), configured: guia.configured() });
-  }
-  if (p === '/api/tv/guia/grilla' && method === 'GET') {
-    const hours = Number(url.searchParams.get('horas')) || 6;
-    const grid = guia.grid(tv.list().map((c) => c.id), hours);
-    // Los canales propios 24/7 también salen en la grilla (su horario se calcula).
-    if (!publicMode) {
-      grid.propios = canales.list().map((c) => {
-        const items = canales.itemsOf(c, library).filter(canSee);
-        const sched = canales.schedule(c, items, 40, grid.from).filter((x) => x.startsAt < grid.to);
-        return { id: c.id, name: c.name, programs: sched.map((x) => ({ title: progTitle(x.item), itemId: x.item.id, start: x.startsAt, stop: x.endsAt })) };
-      }).filter((c) => c.programs.length);
-    }
-    return wantsJson(res, 200, grid);
-  }
-  if (p === '/api/admin/guia' && method === 'GET') return wantsJson(res, 200, guia.adminView());
-  if (p === '/api/admin/guia' && method === 'PUT') {
-    try { const out = guia.saveSettings(await readBody(req)); if (guia.configured()) guia.refresh().catch(() => {}); return wantsJson(res, 200, out); } catch (e) { return sendErr(res, e); }
-  }
-  if (p === '/api/admin/guia/actualizar' && method === 'POST') {
-    if (!guia.configured()) return wantsJson(res, 409, { error: 'Primero ponga la dirección de la guía (XMLTV)' });
-    await guia.refresh();
-    return wantsJson(res, 200, guia.adminView());
-  }
-
-  // ----- Canales propios 24/7 -----
-  if (p === '/api/canales' && method === 'GET') {
-    const list = canales.list().map((c) => {
-      const all = canales.itemsOf(c, library);
-      const items = all.filter(canSee);
-      // Un perfil infantil solo ve los canales donde todo le toca.
-      return items.length && items.length === all.length ? (user.admin ? canales.admin(c, items) : canales.view(c, items)) : null;
-    }).filter(Boolean);
-    return wantsJson(res, 200, { channels: list });
-  }
-  if (p === '/api/canales' && method === 'POST') {
-    try { const c = canales.add(await readBody(req)); return wantsJson(res, 201, canales.admin(c, canales.itemsOf(c, library))); } catch (e) { return sendErr(res, e); }
-  }
-  if (p === '/api/canales/opciones' && method === 'GET') return wantsJson(res, 200, canalChoices(library));
-  m = /^\/api\/canales\/([a-f0-9]{12})(\/ahora)?$/.exec(p);
-  if (m) {
-    const c = canales.get(m[1]);
-    if (!c) return wantsJson(res, 404, { error: 'No existe ese canal' });
-    if (m[2] && method === 'GET') {
-      const items = canales.itemsOf(c, library).filter(canSee);
-      const sched = canales.schedule(c, items, 3);
-      if (!sched.length) return wantsJson(res, 404, { error: 'Este canal no tiene nada que pasar' });
-      const cur = sched[0];
-      const it = cur.item;
-      return wantsJson(res, 200, { channel: { id: c.id, name: c.name }, itemId: it.id, title: progTitle(it), offset: cur.offset,
-        startsAt: cur.startsAt, endsAt: cur.endsAt, serverTime: Date.now(), item: publicItem(it),
-        next: sched.slice(1).map((x) => ({ itemId: x.item.id, title: progTitle(x.item), start: x.startsAt, stop: x.endsAt })) });
-    }
-    if (!m[2] && method === 'PUT') { try { const u = canales.update(c.id, await readBody(req)); return wantsJson(res, 200, canales.admin(u, canales.itemsOf(u, library))); } catch (e) { return sendErr(res, e); } }
-    if (!m[2] && method === 'DELETE') { try { canales.remove(c.id); return wantsJson(res, 200, { ok: true }); } catch (e) { return sendErr(res, e); } }
-  }
-
-  // ----- Filas de Inicio (temporada y las que arma el administrador) -----
-  if (p === '/api/inicio' && method === 'GET') {
-    const lib = mine();
-    const at = user.admin && url.searchParams.get('fecha') ? Date.parse(`${url.searchParams.get('fecha')}T12:00:00-06:00`) || Date.now() : Date.now();
-    return wantsJson(res, 200, { rows: filas.home(lib, at) });
-  }
-  if (p === '/api/admin/inicio' && method === 'GET') return wantsJson(res, 200, filas.adminView(mine()));
-  if (p === '/api/admin/inicio' && method === 'PUT') {
-    try { filas.save(await readBody(req)); return wantsJson(res, 200, filas.adminView(mine())); } catch (e) { return sendErr(res, e); }
-  }
-
-  // ----- Escenas compartidas (solo en casa o por Tailscale) -----
-  const isFriend = (id) => amigos.areFriends(user.id, id);
-  const sceneCtx = { areFriends: (a, b) => amigos.areFriends(a, b), label: titleLabel,
-    name: (id) => { const u = users.get(id); return u ? u.name : 'Alguien'; }, visible: (id) => canSee(library.items.get(id)) };
-  if (p === '/api/escenas' && method === 'GET') return wantsJson(res, 200, escenas.forUser(user.id, sceneCtx));
-  if (p === '/api/escenas' && method === 'POST') {
-    const body = await readBody(req);
-    const it = library.items.get(body.itemId);
-    if (!canSee(it)) return wantsJson(res, 404, { error: 'No existe' });
-    try {
-      const sc = escenas.create({ userId: user.id, item: it, start: body.start, end: body.end, note: body.note, to: body.to, isFriend });
-      return wantsJson(res, 201, escenas.view(sc, { ...sceneCtx, me: user.id }));
-    } catch (e) { return sendErr(res, e); }
-  }
-  m = /^\/api\/escenas\/([a-f0-9]{12})$/.exec(p);
-  if (m && method === 'PUT') {
-    try { const sc = escenas.share(user.id, m[1], (await readBody(req)).to, isFriend); return wantsJson(res, 200, escenas.view(sc, { ...sceneCtx, me: user.id })); } catch (e) { return sendErr(res, e); }
-  }
-  if (m && method === 'DELETE') { try { escenas.remove(user.id, m[1], user.admin); return wantsJson(res, 200, { ok: true }); } catch (e) { return sendErr(res, e); } }
-  m = /^\/escena\/([a-f0-9]{12})\.mp4$/.exec(p);
-  if (m && (method === 'GET' || method === 'HEAD')) {
-    const sc = escenas.get(m[1]);
-    if (!sc || sc.status !== 'lista' || !escenas.canSee(sc, user.id, sceneCtx.areFriends) || !canSee(library.items.get(sc.itemId))) return wantsJson(res, 404, { error: 'No existe' });
-    let st;
-    try { st = fs.statSync(escenas.file(sc)); } catch { return wantsJson(res, 404, { error: 'No existe' }); }
-    streamFile({ file: escenas.file(sc), size: st.size, mime: 'video/mp4' }, req, res);
-    return true;
-  }
-
-  // ----- Feed vertical de clips (pestaña opcional del celular) -----
-  if (p === '/api/clips' && method === 'GET') {
-    const { shared, mine: own } = escenas.forUser(user.id, sceneCtx);
-    const lib = mine();
-    const trailers = lib.items.filter((i) => i.kind === 'video' && i.category === 'movie' && i.trailerFile);
-    return wantsJson(res, 200, { clips: clipsFeed({ scenes: [...shared, ...own.filter((x) => x.url)], trailers }) });
-  }
-
-  // ----- Modo cine: tráilers antes de la película -----
-  m = /^\/api\/cine\/([a-f0-9]{16})$/.exec(p);
-  if (m && method === 'GET') {
-    const it = library.items.get(m[1]);
-    if (!canSee(it)) return wantsJson(res, 404, { error: 'No existe' });
-    const prefs = users.private(user).video || {};
-    const count = Number(url.searchParams.get('n')) || prefs.cinemaCount || 2;
-    return wantsJson(res, 200, { on: !!prefs.cinema, trailers: cinemaTrailers({ movie: it, movies: mine().items, progress: meta.progressFor(user.id), count }) });
-  }
-
-  // ----- Trivia -----
-  if (p === '/api/trivia' && method === 'POST') {
-    const body = await readBody(req);
-    const lib = mine();
-    const titles = [...lib.items.filter((i) => i.kind === 'video' && i.category === 'movie'), ...lib.shows.map((s) => ({ ...s, title: s.name }))];
-    try { return wantsJson(res, 201, trivia.create(user, titles, { count: body.count })); } catch (e) { return sendErr(res, e); }
-  }
-  m = /^\/api\/trivia\/(\d{4})(?:\/(unirse|salir|responder|empezar|siguiente|otra))?$/.exec(p);
-  if (m) {
-    try {
-      if (!m[2] && method === 'GET') return wantsJson(res, 200, trivia.view(trivia.get(m[1]), user.id));
-      if (m[2] === 'unirse' && method === 'POST') return wantsJson(res, 200, trivia.join(user, m[1]));
-      if (m[2] === 'salir' && method === 'POST') { trivia.leave(user, m[1]); return wantsJson(res, 200, { ok: true }); }
-      if (m[2] === 'responder' && method === 'POST') return wantsJson(res, 200, trivia.answer(user, m[1], await readBody(req)));
-      if (['empezar', 'siguiente', 'otra'].includes(m[2]) && method === 'POST') return wantsJson(res, 200, trivia.control(user, m[1], m[2]));
-    } catch (e) { return sendErr(res, e); }
-  }
-
-  // ----- Grabar TV en vivo -----
-  if (p === '/api/grabaciones' && method === 'GET') {
-    return wantsJson(res, 200, { recordings: grabador.forUser(user), channels: tv.publicList().filter((c) => c.grabable).map((c) => ({ id: c.id, name: c.name })),
-      ffmpeg: ffmpegAvailable });
-  }
-  if (p === '/api/grabaciones' && method === 'POST') {
-    if (!ffmpegAvailable) return wantsJson(res, 503, { error: 'Hace falta ffmpeg en el server para grabar' });
-    try { return wantsJson(res, 201, grabador.view(grabador.schedule(user, await readBody(req)))); } catch (e) { return sendErr(res, e); }
-  }
-  m = /^\/api\/grabaciones\/([a-f0-9]{12})$/.exec(p);
-  if (m && method === 'DELETE') { try { const r = grabador.cancel(user, m[1]); return wantsJson(res, 200, r ? grabador.view(r) : { ok: true }); } catch (e) { return sendErr(res, e); } }
-  if (p === '/api/admin/grabaciones' && method === 'GET') return wantsJson(res, 200, { folder: grabador.folder() });
-  if (p === '/api/admin/grabaciones' && method === 'PUT') { try { return wantsJson(res, 200, { folder: grabador.setFolder((await readBody(req)).folder) }); } catch (e) { return sendErr(res, e); } }
-
-  // ----- Trakt y Letterboxd -----
-  if (p === '/api/me/trakt' && method === 'GET') {
-    const st = trakt.status(user.id);
-    if (st.pending) { try { return wantsJson(res, 200, await trakt.poll(user.id)); } catch { /* sin internet */ } }
-    return wantsJson(res, 200, st);
-  }
-  if (p === '/api/me/trakt' && method === 'POST') { try { return wantsJson(res, 200, await trakt.connect(user.id)); } catch (e) { return sendErr(res, e); } }
-  if (p === '/api/me/trakt' && method === 'DELETE') { trakt.disconnect(user.id); return wantsJson(res, 200, trakt.status(user.id)); }
-  if (p === '/api/me/trakt/sincronizar' && method === 'POST') {
-    const done = Object.entries(meta.progressFor(user.id)).filter(([, v]) => v.finished)
-      .map(([id, v]) => ({ item: library.items.get(id), at: v.updatedAt })).filter((e) => e.item && e.item.kind === 'video')
-      .map((e) => ({ ...e, show: e.item.showId ? library.shows.get(e.item.showId) : null }));
-    try { return wantsJson(res, 200, await trakt.syncAll(user.id, done)); } catch (e) { return sendErr(res, e); }
-  }
-  if (p === '/api/me/letterboxd.csv' && method === 'GET') {
-    const ratings = personal.ratings(user.id);
-    const rows = Object.entries(meta.progressFor(user.id)).filter(([, v]) => v.finished)
-      .map(([id, v]) => ({ item: library.items.get(id), at: v.updatedAt || Date.now(), rating: ratings[id] }))
-      .filter((e) => e.item && e.item.category === 'movie').sort((a, b) => a.at - b.at);
-    const csv = letterboxdCsv(rows);
-    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="ticovibes-letterboxd.csv"', 'Cache-Control': 'no-store' });
-    res.end(csv);
-    return true;
-  }
-  if (p === '/api/admin/trakt' && method === 'GET') return wantsJson(res, 200, trakt.adminSettings());
-  if (p === '/api/admin/trakt' && method === 'PUT') return wantsJson(res, 200, trakt.saveSettings(await readBody(req)));
-
-  // ----- Fondos para el protector de pantalla (Fire TV y web) -----
-  if (p === '/api/fondos' && method === 'GET') {
-    const lib = mine();
-    const pick = [...lib.items.filter((i) => i.kind === 'video' && i.category === 'movie' && i.backdropFile), ...lib.shows.filter((s) => s.backdropFile)];
-    for (let i = pick.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pick[i], pick[j]] = [pick[j], pick[i]]; }
-    return wantsJson(res, 200, { fondos: pick.slice(0, 40).map((t) => ({ id: t.id, title: t.title || t.name, year: t.year || null,
-      tagline: t.tagline || null, image: `/art/${t.id}?type=backdrop`, kind: t.category === 'movie' ? 'movie' : 'show' })) });
-  }
-  return false;
-}
 // Lo mismo que /api/library dice de un video (sin rutas del disco).
 function publicItem(it) {
   const out = {};
@@ -3345,7 +1570,7 @@ const voice = createVoice({
 
 
 // La skill le habla a este mismo servidor por dentro (127.0.0.1), con el token de voz.
-const alexaEndpoint = createAlexaEndpoint({
+const makeAlexaEndpoint = () => createAlexaEndpoint({
   handler: createAlexaSkill({
     serverUrl: `http://${['0.0.0.0', '::', ''].includes(config.host) ? '127.0.0.1' : config.host}:${config.port}`,
     token: config.voiceToken,
@@ -3353,6 +1578,64 @@ const alexaEndpoint = createAlexaEndpoint({
   }),
   skillIds: config.alexaSkillIds,
   log: logVoice,
+});
+
+let alexaEndpoint = makeAlexaEndpoint();
+
+// ---------- Grupos de rutas (src/rutas-*.js) ----------
+// handle() los llama en el mismo orden de siempre; lo que cambia con el tiempo se pasa como lectura (get).
+const handlePublic = require('./rutas-acceso')({
+  serveStatic, users, config, lanUrls, sendJSON, meta, loginResponse, tokenOf, amigos, clientKey, isLocked,
+  profileKey, dosPasos, deviceName, loginFails, control, noteLoginFail, PROFILE_MAX_FAILS, mail, noteForgot,
+  resetBase, escapeHtml, invitaciones, avisos, androidApp, sessionCookie, isLoopback, activity, maintenance,
+  BOOT_ID, tvCodes, LATEST_APK, streamFile, ANDROID_DIR,
+});
+const videoBRoutes = require('./rutas-video')({
+  wantsJson, guia, library, filas, titleLabel, escenas, grabador, trakt, tv, canales, sendErr, publicItem, amigos,
+  users, streamFile, meta, trivia, personal, get ffmpegAvailable() { return ffmpegAvailable; },
+});
+const rutasCuenta = require('./rutas-cuenta')({
+  sendJSON, control, users, tokenOf, dosPasos, boletin, tvCodes, clientKey, isLocked, profileKey, noteLoginFail,
+  PROFILE_MAX_FAILS, library, itemLabel, avisos,
+});
+const rutasAdmin = require('./rutas-admin')({
+  sendJSON, control, invitaciones, casa, limpieza, library, limpiezaCtx, revision, activity, hls, users, avisos,
+  tokenOf, boletin, resetBase, mail, escapeHtml, audioAnalysis, libStore, dosPasos,
+  get ffmpegAvailable() { return ffmpegAvailable; },
+});
+const rutasUsuarios = require('./rutas-usuarios')({
+  sendJSON, friendsOf, users, newAlexaCode, alexaLinksOf, config, alexaLinks, tokenOf, noteForgot, mail, amigos,
+  library, control, readRaw, meta, escuchas, musica, casa, requests, avisos, boletin,
+  get voiceLog() { return voiceLog; },
+});
+const rutasBibliotecas = require('./rutas-bibliotecas')({
+  sendJSON, charts, avisos, online, runScan, meta, library, audioAnalysis, acoustid, diskHistory, config, listas,
+  vigilante, mail, escuchar, validateLibrary, cleanPaths, saveLibraries, libStore, startRelocation, optimizer,
+  listDirs, get ffmpegAvailable() { return ffmpegAvailable; }, get relocation() { return relocation; },
+});
+const rutasInteligencia = require('./rutas-inteligencia')({
+  library, sendJSON, sincronizar, frases, significado, ia, reparto, serveFile, sonido, describir, personal, dialogo,
+  subgen, control, get ffmpegAvailable() { return ffmpegAvailable; },
+});
+const rutasPedidos = require('./rutas-pedidos')({
+  sendJSON, avisos, requests, library, downloads, streamFile, identify, dialogo, shazam, saveUpload, listas,
+  arrived, get ffmpegAvailable() { return ffmpegAvailable; },
+});
+const rutasPersonal = require('./rutas-personal')({
+  sendJSON, personal, circleOf, escuchar, amigos, karaoke, library, users, serveFile, streamFile, readRaw, importer,
+  radio, escuchas, palabras, lyrics, online,
+});
+const rutasRecursos = require('./rutas-recursos')({
+  sendJSON, respaldo, karaoke, library, saludDiscos, revisarDiscos, cpu, config, fondo, httpMetrics, activity, hls,
+  audioAnalysis, marcas, trickplay, embeddedSubs, subgen, significado, optimizer, downloads, iaServ, escuchas,
+  personal, scrobble,
+});
+const rutasDescubrir = require('./rutas-descubrir')({
+  sendJSON, personal, escuchas, library, radio, circleOf, meta, jams, amigos, progressView, streamFile, musica,
+  exploreMemo, libSig, users, charts,
+});
+const rutasEnVivo = require('./rutas-envivo')({
+  sendJSON, radio, videoBRoutes, tv, guia, serveFile, get ffmpegAvailable() { return ffmpegAvailable; },
 });
 
 async function main() {
@@ -3436,10 +1719,16 @@ async function main() {
       console.error(err.code === 'EADDRINUSE' ? `El puerto ${port} ya está ocupado por otro programa (¿otra copia de TicoVibes?).` : `No se pudo abrir el puerto ${port}: ${err.message}`);
       process.exit(1);
     });
-    srv.listen(port, host, onReady);
+    srv.listen(port, host, () => onReady(srv.address().port));
     return srv;
   };
-  listen(config.port, config.host, {}, () => {
+  listen(config.port, config.host, {}, (boundPort) => {
+    // PORT=0 permite al SO reservar un puerto libre de forma atómica (pruebas aisladas).
+    // Publicar y usar el puerto real, no el solicitado, antes de atender peticiones.
+    if (config.port !== boundPort) {
+      config.port = boundPort;
+      alexaEndpoint = makeAlexaEndpoint();
+    }
     console.log(`TicoVibes listo: abre http://localhost:${config.port} en tu navegador`);
   });
   if (config.publicPort) {

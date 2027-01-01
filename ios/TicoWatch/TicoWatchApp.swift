@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import MediaPlayer
 import Network
 import SwiftUI
@@ -30,7 +31,7 @@ struct RootView: View {
     @State private var nav = WatchNav.shared
     var body: some View {
         TabView(selection: $nav.tab) {
-            NavigationStack { WatchLibraryView() }.tag(WatchTab.library)
+            NavigationStack { WatchLibraryView() }.id(PhoneLink.shared.token).tag(WatchTab.library)
             WatchPlayerView().tag(WatchTab.player)
             PhoneRemoteView().tag(WatchTab.phone)
         }
@@ -39,28 +40,6 @@ struct RootView: View {
 }
 
 // MARK: - Datos que manda el iPhone
-
-struct WSong: Codable, Hashable, Identifiable {
-    let id: String
-    let t: String
-    let a: String
-    let d: Double?
-    let q: String?
-    /// Extensión del original cuando el reloj lo puede sonar tal cual (mp3/aac): sin esperar a que el servidor lo convierta.
-    let o: String?
-}
-
-struct WList: Codable, Hashable, Identifiable {
-    let id: String
-    let name: String
-    let sub: String
-    let songs: [WSong]
-}
-
-struct WCatalog: Codable {
-    var lists: [WList]
-    var albums: [WList]
-}
 
 @MainActor
 @Observable
@@ -73,29 +52,47 @@ final class PhoneLink: NSObject, WCSessionDelegate {
     var art: UIImage?
     var reachable = false
     // Para sonar solo: servidor, sesión y lo que se puede poner.
-    var catalog: WCatalog?
+    private var session: WatchSession
+    var catalog: WCatalog? { session.catalog }
     private(set) var loaded = false
     private(set) var servers: [String] = UserDefaults.standard.stringArray(forKey: "servers") ?? []
     private(set) var token: String = UserDefaults.standard.string(forKey: "token") ?? ""
     @ObservationIgnored private var artData: Data?
+    /// Llegó antes de terminar de leer la copia guardada.
+    @ObservationIgnored private var early: (catalog: WCatalog, data: Data)?
 
     nonisolated private static var catalogURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("catalogo.json")
     }
 
+    /// De quién es lo que se muestra: la huella de la sesión (nunca la sesión misma).
+    var scope: String? { session.scope }
+    nonisolated private static func scope(_ token: String) -> String? {
+        guard !token.isEmpty else { return nil }
+        return SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     override init() {
+        session = WatchSession(scope: Self.scope(UserDefaults.standard.string(forKey: "token") ?? ""))
         super.init()
-        // El catálogo (miles de canciones) se lee fuera de la pantalla: la app abre al instante.
+        // La copia guardada se lee fuera de la pantalla: la app abre al instante.
         Task.detached(priority: .userInitiated) {
             let c = (try? Data(contentsOf: Self.catalogURL)).flatMap { try? JSONDecoder().decode(WCatalog.self, from: $0) }
-            await MainActor.run {
-                if self.catalog == nil { self.catalog = c }
-                self.loaded = true
-            }
+            await MainActor.run { self.restore(c) }
         }
         guard WCSession.isSupported() else { return }
         WCSession.default.delegate = self
         WCSession.default.activate()
+    }
+
+    private func restore(_ saved: WCatalog?) {
+        if let saved {
+            // Una copia de la versión anterior trae las canciones enteras: de ahí salen los nombres de lo descargado.
+            WatchDownloads.shared.learn(saved)
+            if !session.restore(saved), session.catalog == nil { try? FileManager.default.removeItem(at: Self.catalogURL) }
+        }
+        loaded = true
+        if let e = early { early = nil; acceptCatalog(e.catalog, data: e.data) }
     }
 
     func send(_ command: String) {
@@ -108,7 +105,7 @@ final class PhoneLink: NSObject, WCSessionDelegate {
 
     private func apply(_ c: [String: Any]) {
         let t = c["title"] as? String ?? ""
-        if t != title { title = t }
+        if t != title { title = t; art = nil; artData = nil }
         let a = c["artist"] as? String ?? ""
         if a != artist { artist = a }
         let p = c["playing"] as? Bool ?? false
@@ -122,9 +119,15 @@ final class PhoneLink: NSObject, WCSessionDelegate {
             UserDefaults.standard.set(s, forKey: "servers")
             WatchServer.shared.forget()
         }
-        if let t = c["token"] as? String, !t.isEmpty, t != token {
+        if let t = c["token"] as? String, t != token {
             token = t
             UserDefaults.standard.set(t, forKey: "token")
+            let ready = session.change(to: Self.scope(t))
+            // Mientras se lee la copia guardada no se borra: restore() decide al terminar.
+            if loaded { try? FileManager.default.removeItem(at: Self.catalogURL) }
+            WatchServer.shared.forget()
+            WatchPlayer.shared.resetSession()
+            if let ready, let catalog { save(catalog, data: ready) }
         }
     }
 
@@ -144,8 +147,16 @@ final class PhoneLink: NSObject, WCSessionDelegate {
         // El archivo se borra al volver de este método: se lee aquí (fuera de la pantalla) y se guarda.
         guard let data = try? Data(contentsOf: file.fileURL),
               let c = try? JSONDecoder().decode(WCatalog.self, from: data) else { return }
+        Task { @MainActor in self.acceptCatalog(c, data: data) }
+    }
+
+    private func acceptCatalog(_ c: WCatalog, data: Data) {
+        guard loaded else { early = (c, data); return }
+        if session.receive(c, data: data) { save(c, data: data) }
+    }
+    private func save(_ c: WCatalog, data: Data) {
+        WatchDownloads.shared.learn(c)
         try? data.write(to: Self.catalogURL, options: .atomic)
-        Task { @MainActor in self.catalog = c; self.loaded = true }
     }
 }
 
@@ -165,7 +176,7 @@ final class WatchServer {
         monitor.start(queue: DispatchQueue(label: "ticovibes.red"))
     }
 
-    func forget() { chosen = nil; probing = nil }
+    func forget() { chosen = nil; probing?.cancel(); probing = nil }
 
     /// La dirección que contesta primero: todas se prueban a la vez (antes, una por una con 3 s cada una:
     /// fuera de la casa tardaba hasta 15 s en sonar). La de la casa contesta antes cuando se está en ella.
@@ -191,15 +202,56 @@ final class WatchServer {
         }
         probing = p
         let found = await p.value
-        if probing == p { probing = nil }
+        guard probing == p else { return nil }
+        probing = nil
         if let found { chosen = found; chosenAt = Date() }
         return found
     }
 
+    /// Una consulta del catálogo con la sesión actual. Si la sesión cambió mientras contestaba, no sirve.
+    private func query(_ items: [URLQueryItem]) async throws -> Data {
+        let token = PhoneLink.shared.token
+        guard !token.isEmpty else { throw WatchCatalogError.signedOut }
+        guard let b = await base() else { throw WatchCatalogError.offline }
+        guard PhoneLink.shared.token == token else { throw CancellationError() }
+        var c = URLComponents(string: b + "/api/library")
+        c?.queryItems = items
+        guard let url = c?.url else { throw WatchCatalogError.invalid }
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await URLSession.shared.data(for: r) } catch {
+            if Task.isCancelled { throw CancellationError() }
+            forget()
+            throw WatchCatalogError.offline
+        }
+        guard PhoneLink.shared.token == token else { throw CancellationError() }
+        switch (resp as? HTTPURLResponse)?.statusCode ?? 0 {
+        case 200: return data
+        case 401, 403: throw WatchCatalogError.signedOut
+        case 409: throw WatchCatalogError.changed
+        default: throw WatchCatalogError.offline
+        }
+    }
+
+    func page<Row>(_ view: String, id: String? = nil, mine: Bool = false, offset: Int, snapshot: String?, limit: Int) async throws -> WatchPage<Row> {
+        var q = [URLQueryItem(name: "view", value: view), URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "offset", value: String(offset))]
+        if let id { q.append(URLQueryItem(name: "id", value: id)) }
+        if mine { q.append(URLQueryItem(name: "mine", value: "1")) }
+        if let snapshot { q.append(URLQueryItem(name: "snapshot", value: snapshot)) }
+        return try .read(await query(q), offset: offset, limit: limit, snapshot: snapshot)
+    }
+
+    func songs(_ ids: [String]) async throws -> [WSong] {
+        guard !ids.isEmpty else { return [] }
+        return try WatchDetails.read(await query([URLQueryItem(name: "view", value: "details"), URLQueryItem(name: "ids", value: ids.joined(separator: ","))]), requested: ids)
+    }
+
     func streamURL(_ s: WSong) async -> URL? {
-        guard let b = await base() else { return nil }
+        let token = PhoneLink.shared.token
+        guard !token.isEmpty, let b = await base(), PhoneLink.shared.token == token else { return nil }
         var c = URLComponents(string: b + "/stream/" + s.id)
-        var q = [URLQueryItem(name: "token", value: PhoneLink.shared.token)]
+        var q = [URLQueryItem(name: "token", value: token)]
         // MP3/AAC suenan tal cual (empieza al instante). FLAC, ALAC y Atmos: copia AAC estéreo del servidor,
         // que pesa mucho menos por LTE y el reloj la lee seguro.
         if s.o == nil { q.append(URLQueryItem(name: "stereo", value: "1")) }
@@ -222,9 +274,10 @@ final class WatchServer {
     }
 
     func artURL(_ id: String) async -> URL? {
-        guard let b = await base() else { return nil }
+        let token = PhoneLink.shared.token
+        guard !token.isEmpty, let b = await base(), PhoneLink.shared.token == token else { return nil }
         var c = URLComponents(string: b + "/art/" + id)
-        c?.queryItems = [URLQueryItem(name: "token", value: PhoneLink.shared.token)]
+        c?.queryItems = [URLQueryItem(name: "token", value: token)]
         return c?.url
     }
 }
@@ -238,6 +291,10 @@ final class WatchDownloads {
     private(set) var have: Set<String> = []
     private(set) var busy: Set<String> = []
     @ObservationIgnored private var files: [String: URL] = [:]
+    private var index = WatchDownloadIndex()
+    private static var indexURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("descargas.json")
+    }
 
     private let dir: URL = {
         let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("musica", isDirectory: true)
@@ -250,6 +307,25 @@ final class WatchDownloads {
         let list = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         for f in list where !f.lastPathComponent.hasPrefix(".") { files[f.deletingPathExtension().lastPathComponent] = f }
         have = Set(files.keys)
+        index = (try? Data(contentsOf: Self.indexURL)).flatMap { try? JSONDecoder().decode(WatchDownloadIndex.self, from: $0) } ?? WatchDownloadIndex()
+    }
+
+    /// Anota qué canción es cada archivo (y de quién) para mostrarla sin internet.
+    private func note(_ songs: [WSong], scope: String?) {
+        guard let scope, !songs.isEmpty, index.add(songs, scope: scope) else { return }
+        saveIndex()
+    }
+    private func saveIndex() { if let d = try? JSONEncoder().encode(index) { try? d.write(to: Self.indexURL, options: .atomic) } }
+    func learn(_ c: WCatalog) { note((c.lists + c.albums).flatMap(\.songs).filter { files[$0.id] != nil }, scope: c.scope) }
+    /// Lo descargado que esta persona puede ver.
+    var songs: [WSong] { index.visible(scope: PhoneLink.shared.scope, have: have) }
+    /// Archivos de una versión anterior sin nombre: se le preguntan al servidor (solo contesta lo que esta persona puede ver).
+    func identify() async {
+        let scope = PhoneLink.shared.scope
+        for batch in WatchDetails.batches(index.unknown(have)) {
+            guard let found = try? await WatchServer.shared.songs(batch), PhoneLink.shared.scope == scope else { return }
+            note(found, scope: scope)
+        }
     }
 
     func has(_ id: String) -> Bool { files[id] != nil }
@@ -258,17 +334,20 @@ final class WatchDownloads {
     func download(_ songs: [WSong]) {
         var seen = Set<String>()
         let todo = songs.filter { !has($0.id) && !busy.contains($0.id) && seen.insert($0.id).inserted }
-        guard !todo.isEmpty else { return }
+        let token = PhoneLink.shared.token, scope = PhoneLink.shared.scope
+        note(songs.filter { has($0.id) }, scope: scope)
+        guard !todo.isEmpty, !token.isEmpty else { return }
         busy.formUnion(todo.map(\.id))
         Task {
             var done: [String] = []
             for (n, s) in todo.enumerated() {
+                guard PhoneLink.shared.token == token else { break }
                 if let url = await WatchServer.shared.streamURL(s),
                    let (tmp, resp) = try? await URLSession.shared.download(from: url),
-                   let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                   let http = resp as? HTTPURLResponse, http.statusCode == 200, PhoneLink.shared.token == token {
                     let dest = dir.appendingPathComponent(s.id + "." + (s.o ?? "m4a"))
                     try? FileManager.default.removeItem(at: dest)
-                    if (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil { files[s.id] = dest; done.append(s.id) }
+                    if (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil { files[s.id] = dest; done.append(s.id); note([s], scope: scope) }
                 }
                 // La pantalla se actualiza cada 5 canciones y no en cada una (con 300 se trababa).
                 if done.count >= 5 || n == todo.count - 1 {
@@ -276,6 +355,7 @@ final class WatchDownloads {
                     done.removeAll()
                 }
             }
+            have.formUnion(done)
             busy.subtract(todo.map(\.id))
         }
     }
@@ -283,6 +363,8 @@ final class WatchDownloads {
     func remove(_ songs: [WSong]) {
         for s in songs { if let f = files.removeValue(forKey: s.id) { try? FileManager.default.removeItem(at: f) } }
         have.subtract(songs.map(\.id))
+        index.remove(songs.map(\.id))
+        saveIndex()
     }
 
     func bytesUsed() async -> Int64 {
@@ -351,7 +433,18 @@ final class WatchPlayer {
         setupRemoteCommands()
     }
 
+    func resetSession() {
+        loadID &+= 1
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        statusObservation = nil
+        queue = []; index = 0; playing = false; loading = false; retried = false; error = nil
+        updateNowPlaying()
+        WatchNav.shared.tab = .library
+    }
+
     func play(_ songs: [WSong], at i: Int = 0, shuffle: Bool = false) {
+        guard !PhoneLink.shared.token.isEmpty, !songs.isEmpty, songs.indices.contains(i) else { return }
         var list = songs
         var start = i
         if shuffle { list.shuffle(); start = 0 }
@@ -362,16 +455,23 @@ final class WatchPlayer {
         withSession { await self.load() }
     }
 
+    /// Sigue una fila que empezó a sonar con lo que ya estaba cargado (solo si sigue siendo la misma).
+    func extend(_ songs: [WSong], after started: [WSong]) {
+        guard !songs.isEmpty, queue.map(\.id) == started.map(\.id) else { return }
+        queue += songs
+    }
+
     /// En el reloj la música va por audífonos o parlantes Bluetooth: watchOS muestra la lista para elegirlos.
     /// La sesión se vuelve a activar si se cortó (antes, después de una llamada el play no hacía nada).
     private func withSession(_ then: @escaping @MainActor () async -> Void) {
         if sessionActive { Task { await then() }; return }
-        let session = AVAudioSession.sharedInstance()
+        let session = AVAudioSession.sharedInstance(), token = PhoneLink.shared.token
         try? session.setCategory(.playback, mode: .default, policy: .longFormAudio)
         loading = true
         session.activate(options: []) { ok, _ in
             Task { @MainActor in
                 let p = WatchPlayer.shared
+                guard PhoneLink.shared.token == token, !token.isEmpty else { return }
                 p.sessionActive = ok
                 if ok { await then() } else {
                     p.loading = false
@@ -487,8 +587,8 @@ struct WatchLibraryView: View {
                 if !mixes.isEmpty { Section("Para ti") { ForEach(mixes) { ListRow(list: $0) } } }
                 if !playlists.isEmpty { Section("Playlists") { ForEach(playlists) { ListRow(list: $0) } } }
                 Section {
-                    NavigationLink("Álbumes") { AlbumsView(albums: c.albums) }
-                    NavigationLink("Descargado") { DownloadedView(catalog: c) }
+                    NavigationLink("Álbumes") { if c.isLight { RemoteAlbumsView() } else { AlbumsView(albums: c.albums) } }
+                    NavigationLink("Descargado") { DownloadedView() }
                 }
             } else if link.loaded {
                 Text("Abra TicoVibes en el iPhone una vez para pasar su música al reloj.").font(.footnote).foregroundStyle(.secondary)
@@ -547,63 +647,193 @@ struct SongRow: View, Equatable {
     }
 }
 
-struct SongListView: View {
-    let list: WList
-    @State private var dl = WatchDownloads.shared
-    var body: some View {
-        let songs = list.songs
-        let all = songs.allSatisfy { dl.have.contains($0.id) }
-        let busy = !dl.busy.isEmpty && songs.contains { dl.busy.contains($0.id) }
-        List {
-            Button { WatchPlayer.shared.play(songs) } label: { Label("Reproducir", systemImage: "play.fill") }
-            Button { WatchPlayer.shared.play(songs, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
-            Button {
-                if all { dl.remove(songs) } else if !busy { dl.download(songs) }
-            } label: {
-                Label(all ? "Quitar del reloj" : (busy ? "Descargando…" : "Descargar al reloj"),
-                      systemImage: all ? "trash" : "arrow.down.circle")
+/// Las canciones de una lista o de un álbum, de 60 en 60. Lo que ya venía completo (servidor anterior) no pide nada.
+@MainActor
+@Observable
+final class SongPager {
+    private(set) var rows: [WSong]
+    private(set) var complete: Bool
+    private(set) var loading = false
+    private(set) var failure: String?
+    @ObservationIgnored private let ids: [String]
+    @ObservationIgnored private let album: String?
+    @ObservationIgnored private var cursor = 0
+    @ObservationIgnored private var snapshot: String?
+    @ObservationIgnored private var current: Task<Void, Never>?
+
+    init(list: WList) { rows = list.songs; ids = list.ids; album = nil; complete = list.ids.isEmpty || !list.songs.isEmpty }
+    init(album: String) { rows = []; ids = []; self.album = album; complete = false }
+
+    /// La página siguiente. Si ya se está pidiendo, espera esa.
+    func more() async {
+        if let current { await current.value; return }
+        guard !complete else { return }
+        loading = true; failure = nil
+        let t = Task { await load() }
+        current = t
+        await t.value
+        current = nil
+        loading = false
+    }
+
+    private func load() async {
+        do {
+            if let album {
+                let p: WatchPage<WatchTrack> = try await WatchServer.shared.page("tracks", id: album, offset: cursor, snapshot: snapshot, limit: 60)
+                let known = Set(rows.map(\.id))
+                rows += p.rows.compactMap(\.song).filter { !known.contains($0.id) }
+                snapshot = p.page.snapshot
+                if let next = p.page.nextOffset { cursor = next } else { complete = true }
+            } else {
+                let batch = Array(ids.dropFirst(cursor).prefix(60))
+                rows += try await WatchServer.shared.songs(batch)
+                cursor += batch.count
+                complete = cursor >= ids.count
             }
-            ForEach(songs.indices, id: \.self) { i in
-                SongRow(song: songs[i], downloaded: dl.have.contains(songs[i].id)) { WatchPlayer.shared.play(songs, at: i) }
-                    .equatable()
+        } catch WatchCatalogError.changed {
+            rows = []; cursor = 0; snapshot = nil
+            failure = WatchCatalogError.changed.localizedDescription
+        } catch is CancellationError {
+        } catch { failure = error.localizedDescription }
+    }
+
+    /// Todo lo que falta. Falso si no se pudo.
+    func all() async -> Bool {
+        while !complete {
+            await more()
+            if failure != nil || Task.isCancelled { return false }
+        }
+        return true
+    }
+    /// Lo descargado de esta lista, para cuando no hay conexión.
+    func downloaded(_ have: [WSong]) -> [WSong] { let mine = Set(ids); return have.filter { mine.contains($0.id) } }
+}
+
+struct SongListView: View {
+    let name: String
+    @State private var pager: SongPager
+    @State private var dl = WatchDownloads.shared
+    @State private var busy = false
+
+    init(list: WList) { name = list.name; _pager = State(initialValue: SongPager(list: list)) }
+    init(album: WatchAlbum) { name = album.title; _pager = State(initialValue: SongPager(album: album.id)) }
+
+    var body: some View {
+        let offline = pager.failure != nil && pager.rows.isEmpty
+        let songs = offline ? pager.downloaded(dl.songs) : pager.rows
+        let all = (pager.complete || offline) && !songs.isEmpty && songs.allSatisfy { dl.have.contains($0.id) }
+        let downloading = !dl.busy.isEmpty && songs.contains { dl.busy.contains($0.id) }
+        List {
+            if !songs.isEmpty {
+                Button { play(songs, at: 0) } label: { Label("Reproducir", systemImage: "play.fill") }
+                Button { withAll(songs) { WatchPlayer.shared.play($0, shuffle: true) } } label: { Label("Aleatorio", systemImage: "shuffle") }
+                    .disabled(busy)
+                Button {
+                    if all { dl.remove(songs) } else if !downloading { withAll(songs) { dl.download($0) } }
+                } label: {
+                    Label(all ? "Quitar del reloj" : (downloading ? "Descargando…" : "Descargar al reloj"),
+                          systemImage: all ? "trash" : "arrow.down.circle")
+                }
+                .disabled(busy)
+                ForEach(songs.indices, id: \.self) { i in
+                    SongRow(song: songs[i], downloaded: dl.have.contains(songs[i].id)) { play(songs, at: i) }
+                        .equatable()
+                }
+            }
+            if let failure = pager.failure {
+                Text(failure).font(.footnote).foregroundStyle(.secondary)
+                Button("Reintentar") { Task { await pager.more() } }
+            } else if !pager.complete {
+                // Al llegar al final de lo cargado se pide la página siguiente.
+                ProgressView().id(pager.rows.count).task { await pager.more() }
+            } else if songs.isEmpty {
+                Text("No hay canciones.").font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .navigationTitle(list.name)
+        .navigationTitle(name)
+    }
+
+    /// Suena ya con lo cargado; lo que falta de la lista se agrega a la fila apenas llega.
+    private func play(_ songs: [WSong], at i: Int) {
+        WatchPlayer.shared.play(songs, at: i)
+        guard !pager.complete, pager.failure == nil else { return }
+        Task { if await pager.all() { WatchPlayer.shared.extend(Array(pager.rows.dropFirst(songs.count)), after: songs) } }
+    }
+    private func withAll(_ songs: [WSong], _ use: @escaping @MainActor ([WSong]) -> Void) {
+        if pager.complete || pager.failure != nil { use(songs); return }
+        busy = true
+        Task {
+            _ = await pager.all()
+            busy = false
+            use(pager.rows.isEmpty ? songs : pager.rows)
+        }
+    }
+}
+
+/// Álbumes de Mi biblioteca (o todos, si está vacía), por páginas y solo al abrir esta pantalla.
+struct RemoteAlbumsView: View {
+    @State private var albums: [WatchAlbum] = []
+    @State private var mine = true
+    @State private var next: Int? = 0
+    @State private var snapshot: String?
+    @State private var failure: String?
+    var body: some View {
+        List {
+            ForEach(albums) { a in
+                NavigationLink { SongListView(album: a) } label: {
+                    VStack(alignment: .leading) {
+                        Text(a.title).lineLimit(2)
+                        if let artist = a.artist, !artist.isEmpty { Text(artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                    }
+                }
+            }
+            if let failure {
+                Text(failure).font(.footnote).foregroundStyle(.secondary)
+                Button("Reintentar") { self.failure = nil }
+            } else if let offset = next {
+                ProgressView().id("\(mine)|\(offset)").task { await load(offset) }
+            } else if albums.isEmpty {
+                Text("Todavía no hay álbumes.").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Álbumes")
+    }
+    private func load(_ offset: Int) async {
+        do {
+            let p: WatchPage<WatchAlbum> = try await WatchServer.shared.page("albums", mine: mine, offset: offset, snapshot: snapshot, limit: 40)
+            guard !Task.isCancelled, next == offset else { return }
+            if mine, p.page.total == 0 { mine = false; return }
+            let known = Set(albums.map(\.id))
+            albums += p.rows.filter { !known.contains($0.id) }
+            snapshot = p.page.snapshot
+            next = p.page.nextOffset
+        } catch WatchCatalogError.changed {
+            albums = []; snapshot = nil; next = 0
+            failure = WatchCatalogError.changed.localizedDescription
+        } catch is CancellationError {
+        } catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
 }
 
 struct DownloadedView: View {
-    let catalog: WCatalog
     @State private var dl = WatchDownloads.shared
-    @State private var songs: [WSong]?
     @State private var bytes: Int64 = 0
     var body: some View {
+        let songs = dl.songs
         List {
-            if let songs {
-                if songs.isEmpty {
-                    Text("Nada descargado. Abra una playlist o un álbum y toque «Descargar al reloj».").font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) + " en el reloj").font(.caption2).foregroundStyle(.secondary)
-                    Button { WatchPlayer.shared.play(songs, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
-                    ForEach(songs.indices, id: \.self) { i in
-                        Button { WatchPlayer.shared.play(songs, at: i) } label: { Text(songs[i].t).lineLimit(1) }
-                    }
-                }
+            if songs.isEmpty {
+                Text("Nada descargado. Abra una playlist o un álbum y toque «Descargar al reloj».").font(.footnote).foregroundStyle(.secondary)
             } else {
-                ProgressView()
+                Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) + " en el reloj").font(.caption2).foregroundStyle(.secondary)
+                Button { WatchPlayer.shared.play(songs, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+                ForEach(songs.indices, id: \.self) { i in
+                    Button { WatchPlayer.shared.play(songs, at: i) } label: { Text(songs[i].t).lineLimit(1) }
+                }
             }
         }
         .navigationTitle("Descargado")
-        // Se arma una vez al abrir (antes se recorrían todas las canciones y la carpeta en cada redibujo).
-        .task(id: dl.have) {
-            let have = dl.have
-            let all = catalog.lists + catalog.albums
-            songs = await Task.detached(priority: .userInitiated) {
-                var seen = Set<String>()
-                return all.flatMap(\.songs).filter { have.contains($0.id) && seen.insert($0.id).inserted }
-            }.value
-            bytes = await dl.bytesUsed()
-        }
+        .task(id: dl.have) { bytes = await dl.bytesUsed() }
+        .task { await dl.identify() }
     }
 }
 

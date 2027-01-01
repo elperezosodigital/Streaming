@@ -17,6 +17,11 @@ class JsonStore {
     this.fails = 0; // guardados seguidos que no se pudieron hacer
     // true = sus cambios no alteran lo que se ve de la biblioteca (avance, sesiones…): ver src/memo.js.
     this.quiet = false;
+    // true = se puede volver a sacar de los archivos (etiquetas). Guardarlo cuesta según su tamaño y detiene al
+    // servidor mientras escribe: en un análisis largo se guarda menos seguido cuanto más tarda.
+    this.derived = false;
+    this.lastWrite = 0;
+    this.turn = 0; // el guardado más nuevo manda: uno viejo que termina tarde no lo pisa
     this.load();
   }
 
@@ -66,7 +71,24 @@ class JsonStore {
     JsonStore.changes++;
     if (!this.quiet) JsonStore.libChanges++;
     if (this.timer) return;
-    this.timer = setTimeout(() => this.saveNow(), 1000);
+    this.timer = setTimeout(() => (this.derived ? this.saveAside() : this.saveNow()), this.derived ? Math.min(30000, Math.max(1000, this.lastWrite * 50)) : 1000);
+  }
+
+  // Igual que saveNow, pero sin detener al servidor mientras el disco trabaja. Solo para lo que se puede volver a sacar.
+  async saveAside() {
+    this.timer = null;
+    const turn = ++this.turn, started = Date.now(), tmp = `${this.file}.aparte.tmp`;
+    try {
+      await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
+      const text = JSON.stringify(this.data);
+      const out = await fs.promises.open(tmp, 'w');
+      try { await out.writeFile(text); await out.sync().catch(() => {}); } finally { await out.close(); }
+      if (Date.now() - this.bakAt > BAK_EVERY) await fs.promises.copyFile(this.file, `${this.file}.bak`).then(() => { this.bakAt = Date.now(); }, () => {});
+      if (turn === this.turn) fs.renameSync(tmp, this.file);
+      this.lastWrite = Date.now() - started;
+    } catch {
+      if (turn === this.turn) this.saveNow(); // avisa y vuelve a intentar
+    }
   }
 
   // Nunca lanza un error: si no se puede escribir (disco lleno, antivirus con el archivo agarrado, disco
@@ -74,8 +96,11 @@ class JsonStore {
   saveNow() {
     clearTimeout(this.timer);
     this.timer = null;
+    this.turn++;
     try {
+      const started = Date.now();
       this.write();
+      this.lastWrite = Date.now() - started;
       if (this.fails) console.log(`[datos] ${path.basename(this.file)} se volvió a guardar bien.`);
       this.fails = 0;
       return true;

@@ -113,9 +113,8 @@ final class VideoModel {
     }
 
     var nextEpisode: MediaItem? {
-        let lib = AppModel.shared.library
-        let cur = lib.main(of: item) // si se ve otra versión (doblada, 4K…), se busca el episodio principal
-        guard let sid = item.showId, let show = lib.show(sid),
+        let cur = AppModel.shared.library.main(of: item) // si se ve otra versión (doblada, 4K…), se busca el episodio principal
+        guard let sid = item.showId, let show = AppModel.shared.loadedShow(sid),
               let i = show.episodes.firstIndex(where: { $0.id == cur.id }), i + 1 < show.episodes.count else { return nil }
         return AppModel.shared.preferredVersion(show.episodes[i + 1])
     }
@@ -618,8 +617,11 @@ final class VideoModel {
     /// Terminó el programa: el server dice qué toca ahora en el canal y desde qué segundo.
     private func nextOnChannel(_ c: String) {
         Task {
-            let app = AppModel.shared
-            guard let on = try? await app.api.ownChannelNow(c), let next = app.library.item(on.itemId), !self.closed else { return }
+            let app = AppModel.shared, api = AppModel.shared.api
+            let previousID = self.item.id
+            guard let on = try? await api.ownChannelNow(c),
+                  let next = try? await app.selectedVideo(on.itemId, using: api),
+                  !self.closed, self.item.id == previousID else { return }
             self.cancelNextUp()
             self.item = next
             self.duration = next.seconds

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import UIKit
 import WatchConnectivity
@@ -22,21 +23,27 @@ final class WatchLink: NSObject, WCSessionDelegate {
     private func push() {
         let s = WCSession.default
         guard s.activationState == .activated, s.isPaired, s.isWatchAppInstalled else { return }
+        let app = AppModel.shared, api = AppModel.shared.api
         let p = AudioPlayer.shared
         let title = p.current?.title ?? ""
-        let key = "\(p.current?.id ?? "")|\(p.isPlaying)|\(AppModel.shared.token.hashValue)"
+        let key = "\(p.current?.id ?? "")|\(p.isPlaying)|\(app.token.hashValue)|\(api.baseURL)"
         sendCatalogIfNeeded()
         guard key != lastKey else { return }
-        lastKey = key
         var ctx: [String: Any] = ["title": title, "artist": p.current?.songArtist ?? "", "playing": p.isPlaying]
         ctx.merge(credentials()) { a, _ in a }
-        guard let cur = p.current else { try? s.updateApplicationContext(ctx); return }
+        // Las credenciales y el cierre de sesión no deben esperar por una carátula.
+        do {
+            try s.updateApplicationContext(ctx)
+            lastKey = key
+        } catch { return } // el temporizador vuelve a intentarlo
+        guard let cur = p.current, !api.token.isEmpty else { return }
         Task {
             // Carátula chiquita (el contexto tiene límite de tamaño).
-            if let (data, _) = try? await URLSession.shared.data(from: AppModel.shared.api.artURL(cur.id)),
+            if let (data, _) = try? await URLSession.shared.data(from: api.artURL(cur.id)),
                let img = UIImage(data: data), let small = img.preparingThumbnail(of: CGSize(width: 120, height: 120))?.jpegData(compressionQuality: 0.7) {
                 ctx["art"] = small
             }
+            guard self.lastKey == key, app.token == api.token, app.api.baseURL == api.baseURL else { return }
             try? s.updateApplicationContext(ctx)
         }
     }
@@ -57,16 +64,28 @@ final class WatchLink: NSObject, WCSessionDelegate {
 
     private var catalogCheckedAt = Date.distantPast
     private var lastCatalog: Data?
+    private var catalogToken = ""
 
-    /// Lista de lo que el reloj puede poner solo: Para ti, playlists y los álbumes de Mi biblioteca.
+    /// Lista de lo que el reloj puede poner solo: Para ti, playlists y (con un servidor anterior) los álbumes de Mi biblioteca.
     /// Va como archivo (el contexto tiene límite de tamaño). Se revisa cada 5 min y solo se manda si cambió
     /// (antes se armaba cada minuto y se mandaba igual cada 30 min: el reloj volvía a leer miles de canciones).
     private func sendCatalogIfNeeded() {
-        let app = AppModel.shared
-        guard !app.library.albums.isEmpty, Date().timeIntervalSince(catalogCheckedAt) > 300 else { return }
+        let app = AppModel.shared, api = AppModel.shared.api
+        if catalogToken != api.token {
+            catalogToken = api.token
+            resendCatalog()
+            WCSession.default.outstandingFileTransfers.forEach { $0.cancel() }
+        }
+        guard !api.token.isEmpty, app.library.hasMusic, Date().timeIntervalSince(catalogCheckedAt) > 300 else { return }
         catalogCheckedAt = Date()
         Task {
-            let mixes = (try? await app.api.mixes()) ?? []
+            // Con el catálogo por páginas el reloj recibe solo un índice (nombres e ids): las canciones y los álbumes se los
+            // pide él al servidor al abrirlos. Si las mezclas fallaron no se manda una lista recortada: se reintenta luego.
+            let light = app.library.isPartial
+            let found = try? await api.mixes()
+            if light && found == nil { return }
+            let mixes = found ?? []
+            guard app.token == api.token, app.api.baseURL == api.baseURL else { return }
             func song(_ m: MediaItem) -> [String: Any] {
                 var d: [String: Any] = ["id": m.id, "t": m.title, "a": m.songArtist, "d": m.seconds]
                 if !m.playsDirectly { d["q"] = "stereo=1" } // Dolby Atmos: copia estéreo
@@ -76,18 +95,25 @@ final class WatchLink: NSObject, WCSessionDelegate {
             func list(_ id: String, _ name: String, _ sub: String?, _ songs: [MediaItem]) -> [String: Any] {
                 ["id": id, "name": name, "sub": sub ?? "", "songs": songs.filter(\.isAudio).prefix(300).map(song)]
             }
+            func index(_ id: String, _ name: String, _ sub: String?, _ ids: [String]) -> [String: Any] {
+                ["id": id, "name": name, "sub": sub ?? "", "ids": Array(ids.prefix(300))]
+            }
             var lists: [[String: Any]] = []
-            for m in mixes { lists.append(list("mix:" + m.id, m.name, m.subtitle, m.songs.compactMap { app.library.item($0) })) }
-            for p in app.playlists + app.sharedPlaylists { lists.append(list("pl:" + p.id, p.name, p.ownerName.map { "De \($0)" }, app.songs(of: p))) }
-            let albums = (app.myLibrary.albums.isEmpty ? app.library.albums : app.myLibrary.albums)
+            for m in mixes { lists.append(light ? index("mix:" + m.id, m.name, m.subtitle, m.songs) : list("mix:" + m.id, m.name, m.subtitle, m.songs.compactMap { app.library.item($0) })) }
+            for p in app.playlists + app.sharedPlaylists {
+                let sub = p.ownerName.map { "De \($0)" }
+                lists.append(light ? index("pl:" + p.id, p.name, sub, p.songs) : list("pl:" + p.id, p.name, sub, app.songs(of: p)))
+            }
+            let albums = light ? [] : (app.myLibrary.albums.isEmpty ? app.library.albums : app.myLibrary.albums)
                 .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }.prefix(400)
             let albumLists = albums.map { list("al:" + $0.id, $0.title, $0.artist, $0.tracks) }
-            let catalog: [String: Any] = ["lists": lists, "albums": albumLists]
+            let scope = SHA256.hash(data: Data(api.token.utf8)).map { String(format: "%02x", $0) }.joined()
+            let catalog: [String: Any] = ["v": light ? 2 : 1, "lists": lists, "albums": albumLists, "scope": scope]
             // El JSON (varios MB) se arma fuera de la pantalla del iPhone, con las llaves en orden fijo para poder comparar.
             let data = await Task.detached(priority: .utility) {
                 try? JSONSerialization.data(withJSONObject: catalog, options: [.sortedKeys])
             }.value
-            guard let data, data != lastCatalog else { return }
+            guard let data, data != lastCatalog, app.token == api.token, app.api.baseURL == api.baseURL else { return }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("reloj-catalogo.json")
             guard (try? data.write(to: url, options: .atomic)) != nil else { return }
             let s = WCSession.default

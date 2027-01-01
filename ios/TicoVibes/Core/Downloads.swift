@@ -160,14 +160,31 @@ final class DownloadManager: NSObject {
     /// en la misma calidad (si hay uno y no está ya en el aparato).
     func episodeFinished(_ item: MediaItem) {
         guard smart, item.isEpisode, isDownloaded(item.id), let rec = records[item.id] else { return }
-        let next: MediaItem? = {
-            guard let sid = item.showId, let show = AppModel.shared.library.show(sid),
-                  let i = show.episodes.firstIndex(where: { $0.id == item.id }), i + 1 < show.episodes.count else { return nil }
-            return show.episodes[i + 1]
-        }()
+        let quality = rec.quality
         remove(item.id)
-        if let next, states[next.id] == nil {
-            download(next, quality: VideoQuality(rawValue: rec.quality) ?? defaultQuality)
+        guard let sid = item.showId else { return }
+        pendingNext[item.id] = [sid, quality]
+        Task { await downloadPendingNext() }
+    }
+
+    /// Episodios terminados cuyo siguiente falta pedir (episodio -> [serie, calidad]). Se guarda por si se terminó sin conexión.
+    private var pendingNext: [String: [String]] {
+        get { UserDefaults.standard.dictionary(forKey: "dlPendingNext") as? [String: [String]] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "dlPendingNext") }
+    }
+
+    /// Con el arranque liviano la serie puede no estar cargada: se pide y, si no hay red, se intenta en la próxima carga.
+    func downloadPendingNext() async {
+        for (id, data) in pendingNext where data.count == 2 {
+            do {
+                let show = try await AppModel.shared.loadShow(data[0])
+                guard pendingNext.removeValue(forKey: id) != nil else { continue } // otra llamada ya lo hizo
+                guard let i = show.episodes.firstIndex(where: { $0.id == id }), i + 1 < show.episodes.count else { continue }
+                let next = show.episodes[i + 1]
+                if states[next.id] == nil { download(next, quality: VideoQuality(rawValue: data[1]) ?? defaultQuality) }
+            } catch ApiError.notFound {
+                pendingNext[id] = nil // la serie ya no está
+            } catch {}
         }
     }
 
@@ -322,8 +339,9 @@ final class DownloadManager: NSObject {
 
     /// Detiene lo que va en camino de una lista (álbum, temporada); lo ya descargado se queda.
     func stop(_ items: [MediaItem]) {
-        for item in items where isActive(item.id) { remove(item.id) }
+        stop(ids: items.map(\.id))
     }
+    func stop(ids: [String]) { for id in ids where isActive(id) { remove(id) } }
 
     func isActive(_ id: String) -> Bool {
         switch states[id] { case .preparing?, .downloading?: return true; default: return false }

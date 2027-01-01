@@ -361,6 +361,15 @@ async function main() {
     const valid = requests.filter(x => x.status === 200 && x.json?.rows?.length <= 2 && x.json?.page).length;
     return { ok: invalid.status === 409 && valid === requests.length, detalle: `${valid}/${requests.length} páginas válidas; cursor incompatible HTTP ${invalid.status}` };
   });
+  await prueba('Inicio y grupos de audio acotados', 'no entrega biblioteca íntegra y conserva el ámbito del cursor', async () => {
+    const home = await f('/api/library?view=home&boot=1', { headers: H() });
+    const albums = await f('/api/library?view=albums&limit=1', { headers: H() });
+    if (home.status !== 200 || !home.json?.context || home.json.items || home.json.movies?.length > 24 ||
+        home.json.shows?.length > 24 || home.json.albums?.length > 24 || albums.status !== 200 || !albums.json?.page)
+      return { ok: false, detalle: 'inicio o grupos de audio inválidos' };
+    const mismatch = await f('/api/library?view=artists&limit=1&snapshot=' + encodeURIComponent(albums.json.page.snapshot), { headers: H() });
+    return { ok: mismatch.status === 409, detalle: `Inicio acotado; cursor de álbum en artistas HTTP ${mismatch.status}` };
+  });
   await prueba('200 personas que cortan la conexión a media respuesta', 'no quedan archivos ni conexiones abiertas de más', async () => {
     const before = fds();
     await Promise.all(Array.from({ length: 200 }, (_, i) => new Promise((resolve) => {

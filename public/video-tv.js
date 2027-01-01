@@ -146,7 +146,8 @@ async function playCanal(c) {
   const r = await vtGet(`/api/canales/${c.id}/ahora`);
   $('#status').textContent = '';
   if (!r) { $('#status').textContent = 'Este canal no tiene nada que pasar ahora.'; return; }
-  const it = state.byId.get(r.itemId);
+  await ensureTitles([r.itemId]);
+  const it = state.byId.get(r.itemId) || state.versionMain.get(r.itemId);
   if (!it) { $('#status').textContent = 'Ese título ya no está en la biblioteca.'; return; }
   // Lo que tardó la respuesta también cuenta.
   forcedStart = { id: it.id, t: r.offset + Math.max(0, (Date.now() - r.serverTime) / 1000) };
@@ -178,25 +179,32 @@ async function renderCanalesRow(box) {
 // =====================================================================================
 // 11. Filas de Inicio (orden del admin) y filas de temporada
 // =====================================================================================
-function titleCards(row) {
+function titleCards(row, resolved = null) {
   return row.items.map((x) => {
     if (x.type === 'show') {
-      const sh = state.showById.get(x.id);
+      const sh = resolved ? resolved.get(x.id) : state.showById.get(x.id);
       return sh && { id: sh.id, title: sh.name, sub: 'Serie', open: () => { location.hash = `#/series/${sh.id}`; } };
     }
-    const it = state.byId.get(x.id);
-    return it && { id: it.id, title: it.title, sub: it.year || 'Película', open: () => playItem(it) };
+    const it = resolved ? resolved.get(x.id) : state.byId.get(x.id);
+    return it && { id: it.id, title: it.title, sub: it.year || 'Película', open: () => playItem(it, resolved ? [it] : undefined) };
   }).filter(Boolean);
 }
 async function renderHomeRows(box, movies, fixedRows) {
+  const ctx=screenCatalogContext();
   const r = await vtGet('/api/inicio');
-  if (route().view !== 'peliculas') return;
+  if (!ctx.active() || route().view !== 'peliculas') return;
   if (!r || !Array.isArray(r.rows)) return fixedRows(box);
   for (const row of r.rows) {
+    if(!ctx.active())return;
     const slot = el('div');
     box.append(slot);
     if (row.key === 'continuar') renderContinue(slot, (i) => i.category === 'movie');
-    else if (row.kind === 'titulos') renderRecent(slot, titleCards(row), row.title);
+    else if (row.kind === 'titulos') {
+      try {
+        const resolved=partialHome?await TicoCatalogPages.details(ctx.request,(row.items||[]).map(x=>x.id),ctx.active):null;
+        if(ctx.active())renderRecent(slot,titleCards(row,resolved),row.title);
+      } catch(e){screenCatalogError(slot,e,ctx,render);}
+    }
     else if (row.key === 'canales') renderCanalesRow(slot);
     else if (row.key === 'escenas') renderEscenasRow(slot);
     else if (row.key === 'recomendadas') renderRecsRows(slot, 'movie');
@@ -208,9 +216,17 @@ async function renderHomeRows(box, movies, fixedRows) {
 }
 // En Explorar: solo las filas de temporada y las que creó el admin.
 async function renderSeasonRows(box) {
+  const ctx = screenCatalogContext();
   const r = await vtGet('/api/inicio');
-  if (!r) return;
-  for (const row of r.rows || []) if (row.kind === 'titulos') renderRecent(box, titleCards(row), row.title);
+  if (!r || !ctx.active()) return;
+  const rows = (r.rows || []).filter(row => row.kind === 'titulos');
+  let resolved = null;
+  if (partialHome) {
+    try { resolved = await TicoCatalogPages.details(ctx.request, rows.flatMap(row=>(row.items||[]).map(x=>x.id)),ctx.active); }
+    catch(e) { screenCatalogError(box,e,ctx,render); return; }
+  }
+  if (!ctx.active()) return;
+  for (const row of rows) renderRecent(box, titleCards(row,resolved), row.title);
 }
 async function renderEscenasRow(box) {
   const r = await vtGet('/api/escenas');
@@ -227,7 +243,8 @@ async function renderEscenasRow(box) {
   }
   box.append(row);
 }
-function openScene(s) {
+async function openScene(s) {
+  await ensureTitles([s.itemId]);
   if (typeof audio !== 'undefined' && audio && !audio.paused) audio.pause();
   const it = state.byId.get(s.itemId);
   const close = () => { dlg.remove(); document.removeEventListener('keydown', onKey); };
@@ -236,7 +253,7 @@ function openScene(s) {
     el('div', { class: 'trailer-box with-bar' }, el('button', { class: 'trailer-close', title: 'Cerrar', onclick: close }, '✕'),
       el('video', { src: s.url, controls: true, autoplay: true, playsinline: true }),
       el('div', { class: 'cine-actions' }, el('span', { class: 'card-sub' }, [s.title, s.sub, s.note && `«${s.note}»`].filter(Boolean).join(' · ')),
-        it ? el('button', { class: 'primary', onclick: () => { close(); forcedStart = { id: it.id, t: s.start }; playItem(it); } }, '▶ Ver desde aquí') : null)));
+        it ? el('button', { class: 'primary', onclick: () => { close(); if (partialHome) { playRemoteVideo(it, { start: s.start }); return; } forcedStart = { id: it.id, t: s.start }; playItem(it); } }, '▶ Ver desde aquí') : null)));
   document.body.append(dlg);
   document.addEventListener('keydown', onKey);
 }
@@ -457,6 +474,8 @@ async function renderClips(main) {
   const r = await vtGet('/api/clips');
   if (route().view !== 'clips') return;
   const list = (r && r.clips) || [];
+  await ensureTitles(list.map((c) => c.itemId));
+  if (route().view !== 'clips') return;
   if (!list.length) { main.append(el('p', { class: 'card-sub' }, 'Todavía no hay clips: aparecen cuando las películas tienen tráiler propio o cuando un amigo te comparte una escena.')); return; }
   const feed = el('div', { class: 'clips-feed' });
   const obs = new IntersectionObserver((entries) => {
@@ -472,7 +491,7 @@ async function renderClips(main) {
     const sound = el('button', { class: 'clip-sound', onclick: () => { v.muted = !v.muted; sound.textContent = v.muted ? '🔇' : '🔊'; } }, '🔇');
     const card = el('section', { class: 'clip' }, v,
       el('div', { class: 'clip-info' }, el('div', { class: 'clip-kind' }, c.kind === 'escena' ? 'Escena' : 'Tráiler'), el('b', {}, c.title), el('div', { class: 'card-sub' }, c.sub || ''),
-        it ? el('button', { class: 'primary', onclick: () => { v.pause(); playItem(it); } }, it.showId ? '▶ Ver episodio' : '▶ Ver película') : null),
+        it ? el('button', { class: 'primary', onclick: () => { v.pause(); if (partialHome) playRemoteVideo(it); else playItem(it); } }, it.showId ? '▶ Ver episodio' : '▶ Ver película') : null),
       sound);
     feed.append(card);
     obs.observe(card);

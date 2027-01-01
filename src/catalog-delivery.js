@@ -81,12 +81,28 @@ function unchanged(heavy, clientTag) {
 }
 // Separación del protocolo HTTP del gran router, con dependencias explícitas para pruebas.
 function createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf, history = new CatalogHistory(), queries = createCatalogQuery() }) {
-  return function sendLibrary(req, res, heavy, light, scope) {
+  // Una sola proyección personal por representación autorizada: no copiar los metadatos de cada pista.
+  const personalViews = new WeakMap();
+  return function sendLibrary(req, res, heavy, light, scope, personalSongs, progressForUser) {
     const url = new URL(req.url, 'http://localhost');
     const query = parseQuery(url);
     if (query === false) return sendJSON(res, 400, { error: 'Consulta de catálogo inválida' });
     if (query) {
-      const result = queries.query(heavy, scope, query);
+      if (query.mine) {
+        if (typeof personalSongs !== 'function') return sendJSON(res, 400, {error:'Biblioteca personal no disponible'});
+        const ids = personalSongs();
+        const fingerprint = crypto.createHash('sha256').update(JSON.stringify([...new Set(ids)].sort())).digest('hex');
+        let saved = personalViews.get(heavy);
+        if (!saved || saved.fingerprint !== fingerprint || saved.scope !== scope) {
+          const visible = new Set(ids);
+          saved = {fingerprint, scope, heavy:{tag:heavy.tag + ':' + fingerprint,
+            data:{items:heavy.data.items.filter(row=>row.kind === 'audio' && visible.has(row.id)),shows:[]}}};
+          personalViews.set(heavy,saved);
+        }
+        heavy = saved.heavy;
+        scope = JSON.stringify([scope,'mine']);
+      }
+      const result = queries.query(heavy, scope, query, query.view === 'continue' && typeof progressForUser === 'function' ? progressForUser() : undefined);
       return result.status === 200 ? sendBigJSON(req, res, query.boot ? { ...result.body, context: light } : result.body) : sendJSON(res, result.status, result.body);
     }
     const page = pageSpec(url);

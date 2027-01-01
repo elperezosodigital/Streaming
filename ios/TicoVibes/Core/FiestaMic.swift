@@ -424,6 +424,7 @@ final class VoiceCapture: @unchecked Sendable {
 private final class VoiceGuide {
     private let player = AVPlayer()
     private var loaded: String?
+    private var asking: Task<Void, Never>?
 
     init() { player.automaticallyWaitsToMinimizeStalling = false }
 
@@ -435,8 +436,16 @@ private final class VoiceGuide {
         let inst = s.has(VoicePacket.instrumental)
         let source = "\(song)\(inst)"
         if loaded != source {
-            loaded = source
             let app = AppModel.shared
+            if !inst, !app.library.unresolved([song]).isEmpty {
+                guard asking == nil else { return }
+                asking = Task {
+                    if (try? await app.resolve([song])) == nil { try? await Task.sleep(for: .seconds(3)) }
+                    asking = nil
+                }
+                return
+            }
+            loaded = source
             guard let url = inst ? app.api.karaokeURL(song, "instrumental") : app.library.item(song).map(app.api.remoteAudioURL) else { return }
             let item = AVPlayerItem(url: url)
             item.preferredForwardBufferDuration = 60
@@ -452,5 +461,5 @@ private final class VoiceGuide {
         player.setRate(1, time: CMTime(seconds: at, preferredTimescale: 1_000_000), atHostTime: CMTime(value: CMTimeValue(now + lead), timescale: 1_000_000))
     }
 
-    func stop() { player.pause(); player.replaceCurrentItem(with: nil); loaded = nil }
+    func stop() { asking?.cancel(); asking = nil; player.pause(); player.replaceCurrentItem(with: nil); loaded = nil }
 }

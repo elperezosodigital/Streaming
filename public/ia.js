@@ -24,12 +24,17 @@ function iaSearch(main, q, type) {
   const slot = el('div', { class: 'ia-search' });
   main.append(slot);
   const query = q.trim();
-  const fresh = () => slot.isConnected && state.query.toLowerCase() === q;
-  iaGet(`/api/significado?q=${encodeURIComponent(query)}`).then((d) => {
+  const ctx=screenCatalogContext();
+  const fresh = () => ctx.active() && slot.isConnected && state.query.toLowerCase() === q;
+  iaGet(`/api/significado?q=${encodeURIComponent(query)}`).then(async (d) => {
     if (!d || !fresh()) return;
-    const list = d.results.filter((t) => t.type === type).map((t) => {
+    const results=d.results.filter(t=>t.type===type).slice(0,12);
+    let resolved=null;
+    if(partialHome) {try{resolved=await TicoCatalogPages.details(ctx.request,results.map(t=>t.id),ctx.active);}catch(_){return;}}
+    if(!fresh())return;
+    const list = results.map((t) => {
       if (t.type === 'show') return { id: t.id, title: t.title, sub: t.year || '', open: () => { location.hash = `#/series/${t.id}`; } };
-      const it = state.byId.get(t.id);
+      const it = resolved?resolved.get(t.id):state.byId.get(t.id);
       return it && { id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, null) };
     }).filter(Boolean).slice(0, 12);
     if (!list.length) return;
@@ -38,20 +43,23 @@ function iaSearch(main, q, type) {
     slot.prepend(box);
     if (/Nada coincide/.test($('#status').textContent)) $('#status').textContent = '';
   });
-  iaGet(`/api/frases?q=${encodeURIComponent(query)}`).then((d) => {
+  iaGet(`/api/frases?q=${encodeURIComponent(query)}`).then(async (d) => {
     if (!d || !fresh()) return;
     const hits = d.results.filter((h) => (type === 'show' ? !!h.showId : !h.showId));
     if (!hits.length) return;
+    let resolved=null;
+    if(partialHome) {try{resolved=await TicoCatalogPages.details(ctx.request,hits.slice(0,12).map(t=>t.id),ctx.active);}catch(_){return;}}
+    if(!fresh())return;
     const list = el('div', { class: 'ia-lines' });
     for (const h of hits.slice(0, 12)) {
-      const it = state.byId.get(h.id);
+      const it = resolved?resolved.get(h.id):state.byId.get(h.id);
       if (!it) continue;
       list.append(activate(el('div', { class: 'ia-line' },
         el('img', { src: `/art/${h.id}`, alt: '', loading: 'lazy', onerror: (e) => { e.target.style.visibility = 'hidden'; } }),
         el('div', {}, el('div', { class: 'card-title' }, h.title, h.sub ? el('span', { class: 'card-sub' }, ` · ${h.sub}`) : null),
           el('div', { class: 'ia-quote' }, `«${h.line}»`),
           el('div', { class: 'card-sub' }, `Minuto ${minLabel(h.t)} · tocar para ver esa escena`))),
-      () => playItem(it, null, { start: Math.max(0, h.t - 3) })));
+      () => partialHome ? playRemoteVideo(it,{start:Math.max(0,h.t-3)}) : playItem(it,null,{start:Math.max(0,h.t-3)})));
     }
     slot.append(el('h2', { class: 'row-title' }, 'Frases dichas'), list);
     if (/Nada coincide/.test($('#status').textContent)) $('#status').textContent = '';
@@ -60,13 +68,17 @@ function iaSearch(main, q, type) {
 
 // ---------- Más como esto ----------
 async function moreLikeThis(slot, id, title = 'Más como esto') {
+  const ctx=screenCatalogContext();
   const d = await iaGet(`/api/parecidos/${id}`);
-  if (!d || !slot.isConnected) return;
+  if (!d || !slot.isConnected || !ctx.active()) return;
+  let resolved=null;
+  if(partialHome||partialMovie) {try{resolved=await TicoCatalogPages.details(ctx.request,d.results.slice(0,20).map(t=>t.id),ctx.active);}catch(_){return;}}
+  if(!ctx.active())return;
   const movies = state.items.filter((i) => i.category === 'movie');
-  const list = d.results.map((t) => {
-    if (t.type === 'show') { const s = state.showById.get(t.id); return s && { id: s.id, title: s.name, sub: s.year || '', open: () => { location.hash = `#/series/${s.id}`; } }; }
-    const it = state.byId.get(t.id);
-    return it && { id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, movies) };
+  const list = d.results.slice(0,20).map((t) => {
+    if (t.type === 'show') { const s = resolved?resolved.get(t.id):state.showById.get(t.id); return s && { id: s.id, title: s.name, sub: s.year || '', open: () => { location.hash = `#/series/${s.id}`; } }; }
+    const it = resolved?resolved.get(t.id):state.byId.get(t.id);
+    return it && { id: it.id, title: it.title, sub: it.year || '', open: () => playItem(it, resolved?[it]:movies) };
   }).filter(Boolean);
   if (list.length) renderRecent(slot, list, title);
 }
@@ -176,7 +188,8 @@ async function iaVideoStarted(it) {
 
 // ---------- Música: parecidas por sonido, radio y camino ----------
 const MODE_TEXT = { sonido: 'por cómo suenan', audiomuse: 'por cómo suenan (AudioMuse-AI)', etiquetas: 'por artista, género y ritmo (todavía sin analizar el sonido)' };
-function playSongs(list, label) {
+async function playSongs(list, label) {
+  await ensureTitles(list.map((s) => s.id));
   const items = list.map((s) => state.byId.get(s.id)).filter(Boolean);
   if (!items.length) { alert('No encontré esas canciones en esta biblioteca.'); return; }
   playItem(items[0], items);
@@ -206,13 +219,16 @@ async function similarSongs(s) {
 }
 // Elegir otra canción escribiendo su nombre.
 function pickSong(title, onPick) {
-  const all = musicLibrary().flatMap((a) => a.songs);
   const input = el('input', { type: 'search', placeholder: 'Nombre de la canción o del artista', autocomplete: 'off' });
   const list = el('div', { class: 'ia-songs' });
   const close = () => dlg.remove();
-  const draw = () => {
-    const q = input.value.trim();
-    const hits = q.length < 2 ? [] : all.filter((x) => matches(q, x.title, x.artist)).slice(0, 30);
+  let turn = 0;
+  const draw = async () => {
+    const q = input.value.trim(), mine = ++turn;
+    if (q.length > 1 && (partialHome || partialMovie)) await new Promise((r) => setTimeout(r, 250));
+    if (mine !== turn) return;
+    const hits = q.length < 2 ? [] : await findSongs(q, 30).catch(() => []);
+    if (mine !== turn) return;
     list.replaceChildren(...hits.map((x) => activate(el('div', { class: 'song' }, el('span', { class: 'song-title' }, el('span', {}, x.title), el('span', { class: 'song-artist' }, x.artist || ''))),
       () => { close(); onPick(x); })));
   };

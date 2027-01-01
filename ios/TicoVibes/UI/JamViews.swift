@@ -195,6 +195,7 @@ struct VerJuntosSheet: View {
                                 let title = s.current.flatMap { AppModel.shared.library.item($0) }.map { $0.showName ?? $0.title } ?? "algo"
                                 Label("Unirse a \(s.hostName ?? "otra persona"): \(title) (\(s.code))", systemImage: "person.2.wave.2")
                             }
+                            .resolves([s.current].compactMap { $0 })
                         }
                     }
                 }

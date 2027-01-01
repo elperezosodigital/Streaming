@@ -1,5 +1,6 @@
 package cr.ticovibes.app
 
+import cr.ticovibes.app.data.resolve
 import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -183,6 +184,8 @@ object FiestaHost {
                 var k = runCatching { api.karaokeStatus(id) }.getOrNull()
                 karaoke = k
                 instrumental = k?.state == "ready"
+                // songUrl necesita saber si es Dolby Atmos (ese se pide en estéreo).
+                if (!instrumental) runCatching { api.resolve(RemoteControl.library, listOf(id)) }
                                 play(if (instrumental) api.karaokeUrl(id, "instrumental") else songUrl(api, id), from, go)
                 if (k?.available != true || instrumental) return@launch
                 if (k.state != "queued" && k.state != "working") k = runCatching { api.karaokeRequest(id) }.getOrNull()

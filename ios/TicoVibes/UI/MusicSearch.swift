@@ -172,6 +172,8 @@ struct SearchHitRow: View {
     var onArtist: (String) -> Void = { _ in }
     var onAlbum: (Album) -> Void = { _ in }
     var onPlaylist: (Playlist) -> Void = { _ in }
+    /// Con el catálogo por páginas: abre el álbum o artista que contestó el servidor.
+    var onGroup: ((MusicCatalogRow) -> Void)? = nil
     var onSong: () -> Void = {}
 
     var body: some View {
@@ -213,7 +215,7 @@ struct SearchHitRow: View {
         switch hit {
         case .artist(let n): artistMenu(n)
         case .album(let a): albumMenu(a, onArtist: onArtist)
-        case .song(let s): songMenu(s, onAlbum: onAlbum, onArtist: onArtist)
+        case .song(let s): songMenu(s, onAlbum: onAlbum, onArtist: onGroup == nil ? onArtist : nil, onGroup: onGroup)
         case .playlist(let p): playlistMenu(p)
         }
     }
@@ -259,7 +261,7 @@ struct SearchHitRow: View {
         case .album(let a): parts = [showKind ? "Álbum" : nil, a.artist, showKind ? nil : a.year.map(String.init)]
         case .song(let s): parts = [showKind ? "Canción" : nil, s.songArtist]
         case .playlist(let p):
-            parts = [showKind ? "Playlist" : nil, p.ownerName.map { "De \($0)" }, songCount(app.songs(of: p).count)]
+            parts = [showKind ? "Playlist" : nil, p.ownerName.map { "De \($0)" }, songCount(app.library.isPartial ? p.songs.count : app.songs(of: p).count)]
         }
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
@@ -288,7 +290,8 @@ private func shareText(_ parts: String...) -> String { parts.joined(separator: "
 
 /// Menú de una canción. «Ir al álbum» e «Ir al artista» salen solo donde se puede abrir otra pantalla.
 @MainActor @ViewBuilder
-func songMenu(_ s: MediaItem, onAlbum: ((Album) -> Void)? = nil, onArtist: ((String) -> Void)? = nil) -> some View {
+func songMenu(_ s: MediaItem, onAlbum: ((Album) -> Void)? = nil, onArtist: ((String) -> Void)? = nil,
+              onGroup: ((MusicCatalogRow) -> Void)? = nil) -> some View {
     let app = AppModel.shared
     let inMine = app.mySongs.contains(s.id)
     Button {
@@ -307,6 +310,10 @@ func songMenu(_ s: MediaItem, onAlbum: ((Album) -> Void)? = nil, onArtist: ((Str
     }
     if let onArtist {
         Button { onArtist(s.artistName) } label: { Label("Ir al artista", systemImage: "music.mic") }
+    }
+    if let onGroup {
+        Button { app.openGroup(of: s, artist: false, onGroup) } label: { Label("Ir al álbum", systemImage: "square.stack") }
+        Button { app.openGroup(of: s, artist: true, onGroup) } label: { Label("Ir al artista", systemImage: "music.mic") }
     }
     Button { app.startStation(from: s) } label: { Label("Crear estación", systemImage: "dot.radiowaves.left.and.right") }
     // Por cómo suena (IaViews.swift): las parecidas, una radio que va cambiando poco a poco y el camino hasta otra canción.
@@ -355,37 +362,57 @@ func artistMenu(_ name: String) -> some View {
 @MainActor @ViewBuilder
 func playlistMenu(_ p: Playlist) -> some View {
     let app = AppModel.shared
-    let songs = app.songs(of: p)
-    Button { AudioPlayer.shared.play(songs) } label: { Label("Reproducir", systemImage: "play.fill") }
-    Button { AudioPlayer.shared.play(songs, shuffle: true) } label: { Label("Aleatorio", systemImage: "shuffle") }
+    let ids = p.songs
+    Button { app.withSongs(ids) { AudioPlayer.shared.play($0) } } label: { Label("Reproducir", systemImage: "play.fill") }
+    Button { app.withSongs(ids) { AudioPlayer.shared.play($0, shuffle: true) } } label: { Label("Aleatorio", systemImage: "shuffle") }
     Divider()
-    collectionDownload(songs, label: "Descargar")
-    Button { AudioPlayer.shared.playNext(songs) } label: { Label("Reproducir después", systemImage: "text.line.first.and.arrowtriangle.forward") }
-    Button { AudioPlayer.shared.addToQueue(songs) } label: { Label("Reproducir al final", systemImage: "text.line.last.and.arrowtriangle.forward") }
+    let missing = ids.filter { needsDownload($0) }
+    if !missing.isEmpty {
+        Button { app.withSongs(missing) { DownloadManager.shared.download($0, quality: .original) } } label: { Label("Descargar", systemImage: "arrow.down.circle") }
+    }
+    Button { app.withSongs(ids) { AudioPlayer.shared.playNext($0) } } label: { Label("Reproducir después", systemImage: "text.line.first.and.arrowtriangle.forward") }
+    Button { app.withSongs(ids) { AudioPlayer.shared.addToQueue($0) } } label: { Label("Reproducir al final", systemImage: "text.line.last.and.arrowtriangle.forward") }
+}
+
+@MainActor private func needsDownload(_ id: String) -> Bool {
+    switch DownloadManager.shared.state(id) {
+    case nil, .failed?: return true
+    default: return false
+    }
 }
 
 /// «Descargar» de un álbum o playlist: baja lo que falta; si ya está todo, no sale.
 @MainActor @ViewBuilder
 private func collectionDownload(_ tracks: [MediaItem], label: String) -> some View {
     let dm = DownloadManager.shared
-    let missing = tracks.filter { t in
-        switch dm.state(t.id) {
-        case nil, .failed?: return true
-        default: return false
-        }
-    }
+    let missing = tracks.filter { needsDownload($0.id) }
     if !missing.isEmpty {
         Button { for t in missing { dm.download(t, quality: .original) } } label: { Label(label, systemImage: "arrow.down.circle") }
     }
 }
 
 extension AppModel {
+    /// «Ir al álbum» / «Ir al artista» desde una canción encontrada en el servidor.
+    func openGroup(of s: MediaItem, artist: Bool, _ open: @escaping @MainActor (MusicCatalogRow) -> Void) {
+        let client = api
+        Task {
+            do {
+                var row = try await client.catalogDetails([s.id]).first?.catalogAlbum
+                if artist {
+                    if let id = row?.artistId { row = try await client.catalogGroup(id) } else { row = try await client.catalogArtist(named: s.artistName) }
+                }
+                guard api.baseURL == client.baseURL, api.token == client.token, let row else { return }
+                open(row)
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
     /// «Crear estación»: suena la canción y detrás canciones parecidas de TicoVibes (las mismas del autoplay).
     func startStation(from s: MediaItem) {
         AudioPlayer.shared.play([s])
         Task {
             let ids = (try? await api.autoplay(seeds: [s.id], exclude: [s.id])) ?? []
-            let more = ids.compactMap { library.item($0) }
+            let more = (try? await resolvedSongs(ids)) ?? []
             guard !more.isEmpty, AudioPlayer.shared.current?.id == s.id else { return }
             AudioPlayer.shared.addToQueue(more)
         }
@@ -394,6 +421,95 @@ extension AppModel {
 
 /// Pone el buscador de Música en una pantalla: con algo escrito, la pantalla muestra los resultados
 /// (siempre los mismos, estén en Música o en una sección); sin nada escrito, muestra [content].
+// La búsqueda no necesita convertir todo el catálogo en Library. Sólo el servidor legado
+// conserva MusicSearchResults; el resultado remoto navega mediante estado del host.
+struct RemoteMusicSearchResults: View {
+    let query: String
+    let mine: Bool
+    let playlists: [Playlist]
+    let onGroup: (MusicCatalogRow) -> Void
+    let onPlaylist: (Playlist) -> Void
+    let onSong: () -> Void
+    let onLegacy: () -> Void
+    @State private var kind: SearchKind = .top
+    @State private var playlistOffset = 0
+
+    var body: some View {
+        let app = AppModel.shared
+        let pal = app.palette
+        let found = MusicSearchMatches(query: query, library: .empty, playlists: playlists).playlists
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(SearchKind.allCases, id: \.self) { k in
+                        Button { kind = k; playlistOffset = 0 } label: {
+                            Text(k.rawValue).font(.subheadline.weight(.semibold))
+                                .foregroundStyle(k == kind ? pal.onAccent : pal.fg)
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(k == kind ? pal.accent : pal.panel, in: RoundedRectangle(cornerRadius: 8))
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(.horizontal)
+            }
+            if kind == .top || kind == .artists {
+                if kind == .top { Text("Artistas").font(.headline).padding(.horizontal) }
+                groupPage("artists", limit: kind == .top ? 6 : 60)
+            }
+            if kind == .top || kind == .albums {
+                if kind == .top { Text("Álbumes").font(.headline).padding(.horizontal) }
+                groupPage("albums", limit: kind == .top ? 6 : 60)
+            }
+            if kind == .top || kind == .songs {
+                if kind == .top { Text("Canciones").font(.headline).padding(.horizontal) }
+                songPage(limit: kind == .top ? 6 : 60)
+            }
+            if kind == .top || kind == .playlists {
+                let offset = min(playlistOffset, max(0, (found.count - 1) / 60 * 60))
+                if kind == .top && !found.isEmpty { Text("Playlists").font(.headline).padding(.horizontal) }
+                ForEach(Array(found.dropFirst(kind == .top ? 0 : offset).prefix(kind == .top ? 6 : 60))) { pl in
+                    SearchHitRow(hit: .playlist(pl), onPlaylist: onPlaylist)
+                }
+                if kind == .playlists && found.count > 60 {
+                    HStack {
+                        Button("Anterior") { playlistOffset = max(0, offset - 60) }.disabled(offset == 0)
+                        Spacer(); Text("\(offset + 1)–\(min(offset + 60, found.count)) de \(found.count)").font(.caption); Spacer()
+                        Button("Siguiente") { playlistOffset = offset + 60 }.disabled(offset + 60 >= found.count)
+                    }.padding(.horizontal)
+                }
+            }
+        }.onChange(of: query) { _, _ in playlistOffset = 0 }
+    }
+
+    private func groupPage(_ view: String, limit: Int) -> some View {
+        let app = AppModel.shared
+        return NativeCatalogGrid<MusicCatalogRow, MusicCatalogRow>(view: view, revision: mine ? app.mySongs.hashValue : 0,
+            legacy: [], legacyID: { $0.id }, query: query, mine: mine, allowAway: true,
+            limit: limit, showControls: limit == 60, singleColumn: true, onLegacy: onLegacy,
+            remoteCard: { row in
+                Button { onGroup(row) } label: {
+                    HStack(spacing: 12) {
+                        ServerImage(url: app.api.artURL(row.coverId), title: row.label, icon: view == "artists" ? "music.mic" : "music.note")
+                            .frame(width: 58, height: 58).clipShape(RoundedRectangle(cornerRadius: view == "artists" ? 29 : 6))
+                        VStack(alignment: .leading) {
+                            Text(row.label).foregroundStyle(app.palette.fg)
+                            Text(row.artist ?? "Artista").font(.caption).foregroundStyle(app.palette.muted)
+                        }
+                        Spacer()
+                    }
+                }.buttonStyle(.plain)
+            }, legacyCard: { Text($0.label) })
+    }
+
+    private func songPage(limit: Int) -> some View {
+        let app = AppModel.shared
+        return NativeCatalogGrid<MediaItem, MediaItem>(view: "music", revision: mine ? app.mySongs.hashValue : 0,
+            legacy: [], legacyID: { $0.id }, query: query, mine: mine, allowAway: true,
+            limit: limit, showControls: limit == 60, singleColumn: true, onLegacy: onLegacy,
+            pageCard: { song, songs in AnyView(SearchHitRow(hit: .song(song), songs: songs, onGroup: onGroup, onSong: onSong)) },
+            remoteCard: { Text($0.title) }, legacyCard: { Text($0.title) })
+    }
+}
+
 struct MusicSearchHost<Content: View>: View {
     let prompt: String
     @ViewBuilder let content: () -> Content
@@ -403,6 +519,8 @@ struct MusicSearchHost<Content: View>: View {
     // al tocar un resultado iOS cierra el buscador, los resultados desaparecen y el enlace se perdía.
     @State private var openArtist: ArtistRef?
     @State private var openAlbum: Album?
+    @State private var openGroup: MusicCatalogRow?
+    @State private var oldServer = false
     @State private var openPlaylist: SearchPlaylistRef?
     @State private var keepQuery: String?
 
@@ -420,12 +538,19 @@ struct MusicSearchHost<Content: View>: View {
                 content()
             } else {
                 ScrollView {
-                    MusicSearchResults(query: q, library: scope == .mine ? app.myLibrary : app.library,
-                                       playlists: app.playlists + app.sharedPlaylists,
-                                       onArtist: { keepQuery = query; openArtist = ArtistRef(name: $0) },
-                                       onAlbum: { keepQuery = query; openAlbum = $0 },
-                                       onPlaylist: { keepQuery = query; openPlaylist = SearchPlaylistRef(id: $0.id) },
-                                       onSong: { keepQuery = query })
+                    if !oldServer && app.activeURL != nil {
+                        RemoteMusicSearchResults(query: q, mine: scope == .mine, playlists: app.playlists + app.sharedPlaylists,
+                            onGroup: { keepQuery = query; openGroup = $0 },
+                            onPlaylist: { keepQuery = query; openPlaylist = SearchPlaylistRef(id: $0.id) },
+                            onSong: { keepQuery = query }, onLegacy: { oldServer = true })
+                    } else {
+                        MusicSearchResults(query: q, library: scope == .mine ? app.myLibrary : app.library,
+                                           playlists: app.playlists + app.sharedPlaylists,
+                                           onArtist: { keepQuery = query; openArtist = ArtistRef(name: $0) },
+                                           onAlbum: { keepQuery = query; openAlbum = $0 },
+                                           onPlaylist: { keepQuery = query; openPlaylist = SearchPlaylistRef(id: $0.id) },
+                                           onSong: { keepQuery = query })
+                    }
                 }
                 .scrollDismissesKeyboard(.immediately)
             }
@@ -441,5 +566,10 @@ struct MusicSearchHost<Content: View>: View {
         .navigationDestination(item: $openArtist) { ArtistView(name: $0.name) }
         .navigationDestination(item: $openAlbum) { AlbumView(album: $0) }
         .navigationDestination(item: $openPlaylist) { PlaylistView(id: $0.id) }
+        .navigationDestination(item: $openGroup) { row in
+            if row.kind == "artist" { MusicCatalogArtistView(row: row) }
+            else { MusicCatalogAlbumView(row: row) }
+        }
+        .onChange(of: "\(app.api.baseURL)|\(app.api.token)") { _, _ in oldServer = false }
     }
 }

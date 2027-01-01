@@ -22,6 +22,20 @@ function mDialog(cls, ...kids) {
   return { dlg, close };
 }
 const songsOf = (ids) => (ids || []).map((id) => state.byId && state.byId.get(id)).filter((x) => x && x.kind === 'audio');
+async function selectedSongs(ids) {
+  if (!partialHome && !partialMovie) return songsOf(ids);
+  const generation = pollGeneration;
+  const active = () => generation === pollGeneration && !!state.me;
+  try {
+    const rows = await TicoCatalogPages.details(async url=>{
+      const response = await fetch(url,{cache:'no-store'});
+      if (!response.ok) throw Error('Catálogo HTTP '+response.status);
+      return response.json();
+    },ids || [],active);
+    return active() ? (ids||[]).map(id=>rows.get(id)).filter(row=>row && row.kind==='audio') : [];
+  } catch (_) { return []; }
+}
+
 const fechaCorta = (t) => new Date(t).toLocaleString('es-CR', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 // Un espacio que se llena después (para que lo que se carga lento no cambie el orden de la página).
 function mSlot(body) { const box = el('div', {}); body.append(box); return box; }
@@ -57,9 +71,9 @@ onAudio('pause', () => pushQueue(true));
 window.addEventListener('pagehide', () => pushQueue(true));
 
 async function resumeQueue(cola) {
-  const items = songsOf(cola.ids);
+  const items = await selectedSongs(cola.ids);
   if (!items.length) { alert('Esas canciones ya no están en TicoVibes.'); return; }
-  const first = state.byId.get(cola.ids[cola.index]);
+  const first = items.find(row=>row.id===cola.ids[cola.index]);
   const start = first && first.kind === 'audio' ? first : items[0];
   if ($('#shuffle').checked) { $('#shuffle').checked = false; syncMiniButtons(); }
   await playItem(start, items);
@@ -140,10 +154,17 @@ function pinButton(p) {
 function pinCard(p) {
   if (p.type === 'album') {
     const al = musicLibrary().find((a) => a.key === p.id);
-    return al ? albumCard(al) : null;
+    if (al) return albumCard(al);
+    if (!partialHome) return null;
+    return activate(el('div',{class:'card album-card'},el('div',{class:'thumb pin-thumb'},el('span',{},'♪')),
+      el('div',{class:'card-title'},p.name),el('div',{class:'card-sub'},'Álbum')),
+      ()=>{location.hash='#/musica/album/'+encodeURIComponent(p.id);});
   }
   if (p.type === 'playlist') {
     const pl = (state.playlists || []).find((x) => x.id === p.id) || (state.sharedPlaylists || []).find((x) => x.id === p.id);
+    if (!pl && partialHome) return activate(el('div',{class:'card album-card'},el('div',{class:'thumb pin-thumb'},el('span',{},'☰')),
+      el('div',{class:'card-title'},p.name),el('div',{class:'card-sub'},'Playlist')),
+      ()=>{location.hash='#/musica/playlist/'+encodeURIComponent(p.id);});
     if (!pl) return null;
     return activate(el('div', { class: 'card album-card' }, playlistCover(pl, songById()), el('div', { class: 'card-title' }, pl.name), el('div', { class: 'card-sub' }, 'Playlist')),
       () => { location.hash = `#/musica/playlist/${pl.id}`; });
@@ -242,7 +263,7 @@ function folderButton(pl) {
 // ---------- Álbumes completos al azar ----------
 async function playAlbumShuffle(mineOnly) {
   const r = await mGet(`/api/me/albumes-aleatorio${mineOnly ? '?mia=1' : ''}`).catch(() => null);
-  const items = songsOf(r && r.ids);
+  const items = await selectedSongs(r && r.ids);
   if (!items.length) { alert('No hay álbumes para tocar.'); return; }
   if ($('#shuffle').checked) { $('#shuffle').checked = false; syncMiniButtons(); }
   playItem(items[0], items);
@@ -270,7 +291,8 @@ function openSongMenu() {
       el('button', { onclick: () => { close(); openLyrics(); } }, '🎤 Ver la letra')),
     msg, el('h4', {}, 'Pospuestas'), snoozedBox,
     el('div', { class: 'dialog-actions' }, el('button', { class: 'secondary', onclick: () => close() }, 'Cerrar')));
-  mGet('/api/me/pospuestas').then((r) => {
+  mGet('/api/me/pospuestas').then(async (r) => {
+    await ensureTitles((r.songs || []).map((s) => s.id));
     const list = (r.songs || []).map((s) => ({ s, it: state.byId.get(s.id) })).filter((x) => x.it);
     if (!list.length) { snoozedBox.append(el('p', { class: 'card-sub' }, 'Ninguna.')); return; }
     for (const { s, it: song } of list) {
@@ -458,7 +480,7 @@ const periodBack = { semana: 0, mes: 0 };
 async function renderPeriodo(main, kind) {
   const wrap = el('div', { class: 'periodo' });
   main.append(resumenTabs(kind), wrap);
-  const playIds = (ids) => { const s = songsOf(ids); if (s.length) playItem(s[0], s); };
+  const playIds = async (ids) => { const s = await selectedSongs(ids); if (s.length) playItem(s[0], s); };
   const songRows = (songs) => el('div', { class: 'song-table' }, ...songs.map((s, i) => activate(el('div', { class: 'mrow' },
     el('img', { class: 'song-art', src: `/art/${s.id}`, alt: '', loading: 'lazy', onerror: (e) => { e.target.style.visibility = 'hidden'; } }),
     el('span', { style: 'flex:1' }, el('strong', {}, `${i + 1}. ${s.title}`), el('span', { class: 'card-sub' }, ` — ${s.artist || ''}`)),
@@ -538,7 +560,8 @@ async function renderSmart(body, id) {
   const [r, o] = await Promise.all([mGet(`/api/me/inteligentes/${id}`).catch(() => null), smartOptions().catch(() => null)]);
   if (!r || !o) { body.append(el('p', {}, 'Esa playlist ya no existe.')); return; }
   const pl = r.playlist;
-  const songs = songsOf(r.songs);
+  const songs = await selectedSongs(r.songs);
+  if (!body.isConnected) return;
   body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h big' }, `⚙ ${pl.name}`)),
     el('p', { class: 'card-sub' }, `${pl.match === 'any' ? 'Cualquiera de estas' : 'Todas estas'}: ${pl.rules.map((x) => smartRuleText(x, o)).join(' · ')}. Se actualiza sola.`),
     el('div', { class: 'music-actions' },
@@ -663,16 +686,28 @@ async function joinFiesta(body, code, msg) {
   try { const v = await mApi('POST', `/api/fiesta/${code}/unirse`, {}); body.replaceChildren(); fiestaMember(body, v); } catch (e) { msg.textContent = `⚠ ${e.message}`; }
 }
 const fiestaSong = (id) => (state.byId && state.byId.get(id)) || null;
+// Los nombres de lo que suena y lo que sigue, antes de dibujar la fiesta.
+function fiestaWait(v, again) {
+  if (v.titlesReady || (!partialHome && !partialMovie)) return false;
+  v.titlesReady = true; // una sola vez: si no se pudo, se dibuja igual con «Canción»
+  ensureTitles([v.current, ...(v.queue || [])]).then(again);
+  return true;
+}
 // Buscar en la biblioteca y pedir canciones (para quien tiene cuenta).
 function fiestaSearch(code, onView) {
   const q = el('input', { type: 'search', placeholder: 'Buscar una canción para pedir', style: 'flex:1' });
   const out = el('div', { class: 'song-table' });
   const msg = el('p', { class: 'card-sub' });
-  q.addEventListener('input', () => {
-    const v = q.value.trim();
+  let turn = 0;
+  q.addEventListener('input', async () => {
+    const v = q.value.trim(), mine = ++turn;
     out.replaceChildren();
     if (v.length < 2) return;
-    const hits = (state.items || []).filter((it) => it.kind === 'audio' && matches(v, it.title, it.artist, it.album)).slice(0, 15);
+    if (partialHome || partialMovie) await new Promise((r) => setTimeout(r, 250));
+    if (mine !== turn) return;
+    let hits;
+    try { hits = await findSongs(v, 15); } catch (_) { if (mine === turn) msg.textContent = '⚠ No se pudo buscar. Intente otra vez.'; return; }
+    if (mine !== turn) return;
     out.append(...hits.map((it) => el('div', { class: 'mrow' }, el('span', { style: 'flex:1' }, el('strong', {}, it.title), el('span', { class: 'card-sub' }, ` — ${it.artist || ''}`)),
       el('button', { onclick: async () => {
         try { onView(await mApi('POST', `/api/fiesta/${code}/cola`, { id: it.id })); msg.textContent = `✓ «${it.title}» va en la fila.`; } catch (e) { msg.textContent = `⚠ ${e.message}`; }
@@ -774,6 +809,7 @@ function hostUpdate(v) {
   party.view = v;
   const ui = party.ui;
   if (!ui) return;
+  if (fiestaWait(v, () => { if (party.view === v) hostUpdate(v); })) return;
   const id = v.current;
   const s = id ? fiestaSong(id) : null;
   if (id !== ui.nowBox.dataset.id) {
@@ -857,8 +893,11 @@ function fiestaMember(body, v) {
   const box = el('div', { class: 'fiesta-member' });
   body.append(box);
   const loop = ++party.loop;
+  let latest = null;
   const draw = (x) => {
+    latest = x;
     if (!x || x.ended) { box.replaceChildren(el('p', {}, 'La fiesta terminó. ¡Gracias por venir!')); micStop(); return; }
+    if (fiestaWait(x, () => { if (latest === x && party.loop === loop) draw(x); })) return;
     const s = x.current ? fiestaSong(x.current) : null;
     box.replaceChildren(
       el('h3', {}, `La fiesta de ${x.hostName}`),

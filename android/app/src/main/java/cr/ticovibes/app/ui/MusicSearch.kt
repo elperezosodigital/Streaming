@@ -1,5 +1,7 @@
 package cr.ticovibes.app.ui
 
+import cr.ticovibes.app.data.songs
+import cr.ticovibes.app.data.catalogDetails
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -102,6 +104,7 @@ fun searchMatches(library: Library, playlists: List<Playlist>, query: String): S
  */
 @Composable
 fun MusicSearchArea(library: Library, myLib: Library, api: Api, nav: Nav, q: String, startMine: Boolean) {
+    if (library.catalogOnly) { RemoteMusicSearch(library, api, nav, q, startMine) { }; return }
     var mine by rememberSaveable { mutableStateOf(startMine) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
@@ -109,6 +112,22 @@ fun MusicSearchArea(library: Library, myLib: Library, api: Api, nav: Nav, q: Str
             UnderlineTab("Mi biblioteca", mine) { mine = true }
         }
         MusicSearchResults(if (mine) myLib else library, api, nav, q)
+    }
+}
+
+/** Filtros del buscador: rectángulos con esquinas suaves (sin forma de pastilla). */
+@Composable
+internal fun SearchKindRow(kinds: List<SearchKind>, shown: SearchKind, onPick: (SearchKind) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        kinds.forEach { k ->
+            val on = k == shown
+            Box(Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) CR.Rojo else CR.AzulPanel)
+                .tvFocusable(RoundedCornerShape(8.dp), grow = 1.04f) { onPick(k) }
+                .padding(horizontal = 12.dp, vertical = 7.dp)) {
+                Text(k.label, color = if (on) CR.OnAcento else CR.Blanco, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
     }
 }
 
@@ -140,18 +159,7 @@ fun MusicSearchResults(library: Library, api: Api, nav: Nav, q: String) {
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         item {
-            // Filtros: rectángulos con esquinas suaves (sin forma de pastilla).
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                kinds.forEach { k ->
-                    val on = k == shown
-                    Box(Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) CR.Rojo else CR.AzulPanel)
-                        .tvFocusable(RoundedCornerShape(8.dp), grow = 1.04f) { kind = k }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)) {
-                        Text(k.label, color = if (on) CR.OnAcento else CR.Blanco, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
+            SearchKindRow(kinds, shown) { kind = it }
         }
         items(hits, key = { it.key }) { hit -> SearchHitRow(hit, shown == SearchKind.Top, m.songs, library, api, nav) }
     }
@@ -162,6 +170,7 @@ fun MusicSearchResults(library: Library, api: Api, nav: Nav, q: String) {
 fun SearchHitRow(hit: SearchHit, showKind: Boolean, songs: List<MediaItem>, library: Library, api: Api, nav: Nav) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val withSongs = rememberWithSongs(api, library)
     val open: () -> Unit = {
         when (hit) {
             is SearchHit.Artist -> nav.openArtist(hit.name)
@@ -184,7 +193,7 @@ fun SearchHitRow(hit: SearchHit, showKind: Boolean, songs: List<MediaItem>, libr
         is SearchHit.Album -> listOf(if (showKind) "Álbum" else null, hit.tracks.first().artistName(),
             if (showKind) null else hit.tracks.first().year?.toString())
         is SearchHit.Song -> listOf(if (showKind) "Canción" else null, hit.item.artistName())
-        is SearchHit.Pl -> listOf(if (showKind) "Playlist" else null, hit.p.ownerName?.let { "De $it" }, songCount(library.songsOf(hit.p).size))
+        is SearchHit.Pl -> listOf(if (showKind) "Playlist" else null, hit.p.ownerName?.let { "De $it" }, songCount(if (library.catalogOnly) hit.p.songs.size else library.songsOf(hit.p).size))
     }.filterNotNull().joinToString(" · ")
     val atmos = when (hit) { is SearchHit.Album -> hit.tracks.any { it.atmos }; is SearchHit.Song -> hit.item.atmos; else -> false }
     Column {
@@ -214,7 +223,7 @@ fun SearchHitRow(hit: SearchHit, showKind: Boolean, songs: List<MediaItem>, libr
                 is SearchHit.Artist -> Icon(Icons.Filled.ChevronRight, null, tint = CR.Texto2)
                 is SearchHit.Song -> { DownloadIcon(hit.item, nav); MoreMenuButton(songActions(ctx, hit.item, nav, scope)) }
                 is SearchHit.Album -> MoreMenuButton(albumActions(ctx, hit.folder, hit.tracks, nav, scope))
-                is SearchHit.Pl -> MoreMenuButton(playlistActions(ctx, library.songsOf(hit.p), nav))
+                is SearchHit.Pl -> MoreMenuButton(playlistActions(ctx, hit.p.songs, library.songsOf(hit.p), withSongs, nav))
             }
         }
         HorizontalDivider(Modifier.padding(start = 78.dp), color = CR.AzulPanel)
@@ -257,6 +266,14 @@ private fun changeMine(ctx: Context, scope: CoroutineScope, add: List<String>, r
 private fun pendingDownloads(items: List<MediaItem>) =
     items.filter { t -> cr.ticovibes.app.Downloads.list.none { it.id == t.id && it.state != "error" } }
 
+/** «Ir al álbum»: con el arranque liviano el álbum se abre por su id del catálogo, que da el servidor. */
+private fun openAlbumOf(ctx: Context, t: MediaItem, nav: Nav, scope: CoroutineScope) {
+    val lib = cr.ticovibes.app.RemoteControl.library
+    if (lib?.catalogOnly != true) { nav.openAlbum(t.folder); return }
+    t.catalogAlbum?.let { nav.openAlbum(it); return }
+    scope.launchOrSay(ctx) { Prefs(ctx).api().catalogDetails(listOf(t.id)).firstOrNull()?.catalogAlbum?.let { nav.openAlbum(it) } }
+}
+
 /** Menú de una canción. «Ir al álbum» e «Ir al artista» salen solo donde se puede abrir otra pantalla. */
 fun songActions(ctx: Context, t: MediaItem, nav: Nav?, scope: CoroutineScope): List<SongAction?> {
     val inMine = t.id in MyMusic.songs
@@ -272,7 +289,7 @@ fun songActions(ctx: Context, t: MediaItem, nav: Nav?, scope: CoroutineScope): L
         SongAction("Reproducir al final", Icons.AutoMirrored.Filled.PlaylistPlay) { MusicService.addToQueue(ctx, t) },
         null,
     ) + listOfNotNull(
-        nav?.let { n -> SongAction("Ir al álbum", Icons.Filled.Album) { n.openAlbum(t.folder) } },
+        nav?.let { n -> SongAction("Ir al álbum", Icons.Filled.Album) { openAlbumOf(ctx, t, n, scope) } },
         nav?.let { n -> SongAction("Ir al artista", Icons.Filled.Person) { n.openArtist(t.artistName()) } },
         SongAction("Crear estación", Icons.Filled.Radio) { startStation(ctx, t, nav, scope) },
         // Por cómo suena (IaUi.kt): las parecidas, una radio que va cambiando poco a poco y el camino hasta otra canción.
@@ -310,16 +327,17 @@ fun albumActions(ctx: Context, folder: String, tracks: List<MediaItem>, nav: Nav
 }
 
 /** Menú de una playlist. */
-fun playlistActions(ctx: Context, songs: List<MediaItem>, nav: Nav): List<SongAction?> {
-    val dl = if (!Device.isTv) pendingDownloads(songs) else emptyList()
+fun playlistActions(ctx: Context, ids: List<String>, known: List<MediaItem>, withSongs: (List<String>, (List<MediaItem>) -> Unit) -> Unit, nav: Nav): List<SongAction?> {
+    // Con el arranque liviano puede faltar alguna: el botón sale igual y las pide al tocarlo.
+    val canDownload = !Device.isTv && (known.size < ids.size || pendingDownloads(known).isNotEmpty())
     return listOf<SongAction?>(
-        SongAction("Reproducir", Icons.Filled.PlayArrow) { if (songs.isNotEmpty()) nav.play(songs, 0, false) },
-        SongAction("Aleatorio", Icons.Filled.Shuffle) { if (songs.isNotEmpty()) nav.play(songs.shuffled(), 0, false) },
+        SongAction("Reproducir", Icons.Filled.PlayArrow) { withSongs(ids) { nav.play(it, 0, false) } },
+        SongAction("Aleatorio", Icons.Filled.Shuffle) { withSongs(ids) { nav.play(it.shuffled(), 0, false) } },
         null,
     ) + listOfNotNull(
-        if (dl.isNotEmpty()) SongAction("Descargar", Icons.Filled.Download) { nav.download(dl) } else null,
-        SongAction("Reproducir después", Icons.AutoMirrored.Filled.QueueMusic) { MusicService.playNext(ctx, songs) },
-        SongAction("Reproducir al final", Icons.AutoMirrored.Filled.PlaylistPlay) { MusicService.addToQueue(ctx, songs) },
+        if (canDownload) SongAction("Descargar", Icons.Filled.Download) { withSongs(ids) { nav.download(pendingDownloads(it)) } } else null,
+        SongAction("Reproducir después", Icons.AutoMirrored.Filled.QueueMusic) { withSongs(ids) { MusicService.playNext(ctx, it) } },
+        SongAction("Reproducir al final", Icons.AutoMirrored.Filled.PlaylistPlay) { withSongs(ids) { MusicService.addToQueue(ctx, it) } },
     )
 }
 
@@ -328,7 +346,7 @@ private fun startStation(ctx: Context, t: MediaItem, nav: Nav?, scope: Coroutine
     scope.launch {
         val lib = cr.ticovibes.app.RemoteControl.library
         val ids = runCatching { Prefs(ctx).api().autoplay(listOf(t.id), listOf(t.id)) }.getOrNull().orEmpty()
-        val more = ids.mapNotNull { lib?.byId(it) }.filter { it.isAudio && it.id != t.id }
+        val more = runCatching { Prefs(ctx).api().songs(lib, ids) }.getOrNull().orEmpty().filter { it.id != t.id }
         val list = listOf(t) + more
         if (nav != null) nav.play(list, 0, false)
         else ctx.startActivity(cr.ticovibes.app.PlayerActivity.intent(ctx, list, 0, false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

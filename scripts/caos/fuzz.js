@@ -86,7 +86,10 @@ async function main() {
   for (const q of ['view=movies&limit=0', 'view=movies&limit=99999', 'view=movies&offset=1',
     'view=items&offset=-1', 'view=items&snapshot=%00', 'view=items&view=music',
     'view=detail&id=../../etc/passwd', 'view=episodes&id=%ff', 'view=music&q=' + 'x'.repeat(3000),
-    'view=shows&sort=__proto__', 'view=movies&limit=1&snapshot=' + 'x'.repeat(43)]) {
+    'view=shows&sort=__proto__', 'view=movies&limit=1&snapshot=' + 'x'.repeat(43),
+    'view=home&limit=1', 'view=home&boot=2', 'view=home&offset=0', 'view=movies&genre=' + 'x'.repeat(1000),
+    'view=albums&id=../artist', 'view=artists&id=unknown', 'view=tracks', 'view=tracks&id=unknown&offset=2',
+    'view=albums&genre=rock', 'view=movies&genre=a&genre=b']) {
     await one('GET', '/api/library?' + q);
   }
   const sueltos = (log.match(/\[error\] (?:sin atrapar|promesa sin atrapar)[^\n]*\n[^\n]*/g) || []);

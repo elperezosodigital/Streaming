@@ -845,8 +845,7 @@ final class AudioPlayer {
         autoplayAsked = cur.id
         let ids = (try? await AppModel.shared.api.autoplay(seeds: recentIds.isEmpty ? [cur.id] : recentIds,
                                                           exclude: queue.suffix(300).map(\.id), dj: Self.djOn)) ?? []
-        let lib = AppModel.shared.library
-        let songs = ids.compactMap { lib.item($0) }.filter(\.isAudio)
+        let songs = (try? await AppModel.shared.resolvedSongs(ids)) ?? []
         guard current?.id == cur.id else { return }
         guard !songs.isEmpty else { if play { pause(); seek(to: 0) }; return }
         // Lo que ya sonó queda atrás (máximo 50), para que la fila no crezca sin límite.

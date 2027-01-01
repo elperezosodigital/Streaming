@@ -24,7 +24,7 @@ before(async () => {
       MOVIE_DIRS: path.join(root, 'Peliculas') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  await require('./server-ready').waitReady(server);
 });
 
 after(async () => {
@@ -174,6 +174,14 @@ test('consultas de catálogo aíslan usuarios, respetan revocación de bibliotec
   assert.strictEqual(empty.status, 200);
   assert.deepStrictEqual(empty.data.rows, []);
   assert.strictEqual((await call('GET', '/api/library?view=detail&id=' + movieId, { token })).status, 404);
+  const home = await call('GET', '/api/library?view=home&boot=1', { token });
+  assert.strictEqual(home.status, 200);
+  assert.strictEqual(home.data.counts.movies, 0);
+  assert.deepStrictEqual(home.data.movies, []);
+  assert.deepStrictEqual((await call('GET', '/api/library?view=details&ids=' + movieId, { token })).data.rows, []);
+  const resume = await call('GET','/api/library?view=continue',{token});
+  assert.deepStrictEqual(resume.data,{movies:[],shows:[],top:[]});
   await call('POST', '/api/logout', { token });
   assert.strictEqual((await call('GET', path, { token })).status, 401);
+  assert.strictEqual((await call('GET', '/api/library?view=home&boot=1', { token })).status, 401);
 });

@@ -1,0 +1,99 @@
+name: Recorrido de las apps (simulador y emulador)
+
+# Toca las apps de verdad contra un servidor con biblioteca de prueba y mide el arranque contra la base del PR.
+# Tarda y ocupa una Mac: solo corre si cambia el recorrido, o a mano desde Actions.
+on:
+  pull_request:
+    paths: ['scripts/recorrido/**', '.github/workflows/recorrido.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iphone:
+    runs-on: xcode-27
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || 'main' }}
+          path: antes
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: brew install xcodegen
+      - name: Compilar las dos versiones para el simulador
+        run: |
+          # Firma ad hoc: sin firmar, la app se cae por el permiso de Siri.
+          for d in . antes; do
+            (cd $d/ios && xcodebuild -project TicoVibes.xcodeproj -scheme TicoVibes -configuration Release \
+              -destination 'generic/platform=iOS Simulator' -derivedDataPath build ONLY_ACTIVE_ARCH=NO ARCHS=arm64 \
+              CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build > build.log 2>&1) || { grep -E "error:" $d/ios/build.log | head -20; exit 1; }
+          done
+      - name: Recorrer la app y medir el arranque
+        run: |
+          P=ios/build/Build/Products/Release-iphonesimulator/TicoVibes.app
+          OUT=$RUNNER_TEMP/recorrido APP_AHORA=$PWD/$P APP_ANTES=$PWD/antes/$P bash scripts/recorrido/ios.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recorrido-iphone
+          path: |
+            ${{ runner.temp }}/recorrido/capturas
+            ${{ runner.temp }}/recorrido/*.log
+            ${{ runner.temp }}/recorrido/*.json
+            ${{ runner.temp }}/recorrido/*.tsv
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || 'main' }}
+          path: antes
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compilar las dos versiones (firma de prueba)
+        run: |
+          for d in . antes; do (cd $d/android && chmod +x gradlew && ./gradlew --no-daemon -q assembleRelease); done
+      - name: Encender el emulador
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME=$RUNNER_TEMP/avd; mkdir -p $ANDROID_AVD_HOME # sdkmanager y el emulador no usan la misma carpeta si no se dice
+          df -h / | tail -1
+          T=$ANDROID_HOME/cmdline-tools/latest/bin; I="system-images;android-34;google_apis;x86_64"
+          yes | $T/sdkmanager --install "$I" emulator platform-tools > /dev/null
+          echo no | $T/avdmanager create avd -n recorrido -k "$I" -d pixel_6 --force
+          nohup $ANDROID_HOME/emulator/emulator -avd recorrido -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > $RUNNER_TEMP/emulador.log 2>&1 &
+          for i in $(seq 120); do
+            [ "$($ANDROID_HOME/platform-tools/adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && exit 0
+            pgrep -f "avd recorrido" > /dev/null || { echo "El emulador se cerró"; break; }
+            sleep 3
+          done
+          tail -40 $RUNNER_TEMP/emulador.log; exit 1
+      - name: Recorrer la app y medir el arranque
+        run: |
+          export PATH=$ANDROID_HOME/platform-tools:$PATH SALIDA=$RUNNER_TEMP/recorrido
+          which convert > /dev/null || sudo apt-get install -y -qq imagemagick > /dev/null
+          P=android/app/build/outputs/apk/release/app-release.apk
+          python3 scripts/recorrido/android.py $P antes/$P
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recorrido-android
+          path: ${{ runner.temp }}/recorrido

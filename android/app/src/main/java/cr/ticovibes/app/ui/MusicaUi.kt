@@ -32,6 +32,9 @@ import cr.ticovibes.app.LyricsExtras
 import cr.ticovibes.app.MusicaStore
 import cr.ticovibes.app.MyMusic
 import cr.ticovibes.app.data.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -51,8 +54,7 @@ private fun weekLetter(iso: String): String {
 private fun secs(t: Double) = formatTime((t * 1000).toLong())
 private fun songsFor(library: Library?, ids: List<String>): List<MediaItem> {
     val lib = library ?: cr.ticovibes.app.RemoteControl.library ?: return emptyList()
-    val byId = lib.music.associateBy { it.id }
-    return ids.mapNotNull { byId[it] }
+    return ids.mapNotNull { lib.byId(it) }.filter { it.isAudio }
 }
 
 /** Títulos de las secciones nuevas de Música (para la barra de arriba). */
@@ -88,9 +90,13 @@ fun MusicaSection(section: String, library: Library, api: Api, nav: Nav, onSecti
 @Composable
 fun MusicaHomeTop(library: Library, api: Api, nav: Nav, onSection: (String?) -> Unit) {
     val ctx = LocalContext.current
-    LaunchedEffect(api.baseUrl) {
+    LaunchedEffect(api.baseUrl, api.authHeader, library.catalogOnly) {
+        val account = Prefs(ctx).userId
         CloudQueue.check(ctx)
-        MusicaStore.loadPins(api)
+        MusicaStore.loadPins(api) {
+            Prefs(ctx).userId == account && Prefs(ctx).api().authHeader == api.authHeader &&
+                Prefs(ctx).api().baseUrl == api.baseUrl
+        }
     }
     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
         CloudQueue.offer?.let { c ->
@@ -114,12 +120,67 @@ fun MusicaHomeTop(library: Library, api: Api, nav: Nav, onSection: (String?) -> 
     }
 }
 
+/** Resuelve una clave antigua de pin sólo al abrirla; no descarga todo el catálogo en Inicio. */
+private suspend fun resolveMusicPin(api: Api, pin: MusicPin): String? {
+    val artist = pin.type == "artista"
+    val prefix = if (artist) "artist_" else "album_"
+    if (pin.id.startsWith(prefix) && pin.id.matches(Regex(prefix + "[A-Za-z0-9_-]+"))) return pin.id
+    val view = if (artist) "artists" else "albums"
+    for (attempt in 0..1) {
+        var offset = 0
+        var snapshot: String? = null
+        val matches = mutableSetOf<String>()
+        try {
+            while (true) {
+                val page = api.catalogPage(view, offset, snapshot, q = pin.name, limit = 120)
+                currentCoroutineContext().ensureActive()
+                for (row in page.rows) {
+                    val id = row.getString("id")
+                    if (artist) {
+                        if (row.optString("name").equals(pin.id, ignoreCase = true)) return id
+                    } else if (row.optString("title").equals(pin.name, ignoreCase = true)) {
+                        val oldKey = "a|${row.optString("artist")}|${row.optString("title")}"
+                        if (pin.id.startsWith("a|") && oldKey.equals(pin.id, ignoreCase = true)) return id
+                        if (pin.id.startsWith("d|")) {
+                            val first = api.catalogPage("tracks", id = id, limit = 1).rows.firstOrNull()
+                            currentCoroutineContext().ensureActive()
+                            if (first != null && pin.id == "d|${first.optString("folder")}") matches.add(id)
+                        } else if (!pin.id.startsWith("a|")) matches.add(id)
+                    }
+                }
+                offset = page.nextOffset ?: break
+                snapshot = page.snapshot
+            }
+            return matches.singleOrNull()
+        } catch (e: ApiHttpException) {
+            if (e.status != 409 || attempt == 1) throw e
+        }
+    }
+    return null
+}
+
 @Composable
 private fun PinCard(pin: MusicPin, library: Library, api: Api, nav: Nav, onSection: (String?) -> Unit) {
     val album = remember(pin, library) { if (pin.type == "album") library.albums.entries.firstOrNull { it.value.first().webAlbumKey == pin.id } else null }
     val playlist = if (pin.type == "playlist") MyMusic.find(pin.id) else null
+    val scope = rememberCoroutineScope()
+    var busy by remember(api.baseUrl, api.authHeader, pin.key) { mutableStateOf(false) }
+    var error by remember(api.baseUrl, api.authHeader, pin.key) { mutableStateOf(false) }
     Column(Modifier.width(130.dp).tvFocusable(RoundedCornerShape(8.dp)) {
-        when (pin.type) {
+        if (library.catalogOnly && (pin.type == "album" || pin.type == "artista")) {
+            if (!busy) scope.launch {
+                busy = true
+                error = false
+                try {
+                    val id = resolveMusicPin(api, pin)
+                    currentCoroutineContext().ensureActive()
+                    if (id == null) error = true
+                    else if (pin.type == "album") nav.openAlbum(id) else nav.openArtist(id)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { error = true }
+                finally { busy = false }
+            }
+        } else when (pin.type) {
             "album" -> album?.let { nav.openAlbum(it.key) }
             "artista" -> nav.openArtist(pin.id)
             "playlist" -> nav.openPlaylist(pin.id)
@@ -139,6 +200,8 @@ private fun PinCard(pin: MusicPin, library: Library, api: Api, nav: Nav, onSecti
         Text(pin.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(when (pin.type) { "album" -> "Álbum"; "artista" -> "Artista"; "playlist" -> "Playlist"; else -> "Playlist inteligente" },
             style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+        if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        if (error) Text("No se pudo abrir", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
 }
 
@@ -415,6 +478,7 @@ fun PeriodScreen(kind: String, library: Library?, api: Api, nav: Nav) {
     var back by remember { mutableIntStateOf(0) }
     var data by remember { mutableStateOf<PeriodSummary?>(null) }
     var failed by remember { mutableStateOf(false) }
+    val withSongs = rememberWithSongs(api, library)
     LaunchedEffect(back) { runCatching { api.periodSummary(kind, back) }.onSuccess { data = it; failed = false }.onFailure { failed = true } }
     val r = data
     if (r == null) {
@@ -451,7 +515,7 @@ fun PeriodScreen(kind: String, library: Library?, api: Api, nav: Nav) {
         if (r.plays == 0) item { Text("No hubo música en este tiempo.", color = CR.Texto2) }
         else {
             item { Text("Lo que más sonó", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
-            item { TvButton("Escuchar el top", Icons.Filled.PlayArrow) { songsFor(library, r.topSongs.map { it.id }).let { if (it.isNotEmpty()) nav.play(it, 0, false) } } }
+            item { TvButton("Escuchar el top", Icons.Filled.PlayArrow) { withSongs(r.topSongs.map { it.id }) { nav.play(it, 0, false) } } }
             item { TopSongRows(r.topSongs, library, api, nav) }
             if (r.topArtists.isNotEmpty()) {
                 item { Text("Artistas", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
@@ -475,10 +539,11 @@ private fun Stat(n: Int, label: String, modifier: Modifier) {
 
 @Composable
 private fun TopSongRows(songs: List<PeriodSong>, library: Library?, api: Api, nav: Nav) {
+    val withSongs = rememberWithSongs(api, library)
     Column {
         songs.forEachIndexed { i, s ->
             Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) {
-                songsFor(library, songs.drop(i).map { it.id }).let { if (it.isNotEmpty()) nav.play(it, 0, false) }
+                withSongs(songs.drop(i).map { it.id }) { nav.play(it, 0, false) }
             }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Poster(s.title, "${api.baseUrl}/art/${s.id}", api, Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)), Icons.Filled.MusicNote)
                 Spacer(Modifier.width(10.dp))
@@ -494,6 +559,7 @@ private fun TopSongRows(songs: List<PeriodSong>, library: Library?, api: Api, na
 
 @Composable
 fun OnThisDayScreen(library: Library?, api: Api, nav: Nav) {
+    val withSongs = rememberWithSongs(api, library)
     var data by remember { mutableStateOf<OnThisDay?>(null) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { api.onThisDay() }.onSuccess { data = it }.onFailure { failed = true } }
@@ -509,7 +575,7 @@ fun OnThisDayScreen(library: Library?, api: Api, nav: Nav) {
             item { Text("Hace ${plural(y.ago, "año", "años")} (${y.year})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
             item { Text("Escuchó ${plural(y.minutes, "minuto", "minutos")} ese día.", style = MaterialTheme.typography.bodySmall, color = CR.Texto2) }
             if (y.songs.isNotEmpty()) {
-                item { TvButton("Escuchar lo de ese día", Icons.Filled.PlayArrow) { songsFor(library, y.songs.map { it.id }).let { if (it.isNotEmpty()) nav.play(it, 0, false) } } }
+                item { TvButton("Escuchar lo de ese día", Icons.Filled.PlayArrow) { withSongs(y.songs.map { it.id }) { nav.play(it, 0, false) } } }
                 item { TopSongRows(y.songs, library, api, nav) }
             }
         }
@@ -518,7 +584,7 @@ fun OnThisDayScreen(library: Library?, api: Api, nav: Nav) {
             r.albums.forEach { a ->
                 item {
                     Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) {
-                        songsFor(library, a.songs).let { if (it.isNotEmpty()) nav.play(it, 0, false) }
+                        withSongs(a.songs) { nav.play(it, 0, false) }
                     }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Poster(a.album, "${api.baseUrl}/art/${a.cover}", api, Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)), Icons.Filled.Album)
                         Spacer(Modifier.width(12.dp))
@@ -538,13 +604,33 @@ fun OnThisDayScreen(library: Library?, api: Api, nav: Nav) {
 
 /** Cada álbum completo y en su orden, con los álbumes en desorden. */
 @Composable
-fun AlbumShuffleButton(api: Api, nav: Nav, mine: Boolean, modifier: Modifier = Modifier) {
+fun AlbumShuffleButton(api: Api, nav: Nav, mine: Boolean, modifier: Modifier = Modifier, catalogOnly: Boolean = false) {
     val scope = rememberCoroutineScope()
-    TvButton("Álbumes completos al azar", Icons.Filled.LibraryMusic, primary = false, modifier = modifier) {
-        scope.launch {
-            val songs = songsFor(null, runCatching { api.albumShuffle(mine) }.getOrDefault(emptyList()))
-            if (songs.isNotEmpty()) nav.play(songs, 0, false)
+    val context = LocalContext.current
+    var busy by remember(api.baseUrl, api.authHeader, mine) { mutableStateOf(false) }
+    var error by remember(api.baseUrl, api.authHeader, mine) { mutableStateOf(false) }
+    Column(modifier) {
+        TvButton(if (busy) "Preparando álbumes…" else "Álbumes completos al azar",
+            Icons.Filled.LibraryMusic, primary = false, modifier = Modifier.fillMaxWidth()) {
+            if (!busy) scope.launch {
+                busy = true
+                error = false
+                val account = Prefs(context).userId
+                try {
+                    val ids = api.albumShuffle(mine)
+                    val songs = if (catalogOnly)
+                        api.catalogDetails(ids).filter { it.isAudio }
+                    else songsFor(null, ids)
+                    currentCoroutineContext().ensureActive()
+                    if (Prefs(context).userId == account && Prefs(context).api().authHeader == api.authHeader &&
+                        Prefs(context).api().baseUrl == api.baseUrl && songs.isNotEmpty()) nav.play(songs, 0, false)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { error = true }
+                finally { busy = false }
+            }
         }
+        if (error) Text("No se pudieron preparar los álbumes.", color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -594,22 +680,68 @@ private fun ExtraRow(icon: androidx.compose.ui.graphics.vector.ImageVector, titl
 @Composable
 fun SmartPlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var data by remember { mutableStateOf<Pair<SmartPlaylist, List<String>>?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var data by remember(api.baseUrl, api.authHeader, id) { mutableStateOf<Pair<SmartPlaylist, List<String>>?>(null) }
+    var failed by remember(api.baseUrl, api.authHeader, id) { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var askDelete by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
-    LaunchedEffect(id, reload) {
-        if (MusicaStore.smartOptions == null) MusicaStore.loadSmart(api)
-        runCatching { api.smartPlaylist(id) }.onSuccess { data = it; failed = false }.onFailure { failed = true }
+    val context = LocalContext.current
+    LaunchedEffect(api.baseUrl, api.authHeader, id, reload) {
+        data = null
+        failed = false
+        val account = Prefs(context).userId
+        if (MusicaStore.smartOptions == null) MusicaStore.loadSmart(api) {
+            Prefs(context).userId == account && Prefs(context).api().authHeader == api.authHeader &&
+                Prefs(context).api().baseUrl == api.baseUrl
+        }
+        try {
+            val next = api.smartPlaylist(id)
+            currentCoroutineContext().ensureActive()
+            if (Prefs(context).userId == account && Prefs(context).api().authHeader == api.authHeader &&
+                Prefs(context).api().baseUrl == api.baseUrl) data = next
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failed = true }
     }
     val d = data
     if (d == null) {
-        Box(Modifier.fillMaxSize(), Alignment.Center) { if (failed) Text("Esa playlist ya no existe.", color = CR.Texto2) else CircularProgressIndicator(color = CR.Dorado) }
+        Box(Modifier.fillMaxSize(), Alignment.Center) {
+            if (failed) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("No se pudo cargar la playlist.", color = CR.Texto2)
+                TvButton("Reintentar", Icons.Filled.Refresh) { reload++ }
+            } else CircularProgressIndicator(color = CR.Dorado)
+        }
         return
     }
     val (p, ids) = d
-    val songs = remember(ids, library) { songsFor(library, ids) }
+    var remoteSongs by remember(api.baseUrl, api.authHeader, id, ids) { mutableStateOf<List<MediaItem>?>(null) }
+    var remoteError by remember(api.baseUrl, api.authHeader, id, ids) { mutableStateOf<String?>(null) }
+    var retrySongs by remember(api.baseUrl, api.authHeader, id, ids) { mutableIntStateOf(0) }
+    LaunchedEffect(api.baseUrl, api.authHeader, id, ids, library.catalogOnly, retrySongs) {
+        if (!library.catalogOnly) return@LaunchedEffect
+        remoteSongs = null
+        remoteError = null
+        try {
+            val rows = api.catalogDetails(ids)
+            currentCoroutineContext().ensureActive()
+            remoteSongs = rows.filter { it.isAudio }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            remoteError = e.message ?: "No se pudo abrir la playlist"
+        }
+    }
+    if (library.catalogOnly && remoteError != null) {
+        Column(Modifier.padding(16.dp)) {
+            Text(remoteError.orEmpty())
+            TvButton("Reintentar", Icons.Filled.Refresh) { retrySongs++ }
+        }
+        return
+    }
+    if (library.catalogOnly && remoteSongs == null) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val songs = if (library.catalogOnly) remoteSongs.orEmpty() else remember(ids, library) { songsFor(library, ids) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         item {
             Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -889,10 +1021,12 @@ fun FiestaScreen(library: Library, api: Api) {
         runCatching { api.fiestaJoin(c) }.onSuccess { state = it; error = null }.onFailure { error = it.message }
     }
 
+    val found = rememberSongHits(api, library, query, 15)
     val s = state
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(8.dp, 8.dp, 8.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (s != null && !s.ended) {
-            item { Text("La fiesta de ${s.hostName ?: ""}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+            item { ResolveIds(api, library, remember(s.queue, s.current) { (listOfNotNull(s.current) + s.queue).distinct() })
+                Text("La fiesta de ${s.hostName ?: ""}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
             item {
                 val cur = s.current?.let { library.byId(it) }
                 Text(if (s.current == null) "Esperando la primera canción…" else "Suena: ${cur?.title ?: "Canción"}${cur?.let { " — ${it.artistName()}" } ?: ""}")
@@ -923,7 +1057,7 @@ fun FiestaScreen(library: Library, api: Api) {
             }
             if (query.trim().length >= 2) {
                 val q = query.trim().lowercase()
-                val hits = library.music.filter { it.title.lowercase().contains(q) || it.artistName().lowercase().contains(q) }.take(15)
+                val hits = if (library.catalogOnly) found else library.music.filter { it.title.lowercase().contains(q) || it.artistName().lowercase().contains(q) }.take(15)
                 hits.forEach { it0 ->
                     item(key = "h" + it0.id) {
                         Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) {
