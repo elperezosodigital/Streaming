@@ -12,6 +12,24 @@ struct SiriCatalog: Codable {
         let artist: String
     }
     var entries: [Entry]
+    // Los servidores nuevos resuelven la petición en la app autenticada. Nunca se guarda el token en el App Group.
+    var remote: Bool? = nil
+
+    struct Lookup: Codable {
+        let term: String
+        let kind: String?
+        let artist: String?
+        var identifier: String? {
+            (try? JSONEncoder().encode(self)).map { "lookup:" + $0.base64EncodedString() }
+        }
+        static func from(_ id: String) -> Lookup? {
+            guard id.hasPrefix("lookup:"), id.count <= 4096,
+                  let data = Data(base64Encoded: String(id.dropFirst(7))),
+                  let request = try? JSONDecoder().decode(Self.self, from: data),
+                  !request.term.isEmpty, request.term.count <= 160 else { return nil }
+            return request
+        }
+    }
 
     static var url: URL? {
         let group = (Bundle.main.object(forInfoDictionaryKey: "TicoAppGroup") as? String) ?? "group.cr.ticovibes.app"

@@ -30,6 +30,15 @@ final class IntentHandler: INExtension, INPlayMediaIntentHandling {
             // «Pon música en TicoVibes»: Aleatorio de su biblioteca.
             return [.success(with: INMediaItem(identifier: "shuffle:all", title: "Mi biblioteca", type: .music, artwork: nil))]
         }
+        if catalog.remote == true {
+            let request = SiriCatalog.Lookup(term: String(term.prefix(160)), kind: s.flatMap { kind($0.mediaType) },
+                artist: s?.mediaName != nil ? (s?.artistName).map { String($0.prefix(160)) } : nil)
+            // La extensión no conoce las credenciales ni materializa el catálogo. La app confirma la coincidencia.
+            if let id = request.identifier {
+                return [.success(with: INMediaItem(identifier: id, title: request.term, type: s?.mediaType ?? .music, artwork: nil))]
+            }
+            return [.unsupported(forReason: .unsupportedMediaType)]
+        }
         var hits = catalog.search(term, kind: s.map { kind($0.mediaType) } ?? nil, artist: s?.mediaName != nil ? s?.artistName : nil)
         if hits.isEmpty, s?.mediaType != .unknown { hits = catalog.search(term) }
         guard let first = hits.first else {

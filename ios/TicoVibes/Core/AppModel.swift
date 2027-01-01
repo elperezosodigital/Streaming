@@ -275,6 +275,7 @@ final class AppModel {
     }
 
     private func signOutLocally() {
+        if let url = SiriCatalog.url { try? FileManager.default.removeItem(at: url) }
         token = ""
         user = nil
         libraryEtag = nil
@@ -362,7 +363,7 @@ final class AppModel {
             await JamClient.shared.resume()
             JamClient.shared.watchFriends()
             Aparatos.shared.start() // Mis aparatos: este iPhone se puede controlar desde otro
-            HomePodSiri.saveCatalog() // «Oye Siri, pon … en TicoVibes» en el HomePod
+            await HomePodSiri.saveCatalog() // «Oye Siri, pon … en TicoVibes» en el HomePod
             if let fresh {
                 if !away { // afuera solo llega la música: la copia del disco sigue siendo la de casa
                     try? fresh.write(to: Self.libraryCache, options: .atomic)
