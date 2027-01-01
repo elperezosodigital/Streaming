@@ -74,11 +74,18 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME=$RUNNER_TEMP/avd; mkdir -p $ANDROID_AVD_HOME # sdkmanager y el emulador no usan la misma carpeta si no se dice
+          df -h / | tail -1
           T=$ANDROID_HOME/cmdline-tools/latest/bin; I="system-images;android-34;google_apis;x86_64"
           yes | $T/sdkmanager --install "$I" emulator platform-tools > /dev/null
           echo no | $T/avdmanager create avd -n recorrido -k "$I" -d pixel_6 --force
           nohup $ANDROID_HOME/emulator/emulator -avd recorrido -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > $RUNNER_TEMP/emulador.log 2>&1 &
-          timeout 400 $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          for i in $(seq 120); do
+            [ "$($ANDROID_HOME/platform-tools/adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && exit 0
+            pgrep -f "avd recorrido" > /dev/null || { echo "El emulador se cerró"; break; }
+            sleep 3
+          done
+          tail -40 $RUNNER_TEMP/emulador.log; exit 1
       - name: Recorrer la app y medir el arranque
         run: |
           export PATH=$ANDROID_HOME/platform-tools:$PATH SALIDA=$RUNNER_TEMP/recorrido
