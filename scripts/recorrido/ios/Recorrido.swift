@@ -125,13 +125,13 @@ final class Recorrido: XCTestCase {
         see("Artistas", exact: true); shot("entrar")
     }
 
-    func test6SesionVencida() {
+    func test0SesionVencida() {
         open(token: "vencido")
         see("Iniciar sesión"); shot("sesion-vencida")
     }
 
     /// El servidor está apagado (lo apaga ios.sh): se ve la última portada y la app no se cae.
-    func test7SinServidor() {
+    func test6SinServidor() {
         open()
         see("Artistas", exact: true, 40); shot("sin-servidor")
         touch("Artistas", exact: true); Thread.sleep(forTimeInterval: 4)
@@ -145,8 +145,13 @@ final class Recorrido: XCTestCase {
         let start = Date()
         open()
         let list = app.staticTexts["Artistas"].firstMatch
-        while !list.exists, Date().timeIntervalSince(start) < 60 { }
+        var alerts = Date()
+        while !list.exists, Date().timeIntervalSince(start) < 60 {
+            // El permiso de avisos sale en cada instalación nueva y tapa la app.
+            if Date().timeIntervalSince(alerts) > 2 { closeAlerts(); alerts = Date() }
+        }
         let ms = Int(Date().timeIntervalSince(start) * 1000)
+        if !list.exists { shot("arranque-falla"); print("PANTALLA\n" + app.debugDescription.prefix(6000)) }
         XCTAssertTrue(list.exists)
         Thread.sleep(forTimeInterval: 6)
         try? String(ms).write(toFile: env["MEDIDA"] ?? "/tmp/medida", atomically: true, encoding: .utf8)

@@ -28,12 +28,12 @@ registro() { curl -sf "$SERVER/__registro?borrar=1"; }
 
 echo "== Recorrido"
 xcrun simctl install "$UDID" "$APP_AHORA"; registro > /dev/null; FALLA=0
-run recorrido test1Musica test2TV test3VerPelicula test4BuscarMusica test5Entrar test6SesionVencida || FALLA=1
+run recorrido test0SesionVencida test1Musica test2TV test3VerPelicula test4BuscarMusica test5Entrar || FALLA=1
 registro > "$OUT/registro.json"
 kill $SRV; wait $SRV 2>/dev/null || true
-run sin-servidor test7SinServidor || FALLA=1
+run sin-servidor test6SinServidor || FALLA=1
 grep -hE "Test Case .*(passed|failed)|error:" "$OUT/recorrido.log" "$OUT/sin-servidor.log" || true
-if [ $FALLA = 1 ]; then grep -h -A90 "^PANTALLA" "$OUT/recorrido.log" "$OUT/sin-servidor.log" | cut -c1-200 | head -250 || true; tail -15 "$OUT/recorrido.log"; fi
+if [ $FALLA = 1 ]; then grep -h -A90 "^PANTALLA" "$OUT/recorrido.log" "$OUT/sin-servidor.log" | grep -E "label|PANTALLA" | cut -c1-200 | head -250 || true; fi
 python3 revisar.py "$OUT/registro.json" || FALLA=1
 
 if [ -n "${APP_ANTES:-}" ]; then
@@ -48,9 +48,9 @@ if [ -n "${APP_ANTES:-}" ]; then
     for c in frio tibio; do
       registro > /dev/null; rm -f "$OUT/medida"
       # Memoria: el proceso del simulador es un proceso de la Mac.
-      (while sleep 0.3; do p=$(pgrep -f "/TicoVibes.app/TicoVibes" | head -1) && ps -o rss= -p "$p"; done > "$OUT/rss" 2>/dev/null) & M=$!
-      run arranque testArranque || { tail -20 "$OUT/arranque.log"; FALLA=1; }
-      kill $M; wait $M 2>/dev/null || true
+      (while sleep 0.3; do p=$(pgrep -f "/TicoVibes.app/TicoVibes" | head -1) && ps -o rss= -p "$p" || true; done > "$OUT/rss" 2>/dev/null) & M=$!
+      run arranque testArranque || { grep -hE "error:|passed|failed|crash" "$OUT/arranque.log" | head; grep -h -A70 "^PANTALLA" "$OUT/arranque.log" | grep -E "label|PANTALLA" | cut -c1-200 | head -60 || true; FALLA=1; }
+      kill $M 2>/dev/null || true; wait $M 2>/dev/null || true
       registro > "$OUT/r.json"
       printf '%s\t%s\t%s\t%s\n' "$v" "$c" "$(cat "$OUT/medida" 2>/dev/null)" "$(sort -n "$OUT/rss" | tail -1 | tr -d ' ')" | python3 -c "
 import json,sys

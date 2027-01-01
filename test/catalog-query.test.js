@@ -398,3 +398,10 @@ test('muestreo aleatorio acotado y filtro de Atmos nunca contienen pistas no aut
   assert.ok(run(e,'view=albums&atmos=1','ana',h).body.rows.every(x=>x.atmos===true));
   assert.equal(spec('view=movies&atmos=1'),false);
 });
+
+test('la sesión en la dirección (?token=) no invalida la consulta, pero un parámetro desconocido sí', () => {
+  // El iPhone la mandaba así: recibía 400 y terminaba bajando la biblioteca completa.
+  assert.deepEqual(spec('view=home&boot=1&token=abc'), spec('view=home&boot=1'));
+  assert.equal(JSON.stringify(spec('view=movies&limit=5&token=abc')).includes('abc'), false);
+  assert.equal(spec('view=home&boot=1&otro=1'), false);
+});

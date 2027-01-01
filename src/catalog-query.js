@@ -15,7 +15,8 @@ function parseQuery(url) {
   const p = url.searchParams;
   if (!p.has('view')) return null;
   const allowed = new Set(['view', 'q', 'library', 'id', 'sort', 'limit', 'offset', 'snapshot', 'boot', 'genre', 'ids', 'mine', 'atmos']);
-  for (const k of p.keys()) if (!allowed.has(k) || p.getAll(k).length !== 1) return false;
+  // token: la sesión también puede venir en la dirección (como en /art o /stream); no es parte de la consulta.
+  for (const k of p.keys()) if (k !== 'token' && !allowed.has(k) || p.getAll(k).length !== 1) return false;
   function integer(name, fallback, max) {
     const raw = p.get(name);
     if (raw === null) return fallback;

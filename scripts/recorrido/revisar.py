@@ -8,13 +8,15 @@ views = {}
 for r in rows:
     v = parse_qs(urlsplit(r['path']).query).get('view')
     if v and r['path'].startswith('/api/library'): views[v[0]] = views.get(v[0], 0) + 1
+refused = [r for r in rows if r['path'].startswith('/api/library') and r['status'] in (400, 404)]
 stream = [r for r in rows if r['path'].startswith(('/stream/', '/hls/'))]
 print(f'{len(rows)} pedidos; consultas por pantalla: {views}; reproducción: {len(stream)}')
 ok = True
 def check(cond, text):
     global ok
     print(('OK  ' if cond else 'FALLA  ') + text); ok = ok and cond
-check(not full, f'nunca pidió la biblioteca completa ({len(full)})')
+check(not full, f'nunca pidió la biblioteca completa ({len(full)}) {[(r["status"], r["bytes"], r["path"][:80]) for r in full[:4]]}')
+check(not refused, f'ninguna consulta rechazada {[(r["status"], r["path"][:120]) for r in refused[:5]]}')
 check(not bad, f'sin errores 5xx {[(r["status"], r["path"][:80]) for r in bad[:5]]}')
 check(views.get('home', 0) > 0, 'abrió con la portada')
 check(len(stream) > 0, 'pidió audio y video para reproducir')

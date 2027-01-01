@@ -1344,8 +1344,13 @@ extension Api {
     /// Arranque: pide el Inicio acotado. Manda también la huella de la copia completa, así un servidor anterior
     /// (que ignora `view`) contesta 304 si no cambió. Los errores de red, sesión o formato NO bajan la biblioteca.
     func catalogStart(etag: String?) async throws -> CatalogStart {
-        let query = [URLQueryItem(name: "view", value: "home"), URLQueryItem(name: "boot", value: "1")]
-        var req = URLRequest(url: url("/api/library", query), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        // Sin el token en la dirección: va en el encabezado, y el servidor rechazaba la consulta con parámetros de más (400),
+        // así que el iPhone terminaba bajando la biblioteca completa.
+        var c = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+        c.path = (c.path == "/" ? "" : c.path) + "/api/library"
+        c.queryItems = [URLQueryItem(name: "view", value: "home"), URLQueryItem(name: "boot", value: "1")]
+        guard let address = c.url else { throw ApiError.badURL }
+        var req = URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
