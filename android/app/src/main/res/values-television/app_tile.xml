@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fire TV no usa android:banner con apps instaladas fuera de su tienda: usa un ícono. En la actividad
+     de inicio va la imagen ancha (16:9) para llenar el rectángulo; el ícono de la app sigue cuadrado. -->
+<resources>
+    <item name="ic_app_tile" type="mipmap">@drawable/tv_banner</item>
+</resources>
