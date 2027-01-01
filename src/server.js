@@ -96,6 +96,7 @@ const { crearIa } = require('./ia-rutas');
 const zlib = require('zlib');
 const { Memo, noteChange } = require('./memo');
 const { encodingQuality, parseRange } = require('./http-media');
+const { readBody } = require('./http-body');
 const { heavyPart, createCatalogResponder } = require('./catalog-delivery');
 const { createStatic } = require('./estaticos');
 const { HttpMetrics } = require('./http-metrics');
@@ -1078,47 +1079,6 @@ function saveUpload(req, file, max) {
     out.on('error', reject);
     out.on('finish', () => resolve(size));
     req.pipe(out);
-  });
-}
-
-// Lee el cuerpo JSON de un pedido (hasta 100 KB). Un JSON mal escrito cuenta como vacío, igual que siempre.
-// Si el cuerpo es demasiado grande, o la persona deja de mandarlo a medias, se contesta de una vez (413 o 408)
-// y el pedido se suelta: antes quedaba esperando para siempre, sin respuesta.
-const BODY_MAX = 1e5;
-const BODY_IDLE_MS = 20000;
-function readBody(req) {
-  return new Promise((resolve) => {
-    const res = req.res;
-    const chunks = [];
-    let size = 0;
-    let done = false;
-    const stop = (status, error) => {
-      if (done) return;
-      done = true;
-      clearTimeout(idle);
-      if (res && !res.headersSent && !res.destroyed) {
-        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'close' });
-        res.end(JSON.stringify({ error }), () => req.destroy());
-      } else req.destroy();
-      // No se resuelve: quien esperaba el cuerpo no sigue trabajando con un pedido que ya se contestó.
-    };
-    let idle = setTimeout(() => stop(408, 'El pedido llegó incompleto'), BODY_IDLE_MS);
-    if (Number(req.headers['content-length']) > BODY_MAX) { req.resume(); return stop(413, 'El pedido es demasiado grande'); }
-    req.on('data', (c) => {
-      if (done) return;
-      size += c.length;
-      if (size > BODY_MAX) return stop(413, 'El pedido es demasiado grande');
-      chunks.push(c);
-      clearTimeout(idle);
-      idle = setTimeout(() => stop(408, 'El pedido llegó incompleto'), BODY_IDLE_MS);
-    });
-    req.on('end', () => {
-      if (done) return;
-      done = true;
-      clearTimeout(idle);
-      try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); resolve(v && typeof v === 'object' ? v : {}); } catch { resolve({}); }
-    });
-    req.on('close', () => { clearTimeout(idle); });
   });
 }
 
