@@ -279,9 +279,10 @@ object Aparatos {
 
     private fun localQueueBody(): JSONObject? {
         val p = player() ?: return null
-        val lib = RemoteControl.library ?: return null
-        val cur = p.currentMediaItem?.mediaId?.takeIf { lib.byId(it)?.isAudio == true } ?: return null
-        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.filter { lib.byId(it)?.isAudio == true }
+        val lib = RemoteControl.library
+        val cur = p.currentMediaItem?.mediaId?.takeIf { lib?.byId(it)?.isAudio != false } ?: return null
+        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+            .filter { lib?.byId(it)?.isAudio != false }
         return JSONObject().put("action", "load").put("queue", JSONArray(ids)).put("index", ids.indexOf(cur).coerceAtLeast(0)).put("t", p.currentPosition / 1000.0)
     }
 
