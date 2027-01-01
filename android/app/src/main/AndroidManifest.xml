@@ -25,6 +25,11 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- La tienda del Fire TV: guarda la imagen de «Tus apps y canales» (IconoFireTv.kt) -->
+    <queries>
+        <package android:name="com.amazon.venezia" />
+    </queries>
+
     <application
         android:name=".TicoApp"
         android:allowBackup="true"
@@ -163,6 +168,14 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+        <!-- Recién actualizada: que el Fire TV guarde el ícono nuevo (IconoFireTv.kt) -->
+        <receiver
+            android:name=".ActualizadaReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
     </application>
