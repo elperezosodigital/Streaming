@@ -2,9 +2,9 @@ name: App iPhone
 
 on:
   push:
-    paths: ['ios/**', 'scripts/test-siri-catalog.sh', 'scripts/test-ios-catalog.sh', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'scripts/test-siri-catalog.sh', 'scripts/test-ios-catalog.sh', 'scripts/test-watch-catalog.sh', '.github/workflows/ios.yml']
   pull_request:
-    paths: ['ios/**', 'scripts/test-siri-catalog.sh', 'scripts/test-ios-catalog.sh', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'scripts/test-siri-catalog.sh', 'scripts/test-ios-catalog.sh', 'scripts/test-watch-catalog.sh', '.github/workflows/ios.yml']
   workflow_dispatch:
 
 # Un commit nuevo reemplaza la corrida anterior de la misma rama (las Mac son pocas). En main no se cancela nada.
@@ -24,6 +24,8 @@ jobs:
         run: bash scripts/test-siri-catalog.sh
       - name: Contrato de modelos y grupos de catálogo iOS
         run: bash scripts/test-ios-catalog.sh
+      - name: Catálogo del Apple Watch (sesión, índice, páginas y descargas)
+        run: bash scripts/test-watch-catalog.sh
       - name: Compilar para el simulador (sin firmar)
         working-directory: ios
         run: |

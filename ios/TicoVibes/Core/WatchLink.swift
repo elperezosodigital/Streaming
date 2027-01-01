@@ -66,7 +66,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     private var lastCatalog: Data?
     private var catalogToken = ""
 
-    /// Lista de lo que el reloj puede poner solo: Para ti, playlists y los álbumes de Mi biblioteca.
+    /// Lista de lo que el reloj puede poner solo: Para ti, playlists y (con un servidor anterior) los álbumes de Mi biblioteca.
     /// Va como archivo (el contexto tiene límite de tamaño). Se revisa cada 5 min y solo se manda si cambió
     /// (antes se armaba cada minuto y se mandaba igual cada 30 min: el reloj volvía a leer miles de canciones).
     private func sendCatalogIfNeeded() {
@@ -76,10 +76,15 @@ final class WatchLink: NSObject, WCSessionDelegate {
             resendCatalog()
             WCSession.default.outstandingFileTransfers.forEach { $0.cancel() }
         }
-        guard !api.token.isEmpty, !app.library.albums.isEmpty, Date().timeIntervalSince(catalogCheckedAt) > 300 else { return }
+        guard !api.token.isEmpty, app.library.hasMusic, Date().timeIntervalSince(catalogCheckedAt) > 300 else { return }
         catalogCheckedAt = Date()
         Task {
-            let mixes = (try? await api.mixes()) ?? []
+            // Con el catálogo por páginas el reloj recibe solo un índice (nombres e ids): las canciones y los álbumes se los
+            // pide él al servidor al abrirlos. Si las mezclas fallaron no se manda una lista recortada: se reintenta luego.
+            let light = app.library.isPartial
+            let found = try? await api.mixes()
+            if light && found == nil { return }
+            let mixes = found ?? []
             guard app.token == api.token, app.api.baseURL == api.baseURL else { return }
             func song(_ m: MediaItem) -> [String: Any] {
                 var d: [String: Any] = ["id": m.id, "t": m.title, "a": m.songArtist, "d": m.seconds]
@@ -90,14 +95,20 @@ final class WatchLink: NSObject, WCSessionDelegate {
             func list(_ id: String, _ name: String, _ sub: String?, _ songs: [MediaItem]) -> [String: Any] {
                 ["id": id, "name": name, "sub": sub ?? "", "songs": songs.filter(\.isAudio).prefix(300).map(song)]
             }
+            func index(_ id: String, _ name: String, _ sub: String?, _ ids: [String]) -> [String: Any] {
+                ["id": id, "name": name, "sub": sub ?? "", "ids": Array(ids.prefix(300))]
+            }
             var lists: [[String: Any]] = []
-            for m in mixes { lists.append(list("mix:" + m.id, m.name, m.subtitle, m.songs.compactMap { app.library.item($0) })) }
-            for p in app.playlists + app.sharedPlaylists { lists.append(list("pl:" + p.id, p.name, p.ownerName.map { "De \($0)" }, app.songs(of: p))) }
-            let albums = (app.myLibrary.albums.isEmpty ? app.library.albums : app.myLibrary.albums)
+            for m in mixes { lists.append(light ? index("mix:" + m.id, m.name, m.subtitle, m.songs) : list("mix:" + m.id, m.name, m.subtitle, m.songs.compactMap { app.library.item($0) })) }
+            for p in app.playlists + app.sharedPlaylists {
+                let sub = p.ownerName.map { "De \($0)" }
+                lists.append(light ? index("pl:" + p.id, p.name, sub, p.songs) : list("pl:" + p.id, p.name, sub, app.songs(of: p)))
+            }
+            let albums = light ? [] : (app.myLibrary.albums.isEmpty ? app.library.albums : app.myLibrary.albums)
                 .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }.prefix(400)
             let albumLists = albums.map { list("al:" + $0.id, $0.title, $0.artist, $0.tracks) }
             let scope = SHA256.hash(data: Data(api.token.utf8)).map { String(format: "%02x", $0) }.joined()
-            let catalog: [String: Any] = ["lists": lists, "albums": albumLists, "scope": scope]
+            let catalog: [String: Any] = ["v": light ? 2 : 1, "lists": lists, "albums": albumLists, "scope": scope]
             // El JSON (varios MB) se arma fuera de la pantalla del iPhone, con las llaves en orden fijo para poder comparar.
             let data = await Task.detached(priority: .utility) {
                 try? JSONSerialization.data(withJSONObject: catalog, options: [.sortedKeys])
