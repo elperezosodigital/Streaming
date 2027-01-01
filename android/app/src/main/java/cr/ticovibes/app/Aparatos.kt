@@ -13,6 +13,7 @@ import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Prefs
 import cr.ticovibes.app.ui.Device
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -98,6 +99,7 @@ object Aparatos {
 
     /** Descarta reportes, sincronía y estado de la cuenta anterior al cambiar de perfil. */
     fun stop() {
+        scope.coroutineContext.cancelChildren()
         beatJob?.cancel(); beatJob = null
         syncJob?.cancel(); syncJob = null
         group = null
