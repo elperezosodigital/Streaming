@@ -8,6 +8,13 @@ import android.util.Log
 import androidx.media3.common.Player
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.Prefs
+import cr.ticovibes.app.data.catalogDetail
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import cr.ticovibes.app.ui.queueFor
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -26,6 +33,8 @@ object RemoteControl {
     @Volatile private var thread: Thread? = null
     @Volatile private var conn: HttpURLConnection? = null
     @Volatile private var generation = 0
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var pendingPlay: Job? = null
 
     /** Biblioteca actual (la pone MainActivity) para armar la cola al recibir "play". */
     @Volatile var library: Library? = null
@@ -48,6 +57,7 @@ object RemoteControl {
 
     fun stop() {
         generation++
+        main.post { pendingPlay?.cancel(); pendingPlay = null }
         runCatching { conn?.disconnect() }
         thread?.interrupt()
         thread = null
@@ -101,9 +111,9 @@ object RemoteControl {
             val p = player ?: MusicService.instance
             when (msg.optString("action")) {
                 "play" -> play(app, msg.optString("id"), msg.optLong("t", 0L))
-                "pause" -> p?.pause()
+                "pause" -> { pendingPlay?.cancel(); p?.pause() }
                 "resume" -> p?.play()
-                "stop" -> { MusicService.pause(); playerActivity?.finish() }
+                "stop" -> { pendingPlay?.cancel(); MusicService.pause(); playerActivity?.finish() }
                 "next" -> p?.seekToNextMediaItem()
                 "previous" -> p?.seekToPreviousMediaItem()
             }
@@ -111,14 +121,35 @@ object RemoteControl {
     }
 
     private fun play(app: Context, id: String, t: Long) {
-        val lib = library ?: return
-        val item = lib.byId(id) ?: return
-        val queue = queueFor(lib, item)
-        val intent = PlayerActivity.intent(app, queue, queue.indexOf(item).coerceAtLeast(0), resume = true)
-            .putExtra(PlayerActivity.EXTRA_START_SECONDS, t)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        playerActivity?.finish()
-        if (!item.isAudio) MusicService.pause()
-        app.startActivity(intent)
+        pendingPlay?.cancel()
+        val gen = generation
+        val prefs = Prefs(app)
+        val account = prefs.userId
+        val api = prefs.api()
+        pendingPlay = scope.launch {
+            try {
+                val local = library
+                val cached = local?.byId(id)
+                val selected = cached ?: api.catalogDetail(id, false).byId(id) ?: return@launch
+                val source = if (cached != null) local else if (selected.isEpisode && selected.seriesKey != null)
+                    api.catalogDetail(selected.seriesKey, true) else null
+                val item = source?.byId(id) ?: selected
+                val queue = source?.let { queueFor(it, item) } ?: listOf(item)
+                // La consulta puede terminar después de cambiar perfil, servidor o ruta.
+                val now = Prefs(app)
+                if (gen != generation || now.userId != account || now.api().baseUrl != api.baseUrl ||
+                    now.api().authHeader != api.authHeader) return@launch
+                val intent = PlayerActivity.intent(app, queue, queue.indexOf(item).coerceAtLeast(0), resume = true)
+                    .putExtra(PlayerActivity.EXTRA_START_SECONDS, t)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                playerActivity?.finish()
+                if (!item.isAudio) MusicService.pause()
+                app.startActivity(intent)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                Log.w(TAG, "No se pudo resolver la orden de reproducción", e)
+            }
+        }
     }
 }
