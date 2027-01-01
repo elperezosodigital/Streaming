@@ -260,3 +260,48 @@ Las playlists inteligentes de Android también resuelven los IDs de la lista ele
 - Antes, una credencial vacía recibida del teléfono se ignoraba al salir de la cuenta. Ahora se invalida la sesión, el catálogo y la cola activa; no se borran archivos de audio descargados. El catálogo transferido lleva una huella SHA-256 de la credencial, no la credencial en el archivo. El reloj sólo publica una copia con huella correspondiente a la sesión actual; si llega el archivo primero, lo mantiene pendiente en memoria. Una copia antigua sin huella requiere volver a sincronizar desde el iPhone actualizado.
 - El teléfono publica el contexto sin esperar a que llegue la carátula, vuelve a intentar si falla y descarta respuestas tardías; las pruebas de ruta del reloj se cancelan al invalidar sesión, y las descargas no publican archivos de una sesión sustituida. Se mantiene la copia offline existente y el acceso a las canciones autorizadas del catálogo actual. Esta etapa no sustituye todavía la transferencia de catálogo completa del Watch por paginación; tampoco certifica el dispositivo real.
 - La búsqueda por significado de video y las recomendaciones similares de iPhone resuelven metadatos que faltan mediante lotes y distinguen series de películas; una serie se abre por su ficha remota y no se construye un objeto ficticio sin episodios.
+
+## Etapa final del PR #181 (1 de enero de 2027)
+
+### Qué cambió
+
+- **iPhone:** abre con la portada acotada y pide lo demás por pantalla. La biblioteca completa queda solo para servidores anteriores al catálogo por pantallas.
+- **Apple Watch:** pide sus listas, álbumes y canciones por páginas y lotes de hasta 60 ids, con instantánea firmada.
+- **Android:** arranque acotado igual que el iPhone, títulos por id y géneros de música resueltos en el servidor (`CatalogMemory.kt`).
+- **Web y escritorio:** las pantallas comunes, también con entrada directa a su dirección, arrancan con un solo pedido pequeño y completan títulos por id (`ensureTitles`, en `public/catalog-views.js`).
+- **Servidor:** `src/server.js` pasa de 3.518 a 1.787 líneas; las rutas viven en `src/rutas-*.js`. `public/app.js` pasa de 5.046 a 1.954; las pantallas viven en `public/vistas-*.js`. Las cantidades son de esta rama justo antes de separar.
+
+Todavía bajan la biblioteca entera, a propósito: `#/bibliotecas`, `#/estadisticas` y el botón «Actualizar álbum», los tres solo para el administrador. Un 401, 403, 409, corte de red o JSON inválido nunca provoca la descarga completa.
+
+### Antes y después medido
+
+`ANTES=<copia de main> node scripts/perf/arranque.js` levanta cada servidor con la misma biblioteca sintética: 12.000 canciones, 1.500 películas y 3.000 episodios, sin etiquetas ni sinopsis. Mediana de 15 pedidos en un contenedor Linux (Xeon 2,1 GHz, Node 22), por la red interna y con gzip.
+
+| Pantalla | Pedidos | Por la red | JSON que se interpreta | Mediana de respuesta |
+|---|---:|---:|---:|---:|
+| Antes: biblioteca completa al abrir | 1 | 414 kB | 5.465 kB | 25,8 ms |
+| Ahora: portada al abrir | 1 | 5,7 kB | 24,1 kB | 0,9 ms |
+| Cuadrícula de 60 películas | 1 | 1,6 kB | 19,7 kB | 0,8 ms |
+| Ficha de un álbum | 2 | 3,4 kB | 3,4 kB | 1,4 ms |
+| Playlist de 100 canciones | 2 | 4,2 kB | 58,7 kB | 2,4 ms |
+| Buscar en música | 1 | 3,1 kB | 3,1 kB | 0,6 ms |
+
+- Con 20 aperturas a la vez, el conjunto tardó 596 ms antes y 11 ms ahora. El mismo proceso hace de los 20 clientes, así que los 596 ms incluyen descomprimir e interpretar 20 bibliotecas.
+- La memoria del servidor no mejora: 151 MB antes y 154 MB ahora. El CPU del servidor por pedido tampoco cambia de forma apreciable (2 ms y 0,7 ms, cerca de la resolución del contador).
+- La primera consulta tras cambiar la biblioteca es más cara, porque arma los índices: 488 ms con 130.000 títulos en `catalog-query.js`. Las siguientes toman menos de 0,1 ms.
+- La web ahora pide 9 scripts pequeños más. Juntos, `app.js` y las vistas ocupan 85,7 kB en gzip frente a 81,8 kB de `app.js` en `main`.
+
+Estas cifras son de transporte y servidor con datos sintéticos. No son tiempos de apertura en un teléfono ni del ThinkCentre, y no justifican una mejora general de «100×».
+
+### Comprobaciones locales
+
+- `npm test`: 528 de 528.
+- `scripts/caos/caos.js`: 38 de 38, sin caídas. `fuzz.js`: 275 rutas y 12.121 pedidos, sin errores 500 ni pedidos sin respuesta.
+- `scripts/caos/comparar-rutas.js`: 329 rutas y 3.822 pedidos contra el servidor anterior a la separación. La única diferencia fue el código aleatorio de las fiestas.
+- Recorrido de unas 40 pantallas web en Chromium sin errores de página.
+- Catálogo del iPhone: 32 comprobaciones. Catálogo del reloj: 30. La de Siri solo corre en macOS (usa App Groups) y queda para GitHub Actions.
+
+### Sin validar
+
+- Prueba de 72 horas: omitida por decisión del propietario.
+- ThinkCentre M920x con QSV, teléfonos, reloj, CarPlay y teles físicos. En el contenedor no hay codificador de video físico.
