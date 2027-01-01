@@ -115,7 +115,13 @@ class Control {
     if (isNew && this.onStart) { try { this.onStart(s); } catch { /* una señal que falla no corta el video */ } }
     if (res) {
       s.open++; s.conns.add(res);
-      res.on('close', () => { s.open = Math.max(0, s.open - 1); s.conns.delete(res); s.lastAt = this.now(); });
+      const done = () => {
+        // finish puede llegar antes de close; el socket HTTP puede reutilizarse inmediatamente.
+        if (!s.conns.delete(res)) return;
+        s.open = Math.max(0,s.open-1); s.lastAt=this.now();
+      };
+      res.on('finish',done);
+      res.on('close',done);
     }
     return { ok: true, session: s };
   }
@@ -134,7 +140,7 @@ class Control {
     const msg = String(text || '').trim().slice(0, 200);
     this.blocked.set(key, { until: this.now() + BLOCK_MS, text: msg ? `El administrador detuvo esta reproducción: ${msg}` : '' });
     this.messages.set(s.userId, { text: msg || 'El administrador detuvo lo que estabas viendo.', at: this.now() });
-    for (const res of [...s.conns]) { try { res.destroy(); } catch { /* ya cerrada */ } }
+    for (const res of [...s.conns]) { try { if (!res.writableFinished && !res.destroyed) res.destroy(); } catch { /* ya cerrada */ } }
     this.end(key);
     return s;
   }

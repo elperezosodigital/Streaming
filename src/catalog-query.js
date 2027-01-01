@@ -160,7 +160,7 @@ function createCatalogQuery({ maxEntries = 12, maxRows = 500000, ttl = 30000, no
         selected=pos>=0?eps[pos+1]:null;
         if (!selected || (progress[selected.id]||{}).finished) continue;
       }
-      target.push({...selected,continueProgressId:id});
+      target.push({...selected,continueProgressId:id,continueUpdatedAt:p.updatedAt||0});
       if (movies.length>=20 && shows.length>=20) break;
     }
     return {movies,shows};

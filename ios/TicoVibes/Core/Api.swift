@@ -1302,12 +1302,15 @@ enum CatalogPageError: LocalizedError {
 
 extension Api {
     func catalogPage<Row: Decodable & Identifiable>(_ view: String, offset: Int = 0,
-                snapshot: String? = nil, id: String? = nil, limit: Int = 60) async throws -> CatalogPage<Row> {
+                snapshot: String? = nil, id: String? = nil, limit: Int = 60, q: String? = nil, sort: String? = nil, mine: Bool = false) async throws -> CatalogPage<Row> {
         var c = URLComponents()
         c.queryItems = [URLQueryItem(name: "view", value: view), URLQueryItem(name: "limit", value: String(limit)),
                         URLQueryItem(name: "offset", value: String(offset))]
         if let snapshot { c.queryItems?.append(URLQueryItem(name: "snapshot", value: snapshot)) }
         if let id { c.queryItems?.append(URLQueryItem(name: "id", value: id)) }
+        if let q, !q.isEmpty { c.queryItems?.append(URLQueryItem(name: "q", value: String(q.prefix(160)))) }
+        if let sort { c.queryItems?.append(URLQueryItem(name: "sort", value: sort)) }
+        if mine { c.queryItems?.append(URLQueryItem(name: "mine", value: "1")) }
         let data = try await raw("/api/library?" + (c.percentEncodedQuery ?? ""))
         // Servidor anterior: reconoce únicamente el formato completo conocido, nunca un fallo de sesión.
         if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
