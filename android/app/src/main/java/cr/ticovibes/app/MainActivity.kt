@@ -428,6 +428,7 @@ class MainActivity : ComponentActivity() {
     private fun loggedIn(login: Login) {
         reloadJob?.cancel()
         RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
+        CloudQueue.offer = null
         prefs.saveLogin(login)
         completeFor = login.user.takeIf { it.needsEmail || it.needsPin }
         Themes.current = Themes.byId(prefs.theme)
@@ -440,6 +441,7 @@ class MainActivity : ComponentActivity() {
     private fun switchUser() {
         reloadJob?.cancel()
         RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
+        CloudQueue.offer = null
         val api = prefs.api()
         lifecycleScope.launch { api.logout() }
         prefs.logout()

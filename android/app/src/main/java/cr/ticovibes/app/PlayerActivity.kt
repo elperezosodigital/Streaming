@@ -1112,7 +1112,7 @@ class PlayerActivity : ComponentActivity() {
                 .setSubtitleConfigurations(subs)
                 .setMediaMetadata(
                     MediaMetadata.Builder().setTitle(e.title).setSubtitle(e.subtitle).setArtist(e.subtitle)
-                        .setExtras(Bundle().apply { putBoolean("atmos", e.atmos) })
+                        .setExtras(Bundle().apply { putBoolean("atmos", e.atmos); putBoolean("audio", e.audio) })
                         .setArtworkUri(Downloads.posterFile(e.id).takeIf { local != null && it.exists() }?.let { Uri.fromFile(it) }
                             ?: Uri.parse(api.withToken("${api.baseUrl}/art/${e.id}"))).build()
                 )

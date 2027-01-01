@@ -694,7 +694,7 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                 item {
                     Column {
                         // «Seguir donde ibas en …» y lo fijado arriba (playlists, álbumes, artistas).
-                        if (library.music.isNotEmpty()) MusicaHomeTop(library, api, nav, onSection)
+                        if (library.catalogOnly || library.music.isNotEmpty()) MusicaHomeTop(library, api, nav, onSection)
                         PHONE_MUSIC.filter { it.first != "atmos" || hasAtmos }.forEach { (k, label, icon) ->
                             Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp), grow = 1.01f) { onSection(k) }
                                 .padding(horizontal = 8.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {

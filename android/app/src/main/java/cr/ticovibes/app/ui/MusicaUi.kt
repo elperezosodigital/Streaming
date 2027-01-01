@@ -88,9 +88,9 @@ fun MusicaSection(section: String, library: Library, api: Api, nav: Nav, onSecti
 @Composable
 fun MusicaHomeTop(library: Library, api: Api, nav: Nav, onSection: (String?) -> Unit) {
     val ctx = LocalContext.current
-    LaunchedEffect(api.baseUrl) {
+    LaunchedEffect(api.baseUrl, api.authHeader, library.catalogOnly) {
         CloudQueue.check(ctx)
-        MusicaStore.loadPins(api)
+        if (!library.catalogOnly) MusicaStore.loadPins(api)
     }
     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
         CloudQueue.offer?.let { c ->
@@ -105,7 +105,7 @@ fun MusicaHomeTop(library: Library, api: Api, nav: Nav, onSection: (String?) -> 
                 }
             }
         }
-        if (MusicaStore.pins.isNotEmpty()) {
+        if (!library.catalogOnly && MusicaStore.pins.isNotEmpty()) {
             SectionTitle("Fijados")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MusicaStore.pins.forEach { pin -> PinCard(pin, library, api, nav, onSection) }

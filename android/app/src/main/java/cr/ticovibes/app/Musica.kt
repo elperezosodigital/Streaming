@@ -19,6 +19,7 @@ import cr.ticovibes.app.data.SmartOptions
 import cr.ticovibes.app.data.SmartPlaylist
 import cr.ticovibes.app.data.changeFolder
 import cr.ticovibes.app.data.cloudQueues
+import cr.ticovibes.app.data.catalogDetails
 import cr.ticovibes.app.data.createFolder
 import cr.ticovibes.app.data.folders
 import cr.ticovibes.app.data.lyricsPronunciation
@@ -28,7 +29,10 @@ import cr.ticovibes.app.data.saveCloudQueue
 import cr.ticovibes.app.data.smartOptions
 import cr.ticovibes.app.data.smartPlaylists
 import cr.ticovibes.app.data.togglePin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -71,10 +75,9 @@ object CloudQueue {
         val prefs = Prefs(app)
         if (!prefs.isLoggedIn || LastQueue.isTv(app)) return
         val cur = p.currentMediaItem ?: return
-        val lib = RemoteControl.library ?: return
-        val audio = lib.items.filter { it.isAudio }.mapTo(HashSet()) { it.id }
-        if (cur.mediaId !in audio) return // radio, libros y podcasts no
-        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.filter { it in audio }
+        if (cur.mediaMetadata.extras?.getBoolean("audio") != true) return // radio, libros y podcasts no
+        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }
+            .filter { it.mediaMetadata.extras?.getBoolean("audio") == true }.map { it.mediaId }
         val idx = ids.indexOf(cur.mediaId).coerceAtLeast(0)
         val sig = "${ids.size}:${cur.mediaId}"
         val now = System.currentTimeMillis()
@@ -110,7 +113,16 @@ object CloudQueue {
     suspend fun check(ctx: Context) {
         val app = ctx.applicationContext
         if (MusicService.instance?.currentMediaItem != null) { offer = null; return }
-        val r = runCatching { Prefs(app).api().cloudQueues(deviceId(app)) }.getOrNull()
+        offer = null
+        val prefs = Prefs(app)
+        val api = prefs.api()
+        val account = prefs.userId
+        val r = try { api.cloudQueues(deviceId(app)) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        currentCoroutineContext().ensureActive()
+        if (Prefs(app).userId != account || Prefs(app).api().authHeader != api.authHeader ||
+            Prefs(app).api().baseUrl != api.baseUrl) return
         val c = r?.cola?.takeIf { r.otroAparato }
         offer = c?.takeIf { sp(app).getString("cloudQueueSeen", "") != (it.at ?: 0.0).toString() }
     }
@@ -121,26 +133,42 @@ object CloudQueue {
     }
 
     /** Sigue esa fila aquí: las mismas canciones, la misma y por el mismo minuto. */
+    private var resuming = false
     fun resume(ctx: Context, c: CloudQueueState, play: (List<cr.ticovibes.app.data.MediaItem>, Int) -> Unit) {
-        offer = null
+        if (resuming) return
         val lib = RemoteControl.library ?: return
-        val songs = c.ids.mapNotNull { lib.byId(it) }.filter { it.isAudio }
-        if (songs.isEmpty()) return
-        val want = c.ids.getOrNull(c.index)
-        val start = songs.indexOfFirst { it.id == want }.coerceAtLeast(0)
-        play(songs, start)
-        val pos = c.position ?: 0.0
-        if (songs[start].id != want || pos <= 3) return
-        // El reproductor arranca aparte: se espera a que suene esa canción y se va al minuto.
+        val prefs = Prefs(ctx.applicationContext)
+        val api = prefs.api()
+        val account = prefs.userId
+        fun sameSession() = prefs.userId == account && prefs.api().authHeader == api.authHeader &&
+            prefs.api().baseUrl == api.baseUrl
+        resuming = true
         scope.launch {
-            repeat(40) {
-                kotlinx.coroutines.delay(250)
-                val p = MusicService.instance
-                if (p != null && p.currentMediaItem?.mediaId == want && p.playbackState == Player.STATE_READY) {
-                    p.seekTo((pos * 1000).toLong())
-                    return@launch
+            try {
+                val songs = (if (lib.catalogOnly) api.catalogDetails(c.ids) else c.ids.mapNotNull { lib.byId(it) })
+                    .filter { it.isAudio }
+                currentCoroutineContext().ensureActive()
+                if (!sameSession()) { offer = null; return@launch }
+                if (songs.isEmpty()) return@launch
+                val want = c.ids.getOrNull(c.index)
+                val start = songs.indexOfFirst { it.id == want }.coerceAtLeast(0)
+                offer = null
+                play(songs, start)
+                val pos = c.position ?: 0.0
+                if (songs[start].id != want || pos <= 3) return@launch
+                // El reproductor arranca aparte: se espera a que suene esa canción y se va al minuto.
+                repeat(40) {
+                    kotlinx.coroutines.delay(250)
+                    if (!sameSession()) return@launch
+                    val p = MusicService.instance
+                    if (p != null && p.currentMediaItem?.mediaId == want && p.playbackState == Player.STATE_READY) {
+                        p.seekTo((pos * 1000).toLong())
+                        return@launch
+                    }
                 }
-            }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { if (!sameSession()) offer = null }
+            finally { resuming = false }
         }
     }
 }

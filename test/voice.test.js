@@ -173,7 +173,12 @@ test('enlace firmado: la música funciona por internet; el video solo en casa', 
   const ok = await fetch(`${vbase}${u.pathname}${u.search}`, { headers: { Range: 'bytes=0-9' } });
   assert.strictEqual(ok.status, 206);
   assert.strictEqual((await ok.arrayBuffer()).byteLength, 10);
-  const bad = await fetch(`${vbase}${u.pathname}${u.search.replace(/sig=./, 'sig=X')}`);
+  const tampered = new URL(u);
+  const sig = u.searchParams.get('sig');
+  assert.ok(sig);
+  tampered.searchParams.set('sig', (sig[0] === 'X' ? 'Y' : 'X') + sig.slice(1));
+  assert.notStrictEqual(tampered.searchParams.get('sig'), sig);
+  const bad = await fetch(`${vbase}${tampered.pathname}${tampered.search}`);
   assert.strictEqual(bad.status, 403);
   const expired = await fetch(`${vbase}${u.pathname}?exp=1&sig=${u.searchParams.get('sig')}`);
   assert.strictEqual(expired.status, 403);
