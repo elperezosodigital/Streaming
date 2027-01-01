@@ -52,18 +52,29 @@ struct MixesRow: View {
                 }
             }
         }
-        .task { mixes = (try? await AppModel.shared.api.mixes()) ?? mixes }
+        .task(id: "\(AppModel.shared.api.baseURL)|\(AppModel.shared.api.token)") {
+            let client = AppModel.shared.api
+            mixes = []
+            if let rows = try? await client.mixes(), !Task.isCancelled,
+               AppModel.shared.api.baseURL == client.baseURL, AppModel.shared.api.token == client.token { mixes = rows }
+        }
     }
 }
 
 struct MixView: View {
     let mix: Api.Mix
     @State private var saved: Playlist?
+    @State private var resolved: [MediaItem] = []
+    @State private var loadedScope: String?
+    @State private var failure: String?
+    @State private var retry = 0
 
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let songs = mix.songs.compactMap { app.library.item($0) }.filter(\.isAudio)
+        let client = app.api
+        let scope = "\(client.baseURL)|\(client.token)|\(mix.id)|\(retry)"
+        let songs = loadedScope == scope ? resolved : []
         let total = songs.reduce(0.0) { $0 + ($1.duration ?? 0) }
         List {
             VStack(spacing: 6) {
@@ -83,12 +94,21 @@ struct MixView: View {
                     }
                     .padding(.top, 12)
                     Button {
-                        Task { saved = await app.createPlaylist(name: mix.name, songs: songs.map(\.id)) }
+                        Task {
+                            let result = await app.createPlaylist(name: mix.name, songs: songs.map(\.id))
+                            guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                            saved = result
+                        }
                     } label: {
                         Label(saved == nil ? "Guardar como playlist" : "Guardada en Playlists", systemImage: saved == nil ? "plus" : "checkmark")
                     }
                     .buttonStyle(TicoButtonStyle(palette: pal, filled: false))
                     .disabled(saved != nil)
+                } else if loadedScope != scope {
+                    ProgressView("Cargando canciones…")
+                } else if let failure {
+                    Text(failure).font(.subheadline).foregroundStyle(pal.muted)
+                    Button("Reintentar") { retry += 1 }
                 } else {
                     Text("Esta mezcla ya cambió. Vuelva a Explorar para ver las de hoy.")
                         .font(.subheadline).foregroundStyle(pal.muted).padding(.top, 12)
@@ -98,13 +118,26 @@ struct MixView: View {
             .listRowBackground(pal.bg)
             .listRowSeparator(.hidden)
 
-            ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+            ForEach(Array(songs.enumerated()), id: \.offset) { i, s in
                 Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
                     .listRowBackground(pal.bg)
                     .contextMenu { queueMenu(s) }
             }
         }
         .listStyle(.plain)
+        .task(id: scope) {
+            loadedScope = nil; failure = nil; resolved = []; saved = nil
+            do {
+                let rows = try await client.selectedAudio(mix.songs, from: app.library)
+                try Task.checkCancellation()
+                guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                resolved = rows
+            } catch {
+                guard !Task.isCancelled, app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+                failure = error.localizedDescription
+            }
+            loadedScope = scope
+        }
         .scrollContentBackground(.hidden)
         .background(pal.bg)
         .navigationBarTitleDisplayMode(.inline)

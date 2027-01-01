@@ -1412,6 +1412,20 @@ extension Api {
         return ids.compactMap { found[$0] }
     }
 
+    /// Resuelve exclusivamente la selección solicitada; la biblioteca local es opcional.
+    /// El fallback legado no dispara otra descarga del catálogo.
+    func selectedAudio(_ ids: [String], from library: Library) async throws -> [MediaItem] {
+        let local = ids.compactMap { library.item($0) }.filter(\.isAudio)
+        if local.map(\.id) == ids { return local }
+        do {
+            return try await catalogDetails(ids).filter(\.isAudio)
+        } catch CatalogPageError.legacy {
+            return local
+        } catch ApiError.notFound {
+            return local
+        }
+    }
+
     func catalogTracks(_ id: String, mine: Bool = false) async throws -> [MediaItem] {
         var tracks: [MediaItem] = [], seen = Set<String>(), offset = 0
         var snapshot: String?, total: Int?

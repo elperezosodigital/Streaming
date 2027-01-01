@@ -660,6 +660,9 @@ struct SmartPlaylistView: View {
     let id: String
     @State private var data: Api.SmartDetail?
     @State private var failed = false
+    @State private var resolved: [MediaItem] = []
+    @State private var loadedScope: String?
+    @State private var retry = 0
     @State private var editing = false
     @State private var askDelete = false
     @Environment(\.dismiss) private var dismiss
@@ -667,9 +670,12 @@ struct SmartPlaylistView: View {
         let app = AppModel.shared
         let pal = app.palette
         let store = MusicaStore.shared
+        let client = app.api
+        let scope = "\(client.baseURL)|\(client.token)|\(id)|\(retry)"
+        let current = loadedScope == scope ? data : nil
         List {
-            if let d = data {
-                let songs = songsFor(d.songs)
+            if let d = current {
+                let songs = resolved
                 VStack(alignment: .leading, spacing: 8) {
                     Text(d.playlist.name).font(.title2.bold()).foregroundStyle(pal.fg)
                     if let o = store.smartOptions {
@@ -686,24 +692,27 @@ struct SmartPlaylistView: View {
                 }
                 .listRowBackground(pal.bg)
                 if songs.isEmpty { Text("Ninguna canción cumple las reglas por ahora.").foregroundStyle(pal.muted).listRowBackground(pal.bg) }
-                ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+                ForEach(Array(songs.enumerated()), id: \.offset) { i, s in
                     Button { AudioPlayer.shared.play(songs, startAt: i) } label: { SongRow(song: s, showArt: true) }
                         .listRowBackground(pal.bg)
                         .contextMenu { queueMenu(s) }
                 }
-            } else if failed {
-                Text("Esa playlist ya no existe.").foregroundStyle(pal.muted).listRowBackground(pal.bg)
+            } else if loadedScope == scope && failed {
+                Text("No se pudo cargar la playlist.").foregroundStyle(pal.muted).listRowBackground(pal.bg)
+                Button("Reintentar") { retry += 1 }.listRowBackground(pal.bg)
+            } else {
+                ProgressView("Cargando canciones…").listRowBackground(pal.bg)
             }
         }
         .listStyle(.plain)
         .toolbar {
-            if let d = data {
+            if let d = current {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button { editing = true } label: { Label("Cambiar reglas", systemImage: "slider.horizontal.3") }
                         Button(role: .destructive) { askDelete = true } label: { Label("Borrar", systemImage: "trash") }
                     } label: { Image(systemName: "ellipsis.circle") }
-                    .sheet(isPresented: $editing) { SmartEditorView(original: d.playlist) { _ in Task { await load() } } }
+                    .sheet(isPresented: $editing) { SmartEditorView(original: d.playlist) { _ in Task { await load(using: client, scope: scope) } } }
                 }
             }
         }
@@ -715,10 +724,22 @@ struct SmartPlaylistView: View {
         .hidesMiniPlayerAtBottom()
         .navigationBarTitleDisplayMode(.inline)
         .ticoScreen()
-        .task { await load(); if store.smartOptions == nil { await store.loadSmart() } }
+        .task(id: scope) { await load(using: client, scope: scope); if store.smartOptions == nil { await store.loadSmart() } }
     }
-    private func load() async {
-        do { data = try await AppModel.shared.api.smartPlaylist(id); failed = false } catch { failed = true }
+    private func load(using client: Api, scope: String) async {
+        let app = AppModel.shared
+        loadedScope = nil; data = nil; resolved = []; failed = false
+        do {
+            let detail = try await client.smartPlaylist(id)
+            let rows = try await client.selectedAudio(detail.songs, from: app.library)
+            try Task.checkCancellation()
+            guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+            data = detail; resolved = rows
+        } catch {
+            guard !Task.isCancelled, app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+            failed = true
+        }
+        loadedScope = scope
     }
 }
 

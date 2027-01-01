@@ -52,18 +52,25 @@ struct ChartView: View {
     let summary: Api.ChartSummary
     @State private var list: Api.ChartList?
     @State private var failed = false
+    @State private var resolved: [MediaItem] = []
+    @State private var loadedScope: String?
+    @State private var retry = 0
 
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
-        let songs = list?.songs ?? []
-        let here: [MediaItem] = songs.compactMap { $0.id.flatMap { app.library.item($0) } }
+        let client = app.api
+        let scope = "\(client.baseURL)|\(client.token)|\(summary.id)|\(retry)"
+        let current = loadedScope == scope ? list : nil
+        let songs = current?.songs ?? []
+        let here = loadedScope == scope ? resolved : []
+        let byId = Dictionary(here.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(sourceName(summary.source) + (summary.genre != nil && summary.source == "apple" ? " · Costa Rica" : "")).font(.caption).foregroundStyle(pal.muted)
                     Text(summary.genre.map { "Top \(summary.count): \($0)" } ?? summary.title).font(.title.weight(.bold)).foregroundStyle(pal.fg)
-                    if let l = list {
+                    if let l = current {
                         Text("Actualizada el \(Date(timeIntervalSince1970: l.updatedAt / 1000).formatted(.dateTime.day().month(.wide))) · \(here.count) en TicoVibes")
                             .font(.subheadline).foregroundStyle(pal.muted)
                     }
@@ -77,13 +84,16 @@ struct ChartView: View {
                 }
                 .disabled(here.isEmpty)
                 .padding(.horizontal)
-                if list == nil {
-                    if failed { Text("No se pudo cargar la lista.").foregroundStyle(pal.muted).padding() }
+                if current == nil {
+                    if loadedScope == scope && failed {
+                        Text("No se pudo cargar la lista.").foregroundStyle(pal.muted).padding()
+                        Button("Reintentar") { retry += 1 }
+                    }
                     else { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(songs, id: \.rank) { s in
-                        let item = s.id.flatMap { app.library.item($0) }
+                        let item = s.id.flatMap { byId[$0] }
                         Button {
                             if let item, let i = here.firstIndex(of: item) { AudioPlayer.shared.play(here, startAt: i) }
                         } label: { row(s, item: item) }
@@ -95,14 +105,26 @@ struct ChartView: View {
             }
             .padding(.vertical)
         }
-        .task { await load() }
-        .refreshable { await load() }
+        .task(id: scope) { await load(using: client, scope: scope) }
+        .refreshable { await load(using: client, scope: scope) }
         .navigationBarTitleDisplayMode(.inline)
         .ticoScreen()
     }
 
-    private func load() async {
-        do { list = try await AppModel.shared.api.chart(summary.id); failed = false } catch { failed = list == nil }
+    private func load(using client: Api, scope: String) async {
+        let app = AppModel.shared
+        loadedScope = nil; list = nil; resolved = []; failed = false
+        do {
+            let chart = try await client.chart(summary.id)
+            let rows = try await client.selectedAudio(chart.songs.compactMap(\.id), from: app.library)
+            try Task.checkCancellation()
+            guard app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+            list = chart; resolved = rows
+        } catch {
+            guard !Task.isCancelled, app.api.baseURL == client.baseURL, app.api.token == client.token else { return }
+            failed = true
+        }
+        loadedScope = scope
     }
 
     private func row(_ s: Api.ChartSong, item: MediaItem?) -> some View {
