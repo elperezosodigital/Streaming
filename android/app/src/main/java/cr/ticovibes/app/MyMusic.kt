@@ -4,6 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import cr.ticovibes.app.data.Api
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import cr.ticovibes.app.data.Playlist
 
 /** Canciones que el usuario agregó a "Mi biblioteca". La comparten la app y la pantalla "Reproduciendo". */
@@ -24,7 +27,17 @@ object MyMusic {
     suspend fun change(api: Api, add: List<String> = emptyList(), remove: List<String> = emptyList()): Boolean =
         runCatching { api.changeMyMusic(add, remove) }.onSuccess { songs = it }.isSuccess
 
-    suspend fun reload(api: Api) { runCatching { api.allPlaylists() }.onSuccess { (mine, other) -> playlists = mine; shared = other; TicoApp.context?.let { Widgets.publishFavorites(it) } } }
+    suspend fun reload(api: Api, valid: () -> Boolean = { true }) {
+        try {
+            val (mine, other) = api.allPlaylists()
+            currentCoroutineContext().ensureActive()
+            if (!valid()) return
+            playlists = mine
+            shared = other
+            TicoApp.context?.let { Widgets.publishFavorites(it) }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { }
+    }
     /** Canciones esperando que se elija a qué playlist van (abre "Agregar a una playlist"). */
     var pick by mutableStateOf<List<String>?>(null)
 

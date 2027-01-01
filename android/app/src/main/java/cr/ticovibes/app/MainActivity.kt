@@ -34,6 +34,7 @@ import cr.ticovibes.app.data.UserProfile
 import cr.ticovibes.app.ui.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 sealed interface Screen {
@@ -313,14 +314,31 @@ class MainActivity : ComponentActivity() {
                     if (e is LegacyCatalogException || e is NotFoundException ||
                         (e is ApiHttpException && e.status == 400)) api.library() else throw e
                 }
-                if (prefs.userId != account || prefs.api().authHeader != api.authHeader ||
-                    prefs.api().baseUrl != api.baseUrl) return@launch
+                val sameSession = {
+                    prefs.userId == account && prefs.api().authHeader == api.authHeader &&
+                        prefs.api().baseUrl == api.baseUrl
+                }
+                coroutineContext.ensureActive()
+                if (!sameSession()) return@launch
                 library = nextLibrary
                 library?.meVideo?.let { prefs.videoPrefs = cr.ticovibes.app.data.VideoPrefs.fromJson(it) }
-                runCatching { mySongs = api.myMusic(); MyMusic.loaded = true }
+                val mine = try { api.myMusic() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                coroutineContext.ensureActive()
+                if (!sameSession()) return@launch
+                if (mine != null) { mySongs = mine; MyMusic.loaded = true }
                 // Quien entró antes de que se pidiera el correo también ve la ventana para ponerlo.
-                if (prefs.isLoggedIn) runCatching { api.me() }.onSuccess { me -> prefs.maxQuality = me.maxQuality ?: ""; completeFor = me.takeIf { it.needsEmail || it.needsPin } }
-                MyMusic.reload(api)
+                if (prefs.isLoggedIn) {
+                    val me = try { api.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    coroutineContext.ensureActive()
+                    if (!sameSession()) return@launch
+                    if (me != null) {
+                        prefs.maxQuality = me.maxQuality ?: ""
+                        completeFor = me.takeIf { it.needsEmail || it.needsPin }
+                    }
+                }
+                MyMusic.reload(api, sameSession)
+                coroutineContext.ensureActive()
+                if (!sameSession()) return@launch
                 Jam.resume(this@MainActivity)
                 offline = false
                 if (!updateChecked) { updateChecked = true; checkUpdate(silent = true) }
