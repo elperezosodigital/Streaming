@@ -315,6 +315,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { prefs.applyServer(api.progress()) }
                 refreshTick++
             } catch (e: AuthException) {
+                RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
                 if (prefs.isLoggedIn || e.needsLogin) {
                     // Sesión vencida o servidor con usuarios: elegir perfil otra vez.
                     prefs.logout(); stack.clear(); stack.add(Screen.Loading); chooseProfile()
@@ -389,6 +390,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loggedIn(login: Login) {
+        RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
         prefs.saveLogin(login)
         completeFor = login.user.takeIf { it.needsEmail || it.needsPin }
         Themes.current = Themes.byId(prefs.theme)
@@ -399,6 +401,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun switchUser() {
+        RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
         val api = prefs.api()
         lifecycleScope.launch { api.logout() }
         prefs.logout()
