@@ -100,7 +100,7 @@
       function fetchPage(start, previous) {
         active();
         var url = '/api/library?view=' + encodeURIComponent(params.view) + '&limit=' + params.limit + '&offset=' + start;
-        ['q','library','id','sort','genre'].forEach(function(k) { if (params[k]) url += '&' + k + '=' + encodeURIComponent(params[k]); });
+        ['q','library','id','sort','genre','mine'].forEach(function(k) { if (params[k]) url += '&' + k + '=' + encodeURIComponent(params[k]); });
         if (previous) url += '&snapshot=' + encodeURIComponent(previous.snapshot);
         return Promise.resolve().then(function() { active(); return request(url, signal); }).then(function(body) {
           active();
@@ -196,6 +196,9 @@
       active();
       var url = '/api/library?view=' + encodeURIComponent(params.view) + '&limit=' + limit + '&offset=' + offset;
       if (params.id) url += '&id=' + encodeURIComponent(params.id);
+      if (params.mine) url += '&mine=1';
+      if (params.q) url += '&q=' + encodeURIComponent(params.q);
+      if (params.sort) url += '&sort=' + encodeURIComponent(params.sort);
       if (snapshot) url += '&snapshot=' + encodeURIComponent(snapshot);
       return Promise.resolve(request(url)).then(function(body) {
         active();

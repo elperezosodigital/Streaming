@@ -22,6 +22,20 @@ function mDialog(cls, ...kids) {
   return { dlg, close };
 }
 const songsOf = (ids) => (ids || []).map((id) => state.byId && state.byId.get(id)).filter((x) => x && x.kind === 'audio');
+async function selectedSongs(ids) {
+  if (!partialHome && !partialMovie) return songsOf(ids);
+  const generation = pollGeneration;
+  const active = () => generation === pollGeneration && !!state.me;
+  try {
+    const rows = await TicoCatalogPages.details(async url=>{
+      const response = await fetch(url,{cache:'no-store'});
+      if (!response.ok) throw Error('Catálogo HTTP '+response.status);
+      return response.json();
+    },ids || [],active);
+    return active() ? (ids||[]).map(id=>rows.get(id)).filter(row=>row && row.kind==='audio') : [];
+  } catch (_) { return []; }
+}
+
 const fechaCorta = (t) => new Date(t).toLocaleString('es-CR', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 // Un espacio que se llena después (para que lo que se carga lento no cambie el orden de la página).
 function mSlot(body) { const box = el('div', {}); body.append(box); return box; }
@@ -57,9 +71,9 @@ onAudio('pause', () => pushQueue(true));
 window.addEventListener('pagehide', () => pushQueue(true));
 
 async function resumeQueue(cola) {
-  const items = songsOf(cola.ids);
+  const items = await selectedSongs(cola.ids);
   if (!items.length) { alert('Esas canciones ya no están en TicoVibes.'); return; }
-  const first = state.byId.get(cola.ids[cola.index]);
+  const first = items.find(row=>row.id===cola.ids[cola.index]);
   const start = first && first.kind === 'audio' ? first : items[0];
   if ($('#shuffle').checked) { $('#shuffle').checked = false; syncMiniButtons(); }
   await playItem(start, items);
@@ -140,10 +154,17 @@ function pinButton(p) {
 function pinCard(p) {
   if (p.type === 'album') {
     const al = musicLibrary().find((a) => a.key === p.id);
-    return al ? albumCard(al) : null;
+    if (al) return albumCard(al);
+    if (!partialHome) return null;
+    return activate(el('div',{class:'card album-card'},el('div',{class:'thumb pin-thumb'},el('span',{},'♪')),
+      el('div',{class:'card-title'},p.name),el('div',{class:'card-sub'},'Álbum')),
+      ()=>{location.hash='#/musica/album/'+encodeURIComponent(p.id);});
   }
   if (p.type === 'playlist') {
     const pl = (state.playlists || []).find((x) => x.id === p.id) || (state.sharedPlaylists || []).find((x) => x.id === p.id);
+    if (!pl && partialHome) return activate(el('div',{class:'card album-card'},el('div',{class:'thumb pin-thumb'},el('span',{},'☰')),
+      el('div',{class:'card-title'},p.name),el('div',{class:'card-sub'},'Playlist')),
+      ()=>{location.hash='#/musica/playlist/'+encodeURIComponent(p.id);});
     if (!pl) return null;
     return activate(el('div', { class: 'card album-card' }, playlistCover(pl, songById()), el('div', { class: 'card-title' }, pl.name), el('div', { class: 'card-sub' }, 'Playlist')),
       () => { location.hash = `#/musica/playlist/${pl.id}`; });
@@ -242,7 +263,7 @@ function folderButton(pl) {
 // ---------- Álbumes completos al azar ----------
 async function playAlbumShuffle(mineOnly) {
   const r = await mGet(`/api/me/albumes-aleatorio${mineOnly ? '?mia=1' : ''}`).catch(() => null);
-  const items = songsOf(r && r.ids);
+  const items = await selectedSongs(r && r.ids);
   if (!items.length) { alert('No hay álbumes para tocar.'); return; }
   if ($('#shuffle').checked) { $('#shuffle').checked = false; syncMiniButtons(); }
   playItem(items[0], items);

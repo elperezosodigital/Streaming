@@ -350,3 +350,23 @@ test('cliente resuelve detalles en lotes y reúne únicamente la cola elegida; c
   await assert.rejects(details(async()=>({rows:[{id:'other'}]}),['e1'],()=>true),/no solicitada/);
   await assert.rejects(collect(async u=>{const r=await request(u);r.rows[0]={...r.rows[0],showId:'other'};return r;},{view:'episodes',id:'s'},()=>true),/inválida/);
 });
+
+test('biblioteca musical personal intersecta autorización e invalida cursores cuando cambia', () => {
+  let response, selected = ['song','private'];
+  const send = createCatalogResponder({
+    sendJSON: (res,status,body)=>{response={status,body};},
+    sendBigJSON: (req,res,body)=>{response={status:200,body};}
+  });
+  const allowed = {tag:'allowed',data:{items:[...data.items,{id:'other',kind:'audio',title:'Otra'}],shows:data.shows}};
+  const call = (q,scope='ana')=>{send({url:'/api/library?'+q,headers:{}},{},allowed,{},scope,()=>selected);return response;};
+  assert.deepEqual(call('view=music&mine=1').body.rows.map(x=>x.id),['song']);
+  assert.equal(call('view=albums&mine=1').body.rows.length,1);
+  const snapshot = call('view=music&mine=1&limit=1').body.page.snapshot;
+  assert.equal(call('view=music&mine=1&limit=1&offset=1&snapshot='+snapshot,'beto').status,409);
+  assert.equal(call('view=music&limit=1&offset=1&snapshot='+snapshot).status,409);
+  selected=['other','private'];
+  assert.equal(call('view=music&mine=1&limit=1&offset=1&snapshot='+snapshot).status,409);
+  assert.deepEqual(call('view=music&mine=1').body.rows.map(x=>x.id),['other']);
+  assert.equal(spec('view=movies&mine=1'),false);
+  assert.equal(spec('view=music&mine=2'),false);
+});

@@ -14,7 +14,7 @@ const matches = (q, values) => !q || values.some((v) => fold(v).includes(q));
 function parseQuery(url) {
   const p = url.searchParams;
   if (!p.has('view')) return null;
-  const allowed = new Set(['view', 'q', 'library', 'id', 'sort', 'limit', 'offset', 'snapshot', 'boot', 'genre', 'ids']);
+  const allowed = new Set(['view', 'q', 'library', 'id', 'sort', 'limit', 'offset', 'snapshot', 'boot', 'genre', 'ids', 'mine']);
   for (const k of p.keys()) if (!allowed.has(k) || p.getAll(k).length !== 1) return false;
   function integer(name, fallback, max) {
     const raw = p.get(name);
@@ -29,8 +29,8 @@ function parseQuery(url) {
   const ids = p.has('ids') ? p.get('ids').split(',') : null;
   const limit = integer('limit', 60, MAX_PAGE), offset = integer('offset', 0, 2000000);
   const snapshot = p.get('snapshot');
-  const boot = p.get('boot');
-  if (!VIEWS.has(view) || !SORTS.has(sort) || (sort === 'episode' && view !== 'episodes') ||
+  const boot = p.get('boot'), mine = p.get('mine');
+  if ((mine !== null && (mine !== '1' || !['albums','artists','music','tracks'].includes(view))) || !VIEWS.has(view) || !SORTS.has(sort) || (sort === 'episode' && view !== 'episodes') ||
       (sort === 'track' && view !== 'tracks' && view !== 'music') ||
       (sort === 'rating' && !['movies', 'shows'].includes(view)) ||
       (rawGenre !== null && (!['movies', 'shows'].includes(view) || !rawGenre.trim() || rawGenre.length > 80)) ||
@@ -41,7 +41,7 @@ function parseQuery(url) {
       (snapshot !== null && !/^[a-zA-Z0-9_-]{43}$/.test(snapshot)) ||
       (boot !== null && (!['detail', 'home'].includes(view) || boot !== '1')) ||
       (['detail', 'home', 'details'].includes(view) && (p.has('offset') || p.has('q') || p.has('sort') || p.has('limit') || snapshot))) return false;
-  return { view, q: fold(rawQ.trim()), genre: rawGenre === null ? null : fold(rawGenre.trim()), library, id, ids, sort, limit, offset, snapshot, boot: boot === '1' };
+  return { view, q: fold(rawQ.trim()), genre: rawGenre === null ? null : fold(rawGenre.trim()), library, id, ids, sort, limit, offset, snapshot, boot: boot === '1', mine: mine === '1' };
 }
 
 function createCatalogQuery({ maxEntries = 12, maxRows = 500000, ttl = 30000, now = Date.now } = {}) {
