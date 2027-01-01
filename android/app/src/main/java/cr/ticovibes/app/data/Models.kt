@@ -228,6 +228,8 @@ data class Show(
     val familyVotes: Int = 0,
     /** Extras de la serie (detrás de cámaras, entrevistas…). */
     val extras: List<MediaItem> = emptyList(),
+    val episodeCount: Int? = null,
+    val seasonCount: Int? = null,
 )
 
 /** Un título de la fila «Se va pronto». kind: "movie" o "show". hasta: fecha de salida (milisegundos). */
@@ -248,6 +250,7 @@ data class Library(
     val meVideo: JSONObject? = null,
     /** Fila «Se va pronto» (lo marcado por el administrador; el servidor ya filtró lo que esta persona ve). */
     val leaving: List<LeavingSoon> = emptyList(),
+    val catalogOnly: Boolean = false,
 ) {
     val videos by lazy { items.filter { it.isVideo } }
     val movies by lazy { videos.filter { !it.isEpisode } }
@@ -257,12 +260,14 @@ data class Library(
 
     /** Series por id, ordenadas por nombre, con episodios en orden de temporada y capítulo. */
     val series: Map<String, Show> by lazy {
-        episodes.groupBy { it.seriesKey!! }
-            .map { (key, eps) ->
+        val grouped = episodes.groupBy { it.seriesKey!! }
+        (grouped.keys + showInfo.keys).distinct()
+            .map { key ->
+                val eps = grouped[key].orEmpty()
                 val info = showInfo[key]
                 key to Show(
                     id = key,
-                    name = info?.optStringOrNull("name") ?: eps.first().series!!,
+                    name = info?.optStringOrNull("name") ?: eps.firstOrNull()?.series ?: "Serie",
                     year = info?.optIntOrNull("year"),
                     plot = info?.optStringOrNull("plot"),
                     episodes = eps.sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }, { it.title })),
@@ -277,6 +282,8 @@ data class Library(
                     familyPct = info?.optJSONObject("familia")?.optIntOrNull("pct"),
                     familyVotes = info?.optJSONObject("familia")?.optInt("n") ?: 0,
                     extras = info?.optJSONArray("extras")?.let { a -> (0 until a.length()).map { i -> MediaItem.fromJson(a.getJSONObject(i)) } } ?: emptyList(),
+                    episodeCount = info?.optIntOrNull("episodeCount"),
+                    seasonCount = info?.optIntOrNull("seasonCount"),
                 )
             }
             .sortedBy { it.second.name.lowercase() }
