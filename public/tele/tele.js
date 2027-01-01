@@ -31,6 +31,7 @@
     } catch (e) { return null; }
   }
   var token = store('token') || '';
+  var sessionGeneration = 0;
 
   function el(tag, attrs) {
     var n = document.createElement(tag);
@@ -67,14 +68,15 @@
 
   function api(path, opts) {
     opts = opts || {};
+    var generation = sessionGeneration, sessionToken = token;
     var headers = { Accept: 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
     if (opts.body) headers['Content-Type'] = 'application/json';
     return fetch(path, { method: opts.method || 'GET', headers: headers, credentials: 'same-origin',
-      body: opts.body ? JSON.stringify(opts.body) : undefined, keepalive: !!opts.keepalive })
+      body: opts.body ? JSON.stringify(opts.body) : undefined, keepalive: !!opts.keepalive, signal: opts.signal || undefined })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (j) {
-          if (r.status === 401 && !opts.noLogin) { showLogin(); throw new Error(j.error || 'Entra de nuevo'); }
+          if (r.status === 401 && !opts.noLogin) { if (generation === sessionGeneration && sessionToken === token) showLogin(); var authError = new Error(j.error || 'Entra de nuevo'); authError.status = 401; throw authError; }
           if (!r.ok) { var e = new Error(j.error || ('Error ' + r.status)); e.status = r.status; e.body = j; throw e; }
           return j;
         });
@@ -211,13 +213,15 @@
 
   // ---------- Pantallas (con historial para Atrás) ----------
   var stack = []; // { node, focus, onBack, root }
+  var catalogGridSession = null;
+  function cancelCatalogGrid() { if (catalogGridSession) catalogGridSession.cancel(); catalogGridSession = null; }
   function current() { return stack[stack.length - 1]; }
   // root = pantalla del menú (Inicio, Series…). Las demás se apilan encima.
   function show(node, opts) {
     opts = opts || {};
     var cur = current();
     if (cur) { cur.focus = document.activeElement; cur.node.parentNode && cur.node.parentNode.removeChild(cur.node); }
-    if (opts.root) stack = [];
+    if (opts.root) { cancelCatalogGrid(); stack = []; }
     var entry = { node: node, root: !!opts.root, name: opts.name, onBack: opts.onBack };
     stack.push(entry);
     app.insertBefore(node, app.firstChild);
@@ -518,7 +522,7 @@
         row('Agregadas hace poco', newest(films).slice(0, 30).map(movieCard)),
       ].concat(genreRows(films, movieCard, 12));
       kids.push(el('div', { class: 'row-wrap' }, el('h2', { class: 'row-title', text: 'Todas (A–Z)' })));
-      kids.push(gridOf(films.slice().sort(function (a, b) { return norm(a.title) < norm(b.title) ? -1 : 1; }), movieCard));
+      kids.push(remoteGrid('movies', films, movieCard, 'title'));
       show(page(kids), { root: true, name: 'peliculas', nav: true });
     },
     series: function () {
@@ -528,7 +532,17 @@
         row('Con episodios nuevos', showsNewest().slice(0, 30).map(showCard)),
       ].concat(genreRows(shows, showCard, 12));
       kids.push(el('div', { class: 'row-wrap' }, el('h2', { class: 'row-title', text: 'Todas (A–Z)' })));
-      kids.push(gridOf(shows.slice().sort(function (a, b) { return norm(a.name) < norm(b.name) ? -1 : 1; }), showCard));
+      kids.push(remoteGrid('shows', shows, function (sh) {
+        // La ficha de serie necesita todos sus episodios; si la biblioteca cambió,
+        // actualizar explícitamente en lugar de iniciar una cola incompleta.
+        if (episodesOf(sh.id).length === sh.episodeCount || sh.episodeCount == null) return showCard(sh);
+        return card({ img: '/art/' + sh.id, cap: sh.name, onclick: function () {
+          var screen = current(), sessionToken = token;
+          loadAll().then(function () {
+            if (screen === current() && sessionToken === token && S.showById[sh.id]) openShow(S.showById[sh.id]);
+          }).catch(function () { toast('No se pudo actualizar la serie.'); });
+        } });
+      }, 'name'));
       show(page(kids), { root: true, name: 'series', nav: true });
     },
     milista: function () {
@@ -569,6 +583,61 @@
       return first;
     }
     next();
+    return out;
+  }
+
+  // Como en la web, la cuadrícula remota conserva una página de tarjetas,
+  // no miles de nodos. La lista local se usa solo si el servidor es anterior.
+  // Sintaxis ES5 para Tizen/webOS antiguos y foco controlado por las flechas.
+  function remoteGrid(view, fallbackRows, makeCard, titleKey) {
+    var out = el('div'), grid = el('div'), label = el('span', { class: 'meta', text: 'Cargando…', role: 'status' });
+    var nav = el('div', { class: 'row-wrap' });
+    var first = fbtn('btn', '← Anterior', function () { if (lastPage) visit(Math.max(0, lastPage.offset - lastPage.limit), true); });
+    var next = fbtn('btn', 'Siguiente →', function () { if (retryOffset !== null) visit(retryOffset, true); else if (lastPage && lastPage.nextOffset !== null) visit(lastPage.nextOffset, true); });
+    var lastPage = null, retryOffset = null, session = null, owner = null;
+    var startToken = token, startUser = S.me && S.me.id;
+    first.disabled = next.disabled = true;
+    nav.appendChild(first); nav.appendChild(label); nav.appendChild(next);
+    out.appendChild(grid); out.appendChild(nav);
+    function active() { return owner && stack.indexOf(owner) >= 0 && startToken === token && startUser === (S.me && S.me.id) && catalogGridSession === session; }
+    function local() {
+      out.innerHTML = '';
+      var rows = fallbackRows.slice().sort(function(a,b) { return norm(a[titleKey]) < norm(b[titleKey]) ? -1 : norm(a[titleKey]) > norm(b[titleKey]) ? 1 : 0; });
+      out.appendChild(gridOf(rows, makeCard));
+    }
+    function visit(offset, moveFocus) {
+      if (!active()) return;
+      retryOffset = null; first.disabled = next.disabled = true;
+      label.textContent = 'Cargando…'; next.textContent = 'Siguiente →';
+      session.go(offset).then(function (result) {
+        if (!active()) return;
+        lastPage = result.page;
+        grid.innerHTML = '';
+        var rows = view === 'shows' ? result.rows.filter(function(sh) { return sh.episodeCount !== 0; }) : result.rows;
+        grid.appendChild(gridOf(rows, makeCard));
+        first.disabled = lastPage.offset === 0;
+        next.disabled = lastPage.nextOffset === null;
+        label.textContent = lastPage.total ? (lastPage.offset + 1) + '–' + (lastPage.offset + result.rows.length) + ' de ' + lastPage.total : 'Sin resultados';
+        if (app.contains(grid) && (moveFocus || !app.contains(document.activeElement))) focus(grid.querySelector('.f') || (!next.disabled ? next : !first.disabled ? first : null));
+      }).catch(function (e) {
+        if (!active() || e.cancelled || e.name === 'AbortError') return;
+        if (e.legacy) { local(); return; }
+        grid.innerHTML = '';
+        retryOffset = offset; next.disabled = false;
+        label.textContent = 'No se pudo cargar.';
+        next.textContent = 'Reintentar';
+        if (moveFocus && app.contains(next)) focus(next);
+      });
+    }
+    // show() instala el nodo y cancela la pantalla raíz anterior de forma síncrona.
+    setTimeout(function () {
+      owner = current();
+      if (!owner || !owner.node.contains(out) || token !== startToken) return;
+      if (!TicoCatalogPages.querySession) { local(); return; }
+      session = TicoCatalogPages.querySession(function (url, signal) { return api(url, {signal:signal}); }, {view:view,limit:56});
+      catalogGridSession = session;
+      visit(0, false);
+    }, 0);
     return out;
   }
 
@@ -1189,8 +1258,10 @@
 
   // ---------- Entrar ----------
   function showLogin(err) {
+    sessionGeneration++;
     if (player.node) player.close();
     music.pause();
+    cancelCatalogGrid();
     stack = [];
     app.innerHTML = '';
     var email = el('input', { class: 'f', type: 'email', autocomplete: 'username', value: store('email') || '' });
@@ -1215,6 +1286,7 @@
 
   // ---------- Arranque ----------
   function loadAll() {
+    var generation = sessionGeneration, sessionToken = token;
     return Promise.all([
       TicoCatalogPages.load(function (url) { return api(url).then(function (body) { return { body: body }; }); }, 1000).then(function (r) { return r.body; }),
       api('/api/progress').catch(function () { return {}; }),
@@ -1222,6 +1294,7 @@
       api('/api/radio').catch(function () { return { stations: [] }; }),
       api('/api/me/playlists').catch(function () { return { playlists: [] }; }),
     ]).then(function (r) {
+      if (generation !== sessionGeneration || sessionToken !== token) { var stale = new Error('Sesión modificada'); stale.status = 401; throw stale; }
       var lib = r[0];
       S.me = lib.me; S.items = lib.items || []; S.shows = lib.shows || [];
       indexCatalog(S.items);
