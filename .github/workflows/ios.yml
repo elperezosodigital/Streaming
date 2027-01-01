@@ -2,9 +2,9 @@ name: App iPhone
 
 on:
   push:
-    paths: ['ios/**', 'scripts/test-siri-catalog.sh', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'scripts/test-siri-catalog.sh', 'scripts/test-ios-catalog.sh', '.github/workflows/ios.yml']
   pull_request:
-    paths: ['ios/**', 'scripts/test-siri-catalog.sh', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'scripts/test-siri-catalog.sh', 'scripts/test-ios-catalog.sh', '.github/workflows/ios.yml']
   workflow_dispatch:
 
 jobs:
@@ -17,6 +17,8 @@ jobs:
         run: xcodebuild -version
       - name: Contrato de búsqueda y resolución Siri
         run: bash scripts/test-siri-catalog.sh
+      - name: Contrato de modelos y grupos de catálogo iOS
+        run: bash scripts/test-ios-catalog.sh
       - name: Compilar para el simulador (sin firmar)
         working-directory: ios
         run: |

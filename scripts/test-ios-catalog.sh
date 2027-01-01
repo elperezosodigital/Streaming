@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+cat > "$TMP/main.swift" <<'SWIFT'
+import Foundation
+
+let decoder = JSONDecoder()
+let encoder = JSONEncoder()
+var passed = 0
+func check(_ condition: @autoclosure () -> Bool, _ label: String) {
+    guard condition() else { fatalError(label) }
+    passed += 1
+    print("OK: " + label)
+}
+func decode(_ json: String) throws -> MediaItem {
+    try decoder.decode(MediaItem.self, from: Data(json.utf8))
+}
+let legacy = try decode(#"{"id":"song1","kind":"audio","title":"Canción","album":"Álbum","artist":"Artista"}"#)
+check(legacy.catalogAlbum == nil && legacy.isAudio, "legacy media item")
+let row = try decode(#"{"id":"song1","kind":"audio","title":"Canción","album":"Álbum","artist":"Artista","catalogAlbum":{"id":"album_1","kind":"album","title":"Álbum","artist":"Artista","coverId":"song1","trackCount":12,"atmos":true}}"#)
+check(row.catalogAlbum?.id == "album_1" && row.catalogAlbum?.trackCount == 12, "authorized album summary")
+check(row.catalogAlbum?.label == "Álbum" && row.catalogAlbum?.atmos == true, "album label and badge")
+let encoded = try encoder.encode(row)
+let decoded = try decoder.decode(MediaItem.self, from: encoded)
+check(decoded == row, "round trip with optional album summary")
+let invalid = try decode(#"{"id":"song1","kind":"audio","title":"Canción","catalogAlbum":{"id":"album_1"}}"#)
+check(invalid.catalogAlbum == nil && invalid.id == "song1", "malformed optional group does not break media")
+let response = LibraryResponse(scannedAt: nil, items: [row], shows: [], ffmpeg: false, requestsPending: nil, optimized: nil, me: nil)
+let lib = Library(response: response)
+check(lib.item("song1")?.id == row.id && lib.album(row.albumKey)?.tracks.count == 1, "legacy lookup and index unchanged")
+let artist = try decoder.decode(MusicCatalogRow.self, from: Data(#"{"id":"artist_1","kind":"artist","name":"Artista","coverId":"song1","trackCount":12,"albumCount":3}"#.utf8))
+check(artist.label == "Artista" && artist.albumCount == 3, "artist row compatibility")
+print("\(passed)/7 Swift catalog checks passed")
+SWIFT
+swiftc -module-cache-path "$TMP/modules" "$ROOT/ios/TicoVibes/Core/Models.swift" "$TMP/main.swift" -o "$TMP/catalog-tests"
+"$TMP/catalog-tests"

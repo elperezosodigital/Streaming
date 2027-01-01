@@ -1331,22 +1331,6 @@ extension Api {
     }
 }
 
-// Los grupos se decodifican sin materializar sus canciones ni sus carátulas.
-struct MusicCatalogRow: Decodable, Identifiable, Hashable {
-    let id: String
-    let kind: String
-    let title: String?
-    let name: String?
-    let artist: String?
-    let artistId: String?
-    let coverId: String
-    let trackCount: Int
-    let albumCount: Int?
-    let year: Int?
-    let atmos: Bool?
-    var label: String { title ?? name ?? "" }
-}
-
 struct NativeCatalogHome: Decodable {
     struct Genre: Decodable { let name: String; let count: Int }
     let movies: [MediaItem]

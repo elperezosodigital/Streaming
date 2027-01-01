@@ -1,5 +1,21 @@
 import Foundation
 
+// Los grupos se decodifican sin materializar sus canciones ni sus carátulas.
+struct MusicCatalogRow: Codable, Identifiable, Hashable {
+    let id: String
+    let kind: String
+    let title: String?
+    let name: String?
+    let artist: String?
+    let artistId: String?
+    let coverId: String
+    let trackCount: Int
+    let albumCount: Int?
+    let year: Int?
+    let atmos: Bool?
+    var label: String { title ?? name ?? "" }
+}
+
 /// Un archivo de la biblioteca, tal como lo devuelve GET /api/library.
 struct MediaItem: Codable, Identifiable, Hashable {
     let id: String
@@ -69,6 +85,8 @@ struct MediaItem: Codable, Identifiable, Hashable {
     var bpm: Double? = nil
     var camelot: String? = nil
     var fadeAt: Double? = nil
+    /// Resumen autorizado de álbum que acompaña una pista consultada por ID.
+    var catalogAlbum: MusicCatalogRow? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, kind, category, title, folder, ext, needsTranscode, mtime, year, plot, duration, showId, showName,
@@ -76,7 +94,7 @@ struct MediaItem: Codable, Identifiable, Hashable {
              audioCodec, channels, atmos, size, intro, credits, audioTracks, age, trailerKey, trailerExt, cast, director,
              versions, versionLabel, extras, extraType, badges, familia, collectionId, collectionName, chapters,
              gainDb, albumGainDb,
-             bpm, camelot, fadeAt
+             bpm, camelot, fadeAt, catalogAlbum
     }
 
     // Lectura tolerante: si un dato viene raro (un año como texto, por ejemplo) se ignora ese dato,
@@ -136,6 +154,7 @@ struct MediaItem: Codable, Identifiable, Hashable {
         bpm = c.number(.bpm)
         camelot = c.lenient(.camelot)
         fadeAt = c.number(.fadeAt)
+        catalogAlbum = c.lenient(.catalogAlbum)
     }
 
     /// Nombre del capítulo en ese segundo (si el archivo trae capítulos con nombre).
