@@ -13,8 +13,15 @@ LOGIN=$(curl -sf -XPOST $SERVER/api/login -H 'content-type: application/json' -d
 TOKEN=$(echo "$LOGIN" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
 USER_HEX=$(echo "$LOGIN" | python3 -c "import json,sys;print('<'+json.dumps(json.load(sys.stdin)['user']).encode().hex()+'>')")
 
-RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "import json,sys;r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform']=='iOS' and x['isAvailable']];print(r[-1]['identifier'])")
-TYPE=$(xcrun simctl list devicetypes -j | python3 -c "import json,sys,re;t=[d for d in json.load(sys.stdin)['devicetypes'] if re.fullmatch(r'iPhone \d+',d['name'])];t.sort(key=lambda d:int(d['name'].split()[1]));print(t[-1]['identifier'])")
+# El iOS más nuevo instalado y el iPhone más nuevo que ese iOS admite: no todas las Mac de GitHub traen lo mismo.
+read -r RUNTIME TYPE < <(xcrun simctl list runtimes -j | python3 -c "
+import json,sys,re
+r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform']=='iOS' and x['isAvailable']]
+r.sort(key=lambda x:[int(n) for n in x['version'].split('.')])
+for x in reversed(r):
+    t=[d for d in x.get('supportedDeviceTypes',[]) if re.fullmatch(r'iPhone \\d+',d['name'])]
+    if t: print(x['identifier'],max(t,key=lambda d:int(d['name'].split()[1]))['identifier']); break")
+[ -n "${TYPE:-}" ] || { xcrun simctl list runtimes; exit 1; }
 UDID=$(xcrun simctl create Recorrido "$TYPE" "$RUNTIME"); echo "Simulador: $TYPE, $RUNTIME"
 xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b > /dev/null
 (cd ios && xcodegen generate -q && xcodebuild build-for-testing -project Recorrido.xcodeproj -scheme Recorrido -destination "id=$UDID" -derivedDataPath "$OUT/dd" > "$OUT/compilar.log" 2>&1) || { tail -40 "$OUT/compilar.log"; exit 1; }
