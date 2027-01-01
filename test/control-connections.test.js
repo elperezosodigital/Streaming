@@ -5,7 +5,7 @@ const {EventEmitter}=require('node:events');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {Control}=require('../src/control');
 const {markBodyQueued,mayAbortResponse}=require('../src/stream-completion');
-const {waitReady}=require('./server-ready');
+const {waitReady,boundHomePort}=require('./server-ready');
 test('detener corta solo respuestas abiertas, no permite destruir un socket HTTP reutilizado',()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tv-control-conn-'));
   try {
@@ -34,14 +34,23 @@ test('espera el mensaje de puerto realmente abierto, aun si llega fragmentado', 
   await Promise.resolve();assert.equal(ready,false);
   p.stdout.emit('data','TicoVibes listo: abre http://local');
   await Promise.resolve();assert.equal(ready,false);
-  p.stdout.emit('data','host:8080 en tu navegador\n');
+  p.stdout.emit('data','host:80');
+  await Promise.resolve();assert.equal(ready,false);
+  p.stdout.emit('data','80 en tu navegador\n');
   await wait;assert.equal(ready,true);
 });
 test('cuando hay puerto público espera ambos listeners antes de devolver el log',async()=>{
   const p=new EventEmitter();p.stdout=new EventEmitter();p.exitCode=null;
   let ready=false;const wait=waitReady(p,200,true).then(log=>{ready=true;return log;});
-  p.stdout.emit('data','Karaoke: Demucs listo\nTicoVibes listo: abre http://localhost:8080');
+  p.stdout.emit('data','Karaoke: Demucs listo\nTicoVibes listo: abre http://localhost:8080 en tu navegador');
   await Promise.resolve();assert.equal(ready,false);
   p.stdout.emit('data','\nPuerto público (música y voz, para Cloudflare) en http://127.0.0.1:8081');
   assert.match(await wait,/Demucs listo/);assert.equal(ready,true);
+});
+
+test('el puerto del listener se obtiene del mensaje completo, no de una cifra fragmentada',()=>{
+  assert.equal(boundHomePort('TicoVibes listo: abre http://localhost:49153 en tu navegador'),49153);
+  assert.throws(()=>boundHomePort('TicoVibes listo: abre http://localhost:49'),/puerto HTTP válido/);
+  assert.throws(()=>boundHomePort('TicoVibes listo: abre http://localhost:0 en tu navegador'),/puerto HTTP válido/);
+  assert.throws(()=>boundHomePort('TicoVibes listo: abre http://localhost:65536 en tu navegador'),/puerto HTTP válido/);
 });

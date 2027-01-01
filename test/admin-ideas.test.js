@@ -368,8 +368,8 @@ before(async () => {
   });
   await new Promise((r) => hook.listen(0, '127.0.0.1', r));
   hookPort = hook.address().port;
-  port = 4900 + Math.floor(Math.random() * 200);
-  base = `http://127.0.0.1:${port}`;
+  // El SO elige y reserva el puerto al escuchar: no hay ventana entre comprobarlo y abrirlo.
+  port = 0;
   server = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
     env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CONFIG: '/nonexistent', PASSWORD: '',
       DATA_DIR: path.join(root, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe',
@@ -377,7 +377,9 @@ before(async () => {
       VIGILAR: 'false', LISTAS_URL: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await require('./server-ready').waitReady(server);
+  const { waitReady, boundHomePort } = require('./server-ready');
+  port = boundHomePort(await waitReady(server));
+  base = `http://127.0.0.1:${port}`;
 });
 after(async () => {
   if (server.exitCode === null) { const exited = new Promise((r) => server.once('exit', r)); server.kill(); await exited; }
@@ -388,7 +390,13 @@ after(async () => {
 const call = async (method, p, { token, body, headers = {} } = {}) => {
   const h = { 'Content-Type': 'application/json', ...headers };
   if (token) h.Authorization = `Bearer ${token}`;
-  const r = await fetch(base + p, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
+  let r;
+  try {
+    r = await fetch(base + p, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
+  } catch (err) {
+    // Conservar la causa real, sin reintentar POST ni ocultar un fallo de producción.
+    throw new Error(`HTTP ${method} ${p}: ${err.cause?.code || err.message}; puerto ${port}; proceso ${server.exitCode ?? server.signalCode ?? 'activo'}`, { cause: err });
+  }
   const text = await r.text();
   let data = text;
   try { data = JSON.parse(text); } catch { /* binario */ }

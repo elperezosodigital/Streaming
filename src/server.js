@@ -3352,7 +3352,7 @@ const voice = createVoice({
 
 
 // La skill le habla a este mismo servidor por dentro (127.0.0.1), con el token de voz.
-const alexaEndpoint = createAlexaEndpoint({
+const makeAlexaEndpoint = () => createAlexaEndpoint({
   handler: createAlexaSkill({
     serverUrl: `http://${['0.0.0.0', '::', ''].includes(config.host) ? '127.0.0.1' : config.host}:${config.port}`,
     token: config.voiceToken,
@@ -3361,6 +3361,8 @@ const alexaEndpoint = createAlexaEndpoint({
   skillIds: config.alexaSkillIds,
   log: logVoice,
 });
+
+let alexaEndpoint = makeAlexaEndpoint();
 
 async function main() {
   ffmpegAvailable = await hasFfmpeg();
@@ -3443,10 +3445,16 @@ async function main() {
       console.error(err.code === 'EADDRINUSE' ? `El puerto ${port} ya está ocupado por otro programa (¿otra copia de TicoVibes?).` : `No se pudo abrir el puerto ${port}: ${err.message}`);
       process.exit(1);
     });
-    srv.listen(port, host, onReady);
+    srv.listen(port, host, () => onReady(srv.address().port));
     return srv;
   };
-  listen(config.port, config.host, {}, () => {
+  listen(config.port, config.host, {}, (boundPort) => {
+    // PORT=0 permite al SO reservar un puerto libre de forma atómica (pruebas aisladas).
+    // Publicar y usar el puerto real, no el solicitado, antes de atender peticiones.
+    if (config.port !== boundPort) {
+      config.port = boundPort;
+      alexaEndpoint = makeAlexaEndpoint();
+    }
     console.log(`TicoVibes listo: abre http://localhost:${config.port} en tu navegador`);
   });
   if (config.publicPort) {
