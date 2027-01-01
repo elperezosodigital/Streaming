@@ -203,3 +203,79 @@ test('cliente de ficha directa no pide la biblioteca entera salvo navegación o 
   assert.equal(calls.length, 1);
   await assert.rejects(loadForMovie(async () => { throw Object.assign(Error('Auth'), { status: 401 }); }, 'b', () => true), /Auth/);
 });
+
+test('álbumes y artistas agrupan pistas autorizadas sin concatenaciones ambiguas; arte y conteos por biblioteca', () => {
+  const songs = [
+    { id: 'one', kind: 'audio', title: 'A', albumArtist: 'The Band', album: 'LIVE', disc: 1, track: 2, libraryId: 'a', year: 2025, mtime: 10 },
+    { id: 'two', kind: 'audio', title: 'B', albumArtist: 'the band', album: 'Live', disc: 1, track: 1, libraryId: 'b', year: 2024, mtime: 20 },
+    { id: 'three', kind: 'audio', title: 'C', albumArtist: 'The Band', album: 'Studio', libraryId: 'a' },
+    { id: 'four', kind: 'audio', title: 'D', artist: 'A|B', album: 'C', libraryId: 'b' },
+    { id: 'five', kind: 'audio', title: 'E', artist: 'A', album: 'B|C', libraryId: 'b' }
+  ];
+  const e = createCatalogQuery(), h = heavyPart({ items: songs, shows: [] });
+  const get = (q, snapshot = h, scope = 'ana') => run(e, q, scope, snapshot);
+  const all = get('view=albums').body.rows;
+  assert.equal(all.length, 4);
+  const live = all.find(a => a.title.toLowerCase() === 'live');
+  assert.equal(live.trackCount, 2);
+  assert.equal(live.coverId, 'two');
+  const byLibrary = get('view=albums&library=a').body.rows.find(a => a.id === live.id);
+  assert.equal(byLibrary.coverId, 'one');
+  assert.equal(byLibrary.trackCount, 1);
+  assert.equal(byLibrary.year, 2025);
+  assert.equal(byLibrary.title, 'LIVE');
+  const band = get('view=artists&q=THE%20BAND&library=a').body.rows[0];
+  assert.equal(band.albumCount, 2);
+  assert.equal(band.trackCount, 2);
+  assert.equal(get('view=albums&id=' + band.id).body.rows.length, 2);
+  assert.deepEqual(get('view=tracks&id=' + live.id).body.rows.map(t => t.id), ['two', 'one']);
+  assert.deepEqual(get('view=tracks&id=' + live.id + '&library=a').body.rows.map(t => t.id), ['one']);
+  const restricted = heavyPart({ items: songs.filter(t => t.id === 'three'), shows: [] });
+  assert.equal(get('view=detail&id=' + live.id, restricted, 'beto').status, 404);
+  assert.deepEqual(get('view=tracks&id=' + live.id, restricted, 'beto').body.rows, []);
+  assert.equal(get('view=detail&id=' + live.id + '&library=a').body.row.coverId, 'one');
+  const first = get('view=tracks&id=' + live.id + '&limit=1').body;
+  assert.equal(get('view=tracks&id=' + live.id + '&limit=1&offset=1&snapshot=' + first.page.snapshot + '&library=a').status, 409);
+});
+
+test('géneros exactos ignorando tildes, filtro y orden por calificación ligados al cursor', () => {
+  const h = heavyPart({ items: [
+    { id: 'a', category: 'movie', kind: 'video', title: 'Z', genres: ['Acción'], rating: 4 },
+    { id: 'b', category: 'movie', kind: 'video', title: 'A', genres: ['Acción'], rating: 9 },
+    { id: 'c', category: 'movie', kind: 'video', title: 'C', genres: ['Ciencia ficción'], rating: 10 }
+  ], shows: [] });
+  const e = createCatalogQuery();
+  const first = run(e, 'view=movies&genre=accion&sort=rating&limit=1', 'ana', h).body;
+  assert.equal(first.page.total, 2);
+  assert.equal(first.rows[0].id, 'b');
+  assert.equal(run(e, 'view=movies&genre=ficcion&sort=rating', 'ana', h).body.page.total, 0);
+  assert.equal(run(e, 'view=movies&genre=accion&sort=rating&limit=1&offset=1&snapshot=' + first.page.snapshot, 'ana', h).body.rows[0].id, 'a');
+  assert.equal(run(e, 'view=movies&genre=ciencia%20ficcion&sort=rating&limit=1&offset=1&snapshot=' + first.page.snapshot, 'ana', h).status, 409);
+});
+
+test('inicio acotado con contexto ligero autorizado y colecciones de audio, incluso con catálogo vacío', () => {
+  const items = Array.from({ length: 100 }, (_, i) => ({ id: 'm' + i, category: 'movie', kind: 'video', title: 'Peli ' + i, mtime: i, genres: ['Drama'], libraryId: i < 40 ? 'a' : 'b' }));
+  const h = heavyPart({ items: [...items, ...data.items.filter(t => t.kind === 'audio')], shows: [] });
+  const e = createCatalogQuery(), get = q => run(e, q, 'ana', h);
+  const start = get('view=home&boot=1').body;
+  assert.equal(start.movies.length, 24);
+  assert.equal(start.movies[0].id, 'm99');
+  assert.equal(start.counts.movies, 100);
+  assert.equal(start.counts.music, 1);
+  assert.equal(start.albums.length, 1);
+  assert.equal(start.genres[0].name, 'Drama');
+  assert.equal(start.items, undefined);
+  const restricted = get('view=home&library=a').body;
+  assert.equal(restricted.counts.movies, 40);
+  assert.ok(restricted.movies.every(m => m.libraryId === 'a'));
+  const empty = run(e, 'view=home', 'empty', heavyPart({ items: [], shows: [] })).body;
+  assert.equal(empty.counts.movies, 0);
+  assert.deepEqual(empty.albums, []);
+  let result;
+  const send = createCatalogResponder({ sendJSON: (_, status, body) => { result = { status, body }; },
+    sendBigJSON: (_, __, body) => { result = { status: 200, body }; }, sendBigBuffer: () => {}, etagOf: () => '"t"' });
+  send({ url: '/api/library?view=home&boot=1', headers: {}, method: 'GET' }, { setHeader() {} }, h, { me: { id: 'ana' } }, 'ana');
+  assert.equal(result.body.context.me.id, 'ana');
+  assert.equal(result.body.movies.length, 24);
+  for (const invalid of ['view=home&limit=1','view=home&offset=0','view=home&q=a','view=artists&genre=rock','view=movies&genre=', 'view=tracks','view=artists&id=a','view=albums&sort=episode','view=home&boot=2']) assert.equal(spec(invalid), false, invalid);
+});

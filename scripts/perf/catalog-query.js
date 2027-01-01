@@ -36,3 +36,27 @@ console.log(JSON.stringify({ node: process.version, items: items.length, movies:
   fullBytes, pageBytes, byteReduction: fullBytes / pageBytes, fullDecodeMedianMs: full.ms,
   coldQueryMedianMs: cold.ms, warmQueryAndDecodeMedianMs: hot.ms,
   note: 'Sin transporte, compresión, DOM ni hardware de producción. La consulta fría incluye índices y ordenación sobre una instantánea ya serializada.' }, null, 2));
+
+// Mismo tamaño, pero con artistas y álbumes sintéticos distintos para medir el arranque útil.
+const diverse = { items: items.map((it, i) => it.kind === 'audio' ?
+  { ...it, albumArtist: 'Artista ' + Math.floor(i / 40) % 1600, album: 'Álbum ' + Math.floor(i / 20), track: (i / 2) % 10 + 1 } :
+  { ...it, genres: ['Drama', i % 3 ? 'Comedia' : 'Acción'] }), shows: [] };
+const startupSpec = parseQuery(new URL('http://localhost/api/library?view=home&boot=1'));
+const diverseHeavy = heavyPart(diverse);
+const fullStartup = measure(() => JSON.parse(diverseHeavy.buf.toString() + '}'));
+const startEngine = createCatalogQuery();
+const startTime = performance.now();
+const start = startEngine.query(diverseHeavy, 'startup', startupSpec).body;
+const coldStartMs = performance.now() - startTime;
+const warmStart = measure(() => JSON.parse(JSON.stringify(startEngine.query(diverseHeavy, 'startup', startupSpec).body)));
+assert.equal(start.counts.movies, 65000);
+assert.equal(start.counts.music, 65000);
+assert.equal(start.movies.length, 24);
+assert.equal(start.albums.length, 24);
+assert.equal(start.artists.length, 24);
+const initialBytes = Buffer.byteLength(JSON.stringify(start));
+const catalogBytes = Buffer.byteLength(JSON.stringify(fullStartup.value));
+console.log(JSON.stringify({ benchmark: 'inicio útil con audio diverso', items: diverse.items.length, counts: start.counts,
+  fullBytes: catalogBytes, initialBytes, byteReduction: catalogBytes / initialBytes, fullDecodeMedianMs: fullStartup.ms,
+  coldStartQueryMs: coldStartMs, warmStartAndDecodeMedianMs: warmStart.ms,
+  note: 'Sin red, compresión, DOM, contexto ligero ni hardware físico. No representa el arranque total del cliente.' }, null, 2));
