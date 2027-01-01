@@ -32,6 +32,9 @@ import cr.ticovibes.app.LyricsExtras
 import cr.ticovibes.app.MusicaStore
 import cr.ticovibes.app.MyMusic
 import cr.ticovibes.app.data.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -89,8 +92,12 @@ fun MusicaSection(section: String, library: Library, api: Api, nav: Nav, onSecti
 fun MusicaHomeTop(library: Library, api: Api, nav: Nav, onSection: (String?) -> Unit) {
     val ctx = LocalContext.current
     LaunchedEffect(api.baseUrl, api.authHeader, library.catalogOnly) {
+        val account = Prefs(ctx).userId
         CloudQueue.check(ctx)
-        if (!library.catalogOnly) MusicaStore.loadPins(api)
+        MusicaStore.loadPins(api) {
+            Prefs(ctx).userId == account && Prefs(ctx).api().authHeader == api.authHeader &&
+                Prefs(ctx).api().baseUrl == api.baseUrl
+        }
     }
     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
         CloudQueue.offer?.let { c ->
@@ -105,7 +112,7 @@ fun MusicaHomeTop(library: Library, api: Api, nav: Nav, onSection: (String?) -> 
                 }
             }
         }
-        if (!library.catalogOnly && MusicaStore.pins.isNotEmpty()) {
+        if (MusicaStore.pins.isNotEmpty()) {
             SectionTitle("Fijados")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MusicaStore.pins.forEach { pin -> PinCard(pin, library, api, nav, onSection) }
@@ -114,12 +121,67 @@ fun MusicaHomeTop(library: Library, api: Api, nav: Nav, onSection: (String?) -> 
     }
 }
 
+/** Resuelve una clave antigua de pin sólo al abrirla; no descarga todo el catálogo en Inicio. */
+private suspend fun resolveMusicPin(api: Api, pin: MusicPin): String? {
+    val artist = pin.type == "artista"
+    val prefix = if (artist) "artist_" else "album_"
+    if (pin.id.startsWith(prefix) && pin.id.matches(Regex(prefix + "[A-Za-z0-9_-]+"))) return pin.id
+    val view = if (artist) "artists" else "albums"
+    for (attempt in 0..1) {
+        var offset = 0
+        var snapshot: String? = null
+        val matches = mutableSetOf<String>()
+        try {
+            while (true) {
+                val page = api.catalogPage(view, offset, snapshot, q = pin.name, limit = 120)
+                currentCoroutineContext().ensureActive()
+                for (row in page.rows) {
+                    val id = row.getString("id")
+                    if (artist) {
+                        if (row.optString("name").equals(pin.id, ignoreCase = true)) return id
+                    } else if (row.optString("title").equals(pin.name, ignoreCase = true)) {
+                        val oldKey = "a|${row.optString("artist")}|${row.optString("title")}"
+                        if (pin.id.startsWith("a|") && oldKey.equals(pin.id, ignoreCase = true)) return id
+                        if (pin.id.startsWith("d|")) {
+                            val first = api.catalogPage("tracks", id = id, limit = 1).rows.firstOrNull()
+                            currentCoroutineContext().ensureActive()
+                            if (first != null && pin.id == "d|${first.optString("folder")}") matches.add(id)
+                        } else if (!pin.id.startsWith("a|")) matches.add(id)
+                    }
+                }
+                offset = page.nextOffset ?: break
+                snapshot = page.snapshot
+            }
+            return matches.singleOrNull()
+        } catch (e: ApiHttpException) {
+            if (e.status != 409 || attempt == 1) throw e
+        }
+    }
+    return null
+}
+
 @Composable
 private fun PinCard(pin: MusicPin, library: Library, api: Api, nav: Nav, onSection: (String?) -> Unit) {
     val album = remember(pin, library) { if (pin.type == "album") library.albums.entries.firstOrNull { it.value.first().webAlbumKey == pin.id } else null }
     val playlist = if (pin.type == "playlist") MyMusic.find(pin.id) else null
+    val scope = rememberCoroutineScope()
+    var busy by remember(api.baseUrl, api.authHeader, pin.key) { mutableStateOf(false) }
+    var error by remember(api.baseUrl, api.authHeader, pin.key) { mutableStateOf(false) }
     Column(Modifier.width(130.dp).tvFocusable(RoundedCornerShape(8.dp)) {
-        when (pin.type) {
+        if (library.catalogOnly && (pin.type == "album" || pin.type == "artista")) {
+            if (!busy) scope.launch {
+                busy = true
+                error = false
+                try {
+                    val id = resolveMusicPin(api, pin)
+                    currentCoroutineContext().ensureActive()
+                    if (id == null) error = true
+                    else if (pin.type == "album") nav.openAlbum(id) else nav.openArtist(id)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { error = true }
+                finally { busy = false }
+            }
+        } else when (pin.type) {
             "album" -> album?.let { nav.openAlbum(it.key) }
             "artista" -> nav.openArtist(pin.id)
             "playlist" -> nav.openPlaylist(pin.id)
@@ -139,6 +201,8 @@ private fun PinCard(pin: MusicPin, library: Library, api: Api, nav: Nav, onSecti
         Text(pin.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(when (pin.type) { "album" -> "Álbum"; "artista" -> "Artista"; "playlist" -> "Playlist"; else -> "Playlist inteligente" },
             style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+        if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        if (error) Text("No se pudo abrir", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
 }
 

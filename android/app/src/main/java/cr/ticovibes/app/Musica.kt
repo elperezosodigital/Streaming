@@ -180,7 +180,14 @@ object MusicaStore {
     var smart by mutableStateOf<List<SmartPlaylist>>(emptyList())
     var smartOptions by mutableStateOf<SmartOptions?>(null)
 
-    suspend fun loadPins(api: cr.ticovibes.app.data.Api) { runCatching { api.pins() }.onSuccess { pins = it } }
+    suspend fun loadPins(api: cr.ticovibes.app.data.Api, valid: () -> Boolean = { true }) {
+        try {
+            val next = api.pins()
+            currentCoroutineContext().ensureActive()
+            if (valid()) pins = next
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { }
+    }
     suspend fun loadFolders(api: cr.ticovibes.app.data.Api) { runCatching { api.folders() }.onSuccess { folders = it } }
     suspend fun loadSmart(api: cr.ticovibes.app.data.Api) {
         runCatching { api.smartPlaylists() }.onSuccess { smart = it }

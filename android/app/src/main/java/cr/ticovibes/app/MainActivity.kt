@@ -429,6 +429,7 @@ class MainActivity : ComponentActivity() {
         reloadJob?.cancel()
         RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
         CloudQueue.offer = null
+        MusicaStore.pins = emptyList()
         prefs.saveLogin(login)
         completeFor = login.user.takeIf { it.needsEmail || it.needsPin }
         Themes.current = Themes.byId(prefs.theme)
@@ -442,6 +443,7 @@ class MainActivity : ComponentActivity() {
         reloadJob?.cancel()
         RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
         CloudQueue.offer = null
+        MusicaStore.pins = emptyList()
         val api = prefs.api()
         lifecycleScope.launch { api.logout() }
         prefs.logout()
