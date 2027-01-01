@@ -430,6 +430,9 @@ class MainActivity : ComponentActivity() {
         RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
         CloudQueue.offer = null
         MusicaStore.pins = emptyList()
+        MusicaStore.folders = emptyList()
+        MusicaStore.smart = emptyList()
+        MusicaStore.smartOptions = null
         prefs.saveLogin(login)
         completeFor = login.user.takeIf { it.needsEmail || it.needsPin }
         Themes.current = Themes.byId(prefs.theme)
@@ -444,6 +447,9 @@ class MainActivity : ComponentActivity() {
         RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
         CloudQueue.offer = null
         MusicaStore.pins = emptyList()
+        MusicaStore.folders = emptyList()
+        MusicaStore.smart = emptyList()
+        MusicaStore.smartOptions = null
         val api = prefs.api()
         lifecycleScope.launch { api.logout() }
         prefs.logout()

@@ -658,22 +658,68 @@ private fun ExtraRow(icon: androidx.compose.ui.graphics.vector.ImageVector, titl
 @Composable
 fun SmartPlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var data by remember { mutableStateOf<Pair<SmartPlaylist, List<String>>?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var data by remember(api.baseUrl, api.authHeader, id) { mutableStateOf<Pair<SmartPlaylist, List<String>>?>(null) }
+    var failed by remember(api.baseUrl, api.authHeader, id) { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var askDelete by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
-    LaunchedEffect(id, reload) {
-        if (MusicaStore.smartOptions == null) MusicaStore.loadSmart(api)
-        runCatching { api.smartPlaylist(id) }.onSuccess { data = it; failed = false }.onFailure { failed = true }
+    val context = LocalContext.current
+    LaunchedEffect(api.baseUrl, api.authHeader, id, reload) {
+        data = null
+        failed = false
+        val account = Prefs(context).userId
+        if (MusicaStore.smartOptions == null) MusicaStore.loadSmart(api) {
+            Prefs(context).userId == account && Prefs(context).api().authHeader == api.authHeader &&
+                Prefs(context).api().baseUrl == api.baseUrl
+        }
+        try {
+            val next = api.smartPlaylist(id)
+            currentCoroutineContext().ensureActive()
+            if (Prefs(context).userId == account && Prefs(context).api().authHeader == api.authHeader &&
+                Prefs(context).api().baseUrl == api.baseUrl) data = next
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failed = true }
     }
     val d = data
     if (d == null) {
-        Box(Modifier.fillMaxSize(), Alignment.Center) { if (failed) Text("Esa playlist ya no existe.", color = CR.Texto2) else CircularProgressIndicator(color = CR.Dorado) }
+        Box(Modifier.fillMaxSize(), Alignment.Center) {
+            if (failed) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("No se pudo cargar la playlist.", color = CR.Texto2)
+                TvButton("Reintentar", Icons.Filled.Refresh) { reload++ }
+            } else CircularProgressIndicator(color = CR.Dorado)
+        }
         return
     }
     val (p, ids) = d
-    val songs = remember(ids, library) { songsFor(library, ids) }
+    var remoteSongs by remember(api.baseUrl, api.authHeader, id, ids) { mutableStateOf<List<MediaItem>?>(null) }
+    var remoteError by remember(api.baseUrl, api.authHeader, id, ids) { mutableStateOf<String?>(null) }
+    var retrySongs by remember(api.baseUrl, api.authHeader, id, ids) { mutableIntStateOf(0) }
+    LaunchedEffect(api.baseUrl, api.authHeader, id, ids, library.catalogOnly, retrySongs) {
+        if (!library.catalogOnly) return@LaunchedEffect
+        remoteSongs = null
+        remoteError = null
+        try {
+            val rows = api.catalogDetails(ids)
+            currentCoroutineContext().ensureActive()
+            remoteSongs = rows.filter { it.isAudio }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            remoteError = e.message ?: "No se pudo abrir la playlist"
+        }
+    }
+    if (library.catalogOnly && remoteError != null) {
+        Column(Modifier.padding(16.dp)) {
+            Text(remoteError.orEmpty())
+            TvButton("Reintentar", Icons.Filled.Refresh) { retrySongs++ }
+        }
+        return
+    }
+    if (library.catalogOnly && remoteSongs == null) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val songs = if (library.catalogOnly) remoteSongs.orEmpty() else remember(ids, library) { songsFor(library, ids) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
         item {
             Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

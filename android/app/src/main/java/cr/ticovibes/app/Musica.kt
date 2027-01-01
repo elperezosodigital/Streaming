@@ -189,9 +189,19 @@ object MusicaStore {
         catch (_: Exception) { }
     }
     suspend fun loadFolders(api: cr.ticovibes.app.data.Api) { runCatching { api.folders() }.onSuccess { folders = it } }
-    suspend fun loadSmart(api: cr.ticovibes.app.data.Api) {
-        runCatching { api.smartPlaylists() }.onSuccess { smart = it }
-        if (smartOptions == null) runCatching { api.smartOptions() }.onSuccess { smartOptions = it }
+    suspend fun loadSmart(api: cr.ticovibes.app.data.Api, valid: () -> Boolean = { true }) {
+        try {
+            val next = api.smartPlaylists()
+            currentCoroutineContext().ensureActive()
+            if (!valid()) return
+            smart = next
+            if (smartOptions == null) {
+                val options = api.smartOptions()
+                currentCoroutineContext().ensureActive()
+                if (valid()) smartOptions = options
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { }
     }
     fun isPinned(p: MusicPin) = pins.any { it.key == p.key }
     /** Fija o quita; devuelve el error (p. ej. «hasta 6») o null. */
