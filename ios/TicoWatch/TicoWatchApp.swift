@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import MediaPlayer
 import Network
 import SwiftUI
@@ -30,7 +31,7 @@ struct RootView: View {
     @State private var nav = WatchNav.shared
     var body: some View {
         TabView(selection: $nav.tab) {
-            NavigationStack { WatchLibraryView() }.tag(WatchTab.library)
+            NavigationStack { WatchLibraryView() }.id(PhoneLink.shared.token).tag(WatchTab.library)
             WatchPlayerView().tag(WatchTab.player)
             PhoneRemoteView().tag(WatchTab.phone)
         }
@@ -60,6 +61,7 @@ struct WList: Codable, Hashable, Identifiable {
 struct WCatalog: Codable {
     var lists: [WList]
     var albums: [WList]
+    var scope: String?
 }
 
 @MainActor
@@ -78,18 +80,25 @@ final class PhoneLink: NSObject, WCSessionDelegate {
     private(set) var servers: [String] = UserDefaults.standard.stringArray(forKey: "servers") ?? []
     private(set) var token: String = UserDefaults.standard.string(forKey: "token") ?? ""
     @ObservationIgnored private var artData: Data?
+    @ObservationIgnored private var pendingCatalog: (catalog: WCatalog, data: Data)?
 
     nonisolated private static var catalogURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("catalogo.json")
     }
 
+    private var scope: String? {
+        guard !token.isEmpty else { return nil }
+        return SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     override init() {
         super.init()
+        let initialScope = scope
         // El catálogo (miles de canciones) se lee fuera de la pantalla: la app abre al instante.
         Task.detached(priority: .userInitiated) {
             let c = (try? Data(contentsOf: Self.catalogURL)).flatMap { try? JSONDecoder().decode(WCatalog.self, from: $0) }
             await MainActor.run {
-                if self.catalog == nil { self.catalog = c }
+                if self.catalog == nil, let initialScope, self.scope == initialScope, c?.scope == initialScope { self.catalog = c }
                 self.loaded = true
             }
         }
@@ -108,7 +117,7 @@ final class PhoneLink: NSObject, WCSessionDelegate {
 
     private func apply(_ c: [String: Any]) {
         let t = c["title"] as? String ?? ""
-        if t != title { title = t }
+        if t != title { title = t; art = nil; artData = nil }
         let a = c["artist"] as? String ?? ""
         if a != artist { artist = a }
         let p = c["playing"] as? Bool ?? false
@@ -122,9 +131,20 @@ final class PhoneLink: NSObject, WCSessionDelegate {
             UserDefaults.standard.set(s, forKey: "servers")
             WatchServer.shared.forget()
         }
-        if let t = c["token"] as? String, !t.isEmpty, t != token {
+        if let t = c["token"] as? String, t != token {
             token = t
             UserDefaults.standard.set(t, forKey: "token")
+            catalog = nil
+            loaded = true
+            try? FileManager.default.removeItem(at: Self.catalogURL)
+            WatchServer.shared.forget()
+            WatchPlayer.shared.resetSession()
+            // WCSession no garantiza orden entre el contexto y la transferencia de archivo.
+            let pending = pendingCatalog
+            pendingCatalog = nil
+            if let pending, let scope, pending.catalog.scope == scope {
+                acceptCatalog(pending.catalog, data: pending.data)
+            }
         }
     }
 
@@ -144,8 +164,18 @@ final class PhoneLink: NSObject, WCSessionDelegate {
         // El archivo se borra al volver de este método: se lee aquí (fuera de la pantalla) y se guarda.
         guard let data = try? Data(contentsOf: file.fileURL),
               let c = try? JSONDecoder().decode(WCatalog.self, from: data) else { return }
+        Task { @MainActor in self.acceptCatalog(c, data: data) }
+    }
+
+    private func acceptCatalog(_ c: WCatalog, data: Data) {
+        guard let fileScope = c.scope else { return }
+        guard let scope, fileScope == scope else {
+            pendingCatalog = (c, data) // nunca se guarda ni muestra antes de comprobar la cuenta
+            return
+        }
+        pendingCatalog = nil
         try? data.write(to: Self.catalogURL, options: .atomic)
-        Task { @MainActor in self.catalog = c; self.loaded = true }
+        catalog = c; loaded = true
     }
 }
 
@@ -165,7 +195,7 @@ final class WatchServer {
         monitor.start(queue: DispatchQueue(label: "ticovibes.red"))
     }
 
-    func forget() { chosen = nil; probing = nil }
+    func forget() { chosen = nil; probing?.cancel(); probing = nil }
 
     /// La dirección que contesta primero: todas se prueban a la vez (antes, una por una con 3 s cada una:
     /// fuera de la casa tardaba hasta 15 s en sonar). La de la casa contesta antes cuando se está en ella.
@@ -191,15 +221,17 @@ final class WatchServer {
         }
         probing = p
         let found = await p.value
-        if probing == p { probing = nil }
+        guard probing == p else { return nil }
+        probing = nil
         if let found { chosen = found; chosenAt = Date() }
         return found
     }
 
     func streamURL(_ s: WSong) async -> URL? {
-        guard let b = await base() else { return nil }
+        let token = PhoneLink.shared.token
+        guard !token.isEmpty, let b = await base(), PhoneLink.shared.token == token else { return nil }
         var c = URLComponents(string: b + "/stream/" + s.id)
-        var q = [URLQueryItem(name: "token", value: PhoneLink.shared.token)]
+        var q = [URLQueryItem(name: "token", value: token)]
         // MP3/AAC suenan tal cual (empieza al instante). FLAC, ALAC y Atmos: copia AAC estéreo del servidor,
         // que pesa mucho menos por LTE y el reloj la lee seguro.
         if s.o == nil { q.append(URLQueryItem(name: "stereo", value: "1")) }
@@ -222,9 +254,10 @@ final class WatchServer {
     }
 
     func artURL(_ id: String) async -> URL? {
-        guard let b = await base() else { return nil }
+        let token = PhoneLink.shared.token
+        guard !token.isEmpty, let b = await base(), PhoneLink.shared.token == token else { return nil }
         var c = URLComponents(string: b + "/art/" + id)
-        c?.queryItems = [URLQueryItem(name: "token", value: PhoneLink.shared.token)]
+        c?.queryItems = [URLQueryItem(name: "token", value: token)]
         return c?.url
     }
 }
@@ -258,14 +291,16 @@ final class WatchDownloads {
     func download(_ songs: [WSong]) {
         var seen = Set<String>()
         let todo = songs.filter { !has($0.id) && !busy.contains($0.id) && seen.insert($0.id).inserted }
-        guard !todo.isEmpty else { return }
+        let token = PhoneLink.shared.token
+        guard !todo.isEmpty, !token.isEmpty else { return }
         busy.formUnion(todo.map(\.id))
         Task {
             var done: [String] = []
             for (n, s) in todo.enumerated() {
+                guard PhoneLink.shared.token == token else { break }
                 if let url = await WatchServer.shared.streamURL(s),
                    let (tmp, resp) = try? await URLSession.shared.download(from: url),
-                   let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                   let http = resp as? HTTPURLResponse, http.statusCode == 200, PhoneLink.shared.token == token {
                     let dest = dir.appendingPathComponent(s.id + "." + (s.o ?? "m4a"))
                     try? FileManager.default.removeItem(at: dest)
                     if (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil { files[s.id] = dest; done.append(s.id) }
@@ -276,6 +311,7 @@ final class WatchDownloads {
                     done.removeAll()
                 }
             }
+            have.formUnion(done)
             busy.subtract(todo.map(\.id))
         }
     }
@@ -351,7 +387,18 @@ final class WatchPlayer {
         setupRemoteCommands()
     }
 
+    func resetSession() {
+        loadID &+= 1
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        statusObservation = nil
+        queue = []; index = 0; playing = false; loading = false; retried = false; error = nil
+        updateNowPlaying()
+        WatchNav.shared.tab = .library
+    }
+
     func play(_ songs: [WSong], at i: Int = 0, shuffle: Bool = false) {
+        guard !PhoneLink.shared.token.isEmpty, !songs.isEmpty, songs.indices.contains(i) else { return }
         var list = songs
         var start = i
         if shuffle { list.shuffle(); start = 0 }
@@ -366,12 +413,13 @@ final class WatchPlayer {
     /// La sesión se vuelve a activar si se cortó (antes, después de una llamada el play no hacía nada).
     private func withSession(_ then: @escaping @MainActor () async -> Void) {
         if sessionActive { Task { await then() }; return }
-        let session = AVAudioSession.sharedInstance()
+        let session = AVAudioSession.sharedInstance(), token = PhoneLink.shared.token
         try? session.setCategory(.playback, mode: .default, policy: .longFormAudio)
         loading = true
         session.activate(options: []) { ok, _ in
             Task { @MainActor in
                 let p = WatchPlayer.shared
+                guard PhoneLink.shared.token == token, !token.isEmpty else { return }
                 p.sessionActive = ok
                 if ok { await then() } else {
                     p.loading = false
