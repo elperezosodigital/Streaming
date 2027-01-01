@@ -28,6 +28,8 @@ import cr.ticovibes.app.data.Route
 import cr.ticovibes.app.data.ServerKind
 import cr.ticovibes.app.data.UserProfile
 import cr.ticovibes.app.ui.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 sealed interface Screen {
@@ -53,6 +55,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var prefs: Prefs
     private var library by mutableStateOf<Library?>(null)
     private var loading by mutableStateOf(false)
+    private var reloadJob: Job? = null
     private var error by mutableStateOf<String?>(null)
     private var refreshTick by mutableIntStateOf(0)
     private val stack = mutableStateListOf<Screen>()
@@ -292,14 +295,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun reload() {
+        reloadJob?.cancel()
         loading = true; error = null
-        lifecycleScope.launch { IaExtras.refresh(prefs.api()) } // extras con IA listos en el server
-        lifecycleScope.launch {
+        reloadJob = lifecycleScope.launch {
+            val thisJob = coroutineContext[Job]
             try {
                 // ¿En casa o afuera? Fuera de casa se usa la dirección de internet (solo música).
                 prefs.pickRoute()
                 val api = prefs.api()
-                library = api.library()
+                launch { IaExtras.refresh(api) } // ligada a esta sesión y a este arranque
+                val account = prefs.userId
+                val nextLibrary = api.library()
+                if (prefs.userId != account || prefs.api().authHeader != api.authHeader ||
+                    prefs.api().baseUrl != api.baseUrl) return@launch
+                library = nextLibrary
                 library?.meVideo?.let { prefs.videoPrefs = cr.ticovibes.app.data.VideoPrefs.fromJson(it) }
                 runCatching { mySongs = api.myMusic(); MyMusic.loaded = true }
                 // Quien entró antes de que se pidiera el correo también ve la ventana para ponerlo.
@@ -314,6 +323,8 @@ class MainActivity : ComponentActivity() {
                 RemoteControl.start(this@MainActivity)
                 runCatching { prefs.applyServer(api.progress()) }
                 refreshTick++
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: AuthException) {
                 RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
                 if (prefs.isLoggedIn || e.needsLogin) {
@@ -332,7 +343,7 @@ class MainActivity : ComponentActivity() {
                     tab = Tab.Musica
                 }
             } finally {
-                loading = false
+                if (reloadJob === thisJob) loading = false
             }
         }
     }
@@ -390,6 +401,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loggedIn(login: Login) {
+        reloadJob?.cancel()
         RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
         prefs.saveLogin(login)
         completeFor = login.user.takeIf { it.needsEmail || it.needsPin }
@@ -401,6 +413,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun switchUser() {
+        reloadJob?.cancel()
         RemoteControl.stop(); RemoteControl.library = null; Aparatos.stop()
         val api = prefs.api()
         lifecycleScope.launch { api.logout() }
