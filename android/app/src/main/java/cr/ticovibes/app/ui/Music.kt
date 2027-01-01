@@ -689,7 +689,7 @@ fun PhoneMusic(library: Library, videoLib: Library, api: Api, prefs: cr.ticovibe
                 else MusicSearchArea(library, myLib, api, nav, q, startMine = false)
                 return@Column
             }
-            val hasAtmos = remember(library) { library.music.any { it.atmos } }
+            val hasAtmos = remember(library) { library.catalogOnly || library.music.any { it.atmos } }
             ExploreTab(library, videoLib, api, prefs, nav, mySongs, musicOnly = true, header = {
                 item {
                     Column {
