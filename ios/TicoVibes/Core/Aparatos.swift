@@ -34,6 +34,7 @@ final class Aparatos {
     @ObservationIgnored private var listenTask: Task<Void, Never>?
     @ObservationIgnored private var beatTask: Task<Void, Never>?
     @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var sessionEpoch = 0
     /// Diferencia entre el reloj del server y el de este aparato (ms) y cuándo se midió.
     @ObservationIgnored private var clockOffset: Double = 0
     @ObservationIgnored private var clockAt = Date.distantPast
@@ -52,7 +53,7 @@ final class Aparatos {
 
     /// Arranca la conexión en vivo y los reportes (se llama al abrir la app; si ya estaba andando no hace nada).
     func start() {
-        guard listenTask == nil else { return }
+        guard listenTask == nil, !AppModel.shared.token.isEmpty else { return }
         listenTask = Task { [weak self] in await self?.listen() }
         beatTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -62,6 +63,18 @@ final class Aparatos {
                 try? await Task.sleep(for: .seconds(playing ? 5 : 15))
             }
         }
+    }
+
+    func stop() {
+        sessionEpoch &+= 1
+        listenTask?.cancel(); listenTask = nil
+        beatTask?.cancel(); beatTask = nil
+        syncTask?.cancel(); syncTask = nil
+        group = nil
+        devices = []
+        groups = []
+        player.groupEnded = nil
+        player.setSyncRate(1)
     }
 
     // MARK: Reportes y órdenes
@@ -86,35 +99,42 @@ final class Aparatos {
 
     func heartbeat() async {
         guard !AppModel.shared.token.isEmpty else { return }
+        let epoch = sessionEpoch, client = api
         let body: [String: Any] = ["id": myId, "name": name, "kind": "iphone", "state": stateBody()]
-        guard let r = try? await api.reportDevice(body) else { return }
+        guard let r = try? await client.reportDevice(body), epoch == sessionEpoch else { return }
         delayMs = r.delayMs ?? 0
         for o in r.orders { handle(o) }
     }
 
     /// Lista de mis aparatos y grupos (para la hoja de Mis aparatos).
     func refresh() async {
+        let epoch = sessionEpoch
         await heartbeat()
+        guard epoch == sessionEpoch else { return }
         do {
             let r = try await api.aparatos(me: myId)
+            guard epoch == sessionEpoch else { return }
             devices = r.devices
             groups = r.groups
             error = nil
         } catch ApiError.offline { /* sin conexión: se intenta en el próximo reporte */ }
-        catch { self.error = "No se pudo ver tus aparatos: \(error.localizedDescription)" }
+        catch { if epoch == sessionEpoch { self.error = "No se pudo ver tus aparatos: \(error.localizedDescription)" } }
     }
 
     /// Conexión en vivo: llegan las órdenes al instante. Si se corta, se vuelve a conectar.
     private func listen() async {
+        let epoch = sessionEpoch
         var misses = 0
-        while !Task.isCancelled {
+        while !Task.isCancelled && epoch == sessionEpoch {
             if AppModel.shared.token.isEmpty { try? await Task.sleep(for: .seconds(10)); continue }
             do {
                 let req = api.eventsRequest(aparato: myId, name: name, kind: "iphone")
                 let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+                guard epoch == sessionEpoch, !Task.isCancelled else { return }
                 guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw ApiError.server(0, nil) }
                 misses = 0
                 for try await line in bytes.lines {
+                    guard epoch == sessionEpoch, !Task.isCancelled else { return }
                     guard line.hasPrefix("data:") else { continue }
                     let json = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                     if let o = try? JSONDecoder().decode(Api.Orden.self, from: Data(json.utf8)) { handle(o) }
