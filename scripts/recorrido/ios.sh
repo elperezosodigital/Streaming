@@ -7,11 +7,13 @@ OUT="${OUT:-/tmp/recorrido}"; mkdir -p "$OUT/capturas"
 export SERVER=http://127.0.0.1:8099
 BID=$(plutil -extract CFBundleIdentifier raw -o - "$APP_AHORA/Info.plist")
 start() { UN_ANALISIS=1 node servidor.js > "$OUT/servidor.log" 2>&1 & SRV=$!; for _ in $(seq 120); do grep -q "Recorrido listo" "$OUT/servidor.log" && return; sleep 1; done; cat "$OUT/servidor.log"; exit 1; }
-trap 'kill $SRV 2>/dev/null || true' EXIT
+SRV=; trap 'kill $SRV 2>/dev/null || true' EXIT
+inicio() {
 start; cat "$OUT/servidor.log"
 LOGIN=$(curl -sf -XPOST $SERVER/api/login -H 'content-type: application/json' -d '{"name":"Recorrido","pin":"246810","device":"Simulador"}')
 TOKEN=$(echo "$LOGIN" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
 USER_HEX=$(echo "$LOGIN" | python3 -c "import json,sys;print('<'+json.dumps(json.load(sys.stdin)['user']).encode().hex()+'>')")
+}
 
 # El iOS más nuevo instalado y el iPhone más nuevo que ese iOS admite: no todas las Mac de GitHub traen lo mismo.
 read -r RUNTIME TYPE < <(xcrun simctl list runtimes -j | python3 -c "
@@ -25,6 +27,15 @@ for x in reversed(r):
 UDID=$(xcrun simctl create Recorrido "$TYPE" "$RUNTIME"); echo "Simulador: $TYPE, $RUNTIME"
 xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b > /dev/null
 (cd ios && xcodegen generate -q && xcodebuild build-for-testing -project Recorrido.xcodeproj -scheme Recorrido -destination "id=$UDID" -derivedDataPath "$OUT/dd" > "$OUT/compilar.log" 2>&1) || { tail -40 "$OUT/compilar.log"; exit 1; }
+# Un simulador recién creado pasa varios minutos preparándose y en la Mac de GitHub (3 núcleos, 7 GB) la carga llega a
+# 600: todo se detiene, también el servidor. Se espera a que se calme; si en 15 min no pasa, se recorre igual.
+for m in $(seq 0 15); do
+  C=$(sysctl -n vm.loadavg | awk '{print int($2)}'); echo "Carga a los $m min: $C"
+  [ "$C" -lt 12 ] && [ "$m" -gt 1 ] && break
+  [ $((m % 5)) = 2 ] && ps -Aro %cpu,%mem,comm | head -6 | cut -c1-110 || true
+  sleep 60
+done
+inicio
 run() { # run <nombre> <pruebas…>
   local name=$1; shift
   TEST_RUNNER_BID=$BID TEST_RUNNER_SERVER=$SERVER TEST_RUNNER_TOKEN=$TOKEN TEST_RUNNER_USER_HEX=$USER_HEX TEST_RUNNER_SHOTS="$OUT/capturas" TEST_RUNNER_MEDIDA="$OUT/medida" \

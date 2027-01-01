@@ -13,8 +13,8 @@ for (const [mod, names] of [[fs, ['fsyncSync', 'writeFileSync', 'copyFileSync', 
   }
 }
 // UN_ANALISIS=1 (la Mac de GitHub): los 16.500 archivos son enlaces a los mismos dos. ffprobe lee cada uno una vez y la
-// respuesta se repite para sus enlaces. Abrir 16.500 procesos junto al simulador dejaba esa Mac sin memoria (carga de
-// 600) y detenía al servidor más de un minuto. El análisis con todos los procesos se prueba en el recorrido de Android.
+// respuesta se repite para sus enlaces, para no sumar 16.500 procesos a los del simulador en una Mac que ya va justa.
+// El análisis con todos los procesos se prueba en el recorrido de Android.
 if (process.env.UN_ANALISIS === '1') {
   const real = cp.execFile, seen = new Map();
   cp.execFile = Object.assign(function (file, args, opts, done) {

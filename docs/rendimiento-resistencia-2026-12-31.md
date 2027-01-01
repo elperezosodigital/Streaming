@@ -307,7 +307,7 @@ Estas cifras son de transporte y servidor con datos sintéticos; las de las apps
 - El iPhone ya guardaba la biblioteca en el aparato y respondía 304, así que al reabrir ahora baja unos 14 kB más.
 - El tiempo hasta ver la pantalla no mejoró de forma medible. En Android fue de 4,7 a 4,0 s en una corrida y de 3,8 a 3,8 s en otra. En iPhone las aperturas en frío variaron entre 14 y 60 s con las dos versiones, por lo lenta que es esa Mac virtual, y las siguientes fueron de 11,0 a 9,6 s.
 
-La Mac de GitHub no aguanta 16.500 lecturas de archivo junto al simulador: llegó a una carga de 600 y el servidor quedó detenido 67 s. Por eso en iPhone cada archivo repetido se lee una sola vez; el recorrido de Android sí hace el análisis completo mientras navega.
+Mientras el simulador recién creado se prepara, la carga de la Mac de GitHub llega a 600 y el servidor, que corre en esa misma Mac, queda detenido hasta 67 s. Por eso el recorrido de iPhone espera a que se calme y lee una sola vez cada archivo repetido. El de Android hace el análisis completo mientras navega.
 
 Son equipos virtuales de GitHub: sirven para comparar las dos versiones, no como tiempos de un teléfono.
 
