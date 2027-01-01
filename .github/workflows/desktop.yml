@@ -9,6 +9,12 @@ on:
       - "desktop/**"
       - "public/ver.js"
       - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "public/**"
+      - "src/catalog-*.js"
+      - ".github/workflows/desktop.yml"
   workflow_dispatch:
 
 permissions:

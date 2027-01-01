@@ -5,6 +5,12 @@ on:
     paths:
       - "roku/**"
       - ".github/workflows/roku.yml"
+  pull_request:
+    paths:
+      - "roku/**"
+      - "src/catalog-*.js"
+      - "public/catalog-*.js"
+      - ".github/workflows/roku.yml"
   workflow_dispatch:
 
 jobs:
