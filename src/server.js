@@ -96,7 +96,8 @@ const { crearIa } = require('./ia-rutas');
 const zlib = require('zlib');
 const { Memo, noteChange } = require('./memo');
 const { encodingQuality, parseRange } = require('./http-media');
-const { heavyPart, pageSpec, pageOf, unchanged, CatalogHistory, pageMatches } = require('./catalog-delivery');
+const { readBody } = require('./http-body');
+const { heavyPart, createCatalogResponder } = require('./catalog-delivery');
 const { createStatic } = require('./estaticos');
 const { HttpMetrics } = require('./http-metrics');
 const httpMetrics = new HttpMetrics();
@@ -1078,47 +1079,6 @@ function saveUpload(req, file, max) {
     out.on('error', reject);
     out.on('finish', () => resolve(size));
     req.pipe(out);
-  });
-}
-
-// Lee el cuerpo JSON de un pedido (hasta 100 KB). Un JSON mal escrito cuenta como vacío, igual que siempre.
-// Si el cuerpo es demasiado grande, o la persona deja de mandarlo a medias, se contesta de una vez (413 o 408)
-// y el pedido se suelta: antes quedaba esperando para siempre, sin respuesta.
-const BODY_MAX = 1e5;
-const BODY_IDLE_MS = 20000;
-function readBody(req) {
-  return new Promise((resolve) => {
-    const res = req.res;
-    const chunks = [];
-    let size = 0;
-    let done = false;
-    const stop = (status, error) => {
-      if (done) return;
-      done = true;
-      clearTimeout(idle);
-      if (res && !res.headersSent && !res.destroyed) {
-        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'close' });
-        res.end(JSON.stringify({ error }), () => req.destroy());
-      } else req.destroy();
-      // No se resuelve: quien esperaba el cuerpo no sigue trabajando con un pedido que ya se contestó.
-    };
-    let idle = setTimeout(() => stop(408, 'El pedido llegó incompleto'), BODY_IDLE_MS);
-    if (Number(req.headers['content-length']) > BODY_MAX) { req.resume(); return stop(413, 'El pedido es demasiado grande'); }
-    req.on('data', (c) => {
-      if (done) return;
-      size += c.length;
-      if (size > BODY_MAX) return stop(413, 'El pedido es demasiado grande');
-      chunks.push(c);
-      clearTimeout(idle);
-      idle = setTimeout(() => stop(408, 'El pedido llegó incompleto'), BODY_IDLE_MS);
-    });
-    req.on('end', () => {
-      if (done) return;
-      done = true;
-      clearTimeout(idle);
-      try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); resolve(v && typeof v === 'object' ? v : {}); } catch { resolve({}); }
-    });
-    req.on('close', () => { clearTimeout(idle); });
   });
 }
 
@@ -2976,44 +2936,12 @@ function progressView(userId) {
 const baseMemo = new Memo({ max: 1, ttl: 30000 });
 const exploreMemo = new Memo({ max: 12, ttl: 20000, counter: 'all' });
 const libraryMemo = new Memo({ max: 6, ttl: 30000 });
-const catalogHistory = new CatalogHistory();
 const catalogScope = (user, libs, age, publicMode) => JSON.stringify([user.id, !!publicMode, age || null, libs ? [...libs].sort() : null]);
 const statusSig = () => `${library.scannedAt}|${library.items.size}|${library.shows.size}|${JSON.stringify(library.status)}|${JSON.stringify(meta.status)}|${JSON.stringify(online.status)}`;
 const libSig = (libsOk) => `${statusSig()}|${libsOk ? [...libsOk].join(',') : '*'}`;
 function libraryBase() { return baseMemo.get('base', statusSig(), () => library.toJSON()); }
 // Lo pesado, ya como texto JSON (sin la llave que cierra, para pegarle después lo liviano) y con su huella.
-function sendLibrary(req, res, heavy, light, scope) {
-  const url = new URL(req.url, 'http://localhost');
-  const page = pageSpec(url);
-  res.setHeader('X-Tico-Catalog-Tag', heavy.tag);
-  if (page === false) return sendJSON(res, 400, { error: 'Paginación inválida (limit: 1–2000, offset: entero positivo o cero)' });
-  // La huella cubre el catálogo autorizado de esta petición, nunca el de otro usuario o perfil.
-  if (page) {
-    if (!pageMatches(url, heavy.tag)) return sendJSON(res, 409, { error: 'El catálogo cambió; reinicia la paginación' });
-    const out = pageOf(heavy, light, page);
-    return sendBigJSON(req, res, out);
-  }
-  const tail = Buffer.from(`,${JSON.stringify(light).slice(1)}`);
-  const etag = etagOf(heavy.hash, tail);
-  const wantsDelta = req.method === 'GET' && req.headers['x-tico-catalog-delta'] === '1';
-  let patch = null;
-  if (wantsDelta) {
-    patch = catalogHistory.delta(scope, req.headers['x-tico-catalog-tag'], heavy);
-    catalogHistory.remember(scope, heavy);
-  }
-  if (req.headers['if-none-match'] === etag) return sendBigBuffer(req, res, tail, etag);
-  // Si solo cambió el estado liviano, no vuelvas a transferir decenas de miles de títulos.
-  // Solo se usa por clientes que mandan la huella explícitamente; las apps antiguas reciben todo.
-  if (req.method === 'GET' && unchanged(heavy, req.headers['x-tico-catalog-tag'])) {
-    res.setHeader('X-Tico-Full-ETag', etag);
-    return sendJSON(res, 200, { ...light, catalogUnchanged: true });
-  }
-  if (patch) {
-    res.setHeader('X-Tico-Full-ETag', etag);
-    return sendJSON(res, 200, { ...patch, ...light });
-  }
-  return sendBigBuffer(req, res, heavy.buf, etag, tail);
-}
+const sendLibrary = createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf });
 
 // Dos calificaciones a la vez: la de TMDB (rating) y la de la familia (familia: { pct, n }), que sale de los
 // 👍/👎 de la persona y de sus amigos (nunca de quien no es su amigo, y sin decir quién votó qué).

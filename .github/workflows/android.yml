@@ -5,6 +5,12 @@ on:
     paths:
       - "android/**"
       - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "src/catalog-*.js"
+      - "public/catalog-*.js"
+      - ".github/workflows/android.yml"
   workflow_dispatch:
 
 permissions:
@@ -26,6 +32,7 @@ jobs:
 
       # Llave de firma fija (secretos ANDROID_KEYSTORE_B64 y ANDROID_KEYSTORE_PASSWORD).
       - name: Preparar firma
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
@@ -58,7 +65,7 @@ jobs:
 
       - name: Compilar APK
         env:
-          TICOVIBES_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          TICOVIBES_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon testReleaseUnitTest assembleRelease

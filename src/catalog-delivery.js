@@ -2,6 +2,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const MAX_PAGE = 2000;
+const { parseQuery, createCatalogQuery } = require('./catalog-query');
 const { diff } = require('../public/catalog-sync');
 // Guardamos solo instantáneas serializadas y autorizadas; nunca mezclamos perfiles o ámbitos.
 class CatalogHistory {
@@ -43,8 +44,10 @@ function pageMatches(url, tag) {
 
 function heavyPart(obj) {
   const buf = Buffer.from(JSON.stringify(obj).slice(0, -1));
+  let snapshot;
   const hash = crypto.createHash('sha1').update(buf).digest();
-  return { buf, hash, tag: hash.toString('base64url'), data: obj };
+  return { buf, hash, tag: hash.toString('base64url'),
+    get data() { return snapshot ??= JSON.parse(buf.toString() + '}'); } };
 }
 
 function pageSpec(url) {
@@ -76,4 +79,44 @@ function pageOf(heavy, light, spec) {
 function unchanged(heavy, clientTag) {
   return typeof clientTag === 'string' && clientTag === heavy.tag;
 }
-module.exports = { heavyPart, pageSpec, pageOf, unchanged, CatalogHistory, pageMatches };
+// Separación del protocolo HTTP del gran router, con dependencias explícitas para pruebas.
+function createCatalogResponder({ sendJSON, sendBigJSON, sendBigBuffer, etagOf, history = new CatalogHistory(), queries = createCatalogQuery() }) {
+  return function sendLibrary(req, res, heavy, light, scope) {
+    const url = new URL(req.url, 'http://localhost');
+    const query = parseQuery(url);
+    if (query === false) return sendJSON(res, 400, { error: 'Consulta de catálogo inválida' });
+    if (query) {
+      const result = queries.query(heavy, scope, query);
+      return result.status === 200 ? sendBigJSON(req, res, query.boot ? { ...result.body, context: light } : result.body) : sendJSON(res, result.status, result.body);
+    }
+    const page = pageSpec(url);
+    res.setHeader('X-Tico-Catalog-Tag', heavy.tag);
+    if (page === false) return sendJSON(res, 400, { error: 'Paginación inválida (limit: 1–2000, offset: entero positivo o cero)' });
+    const fullTail = Buffer.from(',' + JSON.stringify(light).slice(1));
+    const etag = etagOf(heavy.hash, fullTail);
+    const wantsDelta = req.method === 'GET' && req.headers['x-tico-catalog-delta'] === '1';
+    if (page) {
+      if (!pageMatches(url, heavy.tag)) return sendJSON(res, 409, { error: 'El catálogo cambió; reinicia la paginación' });
+      // La primera página identifica la representación completa y permite continuar con delta en el futuro.
+      if (wantsDelta && page.offset === 0 && page.showOffset === 0) history.remember(scope, heavy);
+      res.setHeader('X-Tico-Full-ETag', etag);
+      return sendBigJSON(req, res, pageOf(heavy, light, page));
+    }
+    let patch = null;
+    if (wantsDelta) {
+      patch = history.delta(scope, req.headers['x-tico-catalog-tag'], heavy);
+      history.remember(scope, heavy);
+    }
+    if (req.headers['if-none-match'] === etag) return sendBigBuffer(req, res, fullTail, etag);
+    if (req.method === 'GET' && unchanged(heavy, req.headers['x-tico-catalog-tag'])) {
+      res.setHeader('X-Tico-Full-ETag', etag);
+      return sendJSON(res, 200, { ...light, catalogUnchanged: true });
+    }
+    if (patch) {
+      res.setHeader('X-Tico-Full-ETag', etag);
+      return sendJSON(res, 200, { ...patch, ...light });
+    }
+    return sendBigBuffer(req, res, heavy.buf, etag, fullTail);
+  };
+}
+module.exports = { heavyPart, pageSpec, pageOf, unchanged, CatalogHistory, pageMatches, createCatalogResponder };

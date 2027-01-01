@@ -29,7 +29,9 @@ jobs:
         run: npm test
       - name: Benchmark de catálogo
         if: always()
-        run: node scripts/perf/catalog.js
+        run: |
+          node scripts/perf/catalog.js
+          node scripts/perf/catalog-query.js
       - name: Caos en un servidor de prueba
         if: always()
         timeout-minutes: 10
@@ -40,6 +42,12 @@ jobs:
         if: always()
         timeout-minutes: 5
         run: node scripts/perf/load.js --json carga-resultados.json
+      - name: Reproducción y perfil ThinkCentre M920x
+        if: always()
+        timeout-minutes: 5
+        env:
+          TICOVIBES_PROFILE: m920x
+        run: node scripts/perf/hardware.js --json hardware-resultados.json
       - name: Publicar informe de caos y carga
         if: always()
         uses: actions/upload-artifact@v4
@@ -48,6 +56,7 @@ jobs:
           path: |
             caos-resultados.json
             carga-resultados.json
+            hardware-resultados.json
           if-no-files-found: ignore
 
   fuzz:

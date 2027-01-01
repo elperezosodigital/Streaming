@@ -302,3 +302,43 @@ test('paginación rechaza una instantánea obsoleta y conserva los clientes anti
   assert.strictEqual(opt.status,200);
   assert.ok(Array.isArray((await opt.json()).items));
 });
+
+test('primera página expone la huella completa para sincronización incremental', async () => {
+  const first = await fetch(base+'/api/library?limit=1', {headers:{'X-Tico-Catalog-Delta':'1'}});
+  assert.equal(first.status,200);
+  const data = await first.json();
+  const tag = first.headers.get('X-Tico-Catalog-Tag');
+  assert.equal(tag,data.page.catalogTag);
+  assert.ok(first.headers.get('X-Tico-Full-ETag'));
+  const offset = data.page.nextOffset === null ? data.page.totalItems : data.page.nextOffset;
+  const showOffset = data.page.nextShowOffset === null ? data.page.totalShows : data.page.nextShowOffset;
+  const next = await fetch(base+'/api/library?limit=1&offset='+offset+'&showOffset='+showOffset+'&snapshot='+encodeURIComponent(tag));
+  assert.ok(next.status===200 || next.status===409); // un escaneo concurrente obliga a reiniciar, nunca mezclar
+  if(next.status===200){
+    const page = (await next.json()).page;
+    assert.equal(page.catalogTag,tag);
+    assert.equal(page.offset,offset);
+    assert.equal(page.showOffset,showOffset);
+  }
+});
+
+test('consulta de pantalla real: búsqueda, detalle y cursor inválido', async () => {
+  const page = await fetch(base + '/api/library?view=movies&q=matrix&limit=1');
+  assert.strictEqual(page.status, 200);
+  const data = await page.json();
+  assert.strictEqual(data.page.total, 1);
+  assert.strictEqual(data.rows[0].title, 'The Matrix');
+  assert.strictEqual(data.items, undefined);
+  const detail = await fetch(base + '/api/library?view=detail&id=' + data.rows[0].id);
+  assert.strictEqual(detail.status, 200);
+  assert.strictEqual((await detail.json()).row.id, data.rows[0].id);
+  const boot = await fetch(base + '/api/library?view=detail&boot=1&id=' + data.rows[0].id);
+  assert.strictEqual(boot.status, 200);
+  const bootBody = await boot.json();
+  assert.ok(bootBody.context.me.id);
+  assert.strictEqual(bootBody.row.id, data.rows[0].id);
+  assert.strictEqual(bootBody.items, undefined);
+  assert.strictEqual((await fetch(base + '/api/library?view=detail&id=missing')).status, 404);
+  assert.strictEqual((await fetch(base + '/api/library?view=music&snapshot=' + data.page.snapshot)).status, 409);
+  assert.strictEqual((await fetch(base + '/api/library?view=movies&offset=1')).status, 400);
+});

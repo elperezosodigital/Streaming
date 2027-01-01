@@ -34,6 +34,9 @@ import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.Prefs
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import cr.ticovibes.app.data.catalogPage
+import cr.ticovibes.app.data.optStringOrNull
 
 /**
  * Pestaña TV del celular y la tablet (pedido de Hernan, 2026-12-12): películas y series juntas y a la vez
@@ -44,7 +47,7 @@ import kotlinx.coroutines.launch
 private enum class PhoneTvView(val label: String) { Inicio("Inicio"), Series("Series"), Peliculas("Películas"), MiLista("Mi lista") }
 
 @Composable
-fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav) {
+fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, offline: Boolean = false) {
     var view by rememberSaveable { mutableStateOf(PhoneTvView.Inicio) }
     var q by rememberSaveable { mutableStateOf("") }
     var myList by remember(prefs.userId) { mutableStateOf(prefs.myList) }
@@ -97,7 +100,7 @@ fun PhoneTvTab(lib: Library, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav)
                 else TitleGrid(mine, api, nav)
             }
             else -> PhoneBrowse(lib, if (view == PhoneTvView.Series) true else if (view == PhoneTvView.Peliculas) false else null,
-                api, prefs, refreshTick, nav, explore, myList, toggle)
+                api, prefs, refreshTick, nav, explore, myList, toggle, offline)
         }
     }
 }
@@ -112,11 +115,12 @@ private fun TitleGrid(list: List<Title>, api: Api, nav: Nav, footer: (@Composabl
 
 @Composable
 private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, refreshTick: Int, nav: Nav, explore: Api.Explore?,
-                        myList: List<String>, toggle: (Title) -> Unit) {
+                        myList: List<String>, toggle: (Title) -> Unit, offline: Boolean) {
     val all = remember(lib, which) { titlesOf(lib, which) }
     var genre by rememberSaveable(which) { mutableStateOf<String?>(null) }
     val genres = remember(all) { all.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
     val byKey = remember(all) { all.associateBy { it.key } }
+    val catalog = rememberCatalogBrowse(api, which, all, refreshTick, offline || cr.ticovibes.app.data.Route.away)
     fun titleOfItem(id: String): Title? {
         val it = lib.byId(id) ?: return null
         return if (it.isEpisode) byKey["s:" + it.seriesKey] else byKey["m:" + it.id]
@@ -235,7 +239,7 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
             // Todo el catálogo de la A a la Z (se perdió en el rediseño: antes era «Todas las películas / series»). Igual que iPhone.
             if (which != null) {
                 item(key = "todas") { SectionTitle(if (which) "Todas las series" else "Todas las películas") }
-                val az = all.sortedBy { it.name.lowercase() }
+                val az = catalog.rows
                 items(az.chunked(cols), key = { "az" + it.first().key }) { row ->
                     Row(Modifier.fillMaxWidth()) {
                         row.forEach { t ->
@@ -244,6 +248,7 @@ private fun PhoneBrowse(lib: Library, which: Boolean?, api: Api, prefs: Prefs, r
                         repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
+                item(key = "az-controls") { CatalogBrowseControls(catalog) }
             }
         }
     }
@@ -332,5 +337,87 @@ private fun HeroButton(text: String, icon: androidx.compose.ui.graphics.vector.I
         Icon(icon, null, tint = c, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(6.dp))
         Text(text, color = c, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+internal class CatalogBrowseState {
+    var offset by mutableIntStateOf(0)
+    var snapshot by mutableStateOf<String?>(null)
+    var retry by mutableIntStateOf(0)
+    var rows by mutableStateOf<List<Title>>(emptyList())
+    var total by mutableIntStateOf(0)
+    var busy by mutableStateOf(true)
+    var error by mutableStateOf<String?>(null)
+    var legacy by mutableStateOf(false)
+}
+
+@Composable
+internal fun rememberCatalogBrowse(api: Api, series: Boolean?, all: List<Title>, refreshTick: Int, local: Boolean): CatalogBrowseState {
+    val state = remember(api.baseUrl, api.authHeader, series, refreshTick, local) { CatalogBrowseState() }
+    val legacy = remember(all) { all.sortedBy { it.name.lowercase() } }
+    LaunchedEffect(state, state.offset, state.retry, local, legacy) {
+        if (series == null) return@LaunchedEffect
+        state.busy = true
+        state.error = null
+        state.rows = emptyList()
+        try {
+            if (local || state.legacy) {
+                state.total = legacy.size
+                state.offset = minOf(state.offset, maxOf(0, (legacy.size - 1) / 60 * 60))
+                state.rows = legacy.drop(state.offset).take(60)
+            } else {
+                val page = api.catalogPage(if (series) "shows" else "movies", state.offset, state.snapshot)
+                // El transporte bloqueante puede acabar después de salir de la pantalla.
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                state.rows = page.rows.map { row ->
+                    if (series) Title(null, cr.ticovibes.app.data.Show(
+                        id = row.getString("id"), name = row.getString("name"),
+                        year = row.optInt("year").takeIf { it > 0 }, plot = row.optStringOrNull("plot"),
+                        episodes = emptyList(), backdrop = row.optStringOrNull("backdrop"),
+                        badges = row.optJSONArray("badges")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
+                    ), row.optInt("episodeCount"), row.optInt("seasonCount")) else Title(cr.ticovibes.app.data.MediaItem.fromJson(row), null)
+                }
+                state.total = page.total
+                state.snapshot = page.snapshot
+            }
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (e: cr.ticovibes.app.data.LegacyCatalogException) {
+            state.legacy = true
+            state.total = legacy.size
+            state.rows = legacy.drop(state.offset).take(60)
+        } catch (e: Exception) {
+            state.error = e.message ?: "No se pudo consultar el catálogo."
+        } finally {
+            state.busy = false
+        }
+    }
+    return state
+}
+
+@Composable
+internal fun CatalogBrowseControls(state: CatalogBrowseState) {
+    if (state.busy) {
+        CircularProgressIndicator(Modifier.padding(12.dp))
+    } else if (state.error != null) {
+        Column(Modifier.padding(12.dp)) {
+            Text(state.error.orEmpty(), color = CR.Texto2)
+            TvButton("Reiniciar catálogo", Icons.Filled.Refresh) {
+                state.offset = 0; state.snapshot = null; state.retry++; state.busy = true
+            }
+        }
+    } else if (state.total == 0) {
+        Text("No hay títulos.", color = CR.Texto2, modifier = Modifier.padding(12.dp))
+    } else if (state.total > 60) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (state.offset > 0) TvButton("Anterior", Icons.Filled.ArrowBack, primary = false) {
+                state.offset -= 60; state.busy = true; state.rows = emptyList()
+            }
+            Spacer(Modifier.weight(1f))
+            Text("${state.offset + 1}–${minOf(state.offset + 60, state.total)} de ${state.total}")
+            Spacer(Modifier.weight(1f))
+            if (state.offset + 60 < state.total) TvButton("Siguiente", Icons.Filled.ArrowForward, primary = false) {
+                state.offset += 60; state.busy = true; state.rows = emptyList()
+            }
+        }
     }
 }

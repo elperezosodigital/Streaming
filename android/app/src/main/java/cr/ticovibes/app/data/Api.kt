@@ -367,7 +367,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
     suspend fun library(): Library = withContext(Dispatchers.IO) {
         val key = "$baseUrl|$authHeader"
         val had = LibraryCache.last?.takeIf { it.key == key }
-        val conn = URL("$baseUrl/api/library").openConnection() as HttpURLConnection
+        val conn = URL("$baseUrl/api/library" + if (had == null) "?limit=2000" else "").openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "GET"
             conn.connectTimeout = 6000
@@ -388,8 +388,22 @@ class Api(serverUrl: String, private val password: String, private val token: St
                 }
                 404 -> throw NotFoundException()
                 in 200..299 -> {
-                    val body = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                    val catalogTag = conn.getHeaderField("X-Tico-Catalog-Tag")
+                    var body = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    var catalogTag = conn.getHeaderField("X-Tico-Catalog-Tag")
+                    var etag = conn.getHeaderField("X-Tico-Full-ETag") ?: conn.getHeaderField("ETag")
+                    if (body.has("page")) {
+                        try {
+                            body = collectLibraryPages(body)
+                            etag = conn.getHeaderField("X-Tico-Full-ETag")
+                        } catch (err: Exception) {
+                            if (err is AuthException || err is kotlinx.coroutines.CancellationException) throw err
+                            body = getJson("/api/library")
+                            require(!body.has("page") && body.optJSONArray("items") != null)
+                            // La respuesta de respaldo no tiene la misma huella de la primera página.
+                            catalogTag = null
+                            etag = null
+                        }
+                    }
                     val lib = if (body.optBoolean("catalogUnchanged")) {
                         require(had != null && catalogTag != null && catalogTag == had.catalogTag) { "Catálogo incompleto" }
                         val video = body.optJSONObject("me")?.optJSONObject("video")
@@ -408,7 +422,6 @@ class Api(serverUrl: String, private val password: String, private val token: St
                         require(body.optJSONArray("items") != null) { "Catálogo incompleto" }
                         Library.fromJson(body)
                     }
-                    val etag = conn.getHeaderField("X-Tico-Full-ETag") ?: conn.getHeaderField("ETag")
                     LibraryCache.last = if (etag.isNullOrBlank()) null else LibraryCache.Entry(key, etag, lib, catalogTag)
                     lib
                 }
@@ -420,6 +433,42 @@ class Api(serverUrl: String, private val password: String, private val token: St
         } finally {
             conn.disconnect()
         }
+    }
+
+    // Transporte por páginas sin mezclar instantáneas. Solo se instala una biblioteca completa.
+    private suspend fun collectLibraryPages(first: JSONObject): JSONObject {
+        val expected = first.getJSONObject("page")
+        val tag = expected.getString("catalogTag")
+        val limit = expected.getInt("limit")
+        val total = expected.getInt("totalItems")
+        val totalShows = expected.getInt("totalShows")
+        require(tag.isNotBlank() && limit in 1..2000 && total in 0..2000000 && totalShows in 0..2000000)
+        val items = first.getJSONArray("items")
+        val shows = first.getJSONArray("shows")
+        var offset = 0
+        var showOffset = 0
+        var body = first
+        while (true) {
+            val page = body.getJSONObject("page")
+            require(page.getString("catalogTag") == tag && page.getInt("limit") == limit &&
+                page.getInt("totalItems") == total && page.getInt("totalShows") == totalShows &&
+                page.getInt("offset") == offset && page.getInt("showOffset") == showOffset)
+            val rows = body.getJSONArray("items")
+            val series = body.getJSONArray("shows")
+            require(rows.length() == minOf(limit, total - offset) && series.length() == minOf(limit, totalShows - showOffset))
+            if (body !== first) {
+                for (i in 0 until rows.length()) items.put(rows.get(i))
+                for (i in 0 until series.length()) shows.put(series.get(i))
+            }
+            offset += rows.length()
+            showOffset += series.length()
+            require((if (offset == total) page.isNull("nextOffset") else page.getInt("nextOffset") == offset) &&
+                (if (showOffset == totalShows) page.isNull("nextShowOffset") else page.getInt("nextShowOffset") == showOffset))
+            if (offset == total && showOffset == totalShows) break
+            body = getJson("/api/library?limit=$limit&offset=$offset&showOffset=$showOffset&snapshot=" + java.net.URLEncoder.encode(tag, "UTF-8"))
+        }
+        first.remove("page")
+        return first
     }
 
     // ---------- Bibliotecas (solo administrador): escanear cada una por separado ----------
@@ -1390,4 +1439,58 @@ class Api(serverUrl: String, private val password: String, private val token: St
             return s
         }
     }
+}
+
+/** Páginas de pantalla autorizadas; una respuesta anterior sin protocolo se distingue de un error. */
+class LegacyCatalogException : Exception("Servidor sin consultas de catálogo")
+data class CatalogPage(val rows: List<JSONObject>, val offset: Int, val total: Int, val nextOffset: Int?, val snapshot: String)
+
+suspend fun Api.catalogPage(view: String, offset: Int = 0, snapshot: String? = null,
+                            id: String? = null, limit: Int = 60): CatalogPage {
+    require(view in setOf("movies", "shows", "episodes") && (id == null || id.matches(Regex("[A-Za-z0-9_-]{1,80}"))))
+    require(snapshot == null || snapshot.matches(Regex("[A-Za-z0-9_-]{43}")))
+    val body = getJson("/api/library?view=$view&limit=$limit&offset=$offset" +
+        (snapshot?.let { "&snapshot=$it" } ?: "") + (id?.let { "&id=$it" } ?: ""))
+    if (!body.has("rows") && !body.has("page") && body.optJSONArray("items") != null) throw LegacyCatalogException()
+    val p = body.getJSONObject("page")
+    val rows = body.getJSONArray("rows").let { a -> List(a.length()) { a.getJSONObject(it) } }
+    val tag = p.getString("snapshot")
+    val total = p.getInt("total")
+    val next = if (p.isNull("nextOffset")) null else p.getInt("nextOffset")
+    require(p.has("nextOffset") && p.getInt("offset") == offset && p.getInt("limit") == limit &&
+        total >= offset && tag.matches(Regex("[A-Za-z0-9_-]{43}")) && (snapshot == null || snapshot == tag) &&
+        rows.size == minOf(limit, total - offset) &&
+        rows.map { it.getString("id").also { value -> require(value.isNotBlank()) } }.toSet().size == rows.size &&
+        next == (offset + rows.size).takeIf { it < total }) { "Respuesta inválida del catálogo" }
+    return CatalogPage(rows, offset, total, next, tag)
+}
+
+/** Carga puntual cuando un título nuevo todavía no está en la copia local. */
+suspend fun Api.catalogDetail(id: String, series: Boolean): Library {
+    require(id.matches(Regex("[A-Za-z0-9_-]{1,80}")))
+    val info = getJson("/api/library?view=detail&id=$id").getJSONObject("row")
+    require(info.getString("id") == id)
+    val items = JSONArray()
+    val shows = JSONArray()
+    if (!series) items.put(info)
+    else {
+        shows.put(info)
+        var offset = 0
+        var snapshot: String? = null
+        var total: Int? = null
+        val ids = mutableSetOf<String>()
+        while (true) {
+            val p = catalogPage("episodes", offset, snapshot, id, 120)
+            require(total == null || total == p.total)
+            for (row in p.rows) {
+                require(row.getString("showId") == id && ids.add(row.getString("id")))
+                items.put(row)
+            }
+            total = p.total
+            offset = p.nextOffset ?: break
+            snapshot = p.snapshot
+        }
+        require(items.length() > 0) { "No hay episodios disponibles" }
+    }
+    return Library.fromJson(JSONObject().put("items", items).put("shows", shows))
 }

@@ -9,7 +9,7 @@ sub doWork()
     m.base = m.top.base
     m.token = m.top.token
     m.encodedToken = tvEncode(m.token)
-    lib = tvHttp({ url: m.base + "/api/library", token: m.token, timeout: 90000 })
+    lib = loadLibraryPages(m.base, m.token)
     if lib.error <> invalid or lib.json = invalid
         err = lib.error
         if err = invalid then err = "El servidor no mandó la biblioteca"
@@ -578,4 +578,60 @@ function topGenres(movies as Object, shows as Object, max as Integer) as Object
         out.push(x.g)
     end for
     return out
+end function
+
+
+' Usa una instantánea estable. Si cambia durante la descarga, vuelve al contrato completo.
+function loadLibraryPages(base as String, token as String) as Object
+    first = tvHttp({ url: base + "/api/library?limit=1000", token: token, timeout: 90000 })
+    if first.error <> invalid or first.json = invalid then return first
+    if first.json.page = invalid then return first
+    data = first.json
+    expected = data.page
+    failed = false
+    if expected.catalogTag = invalid or expected.limit = invalid or expected.totalItems = invalid or expected.totalShows = invalid
+        failed = true
+    else if expected.limit < 1 or expected.limit > 2000 or expected.totalItems < 0 or expected.totalItems > 2000000 or expected.totalShows < 0 or expected.totalShows > 2000000
+        failed = true
+    end if
+    offset = 0
+    showOffset = 0
+    part = first
+    while not failed
+        page = part.json.page
+        if page = invalid or part.json.items = invalid or part.json.shows = invalid
+            failed = true
+            exit while
+        end if
+        if page.catalogTag <> expected.catalogTag or page.limit <> expected.limit or page.totalItems <> expected.totalItems or page.totalShows <> expected.totalShows or page.offset <> offset or page.showOffset <> showOffset
+            failed = true
+            exit while
+        end if
+        ni = part.json.items.Count()
+        ns = part.json.shows.Count()
+        wantItems = expected.totalItems - offset
+        if wantItems > expected.limit then wantItems = expected.limit
+        wantShows = expected.totalShows - showOffset
+        if wantShows > expected.limit then wantShows = expected.limit
+        if ni <> wantItems or ns <> wantShows
+            failed = true
+            exit while
+        end if
+        if offset <> 0 or showOffset <> 0
+            data.items.Append(part.json.items)
+            data.shows.Append(part.json.shows)
+        end if
+        offset = offset + ni
+        showOffset = showOffset + ns
+        if offset = expected.totalItems and showOffset = expected.totalShows then exit while
+        url = base + "/api/library?limit=" + expected.limit.toStr() + "&offset=" + offset.toStr() + "&showOffset=" + showOffset.toStr() + "&snapshot=" + tvEncode(expected.catalogTag)
+        part = tvHttp({ url: url, token: token, timeout: 90000 })
+        if part.error <> invalid or part.json = invalid
+            if part.code = 401 then return part
+            failed = true
+        end if
+    end while
+    if failed then return tvHttp({ url: base + "/api/library", token: token, timeout: 90000 })
+    data.Delete("page")
+    return first
 end function

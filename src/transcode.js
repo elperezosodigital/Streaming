@@ -15,10 +15,10 @@ function hasFfmpeg() {
 }
 
 // Los ffprobe y las conversiones en vivo tienen límites independientes.
-const { limiter, gate, boundedNumber } = require('./work-limit');
-const limit = limiter(boundedNumber(process.env.TICOVIBES_PROBE_CONCURRENCY, 3));
-const live = gate(boundedNumber(process.env.TICOVIBES_MAX_LIVE_TRANSCODES, 4));
-const workStatus = () => ({ probes: limit.status(), live: live.status() });
+const { limiter } = require('./work-limit');
+const { profile, budget } = require('./resource-profile');
+const limit = limiter(profile.probes);
+const workStatus = () => ({ profile, probes: limit.status(), ...budget.status() });
 const probeCache = new Map();
 const pendingProbes = new Map();
 const MAX_PROBE_CACHE = 4096;
@@ -111,6 +111,7 @@ function probeRun(file, entries) {
         const info = {
           duration: Number(data.format && data.format.duration) || null,
           video: video ? video.codec_name : null,
+          pixFmt: video ? video.pix_fmt || null : null,
           width: video ? video.width || null : null,
           height: video ? video.height || null : null,
           // HDR10 / HLG: al convertir hay que pasarlo a colores normales (SDR) o se ve lavado.
@@ -216,13 +217,14 @@ function qsvInitCandidates(decoder, platform = process.platform) {
 
 // pref: "auto" (por defecto), "none" o un codificador concreto como "h264_nvenc".
 async function detectCapabilities(pref = 'auto') {
+  Object.assign(caps, { encoder: 'libx264', encoderLabel: 'Procesador (libx264)', hwaccel: false, decoder: null, tonemap: false, qsvFull: false, qsvTonemap: false, qsvInit: null, qsvErrors: [] });
   const filters = (await run(['-hide_banner', '-filters'])) || '';
   caps.tonemap = /\bzscale\b/.test(filters) && /\btonemap\b/.test(filters);
   if (pref === 'none') return caps;
-  const candidates = pref === 'auto' ? HW_ENCODERS : HW_ENCODERS.filter((e) => e.name === pref);
+  const candidates = pref === 'auto' ? (profile.preferQsv ? [...HW_ENCODERS].sort((a, b) => Number(b.name === 'h264_qsv') - Number(a.name === 'h264_qsv')) : HW_ENCODERS) : HW_ENCODERS.filter((e) => e.name === pref);
   for (const enc of candidates) {
     const ok = await run(['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=1280x720:d=0.5',
-      '-frames:v', '5', '-vf', 'format=nv12', '-c:v', enc.name, '-f', 'null', '-']);
+      '-frames:v', '5', '-vf', 'format=nv12', '-c:v', enc.name, ...(enc.name === 'h264_videotoolbox' ? ['-allow_sw', '0'] : []), '-f', 'null', '-']);
     if (ok !== null) {
       caps.encoder = enc.name;
       caps.encoderLabel = enc.label;
@@ -271,7 +273,7 @@ function encoderArgs(kbps, encoder = caps.encoder, crf = '21', lowLatency = true
     case 'h264_qsv': return ['-c:v', 'h264_qsv', '-preset', 'veryfast', ...rate];
     case 'h264_amf': return ['-c:v', 'h264_amf', '-quality', 'speed', ...rate];
     case 'h264_videotoolbox': return ['-c:v', 'h264_videotoolbox', '-realtime', '1', ...rate];
-    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', crf,
+    default: return ['-c:v', 'libx264', ...(profile.softwareThreads ? ['-threads:v', String(profile.softwareThreads)] : []), '-preset', 'veryfast', '-crf', crf,
       '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`];
   }
 }
@@ -280,8 +282,16 @@ function encoderArgs(kbps, encoder = caps.encoder, crf = '21', lowLatency = true
 const QSV_DECODE = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg2video', 'vc1']);
 
 // ¿Este video puede ir entero por Quick Sync (decodificar, achicar, HDR->SDR y codificar en la GPU)?
+// En UHD 630 no forzamos el decodificador para formatos que esa generación no maneja.
+// Se conserva la posibilidad de codificar H.264 con Quick Sync tras decodificar por CPU.
+function gpuDecodeAllowed(info, compact = profile.preferQsv) {
+  if (!compact) return true;
+  if (info.video === 'av1') return false;
+  if (info.video === 'hevc' && info.pixFmt && /(?:422|444|12|14|16)/.test(info.pixFmt)) return false;
+  return true;
+}
 function canQsv(info) {
-  if (!caps.qsvFull) return false;
+  if (!caps.qsvFull || !gpuDecodeAllowed(info)) return false;
   if (info.video && !QSV_DECODE.has(info.video)) return false;
   return !info.hdr || caps.qsvTonemap;
 }
@@ -327,7 +337,7 @@ function buildArgs(file, info, startSeconds, quality, audioTrack = 0, voz = fals
   // Decodificar en la GPU alivia mucho el 4K HEVC; si falla, ffmpeg sigue con el procesador.
   // Con Quick Sync de punta a punta, además se achica y se pasa HDR a SDR en la GPU.
   if (qsv) args.push(...qsvInputArgs());
-  else if (!software && !copyVideo && caps.decoder) args.push('-hwaccel', caps.decoder);
+  else if (!software && !copyVideo && caps.decoder && gpuDecodeAllowed(info)) args.push('-hwaccel', caps.decoder);
   if (startSeconds > 0) args.push('-ss', String(startSeconds));
   args.push('-i', file, '-map', '0:v:0', '-map', `0:a:${a}?`);
 
@@ -399,7 +409,7 @@ function pipeConversion(ff, res, release, fallback = null) {
 }
 async function streamTranscoded(item, startSeconds, req, res, quality = 'original', audioTrack = 0, voz = false) {
   if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' }); return res.end(); }
-  const release = live.enter();
+  const release = budget.enter('live');
   if (!release) return busyResponse(res);
   try {
     const info = (await probe(item.file)) || {};
@@ -449,7 +459,7 @@ function makeStereo(file, out) {
 // (Alexa espera pocos segundos; convertir la canción entera antes de mandar nada no le da tiempo.)
 function streamLiveMp3(file, req, res, startSeconds = 0) {
   if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' }); return res.end(); }
-  const release = live.enter();
+  const release = budget.enter('live');
   if (!release) return busyResponse(res);
   try {
     const ff = spawn(FFMPEG, ['-v', 'error', ...(startSeconds > 0 ? ['-ss', String(startSeconds)] : []), '-i', file, '-map', '0:a:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '256k', '-ac', '2',
@@ -460,4 +470,4 @@ function streamLiveMp3(file, req, res, startSeconds = 0) {
   } catch (err) { release(); throw err; }
 }
 
-module.exports = { encoderArgs, workStatus, audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };
+module.exports = { gpuDecodeAllowed, encoderArgs, workStatus, audioIndex, hasFfmpeg, probe, isAtmos, makeStereo, streamLiveMp3, extractImage, streamTranscoded, detectCapabilities, decoderCandidates, qsvInitCandidates, canQsv, qsvInputArgs, buildArgs, voiceFilter, voiceChannels, caps, QUALITIES };
