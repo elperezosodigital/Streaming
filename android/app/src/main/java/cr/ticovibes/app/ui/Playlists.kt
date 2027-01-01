@@ -26,6 +26,9 @@ import cr.ticovibes.app.data.Api
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Playlist
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 // Playlists de cada usuario, igual que en el iPhone: Música → Playlists. Se crean con "Nueva playlist…"
@@ -210,7 +213,7 @@ fun PlaylistsList(library: Library, api: Api, nav: Nav, onSection: ((String?) ->
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(songCount(library.songsOf(p).size), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                    Text(songCount(if (library.catalogOnly) p.songs.size else library.songsOf(p).size), style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
                 }
                 Icon(Icons.Filled.ChevronRight, null, tint = CR.Texto2)
             }
@@ -228,7 +231,7 @@ fun PlaylistsList(library: Library, api: Api, nav: Nav, onSection: ((String?) ->
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("De ${p.ownerName ?: "otra persona"} · ${songCount(library.songsOf(p).size)}", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
+                    Text("De ${p.ownerName ?: "otra persona"} · ${songCount(if (library.catalogOnly) p.songs.size else library.songsOf(p).size)}", style = MaterialTheme.typography.bodySmall, color = CR.Texto2)
                 }
                 Icon(Icons.Filled.Group, null, tint = CR.Texto2)
             }
@@ -253,7 +256,38 @@ fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: ()
         Text("Esta playlist ya no existe.", color = CR.Texto2, modifier = Modifier.padding(24.dp))
         return
     }
-    val songs = remember(p, library) { library.songsOf(p) }
+    var resolved by remember(api.baseUrl, api.authHeader, id, p.songs) { mutableStateOf<List<MediaItem>?>(null) }
+    var resolveError by remember(api.baseUrl, api.authHeader, id, p.songs) { mutableStateOf<String?>(null) }
+    var retry by remember(api.baseUrl, api.authHeader, id, p.songs) { mutableIntStateOf(0) }
+    LaunchedEffect(api.baseUrl, api.authHeader, id, p.songs, library.catalogOnly, retry) {
+        if (!library.catalogOnly) return@LaunchedEffect
+        resolved = null
+        resolveError = null
+        try {
+            val rows = api.catalogDetails(p.songs)
+            currentCoroutineContext().ensureActive()
+            resolved = rows.filter { it.isAudio }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            resolveError = e.message ?: "No se pudo abrir la playlist"
+        }
+    }
+    if (library.catalogOnly && resolveError != null) {
+        Column(Modifier.padding(16.dp)) {
+            Text(resolveError.orEmpty())
+            TvButton("Reintentar", Icons.Filled.Refresh) { retry++ }
+        }
+        return
+    }
+    if (library.catalogOnly && resolved == null) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val songs = if (library.catalogOnly) resolved.orEmpty() else remember(p, library) { library.songsOf(p) }
+    val displayLibrary = remember(library, songs) {
+        if (library.catalogOnly) library.copy(items = library.items + songs) else library
+    }
     var askName by remember { mutableStateOf(false) }
     var askDelete by remember { mutableStateOf(false) }
     val totalMin = songs.sumOf { it.durationSec } / 60
@@ -267,7 +301,7 @@ fun PlaylistScreen(id: String, library: Library, api: Api, nav: Nav, onClose: ()
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp).widthIn(max = 900.dp), contentPadding = PaddingValues(bottom = 110.dp)) {
         item {
             Column(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                PlaylistCover(p, library, api, 220.dp)
+                PlaylistCover(p, displayLibrary, api, 220.dp)
                 Spacer(Modifier.height(14.dp))
                 Text(p.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Text(listOfNotNull(songCount(songs.size), totalMin.takeIf { it > 0 }?.let { if (it >= 60) "${it / 60} h ${it % 60} min" else "$it min" })
