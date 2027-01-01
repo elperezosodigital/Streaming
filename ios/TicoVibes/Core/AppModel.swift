@@ -243,6 +243,7 @@ final class AppModel {
     }
 
     func signedIn(_ r: LoginResponse) {
+        Aparatos.shared.stop()
         sessionGeneration &+= 1
         loading = false
         lastRefresh = .distantPast
@@ -279,6 +280,7 @@ final class AppModel {
     }
 
     private func signOutLocally() {
+        Aparatos.shared.stop()
         sessionGeneration &+= 1
         loading = false
         lastRefresh = .distantPast
