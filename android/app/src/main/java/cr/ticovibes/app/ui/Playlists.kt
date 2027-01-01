@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import cr.ticovibes.app.MyMusic
 import cr.ticovibes.app.data.Api
+import cr.ticovibes.app.data.catalogDetails
 import cr.ticovibes.app.data.Library
 import cr.ticovibes.app.data.MediaItem
 import cr.ticovibes.app.data.Playlist
