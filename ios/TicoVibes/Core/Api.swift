@@ -1392,7 +1392,16 @@ extension Api {
             let batch = Array(unique[start..<min(start + 60, unique.count)])
             let data = try await raw("/api/library?view=details&ids=" + batch.joined(separator: ","))
             try Task.checkCancellation()
-            let rows = try JSONDecoder().decode(Response.self, from: data).rows
+            let rows: [MediaItem]
+            do {
+                rows = try JSONDecoder().decode(Response.self, from: data).rows
+            } catch {
+                if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   object["rows"] == nil, object["items"] is [Any] {
+                    throw CatalogPageError.legacy
+                }
+                throw error
+            }
             let allowed = Set(batch)
             guard rows.count <= batch.count else { throw CatalogPageError.invalid }
             for row in rows {

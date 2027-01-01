@@ -424,34 +424,57 @@ final class AppModel {
 
     /// Agregar o quitar canciones de "Mi biblioteca".
     func changeMyMusic(add: [String] = [], remove: [String] = []) async {
-        if let s = try? await api.changeMyMusic(add: add, remove: remove) { mySongs = s }
+        let client = api, generation = sessionGeneration
+        if let s = try? await client.changeMyMusic(add: add, remove: remove),
+           playlistSessionIsCurrent(client, generation) { mySongs = s }
     }
 
     // MARK: Playlists
 
+    /// No aplicar una respuesta tardía de otra cuenta o ruta.
+    private func playlistSessionIsCurrent(_ client: Api, _ generation: Int) -> Bool {
+        generation == sessionGeneration && api.baseURL == client.baseURL && api.token == client.token
+    }
+
     /// Lo que se agrega a una playlist también entra a "Mi biblioteca" (el servidor lo hace; aquí se recarga).
     @discardableResult
     func createPlaylist(name: String, songs: [String] = []) async -> Playlist? {
-        guard let p = try? await api.createPlaylist(name: name, songs: songs) else { return nil }
+        let client = api, generation = sessionGeneration
+        guard let p = try? await client.createPlaylist(name: name, songs: songs),
+              playlistSessionIsCurrent(client, generation) else { return nil }
         playlists.removeAll { $0.id == p.id }
         playlists.insert(p, at: 0)
-        if !songs.isEmpty, let mine = try? await api.myMusic() { mySongs = mine }
-        return p
+        if !songs.isEmpty, let mine = try? await client.myMusic(),
+           playlistSessionIsCurrent(client, generation) { mySongs = mine }
+        return playlistSessionIsCurrent(client, generation) ? p : nil
     }
     /// Importa una playlist de otro servicio (enlace) o pegada (texto). Lanza el error del servidor para mostrarlo.
     func importPlaylist(url: String, text: String, name: String, pedir: Bool) async throws -> Api.ImportResult {
-        let r = try await api.importPlaylist(url: url, text: text, name: name, pedir: pedir)
-        if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
-        if r.found > 0, let mine = try? await api.myMusic() { mySongs = mine }
+        let client = api, generation = sessionGeneration
+        let r = try await client.importPlaylist(url: url, text: text, name: name, pedir: pedir)
+        guard playlistSessionIsCurrent(client, generation) else { throw CancellationError() }
+        if let pls = try? await client.allPlaylists(), playlistSessionIsCurrent(client, generation) {
+            playlists = pls.mine; sharedPlaylists = pls.shared
+        }
+        guard playlistSessionIsCurrent(client, generation) else { throw CancellationError() }
+        if r.found > 0, let mine = try? await client.myMusic(),
+           playlistSessionIsCurrent(client, generation) { mySongs = mine }
+        guard playlistSessionIsCurrent(client, generation) else { throw CancellationError() }
         return r
     }
     func changePlaylist(_ id: String, name: String? = nil, add: [String] = [], remove: [String] = [], order: [String]? = nil,
                         shared: Bool? = nil) async {
+        let client = api, generation = sessionGeneration
         // Compartida por otra persona: se cambia en el servidor y se vuelve a leer.
         if !playlists.contains(where: { $0.id == id }), sharedPlaylists.contains(where: { $0.id == id }) {
-            _ = try? await api.changePlaylist(id, add: add, remove: remove, order: order)
-            if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
-            if !add.isEmpty, let mine = try? await api.myMusic() { mySongs = mine }
+            _ = try? await client.changePlaylist(id, add: add, remove: remove, order: order)
+            guard playlistSessionIsCurrent(client, generation) else { return }
+            if let pls = try? await client.allPlaylists(), playlistSessionIsCurrent(client, generation) {
+                playlists = pls.mine; sharedPlaylists = pls.shared
+            }
+            guard playlistSessionIsCurrent(client, generation) else { return }
+            if !add.isEmpty, let mine = try? await client.myMusic(),
+               playlistSessionIsCurrent(client, generation) { mySongs = mine }
             return
         }
         // Se ve al instante; si el servidor no contesta, se vuelve a lo que tiene él.
@@ -460,20 +483,28 @@ final class AppModel {
             if let name { p.name = name }
             if let shared { p.shared = shared }
             var list = order ?? p.songs
-            list.removeAll { remove.contains($0) }
-            for a in add where !list.contains(a) { list.append(a) }
+            let removed = Set(remove)
+            list.removeAll { removed.contains($0) }
+            var known = Set(list)
+            for a in add where known.insert(a).inserted { list.append(a) }
             p.songs = list
             playlists[i] = p
         }
-        if let p = try? await api.changePlaylist(id, name: name, add: add, remove: remove, order: order, shared: shared) {
+        let result = try? await client.changePlaylist(id, name: name, add: add, remove: remove, order: order, shared: shared)
+        guard playlistSessionIsCurrent(client, generation) else { return }
+        if let p = result {
             playlists.removeAll { $0.id == p.id }
             playlists.insert(p, at: 0)
-            if !add.isEmpty, let mine = try? await api.myMusic() { mySongs = mine }
-        } else if let pls = try? await api.allPlaylists() { playlists = pls.mine; sharedPlaylists = pls.shared }
+            if !add.isEmpty, let mine = try? await client.myMusic(),
+               playlistSessionIsCurrent(client, generation) { mySongs = mine }
+        } else if let pls = try? await client.allPlaylists(), playlistSessionIsCurrent(client, generation) {
+            playlists = pls.mine; sharedPlaylists = pls.shared
+        }
     }
     func deletePlaylist(_ id: String) async {
+        let client = api
         playlists.removeAll { $0.id == id }
-        try? await api.deletePlaylist(id)
+        try? await client.deletePlaylist(id)
     }
     /// Canciones de una playlist que existen en la biblioteca (por internet o tras un borrado, algunas pueden faltar).
     func songs(of p: Playlist) -> [MediaItem] { p.songs.compactMap { library.item($0) } }
