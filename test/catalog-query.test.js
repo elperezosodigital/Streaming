@@ -380,3 +380,13 @@ test('continuar viendo filtra progreso por autorización, elige siguiente episod
   assert.deepEqual(e.query(heavy,'ana',spec('view=continue&library=a'),progress).body.movies.map(x=>x.id),['c']);
   assert.equal(spec('view=continue&offset=1'),false);
 });
+
+test('muestreo aleatorio acotado y filtro de Atmos nunca contienen pistas no autorizadas',()=>{
+  const items=Array.from({length:501},(_,i)=>({id:'t'+i,kind:'audio',title:'Pista '+i,artist:'A',album:'Álbum '+i,libraryId:i%2?'a':'b',atmos:i%3===0}));
+  const h=heavyPart({items,shows:[]}),e=createCatalogQuery();
+  const sample=run(e,'view=sample','ana',h).body.rows;
+  assert.equal(sample.length,300);assert.equal(new Set(sample.map(x=>x.id)).size,300);
+  assert.ok(run(e,'view=sample&library=a','ana',h).body.rows.every(x=>x.libraryId==='a'));
+  assert.ok(run(e,'view=albums&atmos=1','ana',h).body.rows.every(x=>x.atmos===true));
+  assert.equal(spec('view=movies&atmos=1'),false);
+});

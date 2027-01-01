@@ -41,7 +41,7 @@ function createMusicGroups(music) {
     // Derivar letras/nombres/arte exclusivamente de las pistas visibles para la biblioteca solicitada.
     const common = { id: group.id, kind: group.kind, coverId: cover.id, trackCount: tracks.length, mtime };
     return group.kind === 'album' ? { ...common, title: albumOf(cover), artist: artistOf(cover),
-      artistId: group.artistId, year } : { ...common, name: artistOf(cover), albumCount: (albumIds || group.albumIds).size };
+      artistId: group.artistId, year, atmos:tracks.some(t=>t.atmos===true) } : { ...common, name: artistOf(cover), albumCount: (albumIds || group.albumIds).size };
   }
   function get(id) { return albums.get(id) || artists.get(id); }
   return {

@@ -100,7 +100,7 @@
       function fetchPage(start, previous) {
         active();
         var url = '/api/library?view=' + encodeURIComponent(params.view) + '&limit=' + params.limit + '&offset=' + start;
-        ['q','library','id','sort','genre','mine'].forEach(function(k) { if (params[k]) url += '&' + k + '=' + encodeURIComponent(params[k]); });
+        ['q','library','id','sort','genre','mine','atmos'].forEach(function(k) { if (params[k]) url += '&' + k + '=' + encodeURIComponent(params[k]); });
         if (previous) url += '&snapshot=' + encodeURIComponent(previous.snapshot);
         return Promise.resolve().then(function() { active(); return request(url, signal); }).then(function(body) {
           active();
