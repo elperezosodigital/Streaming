@@ -541,7 +541,8 @@ function cancelCatalogView() {
 }
 function supportsHomeCatalog(r) {
   return (r.view === 'peliculas' && !r.arg) || r.view === 'series' || (r.view === 'explorar' && !r.arg) || (r.view === 'biblioteca' && !r.arg) ||
-    (r.view === 'musica' && (['albumremoto', 'artistaremoto'].includes(r.sub) && !!r.arg || !r.arg && ['artistas','albumes','canciones','recientes',undefined].includes(r.sub)));
+    (r.view === 'musica' && (['albumremoto', 'artistaremoto'].includes(r.sub) && !!r.arg ||
+      ['playlists','playlist'].includes(r.sub) || !r.arg && ['artistas','albumes','canciones','recientes',undefined].includes(r.sub)));
 }
 function screenCatalogContext() {
   const generation = pollGeneration, epoch = screenEpoch;
@@ -1275,6 +1276,7 @@ function renderMusic(main, q, sub, arg) {
 
   if (sub === 'albumremoto') return renderRemoteAlbum(body, arg);
   if (sub === 'artistaremoto') return renderRemoteArtist(body, arg);
+  if (partialHome && ['playlists','playlist'].includes(sub)) return renderRemotePlaylists(body,q,sub,arg);
   if (partialHome && !arg && ['artistas','albumes','canciones','recientes',undefined].includes(sub)) return renderRemoteMusicListing(body,q,sub);
   if (sub === 'pedidos') return renderRequests(body);
   if (sub === 'podcasts') return renderPodcasts(body);
@@ -2125,7 +2127,7 @@ function playlistCover(pl, byId) {
     covers.push(s.id);
     if (covers.length === 4) break;
   }
-  if (covers.length < 4) return thumb(covers[0] ? `/art/${covers[0]}` : null, '☰');
+  if (covers.length < 4) return thumb(covers[0] || (partialHome && pl.songs[0]) ? `/art/${covers[0] || pl.songs[0]}` : null, '☰');
   return el('div', { class: 'thumb playlist-mosaic' }, ...covers.map((id) => el('img', { src: `/art/${id}`, alt: '', loading: 'lazy' })));
 }
 
@@ -2135,8 +2137,40 @@ function newPlaylist(songs = []) {
   return playlistCall('POST', '/api/me/playlists', { name: name.trim(), songs });
 }
 
-function renderPlaylists(body, q) {
-  const byId = songById();
+async function renderRemotePlaylists(body, q, sub, id) {
+  const ctx = screenCatalogContext();
+  body.append(el('p', {class:'card-sub'}, 'Cargando playlists…'));
+  try {
+    const data = await ctx.request('/api/me/playlists');
+    if (!ctx.active()) return;
+    state.playlists = Array.isArray(data.playlists) ? data.playlists : [];
+    state.sharedPlaylists = Array.isArray(data.shared) ? data.shared : [];
+    const byId = new Map();
+    if (sub === 'playlist') {
+      const pl = [...state.playlists, ...state.sharedPlaylists].find((x) => x.id === id);
+      const ids = [...new Set(pl?.songs || [])];
+      for (let i = 0; i < ids.length; i += 60) {
+        const batch = ids.slice(i, i + 60);
+        const result = await ctx.request('/api/library?view=details&ids=' + batch.map(encodeURIComponent).join(','));
+        if (!Array.isArray(result.rows) || result.rows.length > batch.length ||
+            result.rows.some((row) => !batch.includes(row.id) || byId.has(row.id))) throw new Error('Respuesta inválida del catálogo');
+        for (const row of result.rows) if (row.kind === 'audio') byId.set(row.id, row);
+      }
+      if (!ctx.active()) return;
+      body.replaceChildren();
+      renderPlaylist(body, id, byId);
+    } else {
+      body.replaceChildren();
+      renderPlaylists(body, q, byId);
+    }
+  } catch (error) {
+    if (!ctx.active()) return;
+    body.replaceChildren();
+    screenCatalogError(body, error, ctx, () => { body.replaceChildren(); renderRemotePlaylists(body, q, sub, id); });
+  }
+}
+
+function renderPlaylists(body, q, byId = songById()) {
   body.append(el('div', { class: 'music-head' }, el('h2', { class: 'music-h' }, 'Playlists'),
     el('div', { class: 'music-actions' }, el('button', { class: 'primary', onclick: async () => {
       const pl = await newPlaylist();
@@ -2147,14 +2181,14 @@ function renderPlaylists(body, q) {
     el('button', { class: 'secondary', title: 'Escribe qué quieres oír y se arma la lista, con el porqué de cada canción', onclick: openDescribePlaylist }, '✨ Playlist por descripción'))));
   const list = (state.playlists || []).filter((pl) => !q || matches(q, pl.name));
   const shared = (state.sharedPlaylists || []).filter((pl) => !q || matches(q, pl.name));
-  renderSmartRow(body, q); // playlists inteligentes (con reglas, se actualizan solas)
+  if (!partialHome) renderSmartRow(body, q); // playlists inteligentes (con reglas, se actualizan solas)
   if (shared.length) {
     // Playlists que otras personas de la casa compartieron: cualquiera les agrega canciones.
     const g = el('div', { class: 'grid square' });
     for (const pl of shared) {
       g.append(activate(el('div', { class: 'card album-card' }, playlistCover(pl, byId),
         el('div', { class: 'card-title' }, '👥 ', pl.name),
-        el('div', { class: 'card-sub' }, `De ${pl.ownerName || 'otra persona'} · ${plural(playlistSongs(pl, byId).length, 'canción', 'canciones')}`)),
+        el('div', { class: 'card-sub' }, `De ${pl.ownerName || 'otra persona'} · ${plural(partialHome ? (pl.songs || []).length : playlistSongs(pl, byId).length, 'canción', 'canciones')}`)),
       () => { location.hash = `#/musica/playlist/${pl.id}`; }));
     }
     if (list.length) body.append(el('h3', { class: 'row-title' }, 'Mis playlists'));
@@ -2174,12 +2208,11 @@ function renderPlaylists(body, q) {
   renderPlaylistFolders(body, list, card);
 }
 
-function renderPlaylist(body, id) {
+function renderPlaylist(body, id, byId = songById()) {
   const own = (state.playlists || []).find((x) => x.id === id);
   const pl = own || (state.sharedPlaylists || []).find((x) => x.id === id);
   if (!pl) { body.append(el('p', {}, 'Playlist no encontrada.')); return; }
   const by = (sid) => { const n = pl.addedByName && pl.addedByName[sid]; return n && n !== (state.me && state.me.name) ? n : null; };
-  const byId = songById();
   const songs = playlistSongs(pl, byId);
   const total = songs.reduce((t, s) => t + (s.duration || 0), 0);
   const save = async (change) => { if (await playlistCall('PUT', `/api/me/playlists/${pl.id}`, change)) render(); };
