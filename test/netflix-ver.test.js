@@ -114,7 +114,7 @@ before(async () => {
   });
   let log = '';
   server.stdout.on('data', (d) => { log += d; });
-  await new Promise((resolve) => { const t = setInterval(() => { if (log.includes('listo')) { clearInterval(t); resolve(); } }, 50); });
+  await require('./server-ready').waitReady(server);
   token = (await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json()).token;
   // Esperar a que termine lo de segundo plano (marcas, subtítulos y miniaturas).

@@ -69,8 +69,7 @@ before(async () => {
       RADIO_BROWSER_URL: `http://127.0.0.1:1,${fakeUrl}` },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
-  await new Promise((r) => setTimeout(r, 200)); // el puerto público arranca justo después
+  await require('./server-ready').waitReady(server,60000,true);
   const setup = await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json();
   token = setup.token;

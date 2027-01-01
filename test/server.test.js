@@ -43,7 +43,7 @@ before(async () => {
       MOVIE_DIRS: path.join(root, 'Peliculas'), SHOW_DIRS: path.join(root, 'Series'), MUSIC_DIRS: path.join(root, 'Musica') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  await require('./server-ready').waitReady(server);
   // Crear el administrador y mandar su token en todas las consultas de las pruebas.
   const setup = await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json();

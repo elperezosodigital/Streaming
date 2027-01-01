@@ -60,8 +60,7 @@ before(async () => {
       TMDB_API_KEY: '', WHISPER_PATH: path.join(root, 'no-hay-whisper'), RADIO: 'false', TV: 'false', VIGILAR: 'false', LISTAS_URL: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  let out = '';
-  await new Promise((resolve) => server.stdout.on('data', (d) => { out += d; if (out.includes('listo') && out.includes('Puerto público')) resolve(); }));
+  const out = await require('./server-ready').waitReady(server,60000,true);
   token = (await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json()).token;
   // Esperar a que el escaneo termine y el índice de frases tenga la película.
   for (let i = 0; i < 100; i++) {

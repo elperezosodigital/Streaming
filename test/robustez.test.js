@@ -33,7 +33,7 @@ function start() {
   });
   server.stdout.on('data', (d) => { log += d; });
   server.stderr.on('data', (d) => { log += d; });
-  return new Promise((resolve) => { const t = setInterval(() => { if (log.includes('listo')) { clearInterval(t); resolve(); } }, 30); });
+  return require('./server-ready').waitReady(server);
 }
 async function stop(signal = 'SIGTERM') {
   if (server.exitCode !== null || server.signalCode !== null) return;

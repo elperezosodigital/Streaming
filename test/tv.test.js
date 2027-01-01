@@ -71,7 +71,7 @@ const startServer = (port, extra = {}) => {
       DATA_DIR: path.join(dir, 'data'), FFMPEG_PATH: '/nonexistent/ffmpeg', FFPROBE_PATH: '/nonexistent/ffprobe', ...extra },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  return { proc, dir, ready: new Promise((resolve) => proc.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); })) };
+  return { proc, dir, ready: require('./server-ready').waitReady(proc) };
 };
 const stop = async (s) => {
   if (s.proc.exitCode === null) { const e = new Promise((r) => s.proc.once('exit', r)); s.proc.kill(); await e; }

@@ -33,8 +33,7 @@ before(async () => {
       MUSIC_DIRS: path.join(root, 'Musica') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  let out = '';
-  await new Promise((resolve) => server.stdout.on('data', (d) => { out += d; if (out.includes('listo') && out.includes('Puerto público')) resolve(); }));
+  const out = await require('./server-ready').waitReady(server,60000,true);
   admin = (await json(post(null, `${base}/api/setup`, { name: 'Hernan', pin: '246810' }))).token;
   await post(admin, `${base}/api/admin/users`, { name: 'Ana', pin: '1111', email: 'ana@example.com' });
   await post(admin, `${base}/api/admin/users`, { name: 'Beto' }); // sin correo ni PIN, como los perfiles viejos

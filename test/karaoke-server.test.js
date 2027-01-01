@@ -33,8 +33,7 @@ before(async () => {
       MUSIC_DIRS: path.join(root, 'Musica'), TICOVIBES_KARAOKE_PYTHON: py, TICOVIBES_KARAOKE_MODELO: 'falso' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  let out = '';
-  await new Promise((resolve) => server.stdout.on('data', (d) => { out += d; if (out.includes('listo') && out.includes('Puerto público')) resolve(); }));
+  const out = await require('./server-ready').waitReady(server,60000,true);
   assert.match(out, /Karaoke: Demucs listo/);
   const r = await fetch(`http://127.0.0.1:${PORT}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Hernan', pin: '246810' }) });
   auth = { Authorization: `Bearer ${(await r.json()).token}` };

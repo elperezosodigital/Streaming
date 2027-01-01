@@ -24,7 +24,7 @@ before(async () => {
       MOVIE_DIRS: path.join(root, 'Peliculas') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  await require('./server-ready').waitReady(server);
 });
 
 after(async () => {

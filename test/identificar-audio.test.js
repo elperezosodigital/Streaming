@@ -79,7 +79,7 @@ test('servidor: diálogo grabado → Whisper (falso) → Wikiquote (falso) → T
     server.kill(); mock.close(); await exited;
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  await require('./server-ready').waitReady(server);
   const setup = await (await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Admin', pin: '123456' }) })).json();
   const auth = { Authorization: `Bearer ${setup.token}` };
 

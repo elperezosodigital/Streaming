@@ -46,11 +46,7 @@ before(async () => {
       MOVIE_DIRS: path.join(root, 'Peliculas'), SHOW_DIRS: path.join(root, 'Series'), MUSIC_DIRS: path.join(root, 'Musica') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  let out = '';
-  await new Promise((resolve) => server.stdout.on('data', (d) => {
-    out += d;
-    if (out.includes('listo') && out.includes('Puerto público')) resolve();
-  }));
+  const out = await require('./server-ready').waitReady(server,60000,true);
   // Primer arranque: se crea el administrador (con PIN) que usarán los reproductores.
   const r = await fetch(`${base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Hernan', pin: '123456' }) });
   assert.strictEqual(r.status, 200);

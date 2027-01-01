@@ -131,8 +131,7 @@ test('servidor: Recursos trae la salud y «Revisar ahora» la actualiza (solo ad
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   try {
-    let out = '';
-    await new Promise((resolve) => server.stdout.on('data', (d) => { out += d; if (out.includes('listo')) resolve(); }));
+    const out = await require('./server-ready').waitReady(server);
     const call = (method, p, token, body) => fetch(base + p, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
     const admin = (await (await call('POST', '/api/setup', null, { name: 'Hernan', pin: '246810' })).json()).token;
     const hijo = (await (await call('POST', '/api/admin/users', admin, { name: 'Hijo', pin: '1357' })).json());

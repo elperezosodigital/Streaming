@@ -200,7 +200,7 @@ before(async () => {
       TMDB_IMAGE_URL: `${m}/img`, YOUTUBE_URL: `${m}/yt`, DEEPL_API_KEY: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise((resolve) => server.stdout.on('data', (d) => { if (String(d).includes('listo')) resolve(); }));
+  await require('./server-ready').waitReady(server);
 });
 
 after(async () => {

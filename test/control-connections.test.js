@@ -32,3 +32,11 @@ test('espera el mensaje de puerto realmente abierto, aun si llega fragmentado', 
   p.stdout.emit('data','host:8080 en tu navegador\n');
   await wait;assert.equal(ready,true);
 });
+test('cuando hay puerto público espera ambos listeners antes de devolver el log',async()=>{
+  const p=new EventEmitter();p.stdout=new EventEmitter();p.exitCode=null;
+  let ready=false;const wait=waitReady(p,200,true).then(log=>{ready=true;return log;});
+  p.stdout.emit('data','Karaoke: Demucs listo\nTicoVibes listo: abre http://localhost:8080');
+  await Promise.resolve();assert.equal(ready,false);
+  p.stdout.emit('data','\nPuerto público (música y voz, para Cloudflare) en http://127.0.0.1:8081');
+  assert.match(await wait,/Demucs listo/);assert.equal(ready,true);
+});

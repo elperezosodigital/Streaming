@@ -388,8 +388,7 @@ before(async () => {
       MUSIC_DIRS: path.join(root, 'Musica'), DEEPL_API_KEY: 'llave:fx', DEEPL_API_URL: `http://127.0.0.1:${fake.address().port}`, LISTAS_URL: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  let out = '';
-  await new Promise((resolve) => server.stdout.on('data', (d) => { out += d; if (out.includes('listo') && out.includes('Puerto público')) resolve(); }));
+  const out = await require('./server-ready').waitReady(server,60000,true);
 });
 after(async () => {
   if (server.exitCode === null) { const exited = new Promise((r) => server.once('exit', r)); server.kill(); await exited; }
