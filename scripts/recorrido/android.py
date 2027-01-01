@@ -97,6 +97,7 @@ def main():
         for nombre, apk in (('antes', antes), ('ahora', ahora)):
             if not apk: continue
             print('instalar', nombre, adb('install', '-r', apk, timeout=180).strip().splitlines()[-1:])
+            sh(f'pm grant {PKG} android.permission.POST_NOTIFICATIONS') # si no, el aviso sale al sonar y se come un «atrás»
             if nombre == 'antes' or not antes: entrar()
             medidas[nombre] = [arranque() for _ in range(5)][1:]
         registro()
