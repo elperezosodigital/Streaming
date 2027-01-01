@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícono de la actividad de inicio. Celulares y tabletas: el de siempre. En tele lo cambia values-television. -->
+<resources>
+    <item name="ic_app_tile" type="mipmap">@mipmap/ic_launcher</item>
+</resources>
