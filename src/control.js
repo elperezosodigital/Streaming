@@ -2,6 +2,7 @@
 // límites por persona, historial de reproducción de todos, registro de acciones y reportes de problemas.
 // Todo vive en archivos JSON pequeños dentro de data\ (entran al respaldo nocturno).
 'use strict';
+const { mayAbortResponse } = require('./stream-completion');
 
 const crypto = require('crypto');
 const path = require('path');
@@ -140,7 +141,7 @@ class Control {
     const msg = String(text || '').trim().slice(0, 200);
     this.blocked.set(key, { until: this.now() + BLOCK_MS, text: msg ? `El administrador detuvo esta reproducción: ${msg}` : '' });
     this.messages.set(s.userId, { text: msg || 'El administrador detuvo lo que estabas viendo.', at: this.now() });
-    for (const res of [...s.conns]) { try { if (!res.writableFinished && !res.destroyed) res.destroy(); } catch { /* ya cerrada */ } }
+    for (const res of [...s.conns]) { try { if (mayAbortResponse(res)) res.destroy(); } catch { /* ya cerrada */ } }
     this.end(key);
     return s;
   }

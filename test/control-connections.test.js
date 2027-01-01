@@ -4,22 +4,27 @@ const assert=require('node:assert/strict');
 const {EventEmitter}=require('node:events');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {Control}=require('../src/control');
+const {markBodyQueued,mayAbortResponse}=require('../src/stream-completion');
 const {waitReady}=require('./server-ready');
 test('detener corta solo respuestas abiertas, no permite destruir un socket HTTP reutilizado',()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tv-control-conn-'));
   try {
     const c=new Control({dataDir:dir}),user={id:'ana'},item={id:'movie',kind:'video'};
     function response(){const r=new EventEmitter();r.destroy=()=>{r.destroyed=true;r.emit('close');};return r;}
-    const finished=response(), pending=response(), finishedRace=response();
+    const finished=response(), pending=response(), finishedRace=response(), queuedBody=response(), ended=response();
     const s=c.touch({user,item,res:finished}).session;
     c.touch({user,item,res:pending});c.touch({user,item,res:finishedRace});
+    c.touch({user,item,res:queuedBody});c.touch({user,item,res:ended});
+    markBodyQueued(queuedBody);ended.writableEnded=true;
     finished.writableFinished=true;finished.emit('finish');finished.emit('close');
-    assert.equal(s.open,2);assert.equal(s.conns.has(finished),false);
+    assert.equal(s.open,4);assert.equal(s.conns.has(finished),false);
     finishedRace.writableFinished=true;
     c.stop('ana:movie');
     assert.equal(finished.destroyed,undefined);
     assert.equal(finishedRace.destroyed,undefined);
     assert.equal(pending.destroyed,true);
+    assert.equal(queuedBody.destroyed,undefined);assert.equal(ended.destroyed,undefined);
+    assert.equal(mayAbortResponse(queuedBody),false);
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
 test('espera el mensaje de puerto realmente abierto, aun si llega fragmentado', async()=>{

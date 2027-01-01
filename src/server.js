@@ -2,6 +2,7 @@
 'use strict';
 
 const http = require('http');
+const { markBodyQueued, mayAbortResponse } = require('./stream-completion');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -1110,10 +1111,16 @@ const BIG_FILE = 32 * 1024 * 1024;
 // reproducción), se corta la conexión: si no, el reproductor se queda esperando bytes que nunca van a llegar.
 function pipeFile(file, res, opts, expected = null) {
   const stream = fs.createReadStream(file, opts);
+  let bodyBytes = 0;
+  stream.on('data', (chunk) => {
+    // This listener and pipe's write run synchronously in the same data event.
+    bodyBytes += chunk.length;
+    if (expected !== null && bodyBytes === expected) markBodyQueued(res);
+  });
   stream.on('error', (e) => {
     console.error(`No se pudo leer ${file}: ${e.message}`);
     if (!res.headersSent) sendJSON(res, 404, { error: 'El archivo ya no está en el disco' });
-    else res.destroy();
+    else if (mayAbortResponse(res)) res.destroy();
   });
   stream.on('end', () => {
     if (expected !== null && stream.bytesRead < expected) {
@@ -1149,7 +1156,7 @@ function sendRange(item, req, res) {
   if (!range) {
     res.writeHead(200, { ...headers, 'Content-Length': size });
     if (req.method === 'HEAD' || size === 0) return res.end();
-    const stream = pipeFile(item.file, res, big, size);
+    const stream = pipeFile(item.file, res, { ...big, end: size - 1 }, size);
     res.once('close', () => stream.destroy());
     return;
   }
