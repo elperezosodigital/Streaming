@@ -1376,6 +1376,33 @@ extension Api {
         return home
     }
 
+    /// Solo resuelve IDs solicitados; conserva la cola completa y su orden.
+    func catalogDetails(_ ids: [String]) async throws -> [MediaItem] {
+        struct Response: Decodable { let rows: [MediaItem] }
+        var unique: [String] = [], seen = Set<String>()
+        for id in ids {
+            guard !id.isEmpty, id.utf8.count <= 80,
+                  id.utf8.allSatisfy({ ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) ||
+                                       ($0 >= 97 && $0 <= 122) || $0 == 95 || $0 == 45 })
+            else { throw CatalogPageError.invalid }
+            if seen.insert(id).inserted { unique.append(id) }
+        }
+        var found: [String: MediaItem] = [:]
+        for start in stride(from: 0, to: unique.count, by: 60) {
+            let batch = Array(unique[start..<min(start + 60, unique.count)])
+            let data = try await raw("/api/library?view=details&ids=" + batch.joined(separator: ","))
+            try Task.checkCancellation()
+            let rows = try JSONDecoder().decode(Response.self, from: data).rows
+            let allowed = Set(batch)
+            guard rows.count <= batch.count else { throw CatalogPageError.invalid }
+            for row in rows {
+                guard allowed.contains(row.id), found.updateValue(row, forKey: row.id) == nil
+                else { throw CatalogPageError.invalid }
+            }
+        }
+        return ids.compactMap { found[$0] }
+    }
+
     func catalogTracks(_ id: String, mine: Bool = false) async throws -> [MediaItem] {
         var tracks: [MediaItem] = [], seen = Set<String>(), offset = 0
         var snapshot: String?, total: Int?
