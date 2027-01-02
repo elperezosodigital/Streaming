@@ -982,7 +982,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
     data class MusicRequest(
         val id: String, val userName: String, val kind: String, val artist: String, val title: String,
         val note: String?, val status: String, val adminNote: String?, val createdAt: Long,
-        val year: String? = null, val image: String? = null,
+        val year: String? = null, val image: String? = null, val userId: String = "",
     )
 
     /** Resultado de Identificar: una canción, película o serie encontrada en internet. */
@@ -1009,7 +1009,7 @@ class Api(serverUrl: String, private val password: String, private val token: St
             val o = arr.getJSONObject(i)
             MusicRequest(o.optString("id"), o.optString("userName"), o.optString("kind"), o.optStringOrNull("artist").orEmpty(), o.optStringOrNull("title").orEmpty(),
                 o.optStringOrNull("note"), o.optString("status", "pendiente"), o.optStringOrNull("adminNote"), o.optLong("createdAt"),
-                o.optStringOrNull("year"), o.optStringOrNull("image"))
+                o.optStringOrNull("year"), o.optStringOrNull("image"), o.optString("userId"))
         }.sortedByDescending { it.createdAt }
     }
 

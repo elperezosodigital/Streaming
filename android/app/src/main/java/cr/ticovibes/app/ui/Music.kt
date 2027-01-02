@@ -439,6 +439,8 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
     // Responder un pedido (administrador): nota opcional y el estado, como en el iPhone.
     var answeringId by remember { mutableStateOf<String?>(null) }
     var answerNote by remember { mutableStateOf("") }
+    // Filtro del administrador: ver solo los pedidos de una persona ("" = todos).
+    var person by rememberSaveable { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
     val hasMic = remember { cr.ticovibes.app.AudioCapture.hasMic(context) }
     LaunchedEffect(Unit) { if (hasMic) caps = api.identifyCaps() }
@@ -551,7 +553,7 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
                     if (video && title.isBlank()) { error = "Escribe el nombre"; return@TvButton }
                     scope.launch {
                         runCatching { api.createRequest(kind, if (video) "" else artist.trim(), title.trim(), note.trim()) }
-                            .onSuccess { artist = ""; title = ""; note = ""; error = null; load() }
+                            .onSuccess { artist = ""; title = ""; note = ""; error = null; person = ""; load() }
                             .onFailure { error = it.message ?: "No se pudo enviar el pedido" }
                     }
                 }
@@ -559,7 +561,18 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
             }
         SectionTitle(if (isAdmin) "Todos los pedidos" else "Mis pedidos")
         }
-        val items = list.orEmpty()
+        val all = list.orEmpty()
+        val people = if (isAdmin) requestPeople(all) else emptyList()
+        // Si a esa persona ya no le quedan pedidos, se vuelven a ver todos.
+        val chosen = people.firstOrNull { it.first == person }
+        val items = if (chosen == null) all else all.filter { it.userId == chosen.first }
+        if (people.size > 1) item {
+            val everyone = "Todos (${all.size})"
+            Row(Modifier.widthIn(max = 520.dp).padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Pedidos de", color = CR.Texto2)
+                Picker(chosen?.second ?: everyone, listOf("" to everyone) + people, Modifier.weight(1f)) { person = it }
+            }
+        }
         if (list != null && items.isEmpty()) item { Text("Todavía no hay pedidos.", color = CR.Texto2, modifier = Modifier.padding(6.dp)) }
         items(items.size) { i ->
             val r = items[i]
@@ -641,6 +654,11 @@ fun RequestsView(api: Api, isAdmin: Boolean) {
         }
     }
 }
+
+/** Quiénes han pedido algo, por orden alfabético: id y «Nombre (cuántos)». La lista viene con lo más nuevo primero. */
+private fun requestPeople(list: List<Api.MusicRequest>): List<Pair<String, String>> =
+    list.groupBy { it.userId }.map { (id, rows) -> Triple(id, rows.first().userName, rows.size) }
+        .sortedBy { it.second.lowercase() }.map { (id, name, n) -> id to "$name ($n)" }
 
 /** Una opción de Identificar, con su póster o carátula y los botones para pedir. */
 @Composable

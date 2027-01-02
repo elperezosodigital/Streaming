@@ -129,6 +129,17 @@ function requestEditor(x, call) {
   return form;
 }
 
+// Filtro del administrador: ver solo los pedidos de una persona ('' = todos). Se mantiene al atender un pedido.
+let reqPerson = '';
+function requestPeople(list) {
+  const people = new Map();
+  for (const x of list) {
+    const p = people.get(x.userId);
+    if (p) p.count += 1; else people.set(x.userId, { id: x.userId, name: x.userName || 'Sin nombre', count: 1 });
+  }
+  return [...people.values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+
 async function renderRequests(body) {
   const admin = state.me && state.me.isAdmin;
   body.append(el('h2', { class: 'music-h' }, 'Pedidos'),
@@ -165,6 +176,7 @@ async function renderRequests(body) {
       body: JSON.stringify({ kind: kind.value, artist: artist.value, title: title.value, note: note.value }) });
     const data = await r.json();
     if (!r.ok) { err.textContent = data.error; return; }
+    reqPerson = '';
     location.hash = '#/musica/pedidos';
     render();
   });
@@ -178,6 +190,26 @@ async function renderRequests(body) {
     if (!r.ok) alert((await r.json()).error || 'No se pudo');
     if (admin) load(); else render();
   };
+  const people = admin ? requestPeople(list) : [];
+  // Si a esa persona ya no le quedan pedidos, se vuelven a ver todos.
+  if (!people.some((p) => p.id === reqPerson)) reqPerson = '';
+  const rowsBox = el('div');
+  if (people.length > 1) {
+    const pick = el('select', { 'aria-label': 'Pedidos de' }, el('option', { value: '' }, `Todos (${list.length})`),
+      ...people.map((p) => el('option', { value: p.id }, `${p.name} (${p.count})`)));
+    pick.value = reqPerson;
+    pick.addEventListener('change', () => { reqPerson = pick.value; drawRows(); });
+    body.append(el('div', { class: 'toolbar req-filter' }, el('span', { class: 'card-sub' }, 'Pedidos de'), pick));
+  }
+  body.append(rowsBox);
+  const drawRows = () => {
+    rowsBox.replaceChildren();
+    drawRequests(rowsBox, reqPerson ? list.filter((x) => x.userId === reqPerson) : list, admin, call);
+  };
+  drawRows();
+}
+
+function drawRequests(body, list, admin, call) {
   const sections = admin
     ? [['Pendientes', list.filter((x) => x.status === 'pendiente')], ['Atendidos', list.filter((x) => x.status !== 'pendiente')]]
     : [['Mis pedidos', list]];
