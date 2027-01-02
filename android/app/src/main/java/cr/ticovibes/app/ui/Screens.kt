@@ -355,18 +355,21 @@ internal fun SettingsTab(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("TicoVibes ${cr.ticovibes.app.Updater.currentName} · Hecho con orgullo tico 🇨🇷", color = CR.Texto2, modifier = Modifier.padding(end = 16.dp))
             TvButton("Buscar actualización", Icons.Filled.SystemUpdate, primary = false, onClick = onCheckUpdate)
-            // Solo en la tele (allí no hay otra forma de ver por qué algo falla).
-            if (Device.isTv) {
-                Spacer(Modifier.width(12.dp))
-                var showLog by remember { mutableStateOf(false) }
-                TvButton("Registro de fallas", Icons.Filled.BugReport, primary = false) { showLog = true }
-                if (showLog) LogDialog(api, prefs) { showLog = false }
-            }
+            if (Device.isTv) { Spacer(Modifier.width(12.dp)); LogButton(api, prefs) }
         }
+        // En el celular va debajo (al lado no cabe): aquí se ve por qué se cortó la música.
+        if (!Device.isTv) { Spacer(Modifier.height(12.dp)); LogButton(api, prefs) }
     }
 }
 
-/** Registro de fallas: lo último que anotó la app (tráileres, video, cierres) y botón para mandarlo al servidor. */
+@Composable
+private fun LogButton(api: Api, prefs: cr.ticovibes.app.data.Prefs) {
+    var showLog by remember { mutableStateOf(false) }
+    TvButton("Registro de fallas", Icons.Filled.BugReport, primary = false) { showLog = true }
+    if (showLog) LogDialog(api, prefs) { showLog = false }
+}
+
+/** Registro de fallas: lo último que anotó la app (cortes de música, tráileres, video, cierres) y botón para mandarlo al servidor. */
 @Composable
 private fun LogDialog(api: Api, prefs: cr.ticovibes.app.data.Prefs, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -377,7 +380,7 @@ private fun LogDialog(api: Api, prefs: cr.ticovibes.app.data.Prefs, onClose: () 
         onDismissRequest = onClose,
         title = { Text("Registro de fallas") },
         text = {
-            Column {
+            Column(if (Device.isTv) Modifier else Modifier.verticalScroll(rememberScrollState())) {
                 Text(header, color = CR.Texto2, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 // En la tele no se puede desplazar texto con facilidad: se muestran las últimas 40 líneas.

@@ -518,6 +518,12 @@ struct Api {
         let _: Ok? = try? await send("/api/played/\(id)", method: "POST", body: [:])
     }
 
+    /// Manda el registro de fallas de la app al servidor (⚙ → «Registro de fallas de las apps»).
+    func sendLog(device: String, version: String, text: String) async throws {
+        struct Ok: Codable {}
+        let _: Ok = try await send("/api/applog", method: "POST", body: ["device": device, "version": version, "text": text])
+    }
+
     /// Tu año en TicoVibes: resumen anual de lo que escuchó este usuario.
     func resumen(year: Int? = nil) async throws -> Resumen {
         try await get(year.map { "/api/me/resumen?year=\($0)" } ?? "/api/me/resumen")

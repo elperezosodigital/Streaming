@@ -58,6 +58,11 @@ final class AudioPlayer {
     /// (con poca señal el celular sigue "conectado" pero no pasan datos).
     @ObservationIgnored private var troubleUntil = Date.distantPast
     @ObservationIgnored private var stallTask: Task<Void, Never>?
+    /// Canción que dejó de bajar por un corte de red: se reintenta hasta que vuelva y sigue en el mismo segundo.
+    private struct NetWait { let id: String; var at: Double; let since: Date; var tries = 0 }
+    @ObservationIgnored private var netWait: NetWait?
+    @ObservationIgnored private var netTask: Task<Void, Never>?
+    @ObservationIgnored private var bgTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private lazy var icy = IcyReader { [weak self] title in
         MainActor.assumeIsolated {
             guard let self, self.current?.isRadio == true, self.liveTitle != title else { return }
@@ -112,6 +117,7 @@ final class AudioPlayer {
     /// Grupos y Escuchar juntos: salto exacto (sin esperar al aviso de medio segundo). No cuenta como algo que hizo la persona.
     func syncSeek(to seconds: Double) {
         position = seconds
+        netWait?.at = seconds
         if singing { voice.pause() }
         let n = beginSeek()
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
@@ -217,7 +223,7 @@ final class AudioPlayer {
             let waiting = p.timeControlStatus == .waitingToPlayAtSpecifiedRate
             Task { @MainActor in
                 guard let self, self.player === p else { return }
-                if reallyPlaying { self.radioRetries = 0; self.stallTask?.cancel() }
+                if reallyPlaying { self.radioRetries = 0; self.stallTask?.cancel(); self.networkRecovered() }
                 self.syncVoice()
                 if waiting { self.watchStall() }
                 guard self.isPlaying != playing else { return }
@@ -345,7 +351,13 @@ final class AudioPlayer {
         try? AVAudioSession.sharedInstance().setActive(true)
         wantsToPlay = true
         // Sin canción cargada (p. ej. la fila guardada al abrir la app): sigue donde iba.
-        if player.currentItem == nil { loadCurrent(autoplay: true, keepPosition: true) } else { player.play() }
+        // Lo mismo si se cortó la red y la canción quedó fallida: con play solo no volvería a bajar.
+        let waiting = netWait
+        netWait = nil // intentos de nuevo desde cero
+        if let waiting, waiting.id == current?.id { position = waiting.at }
+        if player.currentItem == nil || player.currentItem?.status == .failed || waiting != nil {
+            loadCurrent(autoplay: true, keepPosition: !isRadio)
+        } else { player.play() }
     }
 
     func stop() {
@@ -425,6 +437,7 @@ final class AudioPlayer {
 
     func seek(to seconds: Double) {
         position = seconds
+        netWait?.at = seconds
         if singing { voice.pause() } // la voz se vuelve a pegar sola apenas la música llega al punto nuevo
         userSeeks += 1
         let n = beginSeek()
@@ -537,6 +550,8 @@ final class AudioPlayer {
         guard var item = current else { return }
         var keepPosition = keepPosition
         stallTask?.cancel()
+        netTask?.cancel()
+        if let w = netWait, w.id != item.id || !keepPosition { netWait = nil; endBackground() } // ya es otra canción
         dropPreload()
         finishFade()
         // Sin conexión: si esta canción no está descargada, sigue con la próxima que sí lo esté
@@ -923,13 +938,8 @@ final class AudioPlayer {
         if let item = current, !isLocal(item), !networkUp || Self.isNetworkError(error) {
             troubleUntil = Date().addingTimeInterval(60)
             if continueWithDownloaded(keepPosition: true) { return }
-            if inJam {
-                Task {
-                    try? await Task.sleep(for: .seconds(3))
-                    if self.current?.id == id, self.wantsToPlay { self.loadCurrent(autoplay: true, keepPosition: true) }
-                }
-                return
-            }
+            // Nada descargado para seguir: se espera la red y continúa sola donde iba (antes saltaba de canción en canción).
+            if waitForNetwork(item, why: error) { return }
         }
         failedInARow += 1
         // Si fallan muchas seguidas (p. ej. se cayó la conexión con el servidor), se detiene en vez de dar vueltas.
@@ -938,6 +948,75 @@ final class AudioPlayer {
     }
 
     // MARK: Sin cobertura
+
+    /// Reintenta la canción a los 1, 2, 3, 4 y luego cada 5 s, unos 10 minutos (igual que MusicNet.kt en Android).
+    /// false = ya se rindió.
+    private func waitForNetwork(_ item: MediaItem, why error: Error?) -> Bool {
+        guard !item.notSong, wantsToPlay else { return false }
+        if netWait?.id != item.id {
+            netWait = NetWait(id: item.id, at: position, since: Date())
+            Diag.log("música", "se cortó «\(item.title)» en \(Self.clock(position)) (\(networkUp ? "con red" : "sin red"), \(AppModel.shared.away ? "por internet" : "directo al servidor")): \(Self.reason(error))")
+            // Con el teléfono bloqueado y sin sonar, iOS duerme la app: se le piden unos segundos más.
+            if bgTask == .invalid {
+                bgTask = UIApplication.shared.beginBackgroundTask(withName: "musica-red") { [weak self] in
+                    MainActor.assumeIsolated { self?.endBackground() }
+                }
+            }
+        }
+        netWait?.tries += 1
+        let tries = netWait?.tries ?? 1
+        // El servidor contesta con error una y otra vez (no pudo convertir la canción): se pasa a la siguiente.
+        if tries > 6, !inJam, Self.isServerError(error) { netWait = nil; endBackground(); return false }
+        // En Escuchar juntos no se rinde: la sesión sigue con los demás.
+        guard tries <= 120 || inJam else {
+            Diag.log("música", "no volvió la conexión en 10 minutos: queda en pausa")
+            player.pause(); wantsToPlay = false; endBackground()
+            return true
+        }
+        retryNetwork(after: Double(min(tries, 5)))
+        return true
+    }
+
+    private func retryNetwork(after seconds: Double) {
+        guard let w = netWait else { return }
+        netTask?.cancel()
+        netTask = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, current?.id == w.id, wantsToPlay, netWait?.id == w.id else { return }
+            position = w.at
+            loadCurrent(autoplay: true, keepPosition: true)
+        }
+    }
+
+    /// Volvió a sonar después de un corte.
+    private func networkRecovered() {
+        guard let w = netWait, w.id == current?.id else { return }
+        Diag.log("música", "siguió en \(Self.clock(w.at)) después de \(Int(Date().timeIntervalSince(w.since))) s")
+        netTask?.cancel()
+        netWait = nil
+        endBackground()
+    }
+
+    private func endBackground() {
+        guard bgTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(bgTask)
+        bgTask = .invalid
+    }
+
+    private static func isServerError(_ error: Error?) -> Bool {
+        var e = error as NSError?
+        while let cur = e {
+            if cur.domain == NSURLErrorDomain, cur.code == NSURLErrorBadServerResponse { return true }
+            e = cur.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    private static func clock(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
+    private static func reason(_ error: Error?) -> String {
+        guard let e = error as NSError? else { return "no llegaban datos" }
+        return "\(e.domain) \(e.code)"
+    }
 
     private var online: Bool { networkUp && Date() >= troubleUntil }
 
@@ -972,25 +1051,34 @@ final class AudioPlayer {
         let id = item.id
         stallTask = Task {
             var waited = 0
+            var loaded = loadedEnd, sinceData = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4))
                 guard !Task.isCancelled, current?.id == id, wantsToPlay,
                       player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
                 waited += 4
+                if loadedEnd > loaded + 0.1 { loaded = loadedEnd; sinceData = 0 } else { sinceData += 4 }
                 // Sin red se cambia a los 8 s; con red lenta se le da hasta 20 s antes de pasar a lo descargado.
                 if (!networkUp && waited >= 8) || waited >= 20 {
+                    if networkUp && sinceData < 20 { continue } // lenta pero llegando: se espera
                     troubleUntil = Date().addingTimeInterval(60)
-                    continueWithDownloaded(keepPosition: true)
-                    return
+                    if continueWithDownloaded(keepPosition: true) { return }
+                    // No llega nada y no hay descargas: se vuelve a pedir la canción donde iba.
+                    if sinceData >= 20, let item = current { _ = waitForNetwork(item, why: nil); return }
                 }
             }
         }
     }
 
+    /// Hasta qué segundo está bajada la canción que suena.
+    private var loadedEnd: Double {
+        player.currentItem?.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }.max() ?? 0
+    }
+
     private func networkChanged(_ up: Bool) {
         guard up != networkUp else { return }
         networkUp = up
-        if up { troubleUntil = .distantPast; return }
+        if up { troubleUntil = .distantPast; retryNetwork(after: 0.5); return }
         // Se fue la red justo cuando la canción esperaba datos: no quedarse callado.
         if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { watchStall() }
     }
@@ -998,7 +1086,11 @@ final class AudioPlayer {
     private static func isNetworkError(_ error: Error?) -> Bool {
         var e = error as NSError?
         while let cur = e {
-            if cur.domain == NSURLErrorDomain { return true }
+            // El servidor sí contestó, pero esa canción no se puede dar (no está o sin permiso): esperar no sirve.
+            if cur.domain == NSURLErrorDomain {
+                return ![NSURLErrorFileDoesNotExist, NSURLErrorNoPermissionsToReadFile, NSURLErrorUserAuthenticationRequired,
+                         NSURLErrorBadURL, NSURLErrorUnsupportedURL].contains(cur.code)
+            }
             e = cur.userInfo[NSUnderlyingErrorKey] as? NSError
         }
         return false

@@ -94,7 +94,9 @@ class MusicService : MediaLibraryService() {
             http = factory
             refreshAuth(app)
             return ExoPlayer.Builder(app)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(app, factory))) // también archivos descargados
+                .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(app, factory)) // también archivos descargados
+                    .setLoadErrorHandlingPolicy(MusicLoadErrors { MusicCuts.loadFailed(it) })) // un corte de red se espera
+                .setLoadControl(musicLoadControl(app)) // 3 minutos por adelantado
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -102,6 +104,7 @@ class MusicService : MediaLibraryService() {
                 .also { p ->
                     instance = p
                     p.addListener(OfflineGuard(app, p))
+                    MusicCuts.attach(app, p) // anota cada corte en el «Registro de fallas»
                     p.addListener(EndlessShuffle(app, p))
                     KaraokeMode.attach(app, p) // micrófono de la letra: música sin voz + voz aparte
                     LastQueue.watch(app, p) // para seguir con play en los audífonos aunque se cierre la app
@@ -248,13 +251,17 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
     /** Hubo un corte de red hace poco: mientras tanto se prefiere lo descargado aunque el aparato diga que hay red. */
     private var troubleUntil = 0L
     private val stallCheck = Runnable { onStalled() }
+    /** Desde cuándo está cargando la canción que suena. */
+    private var stalledAt = 0L
 
     private fun uriOf(item: androidx.media3.common.MediaItem?) = item?.localConfiguration?.uri?.toString().orEmpty()
     private fun isRadio(item: androidx.media3.common.MediaItem?) = "/radio/" in uriOf(item) || Listen.isListen(item)
     private fun isLocal(item: androidx.media3.common.MediaItem?) = uriOf(item).startsWith("file:")
 
-    private fun online(): Boolean {
-        if (System.currentTimeMillis() < troubleUntil) return false
+    /** Hay red y no se acaba de ver un corte. */
+    private fun online(): Boolean = System.currentTimeMillis() >= troubleUntil && hasNetwork()
+
+    private fun hasNetwork(): Boolean {
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return true
         val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
@@ -324,19 +331,30 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
         if (!online() && Jam.code == null) nextLocal(idx)?.let { p.seekTo(it, 0L); p.prepare(); p.play() }
     }
 
-    /** Se quedó cargando una canción del servidor: si en 8 s no sigue, a lo descargado. */
+    /**
+     * Se quedó cargando una canción del servidor: sin red, a los 8 s sigue con lo descargado; con red pero sin que
+     * el servidor conteste, a los 20 s (igual que el iPhone). Si no hay nada descargado, se queda cargando y
+     * MusicLoadErrors la continúa sola cuando vuelva la red.
+     */
     override fun onPlaybackStateChanged(state: Int) {
         main.removeCallbacks(stallCheck)
         if (state == Player.STATE_BUFFERING && p.playWhenReady && !isLocal(p.currentMediaItem) && !isRadio(p.currentMediaItem)) {
+            stalledAt = System.currentTimeMillis()
             main.postDelayed(stallCheck, 8000)
         }
     }
 
+    /** Se había rendido (10 minutos sin red) y la persona le da play: se vuelve a intentar donde iba. */
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (playWhenReady && p.playbackState == Player.STATE_IDLE && p.playerError != null && p.mediaItemCount > 0) p.prepare()
+    }
+
     private fun onStalled() {
         if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) return
-        if (online()) { main.postDelayed(stallCheck, 8000); return } // hay red, solo está lenta: se espera
+        val down = !hasNetwork() || (MusicCuts.failingNow() && System.currentTimeMillis() - stalledAt >= 20_000)
+        if (!down) { main.postDelayed(stallCheck, 4000); return } // hay red, solo está lenta: se espera
         troubleUntil = System.currentTimeMillis() + 60_000
-        continueOffline(keepPosition = true)
+        if (!continueOffline(keepPosition = true)) main.postDelayed(stallCheck, 8000)
     }
 
     override fun onPlayerError(error: PlaybackException) {
@@ -349,13 +367,15 @@ private class OfflineGuard(private val app: Context, private val p: ExoPlayer) :
             return
         }
         if ("/karaoke/" in uri) return // KaraokeMode vuelve a la canción normal
-        // Corte de red (o servidor fuera de alcance): seguir con lo descargado en vez de detenerse.
-        val network = error.errorCode in 2000..2999 || !online()
-        if (!isLocal(item) && network) {
-            troubleUntil = System.currentTimeMillis() + 60_000
+        // Aquí solo llega lo que MusicLoadErrors no pudo esperar: 10 minutos sin red, sesión vencida o canción dañada.
+        val status = MusicNet.statusOf(error)
+        val kind = MusicNet.kind(status)
+        val ioError = error.errorCode in 2000..2999
+        if (!isLocal(item) && ((ioError && kind != MusicNet.Kind.BROKEN) || !hasNetwork())) {
+            if (kind == MusicNet.Kind.NETWORK) troubleUntil = System.currentTimeMillis() + 60_000
             if (continueOffline(keepPosition = true)) return
-            if (Jam.code != null) { main.postDelayed({ if (p.playbackState == Player.STATE_IDLE) p.prepare() }, 3000); return }
-            if (!online()) return // nada descargado más adelante: se queda en pausa
+            if (Jam.code != null) main.postDelayed({ if (p.playbackState == Player.STATE_IDLE) p.prepare() }, 3000)
+            return // se queda en pausa donde iba; con play se vuelve a intentar
         }
         if ("stereo=1" in uri || "/stream/" !in uri) { skipFailed(); return }
         val stereo = uri.substringBefore('?') + "?stereo=1"
