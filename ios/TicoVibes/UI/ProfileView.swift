@@ -117,6 +117,13 @@ struct ProfileView: View {
             ScrobbleSection().listRowBackground(pal.panel)
 
             Section {
+                NavigationLink { DiagView() } label: { Label("Registro de fallas", systemImage: "ladybug") }
+            } footer: {
+                Text("Aquí queda anotado por qué se cortó la música.")
+            }
+            .listRowBackground(pal.panel).foregroundStyle(pal.fg)
+
+            Section {
                 Button("Cerrar sesión") { app.signOut() }
                 Button("Cambiar de servidor") { app.changeServer() }
             }
