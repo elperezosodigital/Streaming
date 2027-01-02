@@ -9,11 +9,24 @@ struct RequestsView: View {
     @State private var showIdentify = false
     @State private var answering: MusicRequest?
     @State private var editing: MusicRequest?
+    /// Filtro del administrador: ver solo los pedidos de una persona ("" = todos).
+    @State private var person = ""
+
+    /// Quiénes han pedido algo, por orden alfabético. La lista viene con lo más nuevo primero.
+    private var people: [(id: String, name: String, count: Int)] {
+        Dictionary(grouping: list) { $0.userId ?? "" }
+            .map { (id: $0.key, name: $0.value[0].userName ?? "Sin nombre", count: $0.value.count) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
 
     var body: some View {
         let app = AppModel.shared
         let pal = app.palette
         let isAdmin = app.user?.isAdmin == true
+        let people = isAdmin ? self.people : []
+        // Si a esa persona ya no le quedan pedidos, se vuelven a ver todos.
+        let chosen = people.contains { $0.id == person } ? person : ""
+        let shown = chosen.isEmpty ? list : list.filter { $0.userId == chosen }
         List {
             Section {
                 Button { showIdentify = true } label: { Label("Identificar y pedir", systemImage: "magnifyingglass.circle.fill").foregroundStyle(pal.accent) }
@@ -24,9 +37,23 @@ struct RequestsView: View {
             }
             .listRowBackground(pal.panel)
 
+            if people.count > 1 {
+                Section {
+                    Picker(selection: Binding(get: { chosen }, set: { person = $0 })) {
+                        Text("Todos (\(list.count))").tag("")
+                        ForEach(people, id: \.id) { p in Text("\(p.name) (\(p.count))").tag(p.id) }
+                    } label: {
+                        Label("Pedidos de", systemImage: "person.crop.circle").foregroundStyle(pal.fg)
+                    }
+                    .pickerStyle(.menu)
+                    .tint(pal.accent)
+                }
+                .listRowBackground(pal.panel)
+            }
+
             if let error { Text(error).foregroundStyle(pal.muted).listRowBackground(pal.bg) }
             ForEach(["pendiente", "agregado", "rechazado"], id: \.self) { status in
-                let items = list.filter { $0.status == status }
+                let items = shown.filter { $0.status == status }
                 if !items.isEmpty {
                     Section(status == "pendiente" ? "Pendientes" : status == "agregado" ? "Agregados" : "No se pudieron agregar") {
                         ForEach(items) { r in
@@ -54,7 +81,7 @@ struct RequestsView: View {
         .ticoScreen()
         .refreshable { await load() }
         .task { await load() }
-        .sheet(isPresented: $showForm) { RequestForm { r in list.insert(r, at: 0) } }
+        .sheet(isPresented: $showForm) { RequestForm { r in list.insert(r, at: 0); person = "" } }
         .sheet(isPresented: $showIdentify, onDismiss: { Task { await load() } }) { IdentifySheet() }
         .sheet(item: $answering) { r in AnswerSheet(request: r) { status, note in update(r, status, note) } }
         .sheet(item: $editing) { r in

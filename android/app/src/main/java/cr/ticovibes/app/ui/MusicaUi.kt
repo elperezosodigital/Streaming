@@ -903,7 +903,7 @@ private fun Choice(label: String, on: Boolean, onClick: () -> Unit) {
 
 /** Un menú desplegable sencillo: muestra lo elegido y al tocarlo deja escoger. */
 @Composable
-private fun Picker(current: String, options: List<Pair<String, String>>, modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+internal fun Picker(current: String, options: List<Pair<String, String>>, modifier: Modifier = Modifier, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         Row(Modifier.fillMaxWidth().tvFocusable(RoundedCornerShape(6.dp)) { open = true }.background(CR.AzulPanel, RoundedCornerShape(6.dp))
